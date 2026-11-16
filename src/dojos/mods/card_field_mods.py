@@ -267,6 +267,30 @@ class CardFieldMod(Mod):
         return card_variant_rng(variant, card.nocab_uuid, self._salt)
 
 
+def shuffle_top_level_keys(card: GenericCard, rng: random.Random) -> GenericCard:
+    """A new card with its top-level raw_content keys in a random order
+    (values and nested content untouched, shared, never mutated); card
+    itself when it has fewer than two keys or the draw keeps the order.
+    The one copy of the edit: ShuffleKeysMod.modified_card and the
+    resident trainer's ShuffleKeys step both call it, and it makes the
+    draws the mod always made (one rng.sample over the keys).
+
+    Inputs: card, rng. Output: GenericCard. Side effects: advances rng.
+    Exceptions: none expected.
+
+    Example:
+        >>> list(shuffle_top_level_keys(card, random.Random(1)).raw_content)
+        ['power', 'name', 'faction']
+    """
+    keys = list(card.raw_content)
+    order = rng.sample(keys, len(keys))
+    if order == keys:
+        return card
+    # A new top-level dict; nested values are shared, never mutated
+    reordered = {key: card.raw_content[key] for key in order}
+    return dataclasses.replace(card, raw_content=reordered)
+
+
 class ShuffleKeysMod(CardFieldMod):
     """Randomly reorder a card's top-level raw_content keys (values and
     nested content untouched), so a model cannot rely on field position.
@@ -285,13 +309,7 @@ class ShuffleKeysMod(CardFieldMod):
             >>> list(mod.modified_card(card, mod.rng).raw_content)
             ['power', 'name', 'faction']
         """
-        keys = list(card.raw_content)
-        order = rng.sample(keys, len(keys))
-        if order == keys:
-            return card
-        # A new top-level dict; nested values are shared, never mutated
-        reordered = {key: card.raw_content[key] for key in order}
-        return dataclasses.replace(card, raw_content=reordered)
+        return shuffle_top_level_keys(card, rng)
 
 
 class RandomKeyMaskMod(CardFieldMod):

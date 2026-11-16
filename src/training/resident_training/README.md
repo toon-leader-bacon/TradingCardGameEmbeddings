@@ -1,7 +1,11 @@
 # resident_training
 
-Status: in progress, no code yet. The design is in
-`plans/resident_training.md`.
+Status: in progress. Built: the row space (`CardRows`) and the inputs X
+(`CardInputs`, from the variant factory). Not built yet: the positive
+structures, sampling, losses, the trainer, its config and
+`scripts/run_resident_training.py`; the sections "Positive structures"
+and "One training step" below describe them ahead of the code, and the
+design is in `plans/resident_training.md`.
 
 `ResidentTrainer` trains the single-card embedding head on tensors that
 already sit on the device. Before step 1, each game's cards are turned
@@ -12,6 +16,48 @@ value tensors. A step is then integer sampling, one gather, the head's
 forward pass, a loss and an optimizer step: no per-card Python objects,
 no text and no feature-cache lookups. Its output is an encoder
 checkpoint in the object trainer's format, plus `model_spec.yaml`.
+
+## Files
+
+- [card_rows.py](card_rows.py): `CardRows`, one game's row space: its
+  `CardSnapshot` row order, the snapshot stamp, the run's holdout, the
+  sentinel row and one read-only visibility mask per split (the row's
+  card tier is visible in that split's view; never the sentinel).
+  `card_rows_of(snapshot, holdout)` builds it; every per-game structure
+  carries the `CardRows` it was built against, and
+  `require_same_rows(other, what)` is the one check where two meet.
+- [card_inputs.py](card_inputs.py): `CardInputs`, one game's X
+  (`features [n, V, d]` fp16 on the model's device, zeros at the
+  sentinel) and `variant_weights [V]` (each slot's TRAIN draw
+  probability), with the `VariantTally` of how its texts were made.
+  `build_card_inputs(rows, lookup, spec, model, precision)` builds it.
+- [variants/](variants/README.md): the variant factory, which turns one
+  card into its V texts from the config's `inputs:` recipes.
+
+## How X is built
+
+`build_card_inputs` makes a `VariantFactory` for the game (the
+`VariantSpec` and the game's `deck_defining_fields`), fetches every
+card in row order, and asks the factory for each card's V texts. It
+encodes them in blocks of 4,096 cards with
+`CardEmbeddingPipeline.pooled_features` (everything before the head,
+without autograd, in eval mode, through the model's own feature cache
+when it has one, misses kept on its disk tier), and writes each block
+into an X allocated once. Every factory text is deterministic, so the
+first build of a recipe set encodes about n × V new texts (minus the
+canonical slot, usually cached already) and later runs read them from
+the cache. X has a row for every snapshot row, whatever its tier:
+visibility is the positive structures' job.
+
+```python
+from src.training.resident_training.card_inputs import build_card_inputs
+from src.training.resident_training.card_rows import card_rows_of
+
+rows = card_rows_of(shelf.card_snapshot(GameId.MTG), holdout)
+inputs = build_card_inputs(rows, shelf.card_lookup([GameId.MTG]), variant_spec, model, "fp16")
+inputs.features.shape            # torch.Size([n, V, 768])
+inputs.slots_mostly_canonical()  # slots where most texts equal the canonical text
+```
 
 ## Positive structures
 

@@ -184,6 +184,72 @@ class CardEmbeddingPipeline(nn.Module):
                     cacheable=_cacheable_of(chunk),
                 )
 
+    def pooled_features(
+        self, texts: Sequence[str], precision: Precision
+    ) -> torch.Tensor:
+        """The pooled vector of each text: everything before the head, in
+        chunks of _WARM_CHUNK_CARDS, without autograd. Through the cache
+        when there is one, with durable=True as warm uses, so misses reach
+        the disk tier whatever the cache's training-miss setting; every
+        text is offered to the cache (the caller passes deterministic
+        texts). Without a cache, the stages run live.
+
+        Changes no module's train/eval mode: the caller puts the pipeline
+        in eval first (build_card_inputs does), so dropout before the cut
+        is off without a cache too.
+
+        Inputs: texts (non-empty; serialized cards, any game), precision
+            (the autocast to run under; the cache's compute precision when
+            there is one).
+        Output: [len(texts), pooling.output_dim] tensor on the pipeline's
+            device, in the autocast's output dtype, same order as texts.
+        Side effects: runs the frozen stages on texts the cache lacks; the
+            cache may admit them.
+        Exceptions: ValueError for empty texts, or from the cache if
+            precision is not its compute precision; whatever the stages
+            or the cache raise.
+
+        Example:
+            >>> pipeline.pooled_features(["{...}", "{...}"], "fp16").shape
+            torch.Size([2, 768])
+        """
+        result: list[torch.Tensor] = []
+        if not texts:
+            raise ValueError("pooled_features needs at least one text")
+        device = parameter_device(self)
+
+        # One cache (or live) call per chunk, then the rest of the way to
+        # the pooled vector; the head never runs
+        with torch.no_grad(), autocast_for(self, precision):
+            for start in range(0, len(texts), _WARM_CHUNK_CARDS):
+                chunk = list(texts[start : start + _WARM_CHUNK_CARDS])
+                features = self._features_before_cut(chunk, device)
+                result.append(self._cut.pool_after_cut(features))
+
+        return torch.cat(result)
+
+    def _features_before_cut(self, texts: list[str], device: torch.device) -> Any:
+        """Private helper - single consumer is pooled_features. The cut's
+        features for texts: from the cache (durable, all cacheable) when
+        there is one, else encoded live.
+
+        Inputs: texts (one chunk), device (the pipeline's).
+        Output: the cut's feature type (a tensor for a pooled cut,
+            token states for a token cut).
+        Side effects: as pooled_features. Exceptions: as pooled_features.
+        """
+        cache = self._feature_cache
+        if cache is None:
+            return self._cut.encode_before_cut(texts)
+        # Every text is offered: the caller's texts are deterministic
+        return cache.features(
+            texts,
+            self._cut.encode_before_cut,
+            device,
+            durable=True,
+            cacheable=[True] * len(texts),
+        )
+
     def reserve(
         self,
         cards: Sequence[GenericCard],

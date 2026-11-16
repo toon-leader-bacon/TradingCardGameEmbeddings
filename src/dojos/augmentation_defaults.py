@@ -13,6 +13,10 @@ src/training/object_training/dojo_catalog.py); a run config can replace it per d
 field (the one field that nearly identifies which deck a card came from)
 keeps same-deck contrastive positives from being solved by that field
 alone. A game with no entry gets no augmentation.
+
+deck_defining_fields(game) names that deck-defining field group on its
+own, for the resident trainer's MaskDeckFields variant step; the tables
+and it share one constant per game.
 """
 
 from typing import Mapping
@@ -32,12 +36,35 @@ from src.utils.drop_table import DropTable
 # 70% vs 15%, StS2 color 76% vs 16%, MTG set 62% vs 4%, Pokemon set 62% vs
 # 2%, FaB class 46% vs 13%), so that field is masked about half the time.
 
+# The deck-defining field group per game: the fields that nearly name the
+# deck a card came from (measured below, beside each game's table). Each
+# table masks its group as one row, and deck_defining_fields returns it,
+# so the two cannot drift apart. Dominion and Yu-Gi-Oh have no such field.
+_GWENT_DECK_FIELDS: FieldMask = FieldMask.of_keys("faction", "faction-duo")
+_FAB_DECK_FIELDS: FieldMask = FieldMask.of_keys("typebox")
+_MTG_DECK_FIELDS: FieldMask = FieldMask.of_keys("set", "legalities")
+_POKEMON_DECK_FIELDS: FieldMask = FieldMask.of_keys("set", "regulationMark")
+_HEARTHSTONE_DECK_FIELDS: FieldMask = FieldMask.of_keys(
+    "cardClass", "classes", "runeCost"
+)
+_DB_FUSION_WORLD_DECK_FIELDS: FieldMask = FieldMask.of_keys("color", "cost")
+_DB_MASTERS_DECK_FIELDS: FieldMask = FieldMask.of_keys("color", "energy_cost")
+_STAR_WARS_UNLIMITED_DECK_FIELDS: FieldMask = FieldMask.of_keys("aspects")
+_LORCANA_DECK_FIELDS: FieldMask = FieldMask.of_keys("ink")
+_STS2_DECK_FIELDS: FieldMask = FieldMask.of_keys("color")
+_ONE_PIECE_DECK_FIELDS: FieldMask = FieldMask.of_keys("color")
+_GUNDAM_DECK_FIELDS: FieldMask = FieldMask.of_keys("color")
+_BATTLE_SPIRITS_SAGA_DECK_FIELDS: FieldMask = FieldMask.of_keys("color")
+_DIGIMON_DECK_FIELDS: FieldMask = FieldMask.of_keys(
+    "color", "digivolve_1_color", "digivolve_2_color"
+)
+
 # gwent_one (card_binder/gwent_one/ingestion_stage.py). A deck is one
 # faction plus neutrals; faction-duo (15 cards) names the faction too.
 _GWENT_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("faction", "faction-duo")),
+        (50, _GWENT_DECK_FIELDS),
         (15, FieldMask.of_keys("name")),
         (10, FieldMask.of_keys("category")),
     ]
@@ -48,7 +75,7 @@ _GWENT_MASKS: DropTable[FieldMask] = DropTable.of(
 _STS2_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("color")),
+        (50, _STS2_DECK_FIELDS),
         (15, FieldMask.of_keys("name")),
         (10, FieldMask.of_keys("upgrade_description")),
     ]
@@ -71,7 +98,7 @@ _FAB_MASKS: DropTable[FieldMask] = DropTable.of(
                 ]
             ),
         ),
-        (30, FieldMask.of_keys("typebox")),
+        (30, _FAB_DECK_FIELDS),
     ]
 )
 
@@ -82,7 +109,7 @@ _FAB_MASKS: DropTable[FieldMask] = DropTable.of(
 _MTG_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("set", "legalities")),
+        (50, _MTG_DECK_FIELDS),
         (
             15,
             DropTable.of(
@@ -103,7 +130,7 @@ _MTG_MASKS: DropTable[FieldMask] = DropTable.of(
 _POKEMON_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (45, FieldMask.of_keys("set", "regulationMark")),
+        (45, _POKEMON_DECK_FIELDS),
         (10, FieldMask.of_keys("types")),
         (10, FieldMask.of_keys("evolvesFrom", "evolvesTo")),
         (10, FieldMask.of_keys("name")),
@@ -132,7 +159,7 @@ _DOMINION_MASKS: DropTable[FieldMask] = DropTable.of(
 _HEARTHSTONE_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("cardClass", "classes", "runeCost")),
+        (50, _HEARTHSTONE_DECK_FIELDS),
         (15, FieldMask.of_keys("name")),
         (10, FieldMask.of_keys("set")),
     ]
@@ -148,7 +175,7 @@ _HEARTHSTONE_MASKS: DropTable[FieldMask] = DropTable.of(
 _ONE_PIECE_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("color")),
+        (50, _ONE_PIECE_DECK_FIELDS),
         (15, FieldMask.of_keys("types")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -160,10 +187,7 @@ _ONE_PIECE_MASKS: DropTable[FieldMask] = DropTable.of(
 _DIGIMON_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (
-            45,
-            FieldMask.of_keys("color", "digivolve_1_color", "digivolve_2_color"),
-        ),
+        (45, _DIGIMON_DECK_FIELDS),
         (15, FieldMask.of_keys("set")),
         (15, FieldMask.of_keys("digimon_type", "attribute")),
     ]
@@ -174,7 +198,7 @@ _DIGIMON_MASKS: DropTable[FieldMask] = DropTable.of(
 _GUNDAM_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (30, FieldMask()),
-        (45, FieldMask.of_keys("color")),
+        (45, _GUNDAM_DECK_FIELDS),
         (15, FieldMask.of_keys("traits", "link_condition")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -186,7 +210,7 @@ _GUNDAM_MASKS: DropTable[FieldMask] = DropTable.of(
 _DB_FUSION_WORLD_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("color", "cost")),
+        (50, _DB_FUSION_WORLD_DECK_FIELDS),
         (15, FieldMask.of_keys("traits")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -198,7 +222,7 @@ _DB_FUSION_WORLD_MASKS: DropTable[FieldMask] = DropTable.of(
 _DB_MASTERS_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (25, FieldMask()),
-        (50, FieldMask.of_keys("color", "energy_cost")),
+        (50, _DB_MASTERS_DECK_FIELDS),
         (15, FieldMask.of_keys("special_traits", "character")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -209,7 +233,7 @@ _DB_MASTERS_MASKS: DropTable[FieldMask] = DropTable.of(
 _BATTLE_SPIRITS_SAGA_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (30, FieldMask()),
-        (45, FieldMask.of_keys("color")),
+        (45, _BATTLE_SPIRITS_SAGA_DECK_FIELDS),
         (15, FieldMask.of_keys("family")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -220,7 +244,7 @@ _BATTLE_SPIRITS_SAGA_MASKS: DropTable[FieldMask] = DropTable.of(
 _STAR_WARS_UNLIMITED_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (35, FieldMask()),
-        (40, FieldMask.of_keys("aspects")),
+        (40, _STAR_WARS_UNLIMITED_DECK_FIELDS),
         (15, FieldMask.of_keys("traits")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -231,7 +255,7 @@ _STAR_WARS_UNLIMITED_MASKS: DropTable[FieldMask] = DropTable.of(
 _LORCANA_MASKS: DropTable[FieldMask] = DropTable.of(
     [
         (30, FieldMask()),
-        (50, FieldMask.of_keys("ink")),
+        (50, _LORCANA_DECK_FIELDS),
         (10, FieldMask.of_keys("classifications")),
         (10, FieldMask.of_keys("name")),
     ]
@@ -295,3 +319,37 @@ def default_augmentations_for(game: GameId) -> tuple[ModSpec, ...]:
         ['WeightedFieldMaskSpec', 'RandomKeyMaskSpec']
     """
     return DEFAULT_AUGMENTATIONS.get(game, ())
+
+
+_DECK_DEFINING_FIELDS: Mapping[GameId, FieldMask] = {
+    GameId.GWENT: _GWENT_DECK_FIELDS,
+    GameId.FLESH_AND_BLOOD: _FAB_DECK_FIELDS,
+    GameId.MTG: _MTG_DECK_FIELDS,
+    GameId.POKEMON: _POKEMON_DECK_FIELDS,
+    GameId.HEARTHSTONE: _HEARTHSTONE_DECK_FIELDS,
+    GameId.DRAGON_BALL_FUSION_WORLD: _DB_FUSION_WORLD_DECK_FIELDS,
+    GameId.DRAGON_BALL_MASTERS: _DB_MASTERS_DECK_FIELDS,
+    GameId.STAR_WARS_UNLIMITED: _STAR_WARS_UNLIMITED_DECK_FIELDS,
+    GameId.LORCANA: _LORCANA_DECK_FIELDS,
+    GameId.SLAY_THE_SPIRE_2: _STS2_DECK_FIELDS,
+    GameId.ONE_PIECE: _ONE_PIECE_DECK_FIELDS,
+    GameId.GUNDAM: _GUNDAM_DECK_FIELDS,
+    GameId.BATTLE_SPIRITS_SAGA: _BATTLE_SPIRITS_SAGA_DECK_FIELDS,
+    GameId.DIGIMON: _DIGIMON_DECK_FIELDS,
+}
+
+
+def deck_defining_fields(game: GameId) -> FieldMask | None:
+    """The field group that nearly names the deck a card of game came
+    from, or None for a game with none (Dominion, Yu-Gi-Oh) or no table
+    (Union Arena, Riftbound). Curated with the tables above, not derived
+    from them.
+
+    Inputs: game. Output: FieldMask or None.
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> deck_defining_fields(GameId.MTG)
+        FieldMask(paths=(('set',), ('legalities',)))
+    """
+    return _DECK_DEFINING_FIELDS.get(game)
