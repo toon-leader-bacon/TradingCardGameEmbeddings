@@ -1,8 +1,8 @@
 import pytest
 
-from src.training.learning_rate_schedule import LearningRateSchedule
-from src.training.loss_weighting import LossWeighting
-from src.training.plan import FaultPolicy, HardwareLimits, Temperature
+from src.training.common.learning_rate_schedule import LearningRateSchedule
+from src.training.object_training.loss_weighting import LossWeighting
+from src.training.object_training.plan import FaultPolicy, HardwareLimits, Temperature
 from tests.training.fakes import make_phase, make_plan, saturation_spec
 
 

@@ -24,18 +24,18 @@ from src.encoder_model.precision import Precision
 from src.evaluation.extrinsic.best_head_keeper import BestHeadKeeper
 from src.schema.card import GenericCard
 from src.schema.splits import Split
-from src.training.plan import (
+from src.training.object_training.plan import (
     DietRule,
     HardwareLimits,
     Phase,
     SaturationSpec,
     TrainingPlan,
 )
-from src.training.recording.reports import SplitLoss, TrainingResult
-from src.training.recording.run_listener import CsvRunListener
-from src.training.round_evaluation import evaluate_split_losses
-from src.training.trainable_encoder import TrainableEncoder
-from src.training.trainer import Trainer
+from src.training.object_training.recording.reports import SplitLoss, TrainingResult
+from src.training.object_training.recording.run_listener import CsvRunListener
+from src.training.object_training.round_evaluation import evaluate_split_losses
+from src.training.object_training.trainable_encoder import TrainableEncoder
+from src.training.object_training.trainer import Trainer
 
 logger = logging.getLogger(__name__)
 

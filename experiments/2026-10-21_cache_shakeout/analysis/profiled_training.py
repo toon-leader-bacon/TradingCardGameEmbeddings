@@ -58,10 +58,10 @@ from src.encoder_model import card_embedding_pipeline as pipeline_module  # noqa
 from src.encoder_model.card_embedding_pipeline import CardEmbeddingPipeline  # noqa: E402
 from src.encoder_model.feature_cache.pooled_feature_cache import PooledFeatureCache  # noqa: E402
 from src.schema.type_hints import iter_cards  # noqa: E402
-from src.training import round_evaluation  # noqa: E402
-from src.training import trainer as trainer_module  # noqa: E402
-from src.training.diet import prefetching_batch_streams as prefetch_module  # noqa: E402
-from src.training.diet.dojo_batch_stream import DojoBatchStream  # noqa: E402
+from src.training.object_training import round_evaluation  # noqa: E402
+from src.training.object_training import trainer as trainer_module  # noqa: E402
+from src.training.object_training.diet import prefetching_batch_streams as prefetch_module  # noqa: E402
+from src.training.object_training.diet.dojo_batch_stream import DojoBatchStream  # noqa: E402
 
 _COUNTERS = ("deepcopy_s", "deepcopies", "mods_s", "serialize_s", "lookup_s",
              "live_s", "live_texts")

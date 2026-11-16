@@ -25,10 +25,11 @@ from pathlib import Path
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.dojos.gwent_one.masked_field_dojos import ColorMaskDojo, FactionMaskDojo
+from src.encoder_model.reference_card_pipelines import DEFAULT_PRETRAINED_CHECKPOINT
 from src.encoder_model.reference_singlecard_models import LinearProjectionCardModel
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.plan import (
+from src.training.object_training.plan import (
     FaultPolicy,
     HardwareLimits,
     Phase,
@@ -36,9 +37,10 @@ from src.training.plan import (
     TrainingPlan,
     Uniform,
 )
-from src.training.recording.checkpointer import DirectoryCheckpointer
-from src.training.recording.run_listener import LoggingRunListener
-from src.training.trainer import Trainer
+from src.training.common.model_spec import EmbeddingHeadKind, ModelSpec
+from src.training.object_training.recording.checkpointer import DirectoryCheckpointer
+from src.training.object_training.recording.run_listener import LoggingRunListener
+from src.training.object_training.trainer import Trainer
 from src.run_logging import (
     add_logging_arguments,
     configure_logging,
@@ -119,6 +121,10 @@ def main() -> None:
         FactionMaskDojo(card_binder, holdout, _EMBED_DIM, rng_seed=0),
     ]
     model = LinearProjectionCardModel(card_embedding_size=_EMBED_DIM)
+    # The same architecture as a ModelSpec, recorded in each checkpoint
+    spec = ModelSpec(
+        EmbeddingHeadKind.LINEAR_PROJECTION, DEFAULT_PRETRAINED_CHECKPOINT, _EMBED_DIM
+    )
     plan = build_plan(tuple(dojo.name for dojo in dojos), holdout)
 
     _logger.info("[3/3] Running Trainer.run()")
@@ -127,7 +133,7 @@ def main() -> None:
         dojos=dojos,
         plan=plan,
         limits=HardwareLimits(max_batch_cost=8),
-        checkpointer=DirectoryCheckpointer(args.run_directory),
+        checkpointer=DirectoryCheckpointer(args.run_directory, spec),
         listeners=[LoggingRunListener()],
     ).run()
 

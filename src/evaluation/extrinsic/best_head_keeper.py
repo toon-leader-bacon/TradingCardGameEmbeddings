@@ -7,7 +7,7 @@ from typing import Mapping, Sequence
 import torch
 
 from src.dojos.dojo import Dojo
-from src.training.recording.reports import CheckpointRecord, RoundReport
+from src.training.object_training.recording.reports import CheckpointRecord, RoundReport
 
 
 class BestHeadKeeper:

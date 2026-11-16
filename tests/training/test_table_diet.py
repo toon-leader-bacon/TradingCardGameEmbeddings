@@ -6,14 +6,14 @@ from typing import Sequence
 import pytest
 
 from src.dojos.dojo import Dojo
-from src.training.diet.diet_sampler import diet_sampler_for
-from src.training.diet.table_diet import (
+from src.training.object_training.diet.diet_sampler import diet_sampler_for
+from src.training.object_training.diet.table_diet import (
     EmptiedRow,
     TableDietSampler,
     as_table_diet,
     build_dojo_drop_table,
 )
-from src.training.plan import (
+from src.training.object_training.plan import (
     DojoGroupRow,
     DojoRow,
     Proportional,

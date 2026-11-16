@@ -63,8 +63,9 @@ from src.evaluation.intrinsic.cluster_labels.cluster_labels import ClusterLabels
 from src.evaluation.intrinsic.cluster_labels.metric_parquet_cluster_labels import MetricParquetClusterLabels
 from src.evaluation.intrinsic.embedding.select_corpus import CorpusSpec, select_corpus
 from src.schema.game_id import GameId
-from src.training.dojo_catalog import DOJO_CATALOG
-from src.training.run_config import parse_run_config, read_config_document
+from src.training.object_training.dojo_catalog import DOJO_CATALOG
+from src.training.object_training.run_config import parse_run_config
+from src.training.common.config_parsing.config_document import read_config_document
 
 _spec = importlib.util.spec_from_file_location("run_training", "scripts/run_training.py")
 assert _spec is not None and _spec.loader is not None

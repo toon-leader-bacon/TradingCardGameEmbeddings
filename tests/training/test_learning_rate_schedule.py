@@ -1,6 +1,6 @@
 import pytest
 
-from src.training.learning_rate_schedule import LearningRateSchedule
+from src.training.common.learning_rate_schedule import LearningRateSchedule
 
 
 def test_the_default_is_a_constant_full_rate() -> None:

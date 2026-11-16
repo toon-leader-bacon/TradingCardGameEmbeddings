@@ -9,7 +9,7 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_settings import PpmiSvdOptions, TeacherViews
-from src.training.teacher_assembly import teacher_for, teachers_for
+from src.training.common.teacher_assembly import teacher_for, teachers_for
 from tests.snapshot_fixtures import built_snapshots, stamped_deck_box
 from tests.teacher.teacher_fixtures import all_train_holdout, binder_and_cards, settings
 

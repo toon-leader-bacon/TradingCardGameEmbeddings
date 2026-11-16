@@ -2,8 +2,8 @@ import logging
 
 import pytest
 
-from src.training.diet.dojo_fault_ledger import DojoFaultLedger
-from src.training.plan import FaultPolicy
+from src.training.object_training.diet.dojo_fault_ledger import DojoFaultLedger
+from src.training.object_training.plan import FaultPolicy
 
 
 def _ledger(dojo_limit: int = 2, overall_limit: int = 3) -> DojoFaultLedger:

@@ -5,10 +5,11 @@ CardShelf as a run does. Usage (project root, ROCm venv):
 import cProfile, pstats, sys, time, logging
 logging.basicConfig(level=logging.INFO)
 sys.path.insert(0, ".")
-from src.training.run_config import read_config_document, parse_run_config
-from src.training.dojo_catalog import DOJO_CATALOG, build_dojos
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
+from src.training.object_training.run_config import parse_run_config
+from src.training.common.config_parsing.config_document import read_config_document
+from src.training.object_training.dojo_catalog import DOJO_CATALOG, build_dojos
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.dojo_build_context import DojoBuildContext
 from src.dojos.loss.regression_objective import RegressionObjective
 cfg = parse_run_config(read_config_document(__import__("pathlib").Path("experiments/2026-10-21_cache_shakeout/configs/cached.yaml")), tuple(DOJO_CATALOG))
 ctx = DojoBuildContext(shelf=CardShelf(), holdout=cfg.plan.holdout, card_embedding_size=cfg.model.card_embedding_size,

@@ -15,7 +15,7 @@ model:
   checkpoint: answerdotai/ModernBERT-base
   card_embedding_size: 256
 
-# Catalog keys (src/training/dojo_catalog.py). STS card dojos are left out
+# Catalog keys (src/training/object_training/dojo_catalog.py). STS card dojos are left out
 # of this first run: their raw-scale regression losses (up to ~1e5) would
 # dominate the best-checkpoint mean.
 dojos:

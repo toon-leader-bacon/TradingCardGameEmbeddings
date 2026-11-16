@@ -5,7 +5,7 @@ import pytest
 
 from src.encoder_model.feature_cache.feature_store import TierStats
 from src.encoder_model.feature_cache.frozen_feature_cache import FeatureCacheStats
-from src.training.recording.run_sampler import RunSampler, SampledSources
+from src.training.common.recording.run_sampler import RunSampler, SampledSources
 
 
 def _rows(path: Path) -> list[dict[str, str]]:

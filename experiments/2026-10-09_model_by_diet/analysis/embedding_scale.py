@@ -7,8 +7,9 @@ from pathlib import Path
 import torch
 
 from scripts.run_training import build_model
-from src.training.dojo_catalog import DOJO_CATALOG
-from src.training.run_config import parse_run_config, read_config_document
+from src.training.object_training.dojo_catalog import DOJO_CATALOG
+from src.training.object_training.run_config import parse_run_config
+from src.training.common.config_parsing.config_document import read_config_document
 
 TEXTS = [
     '{"name": "Lightning Bolt", "game": "mtg", "mana_cost": "{R}", "type_line": "Instant", "oracle_text": "Lightning Bolt deals 3 damage to any target."}',

@@ -93,7 +93,7 @@ the arrays, never per-element pyarrow scalars. A rebuild may replace a
 file a running process has mapped; that process keeps reading the old
 contents until it reopens.
 
-`CardShelf` (`../../training/dojo_recipes/card_shelf.py`) opens each
+`CardShelf` (`../../training/common/card_shelf.py`) opens each
 game's snapshots once per process. Building a contrastive dojo checks
 both levels before preflight: the deck box exists, and its snapshots
 exist and match it. Checking the deck box version counts its decks,

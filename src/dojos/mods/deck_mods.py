@@ -7,7 +7,7 @@ so a deck-level head cannot lean on any one card. Every mod here:
   of cards) is group 0; a multi-group input's groups are numbered in
   order. Other groups pass through as the same list objects. Which
   groups a dojo allows is data knowledge, kept in one table in
-  src/training/dojo_catalog.py (DECK_MOD_GROUPS): an option-selection
+  src/training/object_training/dojo_catalog.py (DECK_MOD_GROUPS): an option-selection
   dojo's options group is never thinnable, since its label indexes it.
 - Never empties a group: a non-empty group keeps at least one card, and
   an empty group passes through.

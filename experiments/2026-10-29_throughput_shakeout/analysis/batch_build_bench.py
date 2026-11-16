@@ -30,10 +30,11 @@ from src.dojos.dojo import BatchBudget
 from src.dojos.loss.regression_objective import RegressionObjective
 from src.schema.splits import Split
 from src.schema.type_hints import iter_cards
-from src.training.dojo_catalog import DOJO_CATALOG, build_dojos
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
-from src.training.run_config import parse_run_config, read_config_document
+from src.training.object_training.dojo_catalog import DOJO_CATALOG, build_dojos
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.dojo_build_context import DojoBuildContext
+from src.training.object_training.run_config import parse_run_config
+from src.training.common.config_parsing.config_document import read_config_document
 
 
 def main() -> None:

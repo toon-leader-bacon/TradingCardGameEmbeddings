@@ -15,7 +15,7 @@ differences:
 
 A subclass sets LABEL_COLUMN / LABEL_TYPE (by reference to its sts_gg
 counterpart's, so that counterpart's dojo wrapper reads this file too:
-see src/training/dojo_catalog.py's sts2_runs keys), DEFAULT_OUTPUT_PATH,
+see src/training/object_training/dojo_catalog.py's sts2_runs keys), DEFAULT_OUTPUT_PATH,
 and implements _label_for(); a None label writes no row.
 """
 

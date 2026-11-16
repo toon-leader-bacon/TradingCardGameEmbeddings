@@ -11,10 +11,12 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_settings import TeacherViews
-from src.training.dojo_recipes import teacher_contrastive_dojo_recipe
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
-from src.training.dojo_recipes.teacher_contrastive_dojo_recipe import (
+from src.training.object_training.dojo_recipes import teacher_contrastive_dojo_recipe
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.dojo_build_context import (
+    DojoBuildContext,
+)
+from src.training.object_training.dojo_recipes.teacher_contrastive_dojo_recipe import (
     TeacherContrastiveDojoRecipe,
 )
 from tests.teacher.teacher_fixtures import settings

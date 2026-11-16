@@ -83,11 +83,8 @@ from src.run_logging import (
 from src.schema.card import GenericCard
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec, UnknownDeckSplitError
-from src.training.plan import HardwareLimits, SaturationSpec, Uniform
-from src.training.recording.checkpointer import (
-    load_checkpoint_holdout,
-    load_encoder_weights,
-)
+from src.training.object_training.plan import HardwareLimits, SaturationSpec, Uniform
+from src.training.common.recording.encoder_files import load_checkpoint_holdout, load_encoder_weights
 
 _logger = script_logger(__file__)
 

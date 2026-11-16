@@ -4,12 +4,12 @@ from collections import Counter
 import pytest
 
 from src.dojos.dojo import Dojo
-from src.training.diet.diet_sampler import (
+from src.training.object_training.diet.diet_sampler import (
     DietSampler,
     TemperatureDietSampler,
     diet_sampler_for,
 )
-from src.training.plan import Proportional, Temperature, Uniform
+from src.training.object_training.plan import Proportional, Temperature, Uniform
 from tests.training.fakes import FakeDojo
 
 

@@ -6,14 +6,17 @@ from typing import Any, cast
 
 import pytest
 
-from src.training.diet.batch_feed import DirectBatchFeed, open_batch_feed
-from src.training.diet.batch_feed_errors import ScheduleMismatchError
-from src.training.diet.dojo_batch_stream import DojoBatchStream
-from src.training.diet.prefetching_batch_streams import (
+from src.training.object_training.diet.batch_feed import (
+    DirectBatchFeed,
+    open_batch_feed,
+)
+from src.training.object_training.diet.batch_feed_errors import ScheduleMismatchError
+from src.training.object_training.diet.dojo_batch_stream import DojoBatchStream
+from src.training.object_training.diet.prefetching_batch_streams import (
     NO_BATCH_WARMING,
     PrefetchingBatchStreams,
 )
-from src.training.diet.round_schedule import RoundSchedule
+from src.training.object_training.diet.round_schedule import RoundSchedule
 
 
 class _NumberedStream:

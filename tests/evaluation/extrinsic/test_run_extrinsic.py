@@ -9,9 +9,9 @@ import torch
 import src.evaluation.extrinsic.run_extrinsic as module
 from src.evaluation.extrinsic.run_extrinsic import ExtrinsicSpec, run_extrinsic
 from src.schema.holdout import HoldoutSpec
-from src.training.plan import Proportional
-from src.training.recording.reports import SplitLoss
-from src.training.recording.run_listener import read_rounds_csv
+from src.training.object_training.plan import Proportional
+from src.training.object_training.recording.reports import SplitLoss
+from src.training.common.recording.rounds_csv import read_rounds_csv
 from tests.training.fakes import LIMITS, FakeDojo, FakeModel, saturation_spec
 
 

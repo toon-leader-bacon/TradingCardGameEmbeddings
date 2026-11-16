@@ -34,18 +34,18 @@ from src.encoder_model.single_card_model import SingleCardModel
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.training.diet.batch_feed_errors import (
+from src.training.object_training.diet.batch_feed_errors import (
     PrefetchStoppedError,
     ScheduleMismatchError,
 )
-from src.training.diet.dojo_batch_stream import DojoBatchStream
-from src.training.diet.prefetching_batch_streams import (
+from src.training.object_training.diet.dojo_batch_stream import DojoBatchStream
+from src.training.object_training.diet.prefetching_batch_streams import (
     NO_BATCH_WARMING,
     PrefetchingBatchStreams,
     _Lifecycle,
     build_model_warmer,
 )
-from src.training.diet.round_schedule import RoundSchedule
+from src.training.object_training.diet.round_schedule import RoundSchedule
 from tests.encoder_model.fakes import HIDDEN, fake_card_pipeline
 from tests.encoder_model.feature_cache.cache_fakes import fingerprint, memory_cache
 

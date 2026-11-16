@@ -239,7 +239,7 @@ about two 1.5 KB rows.
 ## How to run
 
 ```python
-from src.training.feature_cache_assembly import assemble_feature_cache, build_fingerprint
+from src.training.common.feature_cache_assembly import assemble_feature_cache, build_fingerprint
 
 fingerprint = build_fingerprint(encoder.source(), None, "mean", "fp16", 768,
                                 spec.feature_cache.storage_dtype)
@@ -272,5 +272,5 @@ attention}, feature_cache: {cut: tokens, cut_layer: 20, storage_dtype:
 fp16, vram: {capacity_mib: 4096}, ram: {...}, disk: {...}}}`.
 
 From a run config, see `model.feature_cache` and `warm_feature_cache` in
-`../../training/README.md`. `scripts/warm_feature_cache.py <config>`
+`../../training/object_training/README.md`. `scripts/warm_feature_cache.py <config>`
 fills the disk tier without training.

@@ -13,7 +13,7 @@ Dojos: every catalog contrastive dojo except contrastive_card_in_contexts.*
 (kept out of every diet and evaluation; see src/evaluation/TODO.md), built
 with the runs' own holdout and seed. Split: VALIDATION (decks no training
 round scored), at most MAX_EXAMPLES per dojo, scored with
-src/training/round_evaluation.evaluate_split_losses (the trainer's own
+src/training/object_training/round_evaluation.evaluate_split_losses (the trainer's own
 TEST/VALIDATION scorer).
 
 Encoders: the six cells and the six untrained controls (seeds 0-2 per
@@ -38,10 +38,10 @@ import extrinsic_held_out as base  # noqa: E402
 from src.dojos.dojo import BatchBudget  # noqa: E402
 from src.dojos.loss.regression_objective import RegressionObjective  # noqa: E402
 from src.schema.splits import Split  # noqa: E402
-from src.training.dojo_catalog import DOJO_CATALOG, build_dojos  # noqa: E402
-from src.training.dojo_recipes.card_shelf import CardShelf  # noqa: E402
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext  # noqa: E402
-from src.training.round_evaluation import evaluate_split_losses  # noqa: E402
+from src.training.object_training.dojo_catalog import DOJO_CATALOG, build_dojos  # noqa: E402
+from src.training.common.card_shelf import CardShelf  # noqa: E402
+from src.training.object_training.dojo_recipes.dojo_build_context import DojoBuildContext  # noqa: E402
+from src.training.object_training.round_evaluation import evaluate_split_losses  # noqa: E402
 
 MAX_EXAMPLES = 1024
 CONTROL_SEEDS = (0, 1, 2)

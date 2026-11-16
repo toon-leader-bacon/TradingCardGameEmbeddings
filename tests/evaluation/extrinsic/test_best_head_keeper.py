@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from src.evaluation.extrinsic.best_head_keeper import BestHeadKeeper
-from src.training.recording.reports import RoundReport, SplitLoss
+from src.training.object_training.recording.reports import RoundReport, SplitLoss
 from tests.training.fakes import FakeDojo
 
 

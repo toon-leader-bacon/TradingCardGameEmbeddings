@@ -13,7 +13,7 @@ from src.data_refinement.snapshots.stamps import StaleSnapshotError
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.dojo_recipes.card_shelf import CardShelf
+from src.training.common.card_shelf import CardShelf
 from tests.snapshot_fixtures import binder_with_cards, built_snapshots, stamped_deck_box
 
 

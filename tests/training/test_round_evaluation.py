@@ -4,8 +4,8 @@ import pytest
 
 from src.encoder_model.precision import Precision
 from src.schema.splits import Split
-from src.training.recording.reports import SplitLoss
-from src.training.round_evaluation import evaluate_split_losses
+from src.training.object_training.recording.reports import SplitLoss
+from src.training.object_training.round_evaluation import evaluate_split_losses
 from tests.training.fakes import BUDGET, FakeDojo, FakeModel
 
 

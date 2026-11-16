@@ -1,5 +1,5 @@
-from src.training.diet.saturation_tracker import SaturationTracker
-from src.training.recording.reports import DojoStatus
+from src.training.object_training.diet.saturation_tracker import SaturationTracker
+from src.training.common.recording.rounds_csv import DojoStatus
 from tests.training.fakes import saturation_spec
 
 

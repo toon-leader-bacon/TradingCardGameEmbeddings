@@ -27,9 +27,12 @@ from src.schema.holdout import DEFAULT_DECK_SPLIT_RATIOS
 from src.schema.splits import Split
 from src.dojos.file_managers.neighbour_dealer import StudentSettings
 from src.dojos.loss.regression_objective import RegressionLossKind
-from src.training.learning_rate_schedule import LearningRateSchedule
-from src.training.loss_weighting import DEFAULT_BASELINE_FLOOR, LossWeighting
-from src.training.plan import (
+from src.training.common.learning_rate_schedule import LearningRateSchedule
+from src.training.object_training.loss_weighting import (
+    DEFAULT_BASELINE_FLOOR,
+    LossWeighting,
+)
+from src.training.object_training.plan import (
     DojoGroupRow,
     DojoRow,
     Proportional,
@@ -40,7 +43,7 @@ from src.training.plan import (
 )
 from src.encoder_model.feature_cache.cut_point import TokenCutPoint
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
-from src.training.model_spec import (
+from src.training.common.model_spec import (
     AdmissionKind,
     AttentionPoolingSpec,
     EmbeddingHeadKind,
@@ -55,10 +58,10 @@ from src.training.model_spec import (
     TokenWhiteningSpec,
     TransformerPoolingSpec,
 )
-from src.training.run_config import (
+from src.training.object_training.run_config import parse_run_config
+from src.training.common.config_parsing.config_document import (
     ConfigDocument,
     apply_overrides,
-    parse_run_config,
     read_config_document,
 )
 from src.utils.drop_table import DropTable

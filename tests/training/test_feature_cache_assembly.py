@@ -9,7 +9,7 @@ import torch
 
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
 from src.encoder_model.text_encoder import TextEncoderSource
-from src.training.feature_cache_assembly import (
+from src.training.common.feature_cache_assembly import (
     assemble_feature_cache,
     build_fingerprint,
 )
@@ -20,8 +20,8 @@ from src.encoder_model.feature_cache.slot_policy import (
     LeastRecentlyUsed,
     SecondOfferAdmission,
 )
-from src.training.feature_cache_assembly import _build_policy
-from src.training.model_spec import (
+from src.training.common.feature_cache_assembly import _build_policy
+from src.training.common.model_spec import (
     AdmissionKind,
     AttentionPoolingSpec,
     SlotPolicyKind,

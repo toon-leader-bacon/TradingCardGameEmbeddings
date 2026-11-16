@@ -121,31 +121,37 @@ from src.dojos.seventeenlands.replay_data.attacker_blocker_combat_outcome_dojo i
 from src.dojos.sts_gg import deck_label_dojos
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.dojo_recipes import contrastive_dojo_recipe
+from src.training.object_training.dojo_recipes import contrastive_dojo_recipe
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import TopKNeighbours
 from src.teacher.teacher_settings import PpmiSvdOptions, TeacherSettings, TeacherViews
-from src.training.dojo_catalog import DECK_MOD_GROUPS, DOJO_CATALOG, build_dojos
-from src.training.dojo_recipes.augmentations import (
+from src.training.object_training.dojo_catalog import (
+    DECK_MOD_GROUPS,
+    DOJO_CATALOG,
+    build_dojos,
+)
+from src.training.object_training.dojo_recipes.augmentations import (
     build_augmentation_pipeline,
     append_augmentations,
 )
-from src.training.dojo_recipes.card_dojo_recipe import CardDojoRecipe
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.dojo_recipes.contrastive_dojo_recipe import (
+from src.training.object_training.dojo_recipes.card_dojo_recipe import CardDojoRecipe
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.contrastive_dojo_recipe import (
     ContrastiveDojoRecipe,
     _staple_subsampling,
 )
-from src.training.dojo_recipes.deck_dojo_recipe import DeckDojoRecipe
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
-from src.training.dojo_recipes.teacher_contrastive_dojo_recipe import (
+from src.training.object_training.dojo_recipes.deck_dojo_recipe import DeckDojoRecipe
+from src.training.object_training.dojo_recipes.dojo_build_context import (
+    DojoBuildContext,
+)
+from src.training.object_training.dojo_recipes.teacher_contrastive_dojo_recipe import (
     TeacherContrastiveDojoRecipe,
 )
-from src.training.dojo_recipes.dojo_constructors import (
+from src.training.object_training.dojo_recipes.dojo_constructors import (
     REGRESSION_CELLS,
     bind_regression_objective,
 )
-from src.training.dojo_recipes.multi_game_card_dojo_recipe import (
+from src.training.object_training.dojo_recipes.multi_game_card_dojo_recipe import (
     MultiGameCardDojoRecipe,
 )
 

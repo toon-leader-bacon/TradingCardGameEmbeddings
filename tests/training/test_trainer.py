@@ -8,26 +8,27 @@ from typing import Any, Iterator, cast
 import pytest
 import torch
 
-import src.training.trainer as trainer_module
+import src.training.object_training.trainer as trainer_module
 from src.dojos.dojo import BatchBudget, Dojo, DojoBatch
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.encoder_model.precision import Precision
-from src.training.diet.batch_feed import BatchFeed, open_batch_feed
-from src.training.diet.round_schedule import RoundSchedule
-from src.training.diet.prefetching_batch_streams import (
+from src.training.object_training.diet.batch_feed import BatchFeed, open_batch_feed
+from src.training.object_training.diet.round_schedule import RoundSchedule
+from src.training.object_training.diet.prefetching_batch_streams import (
     PrefetchingBatchStreams,
     _Lifecycle,
 )
-from src.training.round_evaluation import evaluate_split_losses
-from src.training.learning_rate_schedule import LearningRateSchedule
-from src.training.loss_weighting import LossWeighting
-from src.training.plan import FaultPolicy, HardwareLimits
-from src.training.recording.checkpointer import DirectoryCheckpointer
-from src.training.recording.reports import CheckpointRecord, RoundReport
-from src.training.diet.saturation_tracker import SaturationTracker
-from src.training.trainer import Trainer
+from src.training.object_training.round_evaluation import evaluate_split_losses
+from src.training.common.learning_rate_schedule import LearningRateSchedule
+from src.training.object_training.loss_weighting import LossWeighting
+from src.training.object_training.plan import FaultPolicy, HardwareLimits
+from src.training.object_training.recording.checkpointer import DirectoryCheckpointer
+from src.training.object_training.recording.reports import CheckpointRecord, RoundReport
+from src.training.object_training.diet.saturation_tracker import SaturationTracker
+from src.training.object_training.trainer import Trainer
 from tests.training.fakes import (
+    FAKE_MODEL_SPEC,
     LIMITS,
     FakeBatch,
     FakeDojo,
@@ -96,7 +97,7 @@ def _trainer(
         dojos,  # type: ignore[arg-type]
         plan,
         HardwareLimits(LIMITS.max_batch_cost, precision, prefetch_depth),
-        checkpointer or DirectoryCheckpointer(tmp_path),  # type: ignore[arg-type]
+        checkpointer or DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC),  # type: ignore[arg-type]
         listeners or [],  # type: ignore[arg-type]
     )
 
@@ -181,7 +182,7 @@ class TestRun:
                 make_phase(("a",), name="joint", max_rounds=1),
             )
         )
-        checkpointer = DirectoryCheckpointer(tmp_path)
+        checkpointer = DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC)
         Trainer(model, [dojo], plan, LIMITS, checkpointer, []).run()  # type: ignore[arg-type,list-item]  # noqa: E501
         assert all(p.requires_grad for p in model.parameters())
 
@@ -373,7 +374,7 @@ class TestFailureRecovery:
             faults=FaultPolicy(100, 3),
         )
         dojos = [FakeDojo("good"), FakeDojo("bad", fail="train")]
-        checkpointer = DirectoryCheckpointer(tmp_path)
+        checkpointer = DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC)
         trainer = Trainer(FakeModel(), dojos, plan, LIMITS, checkpointer, [])  # type: ignore[arg-type]  # noqa: E501
         result = trainer.run()
         assert result.stopped_early_reason is not None
@@ -695,7 +696,7 @@ class _LearningRateRecorder(DirectoryCheckpointer):
     round, after its steps)."""
 
     def __init__(self, run_directory: Path) -> None:
-        super().__init__(run_directory)
+        super().__init__(run_directory, FAKE_MODEL_SPEC)
         self.learning_rates: list[list[float]] = []
 
     def save_latest(self, model, dojos, optimizer, plan, report):  # type: ignore[no-untyped-def]

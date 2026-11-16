@@ -5,18 +5,17 @@ from pathlib import Path
 
 import pytest
 
-from src.training.recording.reports import (
+from src.training.object_training.recording.reports import (
     CheckpointRecord,
-    DojoStatus,
     RoundReport,
     SplitLoss,
 )
-from src.training.recording.run_listener import (
+from src.training.common.recording.rounds_csv import DojoStatus
+from src.training.object_training.recording.run_listener import (
     CsvRunListener,
     LoggingRunListener,
-    RoundRow,
-    read_rounds_csv,
 )
+from src.training.common.recording.rounds_csv import RoundRow, read_rounds_csv
 
 
 def _report(

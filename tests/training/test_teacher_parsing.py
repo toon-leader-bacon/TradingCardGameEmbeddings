@@ -14,8 +14,8 @@ from src.teacher.teacher_settings import (
     DeckSizeRule,
     PpmiSvdOptions,
 )
-from src.training.config_parsing.config_section import ConfigSection
-from src.training.config_parsing.teacher_parsing import parse_teacher
+from src.training.common.config_parsing.config_section import ConfigSection
+from src.training.common.config_parsing.teacher_parsing import parse_teacher
 
 
 def _section(**overrides: Any) -> ConfigSection:

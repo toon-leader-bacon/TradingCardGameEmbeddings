@@ -9,10 +9,14 @@ import pytest
 from src.dojos.file_managers.deck_split_index import deck_split_tag
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.dojo_recipes import contrastive_dojo_recipe
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.dojo_recipes.contrastive_dojo_recipe import ContrastiveDojoRecipe
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
+from src.training.object_training.dojo_recipes import contrastive_dojo_recipe
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.contrastive_dojo_recipe import (
+    ContrastiveDojoRecipe,
+)
+from src.training.object_training.dojo_recipes.dojo_build_context import (
+    DojoBuildContext,
+)
 
 
 def _tag(holdout: HoldoutSpec) -> str:

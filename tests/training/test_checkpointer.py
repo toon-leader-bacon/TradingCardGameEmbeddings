@@ -5,13 +5,20 @@ import pytest
 import torch
 
 from src.schema.holdout import HoldoutSpec
-from src.training.recording.checkpointer import (
-    DirectoryCheckpointer,
+from src.training.object_training.recording.checkpointer import DirectoryCheckpointer
+from src.training.common.recording.encoder_files import (
     load_checkpoint_holdout,
     load_encoder_weights,
 )
-from src.training.recording.reports import DojoStatus, RoundReport, SplitLoss
-from tests.training.fakes import FakeDojo, FakeModel, make_phase, make_plan
+from src.training.object_training.recording.reports import RoundReport, SplitLoss
+from src.training.common.recording.rounds_csv import DojoStatus
+from tests.training.fakes import (
+    FAKE_MODEL_SPEC,
+    FakeDojo,
+    FakeModel,
+    make_phase,
+    make_plan,
+)
 
 
 def _save(tmp_path: Path, phase: str = "pre train") -> tuple[Path, FakeModel]:
@@ -28,7 +35,7 @@ def _save(tmp_path: Path, phase: str = "pre train") -> tuple[Path, FakeModel]:
         frozenset(),
     )
     plan = make_plan((make_phase(("a",)),))
-    checkpointer = DirectoryCheckpointer(tmp_path)
+    checkpointer = DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC)
     record = checkpointer.save(model, [dojo], optimizer, plan, report)  # type: ignore[list-item,arg-type]  # noqa: E501
     return record.path.parent, model
 
@@ -40,6 +47,7 @@ def test_writes_state_encoder_and_manifest(tmp_path: Path) -> None:
         "encoder.pt",
         "manifest.json",
         "holdout.json",
+        "model_spec.yaml",
     }
     encoder = torch.load(directory / "encoder.pt", weights_only=True)
     assert set(encoder) == set(model.state_dict())
@@ -70,7 +78,7 @@ def test_a_failed_write_leaves_no_partial_checkpoint(tmp_path: Path) -> None:
     plan = make_plan((make_phase(("a",)),))
     model = Broken()
     try:
-        DirectoryCheckpointer(tmp_path).save(
+        DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC).save(
             model, [], torch.optim.AdamW(model.parameters()), plan, report  # type: ignore[arg-type]
         )
     except OSError:
@@ -102,7 +110,7 @@ def _save_rounds(
 
 def test_a_new_best_deletes_only_its_own_phase_previous_best(tmp_path: Path) -> None:
     _save_rounds(
-        DirectoryCheckpointer(tmp_path),
+        DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC),
         [("pre", 0), ("pre", 3), ("post", 1), ("post", 4)],
     )
     assert sorted(p.name for p in tmp_path.iterdir()) == [
@@ -116,7 +124,7 @@ def test_a_failed_new_best_keeps_the_previous_best(tmp_path: Path) -> None:
         def encoder_only_state_dict(self):  # type: ignore[no-untyped-def]
             raise OSError("disk full")
 
-    checkpointer = DirectoryCheckpointer(tmp_path)
+    checkpointer = DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC)
     _save_rounds(checkpointer, [("p", 0)])
     model = Broken()
     plan = make_plan((make_phase(("a",)),))
@@ -131,7 +139,7 @@ def test_a_failed_new_best_keeps_the_previous_best(tmp_path: Path) -> None:
 def test_latest_is_replaced_every_round_and_bests_are_untouched(
     tmp_path: Path,
 ) -> None:
-    checkpointer = DirectoryCheckpointer(tmp_path)
+    checkpointer = DirectoryCheckpointer(tmp_path, FAKE_MODEL_SPEC)
     _save_rounds(checkpointer, [("p", 0)])
     model = FakeModel()
     optimizer = torch.optim.AdamW(model.parameters())
@@ -147,7 +155,9 @@ def test_latest_is_replaced_every_round_and_bests_are_untouched(
 def test_keep_round_encoders_keeps_every_rounds_encoder_without_state(
     tmp_path: Path,
 ) -> None:
-    checkpointer = DirectoryCheckpointer(tmp_path, keep_round_encoders=True)
+    checkpointer = DirectoryCheckpointer(
+        tmp_path, FAKE_MODEL_SPEC, keep_round_encoders=True
+    )
     model = FakeModel()
     optimizer = torch.optim.AdamW(model.parameters())
     plan = make_plan((make_phase(("a",)),))
@@ -162,6 +172,7 @@ def test_keep_round_encoders_keeps_every_rounds_encoder_without_state(
         "encoder.pt",
         "holdout.json",
         "manifest.json",
+        "model_spec.yaml",
     ]
     manifest = json.loads((tmp_path / "round0001" / "manifest.json").read_text())
     assert manifest["round_index"] == 1

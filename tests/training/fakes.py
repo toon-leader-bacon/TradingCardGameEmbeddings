@@ -10,13 +10,17 @@ from src.dojos.dojo import BatchBudget, DojoBatch
 from src.dojos.mods.mod import ModTally
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
-from src.training.plan import (
+from src.training.object_training.plan import (
     HardwareLimits,
     Phase,
     Proportional,
     SaturationSpec,
     TrainingPlan,
 )
+from src.training.common.model_spec import EmbeddingHeadKind, ModelSpec
+
+# A model spec for checkpointers; FakeModel's architecture is not built from it
+FAKE_MODEL_SPEC = ModelSpec(EmbeddingHeadKind.LINEAR_PROJECTION, "ckpt", 16)
 
 BUDGET = BatchBudget(max_cost=10, cost_of=lambda card: 1)
 LIMITS = HardwareLimits(max_batch_cost=10)

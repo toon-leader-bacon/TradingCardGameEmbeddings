@@ -15,7 +15,7 @@ metrics (below). Each of the 23 sts_gg-derived metrics
 writes to
 `data/metrics/sts2_runs/<same stem as sts_gg>.parquet` with its sts_gg
 counterpart's label column. No new dojo classes exist for them: the
-`sts2_runs.*` keys in `src/training/dojo_catalog.py` reuse the sts_gg
+`sts2_runs.*` keys in `src/training/object_training/dojo_catalog.py` reuse the sts_gg
 wrappers (`src/dojos/sts_gg/`) with a `metric_output` override.
 
 ## Files

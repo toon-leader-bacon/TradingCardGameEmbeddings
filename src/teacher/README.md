@@ -15,7 +15,7 @@ per (deck snapshot, holdout, settings) and cached under
 
 Imports only `schema` and `data_refinement.snapshots`; never the dojos
 or training. The caller turns a `DeckSplitIndex` into plain row arrays
-(`src/training/teacher_assembly.py` does this).
+(`src/training/common/teacher_assembly.py` does this).
 
 ## Files
 
@@ -91,7 +91,7 @@ TRAIN decks, so it gets no teacher.
 ## How to run
 
 A training run's config carries the section (see
-`src/training/config_parsing/teacher_parsing.py` for every key):
+`src/training/common/config_parsing/teacher_parsing.py` for every key):
 
 ```yaml
 teacher:

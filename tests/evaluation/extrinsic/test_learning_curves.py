@@ -7,8 +7,9 @@ import pytest
 from src.evaluation.charts.chart_theme import ChartTheme
 from src.evaluation.extrinsic.curve_renderer import CurveRenderer, CurveStyle, XAxis
 from src.evaluation.extrinsic.learning_curves import plot_learning_curves
-from src.training.recording.reports import RoundReport, SplitLoss
-from src.training.recording.run_listener import CsvRunListener, RoundRow
+from src.training.object_training.recording.reports import RoundReport, SplitLoss
+from src.training.object_training.recording.run_listener import CsvRunListener
+from src.training.common.recording.rounds_csv import RoundRow
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 

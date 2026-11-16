@@ -5,7 +5,7 @@ A dojo is paired with a metric when the dojo class names that metric in
 its own body (every per-metric wrapper reads its paired metric's
 DEFAULT_OUTPUT_PATH/LABEL_COLUMN ClassVars, directly or via METRIC, or
 passes it to seventeenlands_training_path), or
-when a src/training/dojo_catalog.py recipe points the dojo class at that
+when a src/training/object_training/dojo_catalog.py recipe points the dojo class at that
 metric's output (metric_output, e.g. the sts2_runs keys). A metric with
 no dojo gets one row with an empty dojo column. A 17lands sliced metric
 (OUTPUT_STEM instead of DEFAULT_OUTPUT_PATH) is listed with its "all"
@@ -126,9 +126,9 @@ def _catalog_dojo_classes(metric_classes: list[type]) -> list[_DojoClass]:
     Side effects: imports the training catalog. Exceptions: ImportError.
     """
     # Imported here: only this pairing needs the training catalog
-    from src.training.dojo_catalog import DOJO_CATALOG
-    from src.training.dojo_recipes.card_dojo_recipe import CardDojoRecipe
-    from src.training.dojo_recipes.deck_dojo_recipe import DeckDojoRecipe
+    from src.training.object_training.dojo_catalog import DOJO_CATALOG
+    from src.training.object_training.dojo_recipes.card_dojo_recipe import CardDojoRecipe
+    from src.training.object_training.dojo_recipes.deck_dojo_recipe import DeckDojoRecipe
 
     dojos: list[_DojoClass] = []
     for recipe in DOJO_CATALOG.values():

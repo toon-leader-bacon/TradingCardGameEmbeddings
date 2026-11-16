@@ -41,6 +41,7 @@ from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
+from src.teacher.teacher_checks import require_split_teachers, require_teacher_matches
 
 # Names pseudo-decks: uuid5 of the anchor under this namespace
 _PSEUDO_DECK_NAMESPACE = UUID("7a1f3c0e-5b2d-4e8a-9c61-2f4d8b0e6a13")
@@ -247,39 +248,27 @@ class NeighbourDealer:
 def _require_consistent_teachers(
     teachers: Mapping[Split, Teacher], holdout: HoldoutSpec
 ) -> None:
-    """Raise unless teachers has TRAIN and TEST teachers, every teacher
-    shares the TRAIN teacher's source_game and card snapshot (so binder
-    version), and
-    every stamp was made under holdout: deck_split_key ==
-    holdout.deck_split_key(game) and card_tier_key ==
-    holdout.card_tier_key() (anchors are picked by holdout.tier_of).
+    """Raise unless teachers has TRAIN and TEST teachers and every teacher
+    matches the TRAIN teacher's game and card snapshot (so binder version)
+    under holdout (src/teacher/teacher_checks.py).
 
     Private helper - single caller is NeighbourDealer.__init__.
     Inputs: teachers, holdout. Output: None. Side effects: none.
-    Exceptions: ValueError naming the first disagreement.
+    Exceptions: ValueError naming the first disagreement and its split.
     """
-    missing = [
-        split.value for split in (Split.TRAIN, Split.TEST) if split not in teachers
-    ]
-    if missing:
-        raise ValueError(f"NeighbourDealer needs teachers for {missing}")
+    try:
+        require_split_teachers(teachers)
+    except ValueError as error:
+        raise ValueError(f"NeighbourDealer {error}") from error
     game = teachers[Split.TRAIN].table.source_game
     card_snapshot = teachers[Split.TRAIN].table.stamp.deck_snapshot.card_snapshot
     for split, teacher in teachers.items():
-        stamp = teacher.table.stamp
-        if teacher.table.source_game != game:
-            problem = (
-                f"is a {teacher.table.source_game.value} teacher, not {game.value}"
-            )
-        elif stamp.deck_snapshot.card_snapshot != card_snapshot:
-            problem = "was built from another card snapshot"
-        elif stamp.deck_split_key != holdout.deck_split_key(game):
-            problem = "splits decks under another holdout"
-        elif stamp.card_tier_key != holdout.card_tier_key():
-            problem = "tiers cards under another holdout"
-        else:
-            continue
-        raise ValueError(f"NeighbourDealer: the {split.value} teacher {problem}")
+        try:
+            require_teacher_matches(teacher, game, card_snapshot, holdout)
+        except ValueError as error:
+            raise ValueError(
+                f"NeighbourDealer, {split.value} split: {error}"
+            ) from error
 
 
 def _dealt_anchors(

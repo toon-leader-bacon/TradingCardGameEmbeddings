@@ -40,8 +40,8 @@ from src.evaluation.extrinsic.learning_curves import plot_learning_curves  # noq
 from src.evaluation.extrinsic.run_extrinsic import run_extrinsic  # noqa: E402
 from src.schema.splits import Split  # noqa: E402
 from src.schema.holdout import HoldoutSpec  # noqa: E402
-from src.training.dojo_catalog import DOJO_CATALOG, CardShelf, DojoBuildContext, build_dojos  # noqa: E402
-from src.training.plan import HardwareLimits  # noqa: E402
+from src.training.object_training.dojo_catalog import DOJO_CATALOG, CardShelf, DojoBuildContext, build_dojos  # noqa: E402
+from src.training.object_training.plan import HardwareLimits  # noqa: E402
 
 OUT = base.RUNS / "extrinsic_gwent"
 PLOTS = Path("data/evaluations/2026-10-11_model_by_diet_r2/extrinsic_gwent/plots")

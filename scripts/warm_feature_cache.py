@@ -16,12 +16,7 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.run_training import (
-    build_model,
-    closing_feature_cache,
-    require_device,
-    warm_feature_cache,
-)
+from scripts.run_training import closing_feature_cache, warm_feature_cache
 from src.run_logging import (
     LoggingSettings,
     add_logging_arguments,
@@ -30,15 +25,13 @@ from src.run_logging import (
     script_log_path,
     script_logger,
 )
-from src.training.dojo_catalog import DOJO_CATALOG
-from src.training.binder_mods import require_writable_save_directory
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.run_config import (
-    RunConfig,
-    apply_overrides,
-    parse_run_config,
-    read_config_document,
-)
+from src.training.object_training.dojo_catalog import DOJO_CATALOG
+from src.training.common.binder_mods import require_writable_save_directory
+from src.training.common.card_shelf import CardShelf
+from src.training.common.config_parsing.device_parsing import require_device
+from src.training.common.model_building import build_model
+from src.training.object_training.run_config import RunConfig, parse_run_config
+from src.training.common.config_parsing.config_document import apply_overrides, read_config_document
 
 _logger = script_logger(__file__)
 

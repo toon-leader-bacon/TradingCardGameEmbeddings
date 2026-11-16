@@ -27,10 +27,11 @@ from src.run_logging import (
 )
 from src.schema.game_id import GameId
 from src.teacher.teacher_settings import TeacherViews
-from src.training.dojo_catalog import DOJO_CATALOG
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.run_config import RunConfig, parse_run_config, read_config_document
-from src.training.teacher_assembly import teachers_for
+from src.training.object_training.dojo_catalog import DOJO_CATALOG
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.run_config import RunConfig, parse_run_config
+from src.training.common.config_parsing.config_document import read_config_document
+from src.training.common.teacher_assembly import teachers_for
 
 _logger = script_logger(__file__)
 

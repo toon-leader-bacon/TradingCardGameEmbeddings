@@ -12,7 +12,7 @@ run_directory, which must not exist yet:
                             last best per phase is still on disk)
         diet_shares.csv     each phase's expected share of steps per dojo
         samples.csv         VRAM and feature cache stats every 10 s while
-                            training (src/training/recording/run_sampler.py)
+                            training (src/training/common/recording/run_sampler.py)
         <phase>_roundNNNN/  the phase's best checkpoint (state.pt, encoder.pt, ...)
         latest/             the most recent round, rewritten every round
         run.log             the full log, from the script's first line
@@ -33,7 +33,7 @@ Usage (from the project root, in the ROCm venv for a GPU run):
 
 import argparse
 import contextlib
-import shutil
+import dataclasses
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,26 +45,8 @@ import yaml
 from src.dojos.dojo import BatchBudget, Dojo
 from src.dojos.loss.regression_objective import RegressionObjective
 from src.dojos.mods.mod import ModTally
-from src.encoder_model.card_embedding_pipeline import CardEmbeddingPipeline
 from src.encoder_model.card_encoder_model import CardEncoderModel
-from src.encoder_model.embedding_head import (
-    EmbeddingHead,
-    LinearEmbeddingHead,
-    ResidualMlpEmbeddingHead,
-)
-from src.encoder_model.feature_cache.cut_point import PooledCutPoint
 from src.encoder_model.feature_cache.frozen_feature_cache import FeatureCacheStats
-from src.encoder_model.multi_card_model import MultiCardModel
-from src.encoder_model.pooling.attention_pooling import AttentionPooling
-from src.encoder_model.pooling.mean_pooling import MeanPooling
-from src.encoder_model.pooling.token_pooling import TokenPooling
-from src.encoder_model.pooling.transformer_pooling import TransformerPooling
-from src.encoder_model.enrichment.token_whitening import TokenWhitening
-from src.encoder_model.whitening.whitening_stats import WhiteningStats
-from src.encoder_model.precision import Precision
-from src.encoder_model.single_card_model import SingleCardModel
-from src.encoder_model.modernbert_text_encoder import load_text_encoder
-from src.encoder_model.text_encoder import TextEncoder
 from src.run_logging import (
     RUN_LOG_NAME,
     LoggingSettings,
@@ -76,56 +58,44 @@ from src.run_logging import (
     script_logger,
 )
 from src.schema.card import GenericCard
-from src.schema.holdout import HoldoutSpec
-from src.training.diet.diet_shares import (
+from src.training.object_training.diet.diet_shares import (
     format_diet_shares,
     plan_diet_shares,
     write_diet_shares_csv,
 )
-from src.training.diet.prefetching_batch_streams import (
+from src.training.object_training.diet.prefetching_batch_streams import (
     BatchWarmer,
     build_model_warmer,
     NO_BATCH_WARMING,
 )
-from src.training.binder_mods import require_writable_save_directory
-from src.training.dojo_catalog import DOJO_CATALOG, build_dojos
-from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.feature_cache_assembly import (
-    assemble_feature_cache,
-    build_fingerprint,
-)
-from src.training.dojo_recipes.dojo_build_context import DojoBuildContext
-from src.training.preflight import preflight_dojo
-from src.training.recording.checkpointer import DirectoryCheckpointer
-from src.training.recording.reports import TrainingResult
-from src.training.recording.run_sampler import RunSampler, SampledSources
-from src.training.recording.run_listener import (
+from src.training.common.binder_mods import require_writable_save_directory
+from src.training.object_training.dojo_catalog import DOJO_CATALOG, build_dojos
+from src.training.common.card_shelf import CardShelf
+from src.training.object_training.dojo_recipes.dojo_build_context import DojoBuildContext
+from src.training.object_training.preflight import preflight_dojo
+from src.training.object_training.recording.checkpointer import DirectoryCheckpointer
+from src.training.object_training.recording.reports import TrainingResult
+from src.training.common.recording.run_sampler import RunSampler, SampledSources
+from src.training.object_training.recording.run_listener import (
     CsvRunListener,
     LoggingRunListener,
     RunListener,
 )
-from src.training.model_spec import (
-    AttentionPoolingSpec,
-    EmbeddingHeadKind,
-    MeanPoolingSpec,
-    ModelSpec,
-    pooling_label,
-    PoolingSpec,
-    TokenWhiteningSpec,
-    TransformerPoolingSpec,
+from src.training.common.config_parsing.device_parsing import require_device
+from src.training.common.config_parsing.model_parsing import with_model_block
+from src.training.common.model_building import (
+    build_model,
+    copy_whitening_stats,
+    require_whitening_fits_run,
+    with_run_whitening_stats,
 )
-from src.training.run_config import (
-    ConfigDocument,
-    RunConfig,
-    apply_overrides,
-    parse_run_config,
-    read_config_document,
-)
-from src.training.plan import HardwareLimits
-from src.training.trainer import Trainer
+from src.training.common.run_directory import require_new_run_directory
+from src.training.object_training.run_config import RunConfig, parse_run_config
+from src.training.common.config_parsing.config_document import ConfigDocument, apply_overrides, read_config_document
+from src.training.object_training.plan import HardwareLimits
+from src.training.object_training.trainer import Trainer
 
 _CONFIG_COPY_NAME = "run_config.yaml"
-_WHITENING_STATS_COPY_NAME = "whitening_stats.pt"
 _ROUNDS_CSV_NAME = "rounds.csv"
 _CHECKPOINTS_CSV_NAME = "checkpoints.csv"
 _DIET_SHARES_CSV_NAME = "diet_shares.csv"
@@ -233,7 +203,7 @@ def main() -> int:
     require_device(config.device)
     require_whitening_fits_run(config.model, config.plan.holdout)
     if not command_line.check_only:
-        _require_new_run_directory(config.run_directory)
+        require_new_run_directory(config.run_directory)
     # A bad save path fails here, before any binder is loaded or modded
     if config.binder_mods is not None:
         require_writable_save_directory(config.binder_mods)
@@ -280,17 +250,18 @@ def main() -> int:
             _logger.info("Check passed; nothing trained.")
             return 0
 
-        # Train, recording into a fresh run directory
-        recorded = _with_run_whitening_stats(
-            _with_expanded_dojos(document, config), config
-        )
+        # Train, recording into a fresh run directory. The run's spec names
+        # the run directory's copy of the whitening stats, so the config copy
+        # and every checkpoint stay self-contained
+        run_spec = with_run_whitening_stats(config.model, config.run_directory)
+        recorded = with_model_block(_with_expanded_dojos(document, config), run_spec)
         _create_run_directory(config.run_directory, recorded)
         mirror_log_into(config.run_directory / RUN_LOG_NAME)
-        _copy_whitening_stats(config)
+        copy_whitening_stats(config.model, config.run_directory)
         write_diet_shares_csv(shares, config.run_directory / _DIET_SHARES_CSV_NAME)
         # Fill the feature cache before any step, once run.log records it
         warm_feature_cache(model, config, context.shelf)
-        result = train(model, dojos, config)
+        result = train(model, dojos, dataclasses.replace(config, model=run_spec))
         log_summary(result, config.run_directory)
         _log_feature_cache_stats(model.feature_cache_stats(), "after training")
     return 0
@@ -313,113 +284,6 @@ def closing_feature_cache(model: CardEncoderModel) -> Iterator[CardEncoderModel]
         yield model
     finally:
         model.close_feature_cache()
-
-
-def build_model(
-    spec: ModelSpec, seed: int | None = None, compute_precision: Precision = "fp32"
-) -> CardEncoderModel:
-    """Construct the model spec describes (on the CPU): a CardEmbeddingPipeline
-    (frozen pretrained text encoder, pooling, embedding head) as a
-    SingleCardModel, or as a MultiCardModel when spec has group attention.
-
-    Inputs: spec (ModelSpec); seed (int, or None for torch's current RNG
-        state). With a seed, the initial weights depend on spec and seed
-        alone, so an untrained control rebuilds a run's starting weights
-        by passing the run's plan.seed. compute_precision: the autocast
-        the model will run under; a feature cache is built for it and
-        refuses any other (training passes config.limits.precision).
-    Output: CardEncoderModel.
-    Side effects: may download the pretrained checkpoint. A seeded build
-        leaves torch's global CPU RNG as it found it.
-    Exceptions: whatever the text encoder or model constructors raise.
-
-    Example:
-        >>> build_model(ModelSpec(EmbeddingHeadKind.RESIDUAL_MLP, "answerdotai/ModernBERT-base", 256), seed=0)
-    """
-    if seed is None:
-        return _build_unseeded_model(spec, compute_precision)
-    with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
-        return _build_unseeded_model(spec, compute_precision)
-
-
-def _build_unseeded_model(
-    spec: ModelSpec, compute_precision: Precision
-) -> CardEncoderModel:
-    """Private helper - single caller is build_model.
-
-    Inputs: spec (ModelSpec), compute_precision. Output: CardEncoderModel, initialized from
-        torch's current RNG state.
-    Side effects: may download the pretrained checkpoint; draws from
-        torch's global RNG. Exceptions: see build_model.
-    """
-    text_encoder = load_text_encoder(spec.checkpoint, spec.trainable_text_layers)
-    card_pipeline = build_card_pipeline(spec, text_encoder, compute_precision)
-    attention = spec.group_attention
-    if attention is None:
-        return SingleCardModel(card_pipeline)
-    return MultiCardModel(
-        card_pipeline,
-        num_heads=attention.num_heads,
-        num_layers=attention.num_layers,
-        ffn_dim=attention.ffn_dim,
-        dropout=attention.dropout,
-        norm_first=attention.norm_first,
-    )
-
-
-def build_card_pipeline(
-    spec: ModelSpec, text_encoder: TextEncoder, compute_precision: Precision = "fp32"
-) -> CardEmbeddingPipeline:
-    """The CardEmbeddingPipeline spec describes, around the given text
-    encoder: spec.enrichment (if any), spec.pooling, then the head
-    spec.embedding_head names, each built from the previous stage's
-    output_dim, ending at spec.card_embedding_size.
-
-    Inputs: spec, text_encoder (built by the caller, so tests can inject a
-        fake), compute_precision (the feature cache's, when spec has one).
-        Output: CardEmbeddingPipeline.
-    Side effects: reads the whitening stats file when spec has token
-        whitening (twice with a feature cache: it is also hashed).
-    Exceptions: ValueError if the whitening stats were fitted on another
-        checkpoint than spec.checkpoint, or a stage rejects its width
-        (e.g. transformer heads that do not divide it), or spec has a
-        feature cache and a stage before the head is trainable, a tier's
-        capacity holds no row, or a disk tier's text encoder has no
-        source or revision; FileNotFoundError for a missing stats file.
-
-    Example:
-        >>> build_card_pipeline(spec, text_encoder).output_dim
-        256
-    """
-    # Each stage reads the width the previous one produces
-    enrichment = None
-    token_width = text_encoder.output_dim
-    if spec.enrichment is not None:
-        enrichment = _build_token_whitening(spec.enrichment, spec.checkpoint)
-        token_width = enrichment.output_dim
-    pooling = _build_pooling(spec.pooling, token_width)
-    head = _build_head(spec, pooling.output_dim)
-    # A pooled cut stores the pooling's output, a token cut the encoder's
-    cache = None
-    if spec.feature_cache is not None:
-        cut = spec.feature_cache.cut_point
-        width = (
-            pooling.output_dim
-            if isinstance(cut, PooledCutPoint)
-            else text_encoder.output_dim
-        )
-        fingerprint = build_fingerprint(
-            text_encoder.source(),
-            spec.enrichment,
-            pooling_label(spec.pooling),
-            compute_precision,
-            width,
-            spec.feature_cache.storage_dtype,
-            cut,
-        )
-        cache = assemble_feature_cache(spec.feature_cache, fingerprint)
-    return CardEmbeddingPipeline(text_encoder, enrichment, pooling, head, cache)
 
 
 def warm_feature_cache(
@@ -479,138 +343,6 @@ def _log_feature_cache_stats(stats: FeatureCacheStats | None, when: str) -> None
         f"{stats.uncacheable:,}",
         tiers,
     )
-
-
-def _build_token_whitening(spec: TokenWhiteningSpec, checkpoint: str) -> TokenWhitening:
-    """Private helper - single consumer is build_card_pipeline.
-
-    Inputs: spec, checkpoint (the run's text encoder).
-    Output: TokenWhitening from the stats at spec.stats_path.
-    Side effects: reads the stats file.
-    Exceptions: FileNotFoundError; ValueError if the stats were fitted on
-        another checkpoint.
-    """
-    stats = WhiteningStats.load(spec.stats_path)
-    stats.require_fitted_on(checkpoint)
-    return TokenWhitening(stats)
-
-
-def _build_pooling(spec: PoolingSpec, token_width: int) -> TokenPooling:
-    """Private helper - single consumer is build_card_pipeline. A
-    transformer's inner pooling is built by _build_simple_pooling, so
-    there is no recursion (the spec type forbids nesting).
-
-    Inputs: spec, token_width. Output: the TokenPooling spec names.
-    Side effects: none. Exceptions: ValueError from the pooling.
-    """
-    if isinstance(spec, TransformerPoolingSpec):
-        return TransformerPooling(
-            token_width,
-            inner=_build_simple_pooling(spec.inner, token_width),
-            num_layers=spec.num_layers,
-            num_heads=spec.num_heads,
-            ffn_dim=spec.ffn_dim,
-            dropout=spec.dropout,
-        )
-    return _build_simple_pooling(spec, token_width)
-
-
-def _build_simple_pooling(
-    spec: MeanPoolingSpec | AttentionPoolingSpec, token_width: int
-) -> MeanPooling | AttentionPooling:
-    """Private helper - consumers are _build_pooling (a top-level pooling
-    and a transformer's inner one).
-
-    Inputs: spec, token_width. Output: MeanPooling or AttentionPooling.
-    Side effects: none. Exceptions: ValueError from the pooling.
-    """
-    if isinstance(spec, AttentionPoolingSpec):
-        return AttentionPooling(token_width, num_queries=spec.num_queries)
-    return MeanPooling(token_width)
-
-
-def _build_head(spec: ModelSpec, pooled_width: int) -> EmbeddingHead:
-    """Private helper - single consumer is build_card_pipeline.
-
-    Inputs: spec (embedding_head, card_embedding_size, mlp_*),
-        pooled_width. Output: the EmbeddingHead spec.embedding_head names.
-    Side effects: none. Exceptions: none.
-    """
-    match spec.embedding_head:
-        case EmbeddingHeadKind.LINEAR_PROJECTION:
-            return LinearEmbeddingHead(pooled_width, spec.card_embedding_size)
-        case EmbeddingHeadKind.RESIDUAL_MLP:
-            return ResidualMlpEmbeddingHead(
-                pooled_width,
-                spec.card_embedding_size,
-                hidden_dim=spec.mlp_hidden_dim,
-                num_blocks=spec.mlp_num_blocks,
-            )
-
-
-def require_whitening_fits_run(spec: ModelSpec, holdout: HoldoutSpec) -> None:
-    """Refuse token-whitening stats the run cannot use, before any dojo is
-    built: fitted on another text encoder than spec.checkpoint, or under
-    other card tiers than the run's (their sample may include this run's
-    TEST or VALIDATION cards; the deck split does not matter). No-op
-    without token whitening.
-
-    Inputs: spec (the run's model), holdout (the run's).
-    Output: none.
-    Side effects: reads the stats file when spec has token whitening.
-    Exceptions: ValueError on either mismatch; FileNotFoundError for a
-        missing stats file.
-
-    Example:
-        >>> require_whitening_fits_run(config.model, config.plan.holdout)
-    """
-    if spec.enrichment is None:
-        return
-    stats = WhiteningStats.load(spec.enrichment.stats_path)
-    stats.require_fitted_on(spec.checkpoint)
-    # Only card tiers matter: the fit sampled TRAIN-tier cards, never decks
-    if stats.holdout.card_tier_key() != holdout.card_tier_key():
-        raise ValueError(
-            f"{spec.enrichment.stats_path} was fitted under card tiers "
-            f"{stats.holdout.card_tier_key()}, but this run uses "
-            f"{holdout.card_tier_key()}; refit it with "
-            "scripts/fit_whitening.py --holdout-from <this config>"
-        )
-
-
-def _with_run_whitening_stats(
-    document: ConfigDocument, config: RunConfig
-) -> ConfigDocument:
-    """document with model.enrichment.stats_path pointing at the run
-    directory's own copy (_WHITENING_STATS_COPY_NAME), when the run has
-    token whitening; otherwise document itself. So a run directory stays
-    self-contained (see _copy_whitening_stats).
-
-    Inputs: document (not modified), config (parsed from it).
-    Output: a copy of document with the one path replaced, or document.
-    Side effects: none. Exceptions: none.
-    """
-    if config.model.enrichment is None:
-        return document
-    copy_path = config.run_directory / _WHITENING_STATS_COPY_NAME
-    model = dict(document["model"])
-    model["enrichment"] = {**model["enrichment"], "stats_path": copy_path.as_posix()}
-    return {**document, "model": model}
-
-
-def _copy_whitening_stats(config: RunConfig) -> None:
-    """Copy the run's whitening stats file into its run directory, when the
-    run has token whitening.
-
-    Inputs: config. Output: none.
-    Side effects: writes one file into config.run_directory.
-    Exceptions: OSError from the filesystem.
-    """
-    if config.model.enrichment is not None:
-        shutil.copyfile(
-            config.model.enrichment.stats_path,
-            config.run_directory / _WHITENING_STATS_COPY_NAME,
-        )
 
 
 def trainable_parameter_count(model: torch.nn.Module) -> int:
@@ -696,7 +428,8 @@ def train(
     listeners pointed at config.run_directory, and run it, with a
     RunSampler writing samples.csv beside them for the length of training.
 
-    Inputs: model (already on config.device), dojos, config.
+    Inputs: model (already on config.device), dojos, config (its model
+        spec already with_run_whitening_stats, as checkpoints record it).
     Output: TrainingResult.
     Side effects: trains model and dojo heads; writes checkpoints and CSVs;
         runs the sampler thread and stops it however training ends.
@@ -719,7 +452,9 @@ def train(
         plan=config.plan,
         limits=config.limits,
         checkpointer=DirectoryCheckpointer(
-            run_directory, keep_round_encoders=config.keep_round_encoders
+            run_directory,
+            config.model,
+            keep_round_encoders=config.keep_round_encoders,
         ),
         listeners=listeners,
         cost_of=card_cost,
@@ -789,34 +524,6 @@ def log_summary(result: TrainingResult, run_directory: Path) -> None:
         _logger.info("best checkpoint: %s", result.best_checkpoint.path)
     _logger.info("rounds: %s", run_directory / _ROUNDS_CSV_NAME)
     _logger.info("log: %s", run_directory / RUN_LOG_NAME)
-
-
-def require_device(device: torch.device) -> None:
-    """Fail before loading anything if device cannot be used.
-
-    Inputs: device. Output: none. Side effects: none.
-    Exceptions: RuntimeError if device is a CUDA device and
-        torch.cuda.is_available() is False (e.g. the CPU-only venv).
-    """
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError(
-            f"device {device} requested but torch {torch.__version__} sees no "
-            "GPU; use the ROCm venv or set device: cpu"
-        )
-
-
-def _require_new_run_directory(run_directory: Path) -> None:
-    """Refuse to reuse a run directory, so a run never mixes its CSVs or
-    checkpoints with another's.
-
-    Inputs: run_directory. Output: none. Side effects: none.
-    Exceptions: ValueError if run_directory already exists.
-    """
-    if run_directory.exists():
-        raise ValueError(
-            f"run directory {run_directory} already exists; pick a new "
-            "run_directory (e.g. --set run_directory=data/runs/<name>)"
-        )
 
 
 def _with_expanded_dojos(document: ConfigDocument, config: RunConfig) -> ConfigDocument:

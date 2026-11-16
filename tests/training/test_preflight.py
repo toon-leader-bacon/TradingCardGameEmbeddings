@@ -23,7 +23,10 @@ from src.schema.splits import Split
 from src.schema.type_hints import TrainingDatum
 from src.schema.padded_embeddings import PaddedEmbeddings
 from src.schema.type_hints import InputShape
-from src.training.preflight import random_embeddings_like, preflight_dojo
+from src.training.object_training.preflight import (
+    random_embeddings_like,
+    preflight_dojo,
+)
 
 _BUDGET = BatchBudget(max_cost=8, cost_of=lambda card: 1)
 

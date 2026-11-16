@@ -4,7 +4,7 @@ import pytest
 from matplotlib.figure import Figure
 
 from src.evaluation.extrinsic.curve_renderer import CurveRenderer, CurveStyle
-from src.training.recording.run_listener import RoundRow
+from src.training.common.recording.rounds_csv import RoundRow
 
 
 def _rows(losses: list[float]) -> list[RoundRow]:

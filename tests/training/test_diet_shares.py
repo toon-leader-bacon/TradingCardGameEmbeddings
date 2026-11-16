@@ -5,14 +5,14 @@ import pytest
 
 from src.dojos.dojo import Dojo
 from src.schema.holdout import HoldoutSpec
-from src.training.diet.diet_shares import (
+from src.training.object_training.diet.diet_shares import (
     DietShare,
     expected_dojo_shares,
     format_diet_shares,
     plan_diet_shares,
     write_diet_shares_csv,
 )
-from src.training.plan import (
+from src.training.object_training.plan import (
     DojoGroupRow,
     DojoRow,
     Phase,

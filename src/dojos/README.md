@@ -24,7 +24,7 @@ the same TRAIN sample (`generic/README.md`, "Loss calibration"); the
 contrastive dojo computes its baseline per batch, as below. The trainer
 also divides each step's loss by this baseline (times a per-dojo weight)
 before backward(), so the gradient scale matches the judged scale
-(`../training/README.md`, "Loss weighting").
+(`../training/object_training/README.md`, "Loss weighting").
 
 Most dojos read (input, label) rows from a parquet file one of
 `../data_refinement/metrics/`'s metrics wrote. The contrastive dojo
@@ -152,7 +152,7 @@ rows never straddle TRAIN and TEST.
   the cards removed as changed. Deck mods are opt-in per dojo, never a
   default: they change deck size and copy counts, so they must never reach
   a dojo whose label depends on those. `DECK_MOD_GROUPS`
-  (`src/training/dojo_catalog.py`) lists the dojos that take them and which
+  (`src/training/object_training/dojo_catalog.py`) lists the dojos that take them and which
   groups; an option-selection dojo's options group is never listed (its
   label indexes it). A run config's `mods:` attaches them, after the dojo's
   own task mods (`GenericDojo.append_mods`); `mods:` replaces the dojo's
@@ -464,7 +464,7 @@ each mainly masks the field that nearly identifies a card's deck (Gwent
 `faction`, STS2 `color`), so same-deck positives cannot be matched on that
 field alone. A `ModSpec` is a frozen recipe; each dojo builds its own mods
 from it, with its own seed and tally. Every catalog dojo takes its game's
-defaults (`src/training/dojo_recipes/augmentations.py`): a contrastive dojo as its whole
+defaults (`src/training/object_training/dojo_recipes/augmentations.py`): a contrastive dojo as its whole
 pipeline, a metric dojo after its own task mods (`GenericDojo.append_mods`),
 so a task's mask (`train_only=False`) stays first and in order. Card-field
 mods only remove information and never move a card, so a mask stays masked

@@ -139,7 +139,7 @@ and hands it to the calibration. The result, one
   `RegressionObjective.huber()`) in `StandardizedLabelLoss`, so the head
   predicts (y - mean) / std of the TRAIN labels; batches keep raw labels.
   The run config's `regression_loss: mse | huber` picks the objective for
-  every regression dojo (`../../training/README.md`).
+  every regression dojo (`../../training/object_training/README.md`).
 - the baseline `baseline_loss(batch)` returns for every batch: the loss
   of the best input-ignoring predictor on the sample (column above).
 - `label_stats` (regression only): the TRAIN `LabelStats`, to map a

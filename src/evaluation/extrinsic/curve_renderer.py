@@ -27,7 +27,7 @@ from matplotlib.figure import Figure
 
 from src.evaluation.charts.chart_canvas import ChartCanvas
 from src.evaluation.charts.chart_theme import ChartTheme
-from src.training.recording.run_listener import RoundRow
+from src.training.common.recording.rounds_csv import RoundRow
 
 XAxis = Literal["step", "elapsed_seconds"]
 

@@ -1,6 +1,6 @@
 """A CardLookup over several already-loaded per-game card stores.
 
-CardShelf (src/training/dojo_catalog.py) holds one CardBinder per game. A
+CardShelf (src/training/object_training/dojo_catalog.py) holds one CardBinder per game. A
 dojo that trains on cards from several games (the cross-game rarity dojo)
 needs one CardLookup that sees them all. Loading every game's file into a
 second merged CardBinder would hold each game's cards in memory twice

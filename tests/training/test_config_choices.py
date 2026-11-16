@@ -5,7 +5,7 @@ import pytest
 
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.training.config_parsing.config_section import ConfigSection, choice_of
+from src.training.common.config_parsing.config_section import ConfigSection, choice_of
 
 
 class TestChoiceOf:

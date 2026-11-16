@@ -2,7 +2,7 @@ import logging
 
 import pytest
 
-from src.training.gradient_clip_tally import GradientClipTally
+from src.training.common.gradient_clip_tally import GradientClipTally
 
 
 def _logged(tally: GradientClipTally, caplog: pytest.LogCaptureFixture) -> str:

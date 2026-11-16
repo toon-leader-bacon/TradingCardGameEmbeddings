@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Mapping
 
 from src.evaluation.extrinsic.curve_renderer import CurveRenderer, XAxis
-from src.training.recording.run_listener import RoundRow, read_rounds_csv
+from src.training.common.recording.rounds_csv import RoundRow, read_rounds_csv
 
 # Characters a plot file name may not contain. The same rule the
 # checkpointer applies to phase names inline; promote it to one shared

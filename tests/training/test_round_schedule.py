@@ -7,9 +7,9 @@ from typing import Sequence
 import pytest
 
 from src.dojos.dojo import Dojo
-from src.training.diet.batch_feed_errors import ScheduleMismatchError
-from src.training.diet.diet_sampler import TemperatureDietSampler
-from src.training.diet.round_schedule import (
+from src.training.object_training.diet.batch_feed_errors import ScheduleMismatchError
+from src.training.object_training.diet.diet_sampler import TemperatureDietSampler
+from src.training.object_training.diet.round_schedule import (
     RoundSchedule,
     draw_round_schedule,
     require_next_step,

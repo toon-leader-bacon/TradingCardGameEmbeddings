@@ -2,7 +2,10 @@ import math
 
 import pytest
 
-from src.training.loss_weighting import DEFAULT_BASELINE_FLOOR, LossWeighting
+from src.training.object_training.loss_weighting import (
+    DEFAULT_BASELINE_FLOOR,
+    LossWeighting,
+)
 from tests.training.fakes import FakeBatch, FakeDojo
 
 

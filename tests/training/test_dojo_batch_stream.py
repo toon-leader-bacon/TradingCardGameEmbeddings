@@ -1,6 +1,6 @@
 import pytest
 
-from src.training.diet.dojo_batch_stream import DojoBatchStream
+from src.training.object_training.diet.dojo_batch_stream import DojoBatchStream
 from tests.training.fakes import BUDGET, FakeDojo
 
 

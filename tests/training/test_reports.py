@@ -2,13 +2,13 @@ import math
 
 import pytest
 
-from src.training.recording.reports import (
-    DojoStatus,
+from src.training.object_training.recording.reports import (
     RoundReport,
     SplitLoss,
     is_better_round,
     mean_normalized_test_loss_over,
 )
+from src.training.common.recording.rounds_csv import DojoStatus
 
 
 def _report(losses: dict[str, float], baseline: float = 1.0) -> RoundReport:

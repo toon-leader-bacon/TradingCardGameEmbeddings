@@ -4,14 +4,14 @@ fresh Mod on demand.
 A Mod holds per-dojo state (its random.Random and its ModTally), so one
 Mod object must never be shared between dojos. A ModSpec is the shareable,
 immutable recipe: per-game defaults (src/dojos/augmentation_defaults.py)
-and run-config overrides (src/training/config_parsing/mod_parsing.py) are
+and run-config overrides (src/training/object_training/config_parsing/mod_parsing.py) are
 both tuples of ModSpecs, and each dojo builds its own Mods from them with
 its own seed.
 
 One ModSpec subclass per mod (polymorphism, not a kind switch). The
 card-field specs suit any dojo; the deck specs (DeckModSpec) thin card
 lists and are opt-in per dojo, for the groups the catalog allows
-(src/training/dojo_catalog.py, DECK_MOD_GROUPS).
+(src/training/object_training/dojo_catalog.py, DECK_MOD_GROUPS).
 """
 
 import dataclasses

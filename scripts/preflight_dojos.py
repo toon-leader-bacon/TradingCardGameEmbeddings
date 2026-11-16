@@ -3,7 +3,7 @@ before pointing an unattended Trainer.run() at them.
 
 Constructs the gwent_one mask dojos and the sts_gg per-metric dojos
 against real, already-ingested/scanned data, then runs
-src.training.preflight.preflight_dojo on each: pull one TRAIN batch,
+src.training.object_training.preflight.preflight_dojo on each: pull one TRAIN batch,
 run compute_loss against random embeddings (no encoder, no GPU needed),
 confirm the loss is a finite scalar. This is exactly the kind of check
 that would have caught the staleness smoke_test_training_loop.py hit
@@ -58,7 +58,7 @@ from src.dojos.sts_gg.deck_label_dojos import (
 )
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.preflight import preflight_dojo
+from src.training.object_training.preflight import preflight_dojo
 from src.run_logging import (
     add_logging_arguments,
     configure_logging,

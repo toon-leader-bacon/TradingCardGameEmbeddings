@@ -58,7 +58,7 @@ install) is in `Notes.md`.
   split-file identity, stored beside the splits, together with
   `LabelStats` (item above).
 - [ ] **Two-level diet sampling: game, then dojo.** Today the diet
-  sampler (`src/training/diet/diet_sampler.py`) picks one dojo per step
+  sampler (`src/training/object_training/diet/diet_sampler.py`) picks one dojo per step
   with probability proportional to its TRAIN count^alpha. alpha = 0 means
   uniform over dojos; alpha = 1 means proportional. Two imbalances follow:
   - A game with many dojos gets proportionally more steps than a game
@@ -75,7 +75,7 @@ install) is in `Notes.md`.
   XLM-R, alpha = 0.3.
 
   Needs a game per dojo (the catalog recipes know it). The table diet
-  (`rule: table`, `src/training/diet/README.md`, built 2026-10-09) already
+  (`rule: table`, `src/training/object_training/diet/README.md`, built 2026-10-09) already
   does this when the per-game sub-tables are written by hand, and already
   drops saturated dojos within their sub-table and an emptied sub-table
   as a whole. What remains is a `group_by: game` option on a `dojos:` row

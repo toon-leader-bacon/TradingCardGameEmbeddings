@@ -1,4 +1,4 @@
-"""Binder mods (src/training/binder_mods.py): the bake, its saved copy,
+"""Binder mods (src/training/common/binder_mods.py): the bake, its saved copy,
 its stamp check, and CardShelf handing out the modded binder."""
 
 from datetime import datetime, timezone
@@ -13,16 +13,16 @@ from src.dojos.mods.content_style_mods import KeyCase
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.training.binder_mods import (
+from src.training.common.binder_mods import (
     BinderModsMismatchError,
     ModdedCardBinder,
     modded_binder,
     require_writable_save_directory,
 )
-from src.training.binder_mods_spec import BinderModsSpec
-from src.training.config_parsing.config_section import ConfigSection
-from src.training.config_parsing.mod_parsing import parse_binder_mods
-from src.training.dojo_recipes.card_shelf import CardShelf
+from src.training.common.binder_mods_spec import BinderModsSpec
+from src.training.common.config_parsing.config_section import ConfigSection
+from src.training.object_training.config_parsing.mod_parsing import parse_binder_mods
+from src.training.common.card_shelf import CardShelf
 from tests.dojos.mods.card_ids import content_uuid
 
 _GAME = GameId.GWENT
