@@ -10,7 +10,8 @@ share one set of building blocks:
   works (phases, rounds, diets, saturation, checkpoints).
 - [resident_training/](resident_training/README.md): a second trainer
   for the embedding head on tensors already on the device. Status: in
-  progress; its row space and inputs X are built, the trainer is not.
+  progress; everything one training step uses is built, the trainer's
+  outer loop, config and script are not.
 - [common/](common/): what both trainers use, below.
 
 **Rule:** `common/` never imports `object_training/` or

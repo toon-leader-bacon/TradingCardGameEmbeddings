@@ -74,7 +74,7 @@ class CardInputs:
             or features.dtype != FEATURE_DTYPE
         ):
             raise ValueError(
-                f"{rows.game} features are {features.dtype} {tuple(features.shape)}, "
+                f"{rows.game.value} features are {features.dtype} {tuple(features.shape)}, "
                 f"want {FEATURE_DTYPE} ({rows.count}, {spec.count}, d)"
             )
         # The slot draw weights: the spec's, beside X
@@ -86,7 +86,7 @@ class CardInputs:
             or not torch.allclose(weights.cpu(), expected)
         ):
             raise ValueError(
-                f"{rows.game} variant_weights must be float32 {spec.weights()} on "
+                f"{rows.game.value} variant_weights must be float32 {spec.weights()} on "
                 f"{features.device}"
             )
         # The tally was made under this spec, over this game's cards
@@ -96,7 +96,7 @@ class CardInputs:
             or self.tally.cards != rows.count - 1
         ):
             raise ValueError(
-                f"{rows.game} tally counts {self.tally.cards} cards in "
+                f"{rows.game.value} tally counts {self.tally.cards} cards in "
                 f"{self.tally.slot_count} slots (canonical "
                 f"{self.tally.canonical_slot}), but the rows hold "
                 f"{rows.count - 1} cards and the spec {spec.count} slots "
@@ -200,13 +200,13 @@ def _cards_in_row_order(
         card = lookup.get_by_uuid(uuid)
         if card is None:
             raise ValueError(
-                f"{rows.game} row {row} is card {uuid}, which the card lookup "
+                f"{rows.game.value} row {row} is card {uuid}, which the card lookup "
                 "lacks; rebuild the card snapshot"
             )
         cards.append(card)
         row_indexes.append(row)
     if not cards:
-        raise ValueError(f"{rows.game} has no cards besides the sentinel")
+        raise ValueError(f"{rows.game.value} has no cards besides the sentinel")
     return torch.tensor(row_indexes, dtype=torch.int64), cards
 
 

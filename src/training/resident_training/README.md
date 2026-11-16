@@ -1,11 +1,10 @@
 # resident_training
 
-Status: in progress. Built: the row space (`CardRows`) and the inputs X
-(`CardInputs`, from the variant factory). Not built yet: the positive
-structures, sampling, losses, the trainer, its config and
-`scripts/run_resident_training.py`; the sections "Positive structures"
-and "One training step" below describe them ahead of the code, and the
-design is in `plans/resident_training.md`.
+Status: in progress. Built: the row space, the inputs X, the positive
+structures, sampling, losses and batch sources (everything one step
+uses). Not built yet: the config, assembly, the trainer's outer loop and
+`scripts/run_resident_training.py`; the design is in
+`plans/resident_training.md`.
 
 `ResidentTrainer` trains the single-card embedding head on tensors that
 already sit on the device. Before step 1, each game's cards are turned
@@ -33,6 +32,31 @@ checkpoint in the object trainer's format, plus `model_spec.yaml`.
   `build_card_inputs(rows, lookup, spec, model, precision)` builds it.
 - [variants/](variants/README.md): the variant factory, which turns one
   card into its V texts from the config's `inputs:` recipes.
+- [teacher_placement.py](teacher_placement.py): `teacher_placement_of
+  (teacher, rows)` -> `TeacherPlacement`: each teacher row's card row,
+  and which card rows the teacher covers (a non-zero vector).
+- [positive_groups.py](positive_groups.py): `CsrRows` (CSR over card
+  rows, its group count and sizes read once as plain ints), `DeckGroups`
+  and `NeighbourLists` (one split each, with `dropped` and
+  `min_cards_per_group`), and their builders `build_deck_groups` and
+  `build_neighbour_lists`. Builds run on the CPU; `moved_to(device)`
+  copies once.
+- [target_table.py](target_table.py): `TargetTable`, one split's teacher
+  vectors in card rows (unit where covered, zero elsewhere), for the KL
+  loss; `build_target_table`.
+- [game_tensors.py](game_tensors.py): `SplitPositives` (a source's TRAIN
+  and TEST structures, neither empty) and `GameTensors` (the game's X
+  plus those), each checking once that its parts share a row space and
+  a device.
+- [sampling.py](sampling.py): `SamplerSpec` (G, k; B = G × k),
+  `TrainingBatch`, and the two samplers, `DeckSampler` and
+  `NeighbourSampler`, which share one `draw`.
+- [losses.py](losses.py): `LossValue` (loss and baseline, device
+  scalars), the `BatchLoss` protocol, `InfoNceLoss` and `TeacherKlLoss`.
+- [batch_source.py](batch_source.py): `BatchSource`, all the trainer
+  sees of a source, and `GroupSource[P]`, which pairs one game's tensors
+  with a sampler and a loss and refuses a pairing that does not fit (too
+  groups smaller than k, a loss bound to another game's rows or device).
 
 ## How X is built
 
@@ -62,7 +86,9 @@ inputs.slots_mostly_canonical()  # slots where most texts equal the canonical te
 ## Positive structures
 
 Both are CSR over card rows: `offsets [groups + 1]`, `members [m]`. A
-**group** is a set of cards that are positives for each other.
+**group** is a set of cards that are positives for each other. Groups
+smaller than the sampler's k are dropped when the structure is built
+(counted in `dropped`), so a step never checks a group's size.
 
 - **Decks (`DeckGroups`) are cliques.** One group per deck; its members
   are the deck's distinct cards visible in the split. Every pair of a
@@ -72,7 +98,11 @@ Both are CSR over card rows: `offsets [groups + 1]`, `members [m]`. A
   neighbours. Only anchor–neighbour pairs are positive, in both
   directions. Neighbour–neighbour pairs in the same group are neither
   positive nor negative: two neighbours of one anchor can be far from
-  each other.
+  each other. Anchors are the teacher's confident rows of the split's own
+  tier (`anchor_tier(split)`, shared with the object path's neighbour
+  dealer); neighbours are limited to cards the split can see, and for a
+  KL source to covered cards. Weights are the teacher cosines, floored
+  at `NEIGHBOUR_WEIGHT_FLOOR` so weighted draws stay defined.
 
 A run may use both kinds. Each (game, positive kind) pair is a
 **source** (`mtg.decks`, `mtg.teacher_neighbours`) with its own diet
@@ -105,3 +135,23 @@ draws one source, so a batch holds one game and one kind.
    student softmax over the batch with the teacher's. Every row is an
    anchor, and every row is a negative for the other groups, so one
    forward pass of B rows yields B anchors with about B negatives each.
+
+Steps 1, 2, 3 (the slot draw) and 5 are `BatchSource.draw`; step 6 is
+`BatchSource.loss`. Groups are drawn uniformly with replacement (O(G),
+so any structure serves any G; a group drawn twice is two slots whose
+cross pairs are negatives, as a card in another group is); members with
+one top-k over random keys padded to the largest
+group (log-cosine plus Gumbel noise for weighted neighbours). Both run
+on the structures' device from the caller's generator, and neither reads
+a device value. InfoNCE's math is `info_nce_on_device` in
+`src/dojos/contrastive/contrastive_loss.py`, the object path's own core;
+each `LossValue.baseline` is the loss of a constant-logit student
+(InfoNCE) or a uniform one (KL).
+
+```python
+source = GroupSource("mtg.decks", 80.0, tensors, DeckSampler(SamplerSpec(256, 2)), InfoNceLoss(0.07))
+batch = source.draw(Split.TRAIN, generator)          # rows, variants, positives, negatives
+x = tensors.inputs.features[batch.rows, batch.variants]
+value = source.loss(model.card_pipeline.embedding_head(x), batch)
+value.loss.backward()
+```

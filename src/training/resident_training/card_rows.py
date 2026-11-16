@@ -60,12 +60,12 @@ class CardRows:
         count = len(self.card_uuids)
         if not 0 <= self.unknown_row < count:
             raise ValueError(
-                f"{self.game} rows: unknown_row {self.unknown_row} is outside "
+                f"{self.game.value} rows: unknown_row {self.unknown_row} is outside "
                 f"[0, {count})"
             )
         if set(self.visible) != set(Split):
             raise ValueError(
-                f"{self.game} rows: visible must hold every split, got "
+                f"{self.game.value} rows: visible must hold every split, got "
                 f"{sorted(self.visible)}"
             )
         # Check every mask before touching any
@@ -87,8 +87,10 @@ class CardRows:
 
     def require_same_rows(self, other: "CardRows", what: str) -> None:
         """Refuse a structure built against another row space: another game,
-        another snapshot stamp, or another holdout. The one check every
-        meeting point (GameTensors, GroupSource, TeacherKlLoss) calls.
+        snapshot stamp, holdout, or other rows (the same object passes at
+        once; otherwise the card ids are compared, once, at assembly). The
+        one check every meeting point (GameTensors, GroupSource,
+        TeacherKlLoss) calls.
 
         Inputs: other (the CardRows the other structure carries), what
             (names that structure in the message, e.g. "TEST deck groups").
@@ -107,8 +109,13 @@ class CardRows:
             if mine != theirs:
                 raise ValueError(
                     f"{what} were built against another {field_name} "
-                    f"({theirs}) than {self.game}'s rows ({mine})"
+                    f"({theirs}) than {self.game.value}'s rows ({mine})"
                 )
+        if other is not self and other.card_uuids != self.card_uuids:
+            raise ValueError(
+                f"{what} were built against other {self.game.value} rows "
+                f"({other.count} rows, not {self.count})"
+            )
 
 
 def card_rows_of(snapshot: CardSnapshot, holdout: HoldoutSpec) -> CardRows:

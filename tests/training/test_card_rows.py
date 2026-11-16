@@ -119,3 +119,8 @@ class TestCardRowsOwnsItsMasks:
         base[:] = False
 
         assert built.visible[Split.VALIDATION].any()
+
+    def test_other_rows_under_the_same_stamp_are_refused(self) -> None:
+        shorter = card_rows_of(snapshot_of(_CARDS[:-1], sentinel_row=3), HOLDOUT)
+        with pytest.raises(ValueError, match="other mtg rows"):
+            _rows().require_same_rows(shorter, "TRAIN deck groups")

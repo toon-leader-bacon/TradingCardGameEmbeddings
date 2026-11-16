@@ -67,6 +67,29 @@ _VISIBLE_TIERS: dict[Split, frozenset[CardTier]] = {
 }
 
 
+# A split's own tier: the cards a split holds out for itself
+_ANCHOR_TIERS: dict[Split, CardTier] = {
+    Split.TRAIN: CardTier.TRAIN,
+    Split.TEST: CardTier.TEST,
+    Split.VALIDATION: CardTier.VALIDATION,
+}
+
+
+def anchor_tier(split: Split) -> CardTier:
+    """The card tier of the same name as split: the cards that anchor a
+    split's teacher-neighbour groups (the neighbour dealer's and the
+    resident trainer's shared rule), unlike visible_tiers, which also
+    holds the lower tiers the split may see.
+
+    Inputs: split. Output: CardTier. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> anchor_tier(Split.TEST)
+        <CardTier.TEST: 'test'>
+    """
+    return _ANCHOR_TIERS[split]
+
+
 class UnknownDeckSplitError(ValueError):
     """A deck split was asked of a HoldoutSpec that has none: one read from
     a holdout.json written before decks were split by the spec (those runs

@@ -32,6 +32,9 @@ _logger = logging.getLogger(__name__)
 
 VARIANT_FACTORY_SALT: int = 0x10C2B26C
 
+# The slot every TEST batch draws: recipes[0]
+TEST_SLOT = 0
+
 
 @dataclass(frozen=True)
 class VariantRecipe:

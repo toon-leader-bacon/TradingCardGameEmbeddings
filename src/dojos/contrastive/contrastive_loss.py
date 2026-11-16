@@ -15,6 +15,12 @@ info_nce_loss (the loss, one batched computation) and constant_logit_baseline
 (the baseline). What differs between styles is only which comparison
 units they score (an item's first card, its mean, every flat card) and
 how they derive the masks; that derivation stays private to each loss.
+
+The device math has public cores with no host read, check or copy:
+cosine_logits, info_nce_on_device and constant_logit_baseline_on_device.
+info_nce_loss checks and copies the CPU masks, then calls the core; the
+resident trainer (src/training/resident_training/losses.py) calls the
+cores directly on masks it builds on the device.
 Odd one out's loss is not InfoNCE (its candidates are positions within
 one item) and uses only check_item_embeddings and DegenerateBatchError.
 """
@@ -201,6 +207,22 @@ def info_nce_masks(
     return ComparisonMasks(positive, negative)
 
 
+def cosine_logits(units: torch.Tensor, temperature: float) -> torch.Tensor:
+    """Pairwise cosine similarity over a temperature: the logits every
+    InfoNCE and the resident losses score.
+
+    Inputs: units (N, d), temperature > 0.
+    Output: (N, N) cosine similarity / temperature.
+    Side effects: none beyond autograd. Exceptions: none.
+
+    Example:
+        >>> cosine_logits(torch.eye(2), 0.5)
+        tensor([[2., 0.], [0., 2.]])
+    """
+    normalized = torch.nn.functional.normalize(units, dim=1)
+    return (normalized @ normalized.T) / temperature
+
+
 def info_nce_loss(
     units: torch.Tensor, masks: ComparisonMasks, temperature: float
 ) -> torch.Tensor:
@@ -232,8 +254,31 @@ def info_nce_loss(
     positive = to_device(masks.positive, units.device)
     negative = to_device(masks.negative, units.device)
 
-    # Scaled cosine logits, and each anchor's log-sum-exp over its negatives
-    logits = _cosine_logits(units, temperature)
+    # The device core, on scaled cosine logits
+    return info_nce_on_device(cosine_logits(units, temperature), positive, negative)
+
+
+def info_nce_on_device(
+    logits: torch.Tensor, positive: torch.Tensor, negative: torch.Tensor
+) -> torch.Tensor:
+    """info_nce_loss's math alone: device tensors in, a device scalar out,
+    with no host read, no check and no copy (the resident trainer's step
+    calls it directly; info_nce_loss checks and copies, then calls it).
+
+    Inputs: logits (N, N), already scaled by the temperature; positive and
+        negative (N, N) bool on logits' device, as ComparisonMasks
+        (disjoint, empty diagonal; not checked here).
+    Output: scalar: the mean over anchors with a positive of the mean over
+        their positives of logaddexp(l[i, p], lse(l[i, negatives])) -
+        l[i, p]; an anchor with no negative contributes 0 with a zero
+        gradient; 0 when no anchor has a positive.
+    Side effects: none beyond autograd. Exceptions: none.
+
+    Example:
+        >>> info_nce_on_device(cosine_logits(units, 0.07), positive, negative)
+        tensor(1.2345, device='cuda:0', grad_fn=...)
+    """
+    # Each anchor's log-sum-exp over its negatives
     negative_lse = _negative_log_sum_exp(logits, negative)  # (N,), finite
 
     # Per (anchor, positive) loss; anchors without negatives give exactly 0
@@ -241,6 +286,28 @@ def info_nce_loss(
 
     # Mean over each anchor's positives, then over anchors with positives
     return _mean_over_anchors(pair_losses, positive)
+
+
+def constant_logit_baseline_on_device(
+    positive: torch.Tensor, negative: torch.Tensor
+) -> torch.Tensor:
+    """constant_logit_baseline's definition on device masks, with no host
+    read: the mean over anchors with a positive of ln(1 + their negative
+    count).
+
+    Inputs: positive, negative (N, N) bool on one device.
+    Output: scalar float32 on that device; 0 when no anchor has a positive
+        or none has a negative (the caller never divides by it per step).
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> constant_logit_baseline_on_device(positive, negative)
+        tensor(6.2364, device='cuda:0')
+    """
+    anchors = positive.any(dim=1)
+    log_counts = torch.log1p(negative.sum(dim=1).to(torch.float32))
+    total = torch.where(anchors, log_counts, torch.zeros_like(log_counts)).sum()
+    return total / anchors.sum().clamp(min=1)
 
 
 def constant_logit_baseline(masks: ComparisonMasks) -> float:
@@ -359,20 +426,10 @@ def _require_unit_count(units: torch.Tensor, masks: ComparisonMasks) -> None:
         )
 
 
-def _cosine_logits(units: torch.Tensor, temperature: float) -> torch.Tensor:
-    """Private helper - single caller is info_nce_loss.
-    Inputs: units (N, d), temperature.
-    Output: (N, N) cosine similarity / temperature.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    normalized = torch.nn.functional.normalize(units, dim=1)
-    return (normalized @ normalized.T) / temperature
-
-
 def _negative_log_sum_exp(logits: torch.Tensor, negative: torch.Tensor) -> torch.Tensor:
     """Each anchor's logsumexp over its valid negatives.
 
-    Private helper - single caller is info_nce_loss.
+    Private helper - single caller is info_nce_on_device.
     Inputs: logits (N, N), negative (N, N) bool on the same device.
     Output: (N,). A row with no negative holds a finite placeholder, never
         the result of a logsumexp over an all -inf row: the masked logits
@@ -393,7 +450,7 @@ def _pair_losses(
 ) -> torch.Tensor:
     """Every (anchor, candidate) pair's InfoNCE term.
 
-    Private helper - single caller is info_nce_loss.
+    Private helper - single caller is info_nce_on_device.
     Inputs: logits (N, N); negative_lse (N,), finite; has_negative (N,)
         bool.
     Output: (N, N): logaddexp(l[i, j], negative_lse[i]) - l[i, j] where
@@ -410,7 +467,7 @@ def _mean_over_anchors(
 ) -> torch.Tensor:
     """Mean over each anchor's positives, then over anchors with one.
 
-    Private helper - single caller is info_nce_loss.
+    Private helper - single caller is info_nce_on_device.
     Inputs: pair_losses (N, N), positive (N, N) bool on the same device.
     Output: scalar. Non-positive pairs are excluded with torch.where (not
         multiplication), so their values cannot leak NaN; the anchor count
