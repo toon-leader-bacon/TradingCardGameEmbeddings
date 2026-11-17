@@ -15,6 +15,8 @@ from scripts.run_resident_training import (
     log_structure_counts,
 )
 from src.encoder_model.card_encoder_model import CardEncoderModel
+from src.encoder_model.text_encoder import TokenEncoding
+from src.training.common import model_building
 from src.training.common.config_parsing.config_document import ConfigDocument
 from src.training.common.recording.encoder_files import (
     MANIFEST_FILE,
@@ -36,6 +38,7 @@ from src.training.resident_training.resident_trainer import (
     _RoundTally,
     diet_choices,
 )
+from src.training.resident_training.step_timing import TIMING_FILE
 from src.training.resident_training.round_records import (
     LATEST_DIRECTORY,
     RESIDENT_PHASE,
@@ -46,6 +49,7 @@ from src.training.resident_training.round_records import (
     SourceLoss,
     round_directory_name,
 )
+from tests.encoder_model.fakes import FakeTextEncoder
 from tests.training.resident_runs import (
     model_of,
     patch_run,
@@ -205,6 +209,14 @@ class TestResidentTrainerTrain:
             manifest = json.loads((run_directory / name / MANIFEST_FILE).read_text())
             assert set(manifest["test_loss_by_source"]) == set(_NAMES)
         assert (run_directory / SAMPLES_FILE).exists()
+        # log_every 4 over two 6-step rounds: windows end at steps 4, 6, 8, 12
+        timing = (run_directory / TIMING_FILE).read_text().splitlines()
+        assert [line.split(",")[:3] for line in timing[1:]] == [
+            ["0", "0", "4"],
+            ["0", "4", "2"],
+            ["1", "6", "2"],
+            ["1", "8", "4"],
+        ]
 
     def test_only_latest_without_keep_round_encoders(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -293,6 +305,53 @@ class TestResidentTrainerTrain:
         for record in records:
             assert list(record.train_loss_by_source) == ["mtg.decks"]
             assert list(record.test_loss_by_source) == _NAMES
+
+
+def _raising_on_sync(method: Any) -> Any:
+    """method, run under torch.cuda.set_sync_debug_mode("error")."""
+
+    def guarded(*args: Any) -> Any:
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            return method(*args)
+        finally:
+            torch.cuda.set_sync_debug_mode("default")
+
+    return guarded
+
+
+class _CudaFakeTextEncoder(FakeTextEncoder):
+    """FakeTextEncoder whose output sits on the GPU, as a real encoder's
+    does once the model is moved there."""
+
+    def encode(self, texts: list[str]) -> TokenEncoding:
+        encoding = super().encode(texts)
+        return TokenEncoding(
+            encoding.hidden_states.cuda(), encoding.attention_mask.cuda()
+        )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_trains_on_cuda_without_a_sync_in_a_step(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    patch_run(monkeypatch)
+    monkeypatch.setattr(
+        model_building, "load_text_encoder", lambda *_: _CudaFakeTextEncoder()
+    )
+    # Any implicit device sync in a step or its bookkeeping (rule 1) raises
+    for owner, name in ((ResidentTrainer, "_step"), (_RoundTally, "add")):
+        monkeypatch.setattr(owner, name, _raising_on_sync(getattr(owner, name)))
+    run_directory = tmp_path / "run"
+
+    run, records = _trained(run_directory, device="cuda")
+
+    head = run.model.card_pipeline.embedding_head
+    assert next(head.parameters()).device.type == "cuda"
+    assert [record.steps for record in records] == [6, 12]
+    timing = (run_directory / TIMING_FILE).read_text().splitlines()
+    stream_column = timing[0].split(",").index("gpu_stream_ms_per_step")
+    assert all(line.split(",")[stream_column] for line in timing[1:])
 
 
 class TestRoundTally:

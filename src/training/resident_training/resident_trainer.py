@@ -33,6 +33,13 @@ from src.training.common.recording.run_sampler import RunSampler, SampledSources
 from src.training.resident_training.batch_source import BatchSource
 from src.training.resident_training.losses import LossValue
 from src.training.resident_training.sampling import TrainingBatch
+from src.training.resident_training.step_timing import (
+    StepPhase,
+    StepTimer,
+    TimingWindow,
+    append_timing_row,
+    merged_windows,
+)
 from src.training.resident_training.resident_config import ResidentRunConfig
 from src.training.resident_training.round_records import (
     SAMPLES_FILE,
@@ -92,6 +99,12 @@ class ResidentTrainer:
         # One preallocated "not clipped" flag, so a step without clipping
         # builds no tensor
         self._not_clipped = torch.zeros((), dtype=torch.bool, device=config.device)
+        # Host phase times and CUDA events, read only at window boundaries;
+        # a window ends at a log_every multiple or a round's end
+        self._timer = StepTimer(
+            config.device,
+            min(config.recording.log_every, config.rounds.steps_per_round),
+        )
 
     def train(self) -> list[RoundRecord]:
         """Run every round; record each.
@@ -155,6 +168,7 @@ class ResidentTrainer:
             round_index,
         )
         total_steps = config.rounds.total_steps
+        windows: list[TimingWindow] = []
         self._head.train()
 
         # Each step: the scheduled rate, one source's step, the device sums
@@ -167,8 +181,40 @@ class ResidentTrainer:
             result.add(source_index, value, clipped, learning_rate)
             self._steps += 1
             if self._steps % config.recording.log_every == 0:
+                # Timing first: its wait is then the window's own backlog
+                self._close_timing_window(round_index, windows)
                 result.log_progress(self._steps)
+
+        # The round's last window, then its timing summary
+        self._close_timing_window(round_index, windows)
+        if windows:
+            _logger.info(
+                "round %d timing: %s", round_index, merged_windows(windows).summary()
+            )
         return result
+
+    def _close_timing_window(
+        self, round_index: int, windows: list[TimingWindow]
+    ) -> None:
+        """Private helper - single consumer is _train_round. Close the
+        timer's window (one wait on the device, at a boundary), write its
+        timing.csv row, log it, and keep it for the round's summary.
+
+        Inputs: round_index, windows (the round's so far; appended to).
+        Output: none. Side effects: appends to timing.csv; logs.
+        Exceptions: OSError.
+        """
+        window = self._timer.close_window()
+        if window is None:
+            return
+        append_timing_row(self._config.run_directory, round_index, window)
+        _logger.info(
+            "steps %d-%d timing: %s",
+            window.first_step + 1,
+            window.first_step + window.steps,
+            window.summary(),
+        )
+        windows.append(window)
 
     def _step(
         self,
@@ -190,11 +236,15 @@ class ResidentTrainer:
         Side effects: updates the head and optimizer state.
         Exceptions: as train.
         """
-        source = self._sources[source_index]
+        source, timer = self._sources[source_index], self._timer
         max_grad_norm = self._config.optimizer.max_grad_norm
+        timer.step_started()
 
-        # Forward: X's rows (fp16) cast up for the fp32 head
-        value = self._scored(source, source.draw(Split.TRAIN, generator))
+        # Draw, then forward: X's rows (fp16) cast up for the fp32 head
+        batch = source.draw(Split.TRAIN, generator)
+        timer.phase_done(StepPhase.DRAW)
+        value = self._scored(source, batch)
+        timer.phase_done(StepPhase.FORWARD)
 
         # Backward and step; the clip's norm stays on the device
         for group in optimizer.param_groups:
@@ -207,7 +257,10 @@ class ResidentTrainer:
                 self._head.parameters(), max_grad_norm
             )
             clipped = norm > max_grad_norm
+        timer.phase_done(StepPhase.BACKWARD)
         optimizer.step()
+        timer.phase_done(StepPhase.OPTIMIZER)
+        timer.step_finished(batch.rows.shape[0])
         return LossValue(value.loss.detach(), value.baseline.detach()), clipped
 
     def _scored(self, source: BatchSource, batch: TrainingBatch) -> LossValue:

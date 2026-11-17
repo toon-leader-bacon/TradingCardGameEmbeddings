@@ -33,6 +33,8 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
   `diet_choices`, a round's per-step source draws.
 - [round_records.py](round_records.py): `SourceLoss`, `RoundRecord`, and
   `RoundRecorder`, which writes the CSVs and checkpoints.
+- [step_timing.py](step_timing.py): `StepTimer` and `TimingWindow`,
+  where a step's time goes (see "Timing" below); `timing.csv`.
 - [card_rows.py](card_rows.py): `CardRows`, one game's row space: its
   `CardSnapshot` row order, the snapshot stamp, the run's holdout, the
   sentinel row and one read-only visibility mask per split (the row's
@@ -165,6 +167,9 @@ round, and `RoundRecorder` writes:
     round_totals.csv      one row per round: steps, seconds, learning rate,
                           normalized train loss, clipped steps
     samples.csv           VRAM and feature cache every 10 s
+    timing.csv            one row per log window: cards/s, steps/min; wall,
+                          host (per phase) and GPU stream ms per step;
+                          device backlog (see "Timing")
     latest/               the last round's encoder.pt, model_spec.yaml,
                           holdout.json and manifest.json (the RoundRecord,
                           train and TEST loss per source)
@@ -174,6 +179,35 @@ round, and `RoundRecorder` writes:
 
 `load_checkpoint_model(run_directory / "latest", device, precision)`
 rebuilds the trained model from a checkpoint alone.
+
+## Timing
+
+Every `log_every` steps and at each round's end, the trainer closes a
+timing window, logs it and writes a `timing.csv` row; each round also
+logs a summary of its windows. Nothing reads the device inside a step
+(a CUDA test runs the trainer's steps under
+`torch.cuda.set_sync_debug_mode("error")`):
+
+- **wall ms/step**, cards/s, steps/min: a window runs from its first
+  step's start until the device has finished its last step, so queued
+  work is charged to the window that issued it, and TEST scoring,
+  checkpoints and logging between windows are charged to none.
+- **host ms/step**, per phase (draw; X gather, head and loss; backward;
+  optimizer): `perf_counter` around the step's calls. Mostly launch and
+  Python overhead, but it also absorbs blocking inside those calls (a
+  full launch queue, allocator growth). The trainer's bookkeeping
+  between steps is not in any phase.
+- **GPU stream ms/step**: two CUDA events per step (start, end) from a
+  ring allocated once, read when the window closes. An upper bound on
+  device busy time: a device waiting on the host inside a step counts.
+- **backlog ms**: how long the window's close waited for the device.
+  Near 0 means the device kept up and the loop is host-bound (fewer,
+  larger kernels would help: `torch.compile`, CUDA graphs); a few
+  steps' worth or more means the device is behind (device-bound).
+
+The first window holds one-off warm-up. Assembly also logs each
+source's structure build time and each game's X build (cards x
+variants, texts per second).
 
 ## How X is built
 

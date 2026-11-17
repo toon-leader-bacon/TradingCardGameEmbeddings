@@ -1,0 +1,87 @@
+# Resident trainer smoke run: both source kinds on MTG plus FaB's teacher
+# neighbours, V = 1 (canonical texts only), 2 rounds x 2,000 steps.
+# Model, whitening stats, teacher and feature cache follow
+# experiments/2026-11-11_teacher_vs_real_pairs/configs/main_T.yaml, so the
+# canonical texts and the teachers come from that run's caches.
+#
+# Checks: the run assembles, trains and checkpoints end to end on the GPU;
+# TEST loss / baseline falls below 1 for every source; timing.csv gives
+# the step's wall, host and GPU stream ms/step and the device backlog
+# (target: wall <= 6 ms/step at V = 1, i.e. 10k steps in 60 s; backlog
+# near 0 means host-bound). Not a quality result.
+#
+# Run with (ROCm venv, from the project root):
+#   PYTHONPATH=. python scripts/run_resident_training.py configs/resident/smoke.yaml --check
+#   PYTHONPATH=. python scripts/run_resident_training.py configs/resident/smoke.yaml
+# The variant ladder (V = 4) as a second smoke, after the first passes:
+#   ... smoke.yaml --set run_directory=data/runs/resident_smoke_v4 \
+#       (with the inputs: block below uncommented)
+
+run_directory: data/runs/resident_smoke
+device: cuda
+seed: 0
+precision: fp16
+
+holdout:
+  seed: 0
+  tier_ratios: [8, 1, 1]
+  held_out_games: [gwent]
+
+model:
+  embedding_head: residual_mlp
+  checkpoint: answerdotai/ModernBERT-base
+  card_embedding_size: 256
+  mlp_hidden_dim: 512
+  mlp_num_blocks: 3
+  pooling:
+    kind: mean
+  enrichment:
+    kind: whitening
+    stats_path: data/runs/2026-11-11_teacher_vs_real_pairs/main_T/whitening_stats.pt
+  # X itself sits on the GPU, so no VRAM tier: RAM + the experiment's disk tier
+  feature_cache:
+    storage_dtype: fp16
+    ram:
+      capacity_mib: 4096
+      policy: lru
+      admission: first_offer
+    disk:
+      path: data/feature_cache/2026-11-11_teacher_vs_real_pairs.sqlite
+      capacity_mib: 20480
+      write: warm_only
+
+# main_T's teacher block unchanged, so its cached teachers are reused
+teacher:
+  games: [mtg, yugioh, pokemon, hearthstone, flesh_and_blood, digimon,
+          one_piece, slay_the_spire_2, star_wars_unlimited, dragon_ball_masters,
+          gundam, dragon_ball_fusion_world, lorcana, battle_spirits_saga, dominion]
+  method: {kind: ppmi_svd, dim: 128}
+  neighbours: {kind: top_k, k: 32}
+  cooccurrence: {deck_size_rule: inverse_size}
+
+sources:
+  - {game: mtg, positives: teacher_neighbours, weight: 160}
+  - {game: mtg, positives: decks, weight: 80}
+  - {game: flesh_and_blood, positives: teacher_neighbours, weight: 62}
+
+positives:
+  teacher_neighbours: {loss: info_nce, weighted_neighbours: false}
+
+# inputs:
+#   recipes:
+#     - {name: canonical, weight: 1, steps: []}
+#     - {name: low, weight: 1, steps: [{mask_random_keys: 1}]}
+#     - {name: medium, weight: 1, steps: [mask_deck_fields]}
+#     - {name: high, weight: 1, steps: [mask_deck_fields, {mask_random_keys: 1}, shuffle_keys]}
+
+sampler: {groups_per_batch: 256, cards_per_group: 2}
+loss: {temperature: 0.07}
+optimizer: {head_lr: 3.0e-4, weight_decay: 0.01, max_grad_norm: null}
+schedule:
+  steps_per_round: 2000
+  max_rounds: 2
+  warmup_steps: 200
+  decay: cosine
+  min_lr_fraction: 0.1
+test: {batches_per_source: 8}
+recording: {log_every: 250, keep_round_encoders: false}

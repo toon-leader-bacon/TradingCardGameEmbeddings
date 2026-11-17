@@ -19,7 +19,10 @@ order that fails cheaply first.
 """
 
 import logging
+import time
 from dataclasses import dataclass
+
+import torch
 
 from src.encoder_model.card_encoder_model import CardEncoderModel
 from src.schema.game_id import GameId
@@ -237,6 +240,7 @@ def assemble_structures(context: AssemblyContext) -> AssembledStructures:
     result: list[SourceStructures] = []
     for source in config.sources:
         rows = rows_by_game[source.game]
+        started = time.perf_counter()
         match source.positives:
             case DeckPositives():
                 result.append(assemble_deck_structures(source, rows, context))
@@ -244,6 +248,9 @@ def assemble_structures(context: AssemblyContext) -> AssembledStructures:
                 result.append(
                     assemble_neighbour_structures(source, rows, context, positives)
                 )
+        _logger.info(
+            "%s structures built in %.1f s", source.name, time.perf_counter() - started
+        )
     return AssembledStructures(rows_by_game, tuple(result))
 
 
@@ -429,9 +436,11 @@ def assemble_card_inputs(rows: CardRows, context: AssemblyContext) -> CardInputs
     device.
 
     Inputs: rows, context. Output: CardInputs.
-    Side effects: as build_card_inputs; logs the game's VariantTally and a
-        warning per slot in slots_mostly_canonical(), and a warning when no
-        recipe is canonical.
+    Side effects: as build_card_inputs; on CUDA, waits for the device to
+        finish writing X (so the logged build time is the build's); logs
+        the build time, the game's VariantTally, a warning per slot in
+        slots_mostly_canonical(), and a warning when no recipe is
+        canonical.
     Exceptions: as build_card_inputs.
 
     Example:
@@ -439,12 +448,23 @@ def assemble_card_inputs(rows: CardRows, context: AssemblyContext) -> CardInputs
         torch.Size([28412, 4, 768])
     """
     config = context.config
+    lookup = context.shelf.card_lookup([rows.game])
+    started = time.perf_counter()
     result = build_card_inputs(
-        rows,
-        context.shelf.card_lookup([rows.game]),
-        config.inputs,
-        context.model,
-        config.precision,
+        rows, lookup, config.inputs, context.model, config.precision
+    )
+    # The X write is the device's: wait for it, so the time is the build's
+    if result.features.is_cuda:
+        torch.cuda.synchronize(result.features.device)
+    seconds = time.perf_counter() - started
+    texts = result.tally.cards * config.inputs.count
+    _logger.info(
+        "%s X built: %d cards x %d variants in %.1f s (%.0f texts/s)",
+        rows.game.value,
+        result.tally.cards,
+        config.inputs.count,
+        seconds,
+        texts / seconds if seconds else 0.0,
     )
     _log_variant_tally(result)
     return result
