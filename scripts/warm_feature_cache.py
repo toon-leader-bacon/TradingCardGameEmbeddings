@@ -16,7 +16,8 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from scripts.run_training import closing_feature_cache, warm_feature_cache
+from scripts.run_training import warm_feature_cache
+from src.training.common.model_building import closing_feature_cache
 from src.run_logging import (
     LoggingSettings,
     add_logging_arguments,

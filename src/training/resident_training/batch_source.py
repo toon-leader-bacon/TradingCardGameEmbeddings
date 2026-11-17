@@ -2,9 +2,10 @@
 kind) pair named "<game>.<kind>".
 
 GroupSource[P] pairs one game's tensors with the sampler and loss of
-one positive kind; mypy checks the pairing where P is known (the
-script's match on the source's kind). Past that point the trainer holds
-sources of both kinds as BatchSource, two calls per step.
+one positive kind; mypy checks the pairing where P is known (assembly's
+match on the source's kind). Past that point the trainer holds sources
+of both kinds as BatchSource, three calls per step (draw, features_of,
+loss).
 """
 
 import math
@@ -43,6 +44,13 @@ class BatchSource(Protocol):
         """One batch of split. Inputs: split (TRAIN or TEST), generator
         (on the source's device). Output: TrainingBatch.
         Side effects: advances generator. Exceptions: none per step."""
+        ...
+
+    def features_of(self, batch: TrainingBatch) -> torch.Tensor:
+        """The head's input for one of this source's batches: X's row and
+        slot for each batch row. Inputs: batch. Output: [B, d] in X's
+        storage dtype. Side effects: one gather on the device.
+        Exceptions: none per step."""
         ...
 
     def loss(self, embeddings: torch.Tensor, batch: TrainingBatch) -> LossValue:
@@ -108,6 +116,15 @@ class GroupSource(Generic[P]):
             torch.Size([512])
         """
         return self.sampler.draw(self.tensors, split, generator)
+
+    def features_of(self, batch: TrainingBatch) -> torch.Tensor:
+        """See BatchSource: tensors.inputs.features[rows, variants].
+
+        Example:
+            >>> source.features_of(batch).shape
+            torch.Size([512, 768])
+        """
+        return self.tensors.inputs.features[batch.rows, batch.variants]
 
     def loss(self, embeddings: torch.Tensor, batch: TrainingBatch) -> LossValue:
         """See BatchLoss: batch_loss(embeddings, batch).

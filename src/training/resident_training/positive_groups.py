@@ -165,6 +165,13 @@ class DeckGroups:
         return self.decks.min_group_size
 
     @property
+    def max_cards_per_group(self) -> int:
+        """The most cards any group holds: decks.max_group_size (0 when
+        empty). Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return self.decks.max_group_size
+
+    @property
     def device(self) -> torch.device:
         """decks' device. Inputs: none. Output: torch.device.
         Side effects: none. Exceptions: none."""
@@ -248,6 +255,15 @@ class NeighbourLists:
         if self.neighbours.group_count == 0:
             return 0
         return self.neighbours.min_group_size + 1
+
+    @property
+    def max_cards_per_group(self) -> int:
+        """The most cards any group holds: its anchor plus
+        neighbours.max_group_size (0 when empty). Inputs: none.
+        Output: int. Side effects: none. Exceptions: none."""
+        if self.neighbours.group_count == 0:
+            return 0
+        return self.neighbours.max_group_size + 1
 
     @property
     def device(self) -> torch.device:

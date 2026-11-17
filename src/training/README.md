@@ -9,9 +9,9 @@ share one set of building blocks:
   are launched by `scripts/run_training.py`. Start there for how a run
   works (phases, rounds, diets, saturation, checkpoints).
 - [resident_training/](resident_training/README.md): a second trainer
-  for the embedding head on tensors already on the device. Status: in
-  progress; everything one training step uses is built, the trainer's
-  outer loop, config and script are not.
+  for the embedding head on tensors already on the device. Status:
+  built and unit-tested, GPU acceptance runs pending; runs are launched
+  by `scripts/run_resident_training.py`.
 - [common/](common/): what both trainers use, below.
 
 **Rule:** `common/` never imports `object_training/` or

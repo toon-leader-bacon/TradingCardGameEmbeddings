@@ -32,12 +32,11 @@ Usage (from the project root, in the ROCm venv for a GPU run):
 """
 
 import argparse
-import contextlib
 import dataclasses
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Mapping
+from typing import Mapping
 
 import torch
 import yaml
@@ -85,6 +84,7 @@ from src.training.common.config_parsing.device_parsing import require_device
 from src.training.common.config_parsing.model_parsing import with_model_block
 from src.training.common.model_building import (
     build_model,
+    closing_feature_cache,
     copy_whitening_stats,
     require_whitening_fits_run,
     with_run_whitening_stats,
@@ -265,25 +265,6 @@ def main() -> int:
         log_summary(result, config.run_directory)
         _log_feature_cache_stats(model.feature_cache_stats(), "after training")
     return 0
-
-
-@contextlib.contextmanager
-def closing_feature_cache(model: CardEncoderModel) -> Iterator[CardEncoderModel]:
-    """Close the model's feature cache (its database connection) when the
-    body ends, however it ends; nothing without a cache.
-
-    Inputs: model. Output: a context manager yielding model.
-    Side effects: closes the cache on exit. Exceptions: whatever the body
-        raises (the cache is still closed).
-
-    Example:
-        >>> with closing_feature_cache(build_model(spec)) as model:
-        ...     model.warm(cards, "fp32")
-    """
-    try:
-        yield model
-    finally:
-        model.close_feature_cache()
 
 
 def warm_feature_cache(

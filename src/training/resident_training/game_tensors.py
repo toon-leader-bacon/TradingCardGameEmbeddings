@@ -2,12 +2,13 @@
 structures, checked to share a row space and a device.
 
 A game's sources share its one CardInputs; each source has its own
-GameTensors around it. Building them from a config is the job of the
-plan's assemble_* functions (the trainer's assembly, not built yet).
+GameTensors around it. Building them from a config is assembly.py's job.
 """
 
 from dataclasses import dataclass
 from typing import Generic
+
+import torch
 
 from src.schema.splits import Split
 from src.training.resident_training.card_inputs import CardInputs
@@ -46,6 +47,17 @@ class SplitPositives(Generic[P]):
             raise ValueError(
                 f"TRAIN structures on {train.device}, TEST on {test.device}"
             )
+
+    def moved_to(self, device: torch.device) -> "SplitPositives[P]":
+        """Both splits' structures on device. Inputs: device.
+        Output: SplitPositives. Side effects: copies the tensors.
+        Exceptions: none.
+
+        Example:
+            >>> positives.moved_to(torch.device("cuda")).train.device.type
+            'cuda'
+        """
+        return SplitPositives(self.train.moved_to(device), self.test.moved_to(device))
 
 
 @dataclass(frozen=True, eq=False)

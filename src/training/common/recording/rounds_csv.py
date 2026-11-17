@@ -31,7 +31,7 @@ class RoundRow:
     here and its parse in _parse_round_row (a missed parse fails loudly:
     RoundRow is built without that argument).
 
-    dojo: the dojo's name (the resident trainer writes its source's name).
+    dojo: the dojo's name (the resident trainer writes "resident.<source>").
     test_loss: the dojo's raw mean TEST loss, in its own units.
     normalized_test_loss: test_loss / the dojo's baseline loss (1.0 =
         learned nothing); None only when read from a rounds CSV written

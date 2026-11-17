@@ -70,6 +70,22 @@ class ConfigSection:
             return default
         return self.required(key, expected_type)
 
+    def optional_or_none(self, key: str, expected_type: type[_T]) -> _T | None:
+        """As required(), but None when key is absent or written as null.
+
+        Inputs: key, expected_type. Output: the value or None.
+        Side effects: records key as read.
+        Exceptions: ValueError if present, not null, and wrongly typed.
+
+        Example:
+            >>> ConfigSection({"m": None}, "optimizer").optional_or_none("m", float)
+        """
+        if self._raw.get(key) is None:
+            # Absent or null: either way read, so it is never "unknown"
+            self._read_keys.add(key)
+            return None
+        return self.required(key, expected_type)
+
     def optional_choice(
         self, key: str, choices: type[_ChoiceT], default: _ChoiceT
     ) -> _ChoiceT:

@@ -92,16 +92,6 @@ def test_warm_feature_cache_without_games_does_nothing() -> None:
     assert model.warmed == []
 
 
-def test_closing_feature_cache_closes_even_when_the_body_raises() -> None:
-    script = _load_script()
-    closed: list[bool] = []
-    model = SimpleNamespace(close_feature_cache=lambda: closed.append(True))
-    with pytest.raises(RuntimeError):
-        with script.closing_feature_cache(model):
-            raise RuntimeError("boom")
-    assert closed == [True]
-
-
 def _model_with(cache: object) -> Any:
     return SimpleNamespace(card_pipeline=SimpleNamespace(feature_cache=cache))
 

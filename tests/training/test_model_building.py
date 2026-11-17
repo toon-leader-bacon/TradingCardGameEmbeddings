@@ -1,10 +1,12 @@
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 import torch
 
+from src.encoder_model.card_encoder_model import CardEncoderModel
 from src.encoder_model.enrichment.token_whitening import TokenWhitening
 from src.encoder_model.feature_cache.cut_point import TokenCutPoint
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
@@ -233,3 +235,15 @@ def test_a_disk_tier_needs_a_text_encoder_with_a_revision(tmp_path: Path) -> Non
     # FakeTextEncoder has no source, so its rows may not persist
     with pytest.raises(ValueError, match="known revision"):
         build_card_pipeline(spec, FakeTextEncoder())
+
+
+def test_closing_feature_cache_closes_even_when_the_body_raises() -> None:
+    closed: list[bool] = []
+    model = cast(
+        CardEncoderModel,
+        SimpleNamespace(close_feature_cache=lambda: closed.append(True)),
+    )
+    with pytest.raises(RuntimeError):
+        with model_building.closing_feature_cache(model):
+            raise RuntimeError("boom")
+    assert closed == [True]

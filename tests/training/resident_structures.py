@@ -11,6 +11,7 @@ from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
+from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import TopKNeighbours
@@ -103,10 +104,14 @@ def teacher_of(
     vectors: list[list[float]],
     neighbours: list[list[tuple[int, float]]],
     confident: list[bool] | None = None,
+    stamp: TeacherStamp | None = None,
 ) -> Teacher:
     """A Teacher over card_rows (teacher row r is card row card_rows[r]),
-    with neighbours[r] its (teacher row, cosine) list, cosine-descending."""
-    stamp = TeacherStamp(DECK_STAMP, "split-key", "tier-key", "digest")
+    with neighbours[r] its (teacher row, cosine) list, cosine-descending;
+    stamp defaults to one no holdout matches (matching_stamp gives one
+    that passes require_teacher_matches)."""
+    if stamp is None:
+        stamp = TeacherStamp(DECK_STAMP, "split-key", "tier-key", "digest")
     table = TeacherTable(
         source_game=rows.game,
         card_uuids=tuple(rows.card_uuids[row] for row in card_rows),
@@ -128,6 +133,17 @@ def teacher_of(
             np.array([n for row in neighbours for n, _ in row], dtype=np.int32),
             np.array([c for row in neighbours for _, c in row], dtype=np.float32),
         ),
+    )
+
+
+def matching_stamp(holdout: HoldoutSpec) -> TeacherStamp:
+    """A stamp require_teacher_matches accepts for an MTG teacher of
+    DECK_STAMP's decks under holdout."""
+    return TeacherStamp(
+        DECK_STAMP,
+        holdout.deck_split_key(GameId.MTG),
+        holdout.card_tier_key(),
+        "digest",
     )
 
 

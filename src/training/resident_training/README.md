@@ -1,10 +1,8 @@
 # resident_training
 
-Status: in progress. Built: the row space, the inputs X, the positive
-structures, sampling, losses and batch sources (everything one step
-uses). Not built yet: the config, assembly, the trainer's outer loop and
-`scripts/run_resident_training.py`; the design is in
-`plans/resident_training.md`.
+Status: built, awaiting its GPU acceptance runs (equivalence with the
+offline prototype and the throughput target, in
+`plans/resident_training.md`).
 
 `ResidentTrainer` trains the single-card embedding head on tensors that
 already sit on the device. Before step 1, each game's cards are turned
@@ -16,8 +14,25 @@ forward pass, a loss and an optimizer step: no per-card Python objects,
 no text and no feature-cache lookups. Its output is an encoder
 checkpoint in the object trainer's format, plus `model_spec.yaml`.
 
+```bash
+PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml
+PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --check
+```
+
 ## Files
 
+- [resident_config.py](resident_config.py): the YAML -> `ResidentRunConfig`
+  (`parse_resident_config`), every bad combination refused before
+  anything loads; `log_train_teacher_deck_splits`, the warning for a
+  TRAIN teacher that counts TEST decks. See "The config" below.
+- [assembly.py](assembly.py): a config -> the trainer's `BatchSource`s,
+  in stages that fail cheaply first (see "A run" below);
+  `structure_counts` is `--check`'s report.
+- [resident_trainer.py](resident_trainer.py): `ResidentTrainer`, the
+  outer loop over the sources (diet, AdamW, schedule, TEST scoring);
+  `diet_choices`, a round's per-step source draws.
+- [round_records.py](round_records.py): `SourceLoss`, `RoundRecord`, and
+  `RoundRecorder`, which writes the CSVs and checkpoints.
 - [card_rows.py](card_rows.py): `CardRows`, one game's row space: its
   `CardSnapshot` row order, the snapshot stamp, the run's holdout, the
   sentinel row and one read-only visibility mask per split (the row's
@@ -55,8 +70,110 @@ checkpoint in the object trainer's format, plus `model_spec.yaml`.
   scalars), the `BatchLoss` protocol, `InfoNceLoss` and `TeacherKlLoss`.
 - [batch_source.py](batch_source.py): `BatchSource`, all the trainer
   sees of a source, and `GroupSource[P]`, which pairs one game's tensors
-  with a sampler and a loss and refuses a pairing that does not fit (too
-  groups smaller than k, a loss bound to another game's rows or device).
+  with a sampler and a loss and refuses a pairing that does not fit
+  (groups smaller than k, a loss bound to another game's rows or device).
+
+## The config
+
+`scripts/run_resident_training.py` reads one YAML (with `--set
+dotted.key=value` overrides). The `model:`, `holdout:` and `teacher:`
+blocks use the object trainer's parsers; the schedule uses
+`LearningRateSchedule`'s names.
+
+```yaml
+run_directory: data/runs/<experiment>/<run>   # must not exist yet
+device: cuda
+seed: 0
+precision: fp16                # how X is encoded and cached; the step runs fp32
+holdout: {...}
+model: {...}                   # mean pooling, no group attention, no trainable text layers
+teacher: {...}                 # only with a teacher_neighbours source
+games: {mtg: {deck_box_path: data/final/decks/mtg.db}}   # optional
+sources:                       # the diet; each named <game>.<kind>
+  - {game: mtg, positives: teacher_neighbours, weight: 80}
+  - {game: mtg, positives: decks, weight: 80}
+positives:                     # optional per-kind settings, shared by the kind's sources
+  teacher_neighbours: {loss: info_nce, weighted_neighbours: false}   # or loss: teacher_kl
+inputs: {recipes: [...]}       # optional; see variants/README.md; absent = V 1, canonical
+sampler: {groups_per_batch: 256, cards_per_group: 2}
+loss: {temperature: 0.07}
+optimizer: {head_lr: 3.0e-4, weight_decay: 0.01, max_grad_norm: null}
+schedule: {steps_per_round: 10000, max_rounds: 8, warmup_steps: 2000,
+           decay: cosine, min_lr_fraction: 0.1}
+test: {batches_per_source: 8}
+recording: {log_every: 500, keep_round_encoders: true}
+```
+
+Besides malformed values and unknown keys, the parser refuses: a
+negative seed; an empty diet, a duplicate (game, kind), a negative or
+all-zero weight, a held-out game; a `games:`, `positives:` or
+`teacher:` entry no source uses; a teacher-neighbour source without a
+teacher, or for a game the teacher lacks; a held-out teacher game;
+teacher views keeping cards their split cannot see; and a model the
+head-only trainer cannot train. A TRAIN teacher view whose
+`deck_splits` include TEST or VALIDATION is allowed, with a loud
+warning (also under `--check`): those decks' co-occurrence then shapes
+TRAIN targets.
+
+## A run
+
+The script follows this order, so the cheap failures come first:
+
+1. Parse the config; check the device, that the run directory is new
+   (not under `--check`), and that the whitening stats fit the run.
+2. Build the model (`build_model(spec, seed)`) and move it to the
+   device whole; the frozen stages stay there, unused while training.
+3. `assemble_structures`: each game's `CardRows`, then each source's
+   TRAIN and TEST structures on the CPU at the sampler's k. A teacher
+   source loads its teachers and checks them first; a `teacher_kl`
+   source builds covered-only lists and target tables, and
+   `NeighbourStructures` refuses any other pairing.
+4. Log `structure_counts`: kept, dropped and largest group per source
+   and split. Nothing has been encoded yet, so a sweep over k is cheap.
+5. `assemble_sources`: refuse an empty split (named by source), build X
+   once per game (logging its `VariantTally`), then one `GroupSource`
+   per source on X's device. A game's sources share one `CardInputs`.
+6. Construct `ResidentTrainer`, which only validates. `--check` stops
+   here, having written nothing.
+7. Create the run directory: the whitening stats copy and
+   `resident_config.yaml` (the config as run, its `model:` block
+   pointing at the copy), then `train()`.
+
+**The outer loop.** Only the embedding head trains: AdamW over its
+parameters at `head_lr` times the schedule's multiplier, whose horizon
+is `steps_per_round × max_rounds`. Each round draws every step's source
+up front on the CPU (`diet_choices`, seeded per round), so choosing a
+source reads nothing from the device. A step is three calls on the
+source (`draw`, `features_of`, `loss`) around the head's forward pass,
+then backward, an optional `max_grad_norm` clip and the optimizer step.
+The step runs in fp32: X is fp16 and is cast up at the head's input, so
+no loss scaler (whose `step()` would read the device every step) is
+needed. Per-source loss and baseline sums stay on the device and are
+read only every `log_every` steps and at the round's end.
+
+After each round the trainer scores every source on
+`test.batches_per_source` TEST batches, drawn from the same seed every
+round, and `RoundRecorder` writes:
+
+```
+<run_directory>/
+    resident_config.yaml  the config as run
+    whitening_stats.pt    the stats copy (token whitening only)
+    rounds.csv            one row per (round, source): phase "resident",
+                          dojo "resident.<source>", the TEST loss and
+                          loss / baseline (the object trainer's format)
+    round_totals.csv      one row per round: steps, seconds, learning rate,
+                          normalized train loss, clipped steps
+    samples.csv           VRAM and feature cache every 10 s
+    latest/               the last round's encoder.pt, model_spec.yaml,
+                          holdout.json and manifest.json (the RoundRecord,
+                          train and TEST loss per source)
+    round<NNNN>/          the same per round, with keep_round_encoders
+    run.log
+```
+
+`load_checkpoint_model(run_directory / "latest", device, precision)`
+rebuilds the trained model from a checkpoint alone.
 
 ## How X is built
 
@@ -136,8 +253,8 @@ draws one source, so a batch holds one game and one kind.
    anchor, and every row is a negative for the other groups, so one
    forward pass of B rows yields B anchors with about B negatives each.
 
-Steps 1, 2, 3 (the slot draw) and 5 are `BatchSource.draw`; step 6 is
-`BatchSource.loss`. Groups are drawn uniformly with replacement (O(G),
+Steps 1, 2, 3's slot draw and 5 are `BatchSource.draw`; 3's gather is
+`BatchSource.features_of`; step 6 is `BatchSource.loss`. Groups are drawn uniformly with replacement (O(G),
 so any structure serves any G; a group drawn twice is two slots whose
 cross pairs are negatives, as a card in another group is); members with
 one top-k over random keys padded to the largest
@@ -151,7 +268,7 @@ each `LossValue.baseline` is the loss of a constant-logit student
 ```python
 source = GroupSource("mtg.decks", 80.0, tensors, DeckSampler(SamplerSpec(256, 2)), InfoNceLoss(0.07))
 batch = source.draw(Split.TRAIN, generator)          # rows, variants, positives, negatives
-x = tensors.inputs.features[batch.rows, batch.variants]
+x = source.features_of(batch).float()                # [B, d], cast up for the fp32 head
 value = source.loss(model.card_pipeline.embedding_head(x), batch)
 value.loss.backward()
 ```

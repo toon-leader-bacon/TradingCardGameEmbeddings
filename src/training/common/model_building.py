@@ -7,9 +7,11 @@ records that copy in its spec (`with_run_whitening_stats`), so a run
 directory stays self-contained.
 """
 
+import contextlib
 import dataclasses
 import shutil
 from pathlib import Path
+from typing import Iterator
 
 import torch
 
@@ -293,3 +295,22 @@ def copy_whitening_stats(spec: ModelSpec, run_directory: Path) -> None:
         shutil.copyfile(
             spec.enrichment.stats_path, run_directory / WHITENING_STATS_COPY_NAME
         )
+
+
+@contextlib.contextmanager
+def closing_feature_cache(model: CardEncoderModel) -> Iterator[CardEncoderModel]:
+    """Close the model's feature cache (its database connection) when the
+    body ends, however it ends; nothing without a cache.
+
+    Inputs: model. Output: a context manager yielding model.
+    Side effects: closes the cache on exit. Exceptions: whatever the body
+        raises (the cache is still closed).
+
+    Example:
+        >>> with closing_feature_cache(build_model(spec)) as model:
+        ...     model.warm(cards, "fp32")
+    """
+    try:
+        yield model
+    finally:
+        model.close_feature_cache()
