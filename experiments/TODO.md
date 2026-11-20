@@ -367,10 +367,24 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   Compare deck AUC and Gwent AUC against the uniform draw. Open: raw
   counts or something flatter (sqrt), and whether count-weighted decks
   over-weight basic lands and other filler.
-- **Misfit and self-pair diet weights** (config-only, once
-  `plans/misfits.md` is built): a sweep of the `misfits` and
-  `self_pairs` sources' weights against the game's deck source, on
-  Dominion and Lorcana (misfits are most of their cards).
+- **Self-pair weight, judged by field probes** (config-only, once
+  evaluation can probe resident checkpoints). Scratchpad checks
+  (2026-11-20, chat topic 18; Dominion and Lorcana, decks and teacher
+  neighbours, 20k steps):
+  - `misfits` dissolve the untrained-card clump at any DATA:misfits
+    ratio from 4:1 to 32:1, held-out cards included, with deck AUC over
+    trained cards unchanged (anchors, positives and negatives all
+    trained; an AUC that restricts only negatives shows a false
+    0.04-0.05 drop) and no step cost.
+  - `self_pairs` (which covers the misfits too) also spreads the trained
+    cards on deck sources: Dominion cosine 0.92 -> 0.38 at 4:1,
+    effective rank 25 -> 110, variant identification 0.87 -> 1.00; deck
+    AUC flat on Lorcana, -0.01/-0.02 on Dominion (one seed, 144 cards).
+    No effect on teacher-neighbour sources, which already spread cards.
+  - Default for the serious run: `self_pairs` at 8:1 in place of
+    `misfits`. Open: whether the spread carries useful information
+    (field-recovery probes, Gwent AUC) and the best ratio by those
+    measures; fall back to `misfits` 16:1 if the spread costs.
 
 ### Cross-game training
 
@@ -390,8 +404,30 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   Gwent AUC and a cross-game retrieval check (does "the Lorcana card most
   like this MTG card" make sense to a player).
 
+### Card inputs and variants
+
+- **Variant self-identification** (small, mostly no training). In raw X
+  (pooled text embedding of a rendered card), a card's other variant
+  finds the card itself as its nearest neighbour only 24-39% of the
+  time (Dominion, Lorcana; V = 4 shake-out recipes; 2026-11-20, chat
+  topic 18), so X carries more about the rendering than the card. A
+  trained head lifts it to 0.87-1.00. Questions: which mods and
+  variant recipes keep a card identifiable, and by how much (first
+  check how much of the gap is recipes that drop content rather than
+  formatting); can a formula predict a mod pipeline's effect on a
+  card's self-pair geometry; does another text encoder, a fine-tuned
+  one, or per-field embeddings (one vector per card field, masked on
+  the GPU) score higher. The measure is cheap and needs no training,
+  so it can screen encoder and X designs before any run. Per-token X
+  may carry the same template structure.
+
 ### Measuring training
 
+- **Deck AUC over trained cards only** (code; part of in-training
+  scoring). Restrict anchors and positives to trained cards, not only
+  negatives, or report untrained deck members separately: once
+  untrained cards leave the clump, an AUC that restricts only negatives
+  drops 0.04-0.05 with no change among trained cards (2026-11-20).
 - **Cheaper, less noisy TEST** (config-only). Use fewer, longer rounds
   (above), or raise `eval_examples_per_dojo` for the final round only.
   At 128 examples, one dojo's ratio can swing by tens of percent from

@@ -30,3 +30,23 @@ Open work on `ResidentTrainer`. The plan's Later list
   (k = 2 only) save 1-2% and would fork the code paths the variant-weight
   and larger-k experiments need; `searchsorted` on a cached CDF instead
   of `multinomial` saves only 0.5%.
+
+## Self pairs and misfits
+
+Built 2026-11-20 (README, "Self pairs and misfits"). Default for the
+serious run: `self_pairs` at DATA:self_pairs 8:1, in place of `misfits`
+(checks and open questions: `experiments/TODO.md`, "Self-pair weight").
+
+- [ ] **Count cards whose V texts are all identical**, per self-pair
+  source: their positive pair teaches nothing. Today only per-slot
+  `VariantTally` counts exist.
+- [ ] **Self pairs inside deck/star batches** (a toggle on those kinds),
+  if self pairs as their own source help.
+- [ ] **A `--check` warning for a self-pair split with exactly one
+  card**: every batch is that card alone (no negatives; loss and
+  baseline 0).
+- [ ] **A small NamedTuple for assembly's deferred derived sources**, if
+  that path grows.
+- [ ] **One shared frozen-split-masks helper** for `CardRows`
+  (`_frozen_masks`) and `GameCoverage.__post_init__`, which repeat the
+  copy, freeze and wrap steps.
