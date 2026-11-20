@@ -5,27 +5,28 @@ A **group** is a set of cards that are positives for each other. Decks
 are cliques (every pair of a deck's cards is positive); teacher
 neighbours are stars (one anchor and its neighbours; only
 anchor-neighbour pairs are positive). Both share one CSR core, CsrRows.
+Single-card groups (SingleCardGroups) hold one card each; their sampler
+repeats it k times under distinct variant slots (self pairs).
 
-Every group holds at least the sampler's k cards: smaller groups are
-dropped here, at build time, and counted in `dropped`; each structure
-states the smallest group it holds in cards (min_cards_per_group), and
-GroupSource checks it against its sampler's k, so a step never checks a
-group's size. Groups are gathered with numpy segment operations (no
-per-group Python loop); anchor selection reads each confident teacher
-row's tier once. Builds return CPU tensors; assembly moves them to the
-device once (moved_to).
+Every deck and star group holds at least the sampler's k cards: smaller
+groups are dropped here, at build time, and counted in `dropped`; each
+of those structures states the smallest group it holds in cards
+(min_cards_per_group), and its sampler checks it against k once
+(require_fits), so a step never checks a group's size. Groups are
+gathered with numpy segment operations (no per-group Python loop);
+anchors are the rows CardRows.anchored marks. Builds return CPU
+tensors; assembly moves them to the device once (moved_to).
 """
 
 import dataclasses
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Protocol, Self, TypeVar
 
 import numpy as np
 import torch
 
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
-from src.schema.holdout import anchor_tier
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
 from src.training.resident_training.card_rows import CardRows
@@ -131,6 +132,74 @@ class CsrRows:
         return CsrRows(self.offsets.to(device), self.members.to(device), weights)
 
 
+class PositiveStructures(Protocol):
+    """One split's groups of one kind, as SplitPositives, GameTensors,
+    structure_counts, coverage and the samplers read them. DeckGroups,
+    NeighbourLists and SingleCardGroups satisfy it with their fields and
+    properties.
+
+    Invariant every implementation keeps: no group holds a card twice (a
+    star's anchor counted). It is about the structures: a sampler may
+    repeat a card on purpose (the self-pair sampler's copies). A deck is
+    a multiset, but a deck group is its distinct cards (counts dropped;
+    build_deck_groups refuses a snapshot listing a card twice in a deck);
+    NeighbourLists checks it at construction; a single-card group holds
+    one card. The samplers' positive rule relies on it.
+    """
+
+    @property
+    def rows(self) -> CardRows:
+        """The row space. Inputs: none. Output: CardRows.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def split(self) -> Split:
+        """The split. Inputs: none. Output: Split. Side effects: none.
+        Exceptions: none."""
+        ...
+
+    @property
+    def group_count(self) -> int:
+        """Groups kept (host int). Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def dropped(self) -> int:
+        """Groups removed at build. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def max_cards_per_group(self) -> int:
+        """The largest group in distinct cards; 0 when empty. Inputs: none.
+        Output: int. Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def device(self) -> torch.device:
+        """Where the tensors are. Inputs: none. Output: torch.device.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    def moved_to(self, device: torch.device) -> Self:
+        """The same groups on device. Inputs: device. Output: Self.
+        Side effects: copies the tensors. Exceptions: none."""
+        ...
+
+
+class SizedGroups(PositiveStructures, Protocol):
+    """Structures whose every group holds at least min_cards_per_group
+    cards (DeckGroups, NeighbourLists): what require_groups_hold_k reads."""
+
+    @property
+    def min_cards_per_group(self) -> int:
+        """The fewest cards any group holds. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        ...
+
+
 @dataclass(frozen=True, eq=False)
 class DeckGroups:
     """One split's decks as cliques: group g is one deck's distinct card
@@ -217,7 +286,9 @@ class NeighbourLists:
         Exceptions: ValueError if anchors is not int32 [neighbours.
             group_count] on neighbours' device, or neighbours has no
             weights, or a weight is not finite and >=
-            NEIGHBOUR_WEIGHT_FLOOR."""
+            NEIGHBOUR_WEIGHT_FLOOR, or a group repeats a card (an anchor
+            among its own neighbours, or a neighbour twice; two more host
+            reads)."""
         neighbours, anchors = self.neighbours, self.anchors
         weights = neighbours.weights
         if weights is None:
@@ -239,6 +310,8 @@ class NeighbourLists:
             raise ValueError(
                 f"neighbour weights must be finite and >= {NEIGHBOUR_WEIGHT_FLOOR}"
             )
+        # A star never repeats a card (PositiveStructures' invariant)
+        _require_no_repeated_card(anchors, neighbours)
 
     @property
     def group_count(self) -> int:
@@ -287,8 +360,106 @@ class NeighbourLists:
         )
 
 
-# The positive structure kind a source, its sampler and its tensors share
-P = TypeVar("P", DeckGroups, NeighbourLists)
+@dataclass(frozen=True, eq=False)
+class SingleCardGroups:
+    """Satisfies PositiveStructures: one split's selected cards, each its
+    own group of one card (the self-pair kinds'; their sampler repeats a
+    card k times in the batch).
+
+    rows: the row space. split: TRAIN or TEST.
+    cards: int32 [groups], distinct card rows, ascending, within the row
+        space and never the sentinel.
+    group_count: len(cards), a host int derived once (not a constructor
+        argument).
+    """
+
+    rows: CardRows
+    split: Split
+    cards: torch.Tensor
+    group_count: int = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Refuse malformed cards, then derive group_count (rule 2: once).
+
+        Inputs: none. Output: none.
+        Side effects: reads cards to the host once (at assembly, and again
+            on moved_to); sets group_count (object.__setattr__).
+        Exceptions: ValueError unless cards is int32 [m], strictly
+            ascending, within [0, rows.count), and never rows.unknown_row.
+        """
+        cards = self.cards
+        if cards.dtype != torch.int32 or cards.dim() != 1:
+            raise ValueError("cards must be int32 [groups]")
+        host = cards.cpu().numpy()
+        if len(host) and (host.min() < 0 or host.max() >= self.rows.count):
+            raise ValueError(f"cards must be rows in [0, {self.rows.count})")
+        if bool(np.any(np.diff(host) <= 0)):
+            raise ValueError("cards must be strictly ascending (distinct)")
+        if bool(np.any(host == self.rows.unknown_row)):
+            raise ValueError("cards hold the sentinel row")
+        object.__setattr__(self, "group_count", int(len(host)))
+
+    @property
+    def dropped(self) -> int:
+        """Always 0: a selected card is a group whatever k is.
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return 0
+
+    @property
+    def max_cards_per_group(self) -> int:
+        """1, or 0 when empty. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        return 1 if self.group_count else 0
+
+    @property
+    def device(self) -> torch.device:
+        """cards' device. Inputs: none. Output: torch.device.
+        Side effects: none. Exceptions: none."""
+        return self.cards.device
+
+    def moved_to(self, device: torch.device) -> "SingleCardGroups":
+        """The same groups on device. Inputs: device.
+        Output: SingleCardGroups. Side effects: copies cards.
+        Exceptions: none.
+
+        Example:
+            >>> groups.moved_to(torch.device("cuda")).device.type
+            'cuda'
+        """
+        return SingleCardGroups(self.rows, self.split, self.cards.to(device))
+
+
+# The positive structure a source, its sampler and its tensors share
+P = TypeVar("P", bound=PositiveStructures)
+
+
+def _require_no_repeated_card(anchors: torch.Tensor, neighbours: CsrRows) -> None:
+    """Private helper - single consumer is NeighbourLists.__post_init__.
+    Keys each (group, card) pair, the anchor included, as group * n +
+    card (n = one more than the largest card row present) and requires
+    the keys unique: torch.unique on the tensors' device.
+
+    Inputs: anchors (int32 [groups]), neighbours (CsrRows, same device,
+        groups aligned with anchors).
+    Output: none.
+    Side effects: two host reads (the largest card, the unique count;
+        none when there is no group).
+    Exceptions: ValueError when a group repeats a card.
+    """
+    if neighbours.group_count == 0:
+        return
+    sizes = neighbours.offsets.diff()
+    groups = torch.arange(neighbours.group_count, device=neighbours.device)
+    member_groups = groups.repeat_interleave(sizes)
+    group_ids = torch.cat([groups, member_groups])
+    cards = torch.cat([anchors, neighbours.members]).long()
+    span = int(cards.max()) + 1
+    keys = group_ids * span + cards
+    if torch.unique(keys).numel() != keys.numel():
+        raise ValueError(
+            "a neighbour group repeats a card (an anchor among its own "
+            "neighbours, or a neighbour twice)"
+        )
 
 
 def build_deck_groups(
@@ -356,7 +527,7 @@ def build_neighbour_lists(
     """split's anchors and their teacher neighbours, in card rows.
 
     Anchors are the teacher's confident rows whose card tier is
-    anchor_tier(split) (the neighbour dealer's rule). Each anchor's
+    anchor_tier(split) (rows.anchored; the neighbour dealer's rule). Each anchor's
     neighbours are limited to card rows visible in split; with
     require_covered (a KL source), anchors and neighbours are also limited
     to covered rows. Anchors left with fewer than min_neighbours are
@@ -365,7 +536,7 @@ def build_neighbour_lists(
     Inputs: teacher (split's teacher), rows, split (TRAIN or TEST),
         min_neighbours (k - 1, >= 1), require_covered.
     Output: NeighbourLists on the CPU.
-    Side effects: one holdout.tier_of per confident teacher row.
+    Side effects: none.
     Exceptions: ValueError as teacher_placement_of, or min_neighbours < 1.
         No anchor left is not an error here (see CsrRows).
 
@@ -408,6 +579,33 @@ def build_neighbour_lists(
         require_covered,
         dropped,
     )
+
+
+def build_single_card_groups(
+    rows: CardRows, split: Split, selected: np.ndarray
+) -> SingleCardGroups:
+    """The selected rows as single-card groups, on the CPU.
+
+    Inputs: rows, split (TRAIN or TEST), selected (bool [rows.count]).
+    Output: SingleCardGroups (cards ascending; empty allowed: SplitPositives
+        refuses it later, named by the source).
+    Side effects: none.
+    Exceptions: ValueError if selected is not bool [rows.count], or
+        SingleCardGroups' (the sentinel selected).
+
+    Example:
+        >>> build_single_card_groups(rows, Split.TRAIN, mask).group_count
+        450
+    """
+    # Validate the mask against the row space
+    if selected.dtype != np.bool_ or selected.shape != (rows.count,):
+        raise ValueError(
+            f"selected must be bool [{rows.count}], got {selected.dtype} "
+            f"{selected.shape}"
+        )
+    # One group per selected row, ascending
+    cards = torch.from_numpy(np.flatnonzero(selected).astype(np.int32))
+    return SingleCardGroups(rows, split, cards)
 
 
 def _require_decks_of(
@@ -532,23 +730,18 @@ def _anchor_teacher_rows(
 ) -> np.ndarray:
     """Private helper - single consumer is build_neighbour_lists. The
     teacher rows that anchor split: confident, card tier
-    anchor_tier(split) (rows.holdout.tier_of), and their card row allowed
+    anchor_tier(split) (rows.anchored[split]), and their card row allowed
     (visible, and covered when required). Ascending.
 
     Inputs: teacher, rows, placement, split, allowed (bool [n]).
     Output: int64 teacher rows.
-    Side effects: one tier_of call per confident row. Exceptions: none.
+    Side effects: none. Exceptions: none.
     """
-    wanted = anchor_tier(split)
-    game, uuids = rows.game, rows.card_uuids
-    # Confident rows whose card is allowed (cheap), then the tier (one hash each)
     confident = np.flatnonzero(teacher.table.confident)
-    candidates = confident[allowed[placement.card_rows[confident]]]
-    keep = [
-        rows.holdout.tier_of(uuids[card_row], game) == wanted
-        for card_row in placement.card_rows[candidates].tolist()
-    ]
-    return candidates[np.asarray(keep, dtype=bool)].astype(np.int64)
+    card_rows = placement.card_rows[confident]
+    # Confident rows whose card is allowed and anchors the split
+    keep = allowed[card_rows] & rows.anchored[split][card_rows]
+    return confident[keep].astype(np.int64)
 
 
 def _large_groups(

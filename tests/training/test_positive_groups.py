@@ -294,6 +294,41 @@ class TestBuildNeighbourLists:
             for neighbour in lists.neighbours.members.tolist():
                 assert rows.visible[split][neighbour]
 
+    @pytest.mark.parametrize(
+        "anchors, neighbours",
+        [([1, 3], [[2, 1], [4]]), ([1, 3], [[2, 2], [4]])],
+        ids=["anchor among its own neighbours", "a neighbour twice"],
+    )
+    def test_a_group_repeating_a_card_is_refused(
+        self, anchors: list[int], neighbours: list[list[int]]
+    ) -> None:
+        rows = rows_of(6)
+        weights = [[1.0] * len(group) for group in neighbours]
+
+        with pytest.raises(ValueError, match="a neighbour group repeats a card"):
+            NeighbourLists(
+                rows,
+                Split.TRAIN,
+                torch.tensor(anchors, dtype=torch.int32),
+                csr_of(neighbours, weights),
+                False,
+                0,
+            )
+
+    def test_one_card_in_two_groups_is_allowed(self) -> None:
+        rows = rows_of(6)
+
+        lists = NeighbourLists(
+            rows,
+            Split.TRAIN,
+            torch.tensor([1, 3], dtype=torch.int32),
+            csr_of([[2, 3], [2, 1]], [[1.0, 1.0], [1.0, 1.0]]),
+            False,
+            0,
+        )
+
+        assert lists.group_count == 2
+
     def test_weights_below_the_floor_are_refused(self) -> None:
         rows = rows_of(4)
         with pytest.raises(ValueError, match="finite"):

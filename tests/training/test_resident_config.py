@@ -12,11 +12,12 @@ from src.schema.game_id import GameId
 from src.training.common.config_parsing.config_document import ConfigDocument
 from src.training.common.config_parsing.config_section import ConfigSection
 from src.training.common.learning_rate_schedule import LearningRateSchedule
-from src.training.resident_training.resident_config import (
-    DeckPositives,
+from src.training.resident_training.positive_kinds.decks import DeckPositives
+from src.training.resident_training.positive_kinds.teacher_neighbours import (
     LossKind,
     NeighbourPositives,
-    PositivesKind,
+)
+from src.training.resident_training.resident_config import (
     log_train_teacher_deck_splits,
     parse_resident_config,
 )
@@ -104,7 +105,7 @@ class TestParseResidentConfig:
         assert isinstance(neighbours.positives, NeighbourPositives)
         assert neighbours.positives.loss is LossKind.INFO_NCE
         assert neighbours.positives.weighted_neighbours is False
-        assert neighbours.kind is PositivesKind.TEACHER_NEIGHBOURS
+        assert neighbours.positives.name == "teacher_neighbours"
         assert isinstance(decks.positives, DeckPositives)
         assert config.teacher is neighbours.positives.teacher
         assert config.games == (GameId.MTG,)
@@ -220,7 +221,7 @@ class TestParseResidentConfigRefusals:
                 _with(
                     ["sources"], [{"game": "mtg", "positives": "decks", "weight": 1}]
                 ),
-                "config.teacher: no teacher_neighbours source uses it",
+                "config.teacher: no source reads it",
             ),
             (
                 _with(["positives"], {"pairs": {}}),
@@ -281,6 +282,20 @@ class TestParseResidentConfigRefusals:
         document = _without("teacher")
 
         with pytest.raises(ValueError, match="needs a teacher: section"):
+            parse_resident_config(document)
+
+    def test_a_source_named_kind_is_refused_at_its_positives_location(
+        self,
+    ) -> None:
+        # Not written under positives:, so parsed from its defaults there
+        document = _without("teacher")
+
+        with pytest.raises(
+            ValueError,
+            match=re.escape(
+                "config.positives.teacher_neighbours needs a teacher: section"
+            ),
+        ):
             parse_resident_config(document)
 
     def test_refuses_neighbour_settings_without_a_teacher(self) -> None:

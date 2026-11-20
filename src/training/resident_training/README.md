@@ -26,8 +26,19 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
   anything loads; `log_train_teacher_deck_splits`, the warning for a
   TRAIN teacher that counts TEST decks. See "The config" below.
 - [assembly.py](assembly.py): a config -> the trainer's `BatchSource`s,
-  in stages that fail cheaply first (see "A run" below);
-  `structure_counts` is `--check`'s report.
+  in stages that fail cheaply first (see "A run" below), matching only on
+  a kind's stage, never on a kind; `structure_counts` is `--check`'s
+  report.
+- [positive_kinds/](positive_kinds/): one module per positive kind (see
+  "Positive kinds" below): [positive_kind.py](positive_kinds/positive_kind.py)
+  is the contract (`DataKind`, `DerivedKind`, `SourceSpec`, the parse and
+  build contexts, `SourceStructures`, `GameCoverage`/`coverage_of`,
+  `group_source_on`); [registry.py](positive_kinds/registry.py) maps a
+  config name to its parser (`KIND_PARSERS`, `kind_parser_of`);
+  [decks.py](positive_kinds/decks.py),
+  [teacher_neighbours.py](positive_kinds/teacher_neighbours.py) and
+  [self_pairs.py](positive_kinds/self_pairs.py) (`self_pairs` and
+  `misfits`) are the kinds.
 - [resident_trainer.py](resident_trainer.py): `ResidentTrainer`, the
   outer loop over the sources (diet, AdamW, schedule, TEST scoring);
   `diet_choices`, a round's per-step source draws.
@@ -37,8 +48,10 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
   where a step's time goes (see "Timing" below); `timing.csv`.
 - [card_rows.py](card_rows.py): `CardRows`, one game's row space: its
   `CardSnapshot` row order, the snapshot stamp, the run's holdout, the
-  sentinel row and one read-only visibility mask per split (the row's
-  card tier is visible in that split's view; never the sentinel).
+  sentinel row and two read-only masks per split: `visible` (the row's
+  card tier is visible in that split's view) and `anchored` (the row's
+  tier is the split's own, `anchor_tier(split)`, which a split's groups
+  start from); never the sentinel.
   `card_rows_of(snapshot, holdout)` builds it; every per-game structure
   carries the `CardRows` it was built against, and
   `require_same_rows(other, what)` is the one check where two meet.
@@ -52,12 +65,16 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
 - [teacher_placement.py](teacher_placement.py): `teacher_placement_of
   (teacher, rows)` -> `TeacherPlacement`: each teacher row's card row,
   and which card rows the teacher covers (a non-zero vector).
-- [positive_groups.py](positive_groups.py): `CsrRows` (CSR over card
-  rows, its group count and sizes read once as plain ints), `DeckGroups`
-  and `NeighbourLists` (one split each, with `dropped` and
-  `min_cards_per_group`), and their builders `build_deck_groups` and
-  `build_neighbour_lists`. Builds run on the CPU; `moved_to(device)`
-  copies once.
+- [positive_groups.py](positive_groups.py): the `PositiveStructures`
+  protocol (one split's groups, as everything downstream reads them; no
+  group holds a card twice) and `SizedGroups` (plus
+  `min_cards_per_group`); `CsrRows` (CSR over card rows, its group count
+  and sizes read once as plain ints), `DeckGroups` and `NeighbourLists`
+  (one split each, with `dropped` and `min_cards_per_group`),
+  `SingleCardGroups` (one card per group, for the self-pair kinds), and
+  their builders `build_deck_groups`, `build_neighbour_lists` and
+  `build_single_card_groups`. Builds run on
+  the CPU; `moved_to(device)` copies once.
 - [target_table.py](target_table.py): `TargetTable`, one split's teacher
   vectors in card rows (unit where covered, zero elsewhere), for the KL
   loss; `build_target_table`.
@@ -66,14 +83,19 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
   plus those), each checking once that its parts share a row space and
   a device.
 - [sampling.py](sampling.py): `SamplerSpec` (G, k; B = G × k),
-  `TrainingBatch`, and the two samplers, `DeckSampler` and
-  `NeighbourSampler`, which share one `draw`.
+  `TrainingBatch`, the `Sampler` protocol (`draw`, `require_fits`), and
+  the three samplers, `DeckSampler`, `NeighbourSampler` and
+  `SelfPairSampler`, which share one `draw` (a Template Method: group
+  rows, variant slots and positive pairs are its steps); decks and stars
+  share one fit check (`require_groups_hold_k`), self pairs check the
+  variant slots (`require_self_pair_slots`).
 - [losses.py](losses.py): `LossValue` (loss and baseline, device
   scalars), the `BatchLoss` protocol, `InfoNceLoss` and `TeacherKlLoss`.
 - [batch_source.py](batch_source.py): `BatchSource`, all the trainer
   sees of a source, and `GroupSource[P]`, which pairs one game's tensors
-  with a sampler and a loss and refuses a pairing that does not fit
-  (groups smaller than k, a loss bound to another game's rows or device).
+  with a sampler and a loss and refuses a pairing that does not fit (the
+  sampler's `require_fits`, a loss bound to another game's rows or
+  device).
 
 ## The config
 
@@ -94,8 +116,11 @@ games: {mtg: {deck_box_path: data/final/decks/mtg.db}}   # optional
 sources:                       # the diet; each named <game>.<kind>
   - {game: mtg, positives: teacher_neighbours, weight: 80}
   - {game: mtg, positives: decks, weight: 80}
+  - {game: dominion, positives: decks, weight: 4}
+  - {game: dominion, positives: misfits, weight: 1}   # or self_pairs; need V >= k
 positives:                     # optional per-kind settings, shared by the kind's sources
   teacher_neighbours: {loss: info_nce, weighted_neighbours: false}   # or loss: teacher_kl
+  misfits: {}                  # self_pairs and misfits have no settings
 inputs: {recipes: [...]}       # optional; see variants/README.md; absent = V 1, canonical
 sampler: {groups_per_batch: 256, cards_per_group: 2}
 loss: {temperature: 0.07}
@@ -106,11 +131,19 @@ test: {batches_per_source: 8}
 recording: {log_every: 500, keep_round_encoders: true}
 ```
 
+`positives:` keys and `sources:` kinds are names in the kind registry.
+Each written `positives:` kind is parsed first, by its own parser; then
+each source's game and kind are read, every kind a source names but
+nobody wrote is parsed from its defaults, and each source is built with
+its kind.
+
 Besides malformed values and unknown keys, the parser refuses: a
-negative seed; an empty diet, a duplicate (game, kind), a negative or
-all-zero weight, a held-out game; a `games:`, `positives:` or
-`teacher:` entry no source uses; a teacher-neighbour source without a
-teacher, or for a game the teacher lacks; a held-out teacher game;
+negative seed; an empty diet, an unknown kind, a duplicate (game, kind),
+a negative or all-zero weight, a held-out game; a self-pair kind when
+`inputs:` has fewer than k slots with weight > 0; a `games:` or
+`positives:` entry no source uses, or a `teacher:` block no source's
+kind reads; a teacher-neighbour source without a teacher, or for a game
+the teacher lacks; a held-out teacher game;
 teacher views keeping cards their split cannot see; and a model the
 head-only trainer cannot train. A TRAIN teacher view whose
 `deck_splits` include TEST or VALIDATION is allowed, with a loud
@@ -126,15 +159,18 @@ The script follows this order, so the cheap failures come first:
 2. Build the model (`build_model(spec, seed)`) and move it to the
    device whole; the frozen stages stay there, unused while training.
 3. `assemble_structures`: each game's `CardRows`, then each source's
-   TRAIN and TEST structures on the CPU at the sampler's k. A teacher
-   source loads its teachers and checks them first; a `teacher_kl`
-   source builds covered-only lists and target tables, and
-   `NeighbourStructures` refuses any other pairing.
+   TRAIN and TEST structures on the CPU at the sampler's k, built by its
+   kind: every `DataKind` source in config order, then every
+   `DerivedKind` source with its game's coverage. A teacher source loads
+   its teachers and checks them first; a `teacher_kl` source builds
+   covered-only lists and target tables, and `NeighbourStructures`
+   refuses any other pairing. The result keeps config order.
 4. Log `structure_counts`: kept, dropped and largest group per source
    and split. Nothing has been encoded yet, so a sweep over k is cheap.
 5. `assemble_sources`: refuse an empty split (named by source), build X
    once per game (logging its `VariantTally`), then one `GroupSource`
-   per source on X's device. A game's sources share one `CardInputs`.
+   per source on X's device, built by its structures
+   (`batch_source_on`). A game's sources share one `CardInputs`.
 6. Construct `ResidentTrainer`, which only validates. `--check` stops
    here, having written nothing.
 7. Create the run directory: the whitening stats copy and
@@ -236,7 +272,9 @@ inputs.slots_mostly_canonical()  # slots where most texts equal the canonical te
 
 ## Positive structures
 
-Both are CSR over card rows: `offsets [groups + 1]`, `members [m]`. A
+Decks and teacher neighbours are CSR over card rows: `offsets [groups +
+1]`, `members [m]` (the self-pair kinds' single-card groups are a plain
+list of cards; see "Self pairs and misfits"). A
 **group** is a set of cards that are positives for each other. Groups
 smaller than the sampler's k are dropped when the structure is built
 (counted in `dropped`), so a step never checks a group's size.
@@ -255,10 +293,74 @@ smaller than the sampler's k are dropped when the structure is built
   KL source to covered cards. Weights are the teacher cosines, floored
   at `NEIGHBOUR_WEIGHT_FLOOR` so weighted draws stay defined.
 
-A run may use both kinds. Each (game, positive kind) pair is a
+A run may mix kinds (the self-pair kinds below too). Each (game,
+positive kind) pair is a
 **source** (`mtg.decks`, `mtg.teacher_neighbours`) with its own diet
 weight, sampler and loss; a game's sources share its one X. Each step
 draws one source, so a batch holds one game and one kind.
+
+No group holds a card twice (a star's anchor counted). A deck is a
+multiset, but its group is the deck's distinct cards: the deck snapshot
+stores one entry per card with its count, the counts are dropped, and
+`build_deck_groups` refuses a snapshot listing a card twice in a deck.
+`NeighbourLists` refuses an anchor among its own neighbours, or a
+neighbour listed twice, when constructed.
+
+## Positive kinds
+
+A **kind** is one module under `positive_kinds/`. Its parsed settings
+object is also its plug-in: it parses its own `positives:` section,
+builds its structures (`structures_for`), and its structures build the
+trainer's source (`batch_source_on`, through the shared
+`group_source_on`) with the kind's sampler and loss. Config and
+assembly loop over kinds through the registry and match only on the two
+stages:
+
+- **`DataKind`** (decks, teacher neighbours) builds from external data.
+  Its structures say which rows they can put in a batch
+  (`covered_rows`).
+- **`DerivedKind`** (self pairs, misfits) is built after every
+  `DataKind` source, given its game's `GameCoverage`: per split, the
+  union of that game's DATA structures' covered rows. Derived structures
+  never count toward coverage.
+
+Each kind also says which teacher it reads (`teacher`, None except for
+teacher neighbours) and refuses a game it cannot train
+(`require_game`). Adding a kind is one module plus one `KIND_PARSERS`
+line, with a new structure and sampler only when its group shape is
+new.
+
+### Self pairs and misfits
+
+`self_pairs.py` registers one kind, `SelfPairPositives(selection)`, under
+two names:
+
+- **`self_pairs`**: every card of the split's own tier
+  (`rows.anchored[split]`: TRAIN-tier cards for TRAIN, TEST-tier for
+  TEST; VALIDATION cards never) is a group of one card.
+- **`misfits`**: the same, less the game's coverage: the tier's cards
+  that none of the run's DATA sources for the game can put in a batch.
+  Those are the cards that otherwise never train and clump.
+
+The sampler (`SelfPairSampler`) repeats each drawn card k times under k
+distinct variant slots of X, drawn without replacement in proportion to
+the slot weights (Gumbel top-k; zero-weight slots never). On TEST the
+first copy is on `TEST_SLOT` and the others on other slots. The copies
+are each other's positives (a clique of copies); every other card in the
+batch is a negative, deck-mates and teacher neighbours included: instance
+discrimination, so a card with no play data sits where its text puts it.
+Batches of a self-pair source hold only its cards. Both kinds use
+InfoNCE, have no settings, need no teacher, and are refused at parse
+time unless `inputs:` has at least k slots with weight > 0. A split with
+no selected card is refused by `SplitPositives`, named by the source.
+
+```python
+from src.training.resident_training.positive_kinds.registry import kind_parser_of
+
+kind = kind_parser_of("decks", "config.positives")(section, parse_context)
+item = kind.structures_for(source, rows, build_context)   # DataKind
+source = item.batch_source_on(inputs, build_context)      # a GroupSource
+```
 
 ## One training step
 
@@ -268,8 +370,9 @@ draws one source, so a batch holds one game and one kind.
    a deck, or the anchor plus k − 1 distinct neighbours. The batch is
    exactly B = G × k rows; groups too small for k were dropped when the
    structures were built.
-3. **Gather.** Each row draws a variant slot (TRAIN: from
-   `variant_weights`; TEST: slot 0), and the rows are gathered as
+3. **Gather.** Each row draws a variant slot (decks and stars: TRAIN
+   from `variant_weights`, TEST slot 0; self pairs: distinct within a
+   group, see above), and the rows are gathered as
    `X.features[rows, slots]` → `[B, d]`.
 4. **Forward once.** The student head runs once → S `[B, D]`,
    L2-normalised; the logits are `S Sᵀ / τ`, `[B, B]`.
@@ -279,10 +382,12 @@ draws one source, so a batch holds one game and one kind.
    follow the group's shape: a deck is a **clique** (every pair of its
    cards is positive), a teacher neighbour group is a **star** (only
    anchor–neighbour pairs are positive; neighbour–neighbour pairs are
-   neither positive nor negative). Self-pairs and two rows of the same
-   card are neither. The layout part of both masks depends only on the
-   shape, B, k and the device, so it is built once and reused; a draw
-   only removes the same-card pairs.
+   neither positive nor negative). Diagonal pairs are neither, and two
+   rows of the same card in different groups are neither. The layout
+   part of both masks depends only on the shape, B, k and the device, so
+   it is built once (diagonal already off the positives) and reused; a
+   draw copies the positive layout and removes the same-card pairs from
+   the negative one.
 6. **Loss.** InfoNCE scores each (row, positive) pair against that row's
    negatives and averages; the KL loss instead compares each row's
    student softmax over the batch with the teacher's. Every row is an

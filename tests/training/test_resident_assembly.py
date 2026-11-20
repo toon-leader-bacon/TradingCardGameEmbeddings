@@ -8,8 +8,6 @@ import torch
 from src.schema.splits import Split
 from src.training.resident_training import assembly
 from src.training.resident_training.assembly import (
-    DeckStructures,
-    NeighbourStructures,
     StructureCount,
     assemble_sources,
     assemble_structures,
@@ -17,6 +15,11 @@ from src.training.resident_training.assembly import (
 )
 from src.training.resident_training.batch_source import GroupSource
 from src.training.resident_training.losses import InfoNceLoss, TeacherKlLoss
+from src.training.resident_training.positive_kinds import teacher_neighbours
+from src.training.resident_training.positive_kinds.decks import DeckStructures
+from src.training.resident_training.positive_kinds.teacher_neighbours import (
+    NeighbourStructures,
+)
 from src.training.resident_training.sampling import DeckSampler, NeighbourSampler
 from tests.training.resident_runs import (
     FakeShelf,
@@ -108,7 +111,7 @@ class TestAssembleStructures:
             teacher = teacher_of(rows, [1, 2], [[1.0], [1.0]], [[(1, 0.5)], [(0, 0.5)]])
             return {Split.TRAIN: teacher, Split.TEST: teacher}
 
-        monkeypatch.setattr(assembly, "teachers_for", unstamped)
+        monkeypatch.setattr(teacher_neighbours, "teachers_for", unstamped)
 
         with pytest.raises(ValueError, match="mtg.teacher_neighbours: the teacher"):
             assemble_structures(run_context(run_document(tmp_path)))

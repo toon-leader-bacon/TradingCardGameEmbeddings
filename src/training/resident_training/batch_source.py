@@ -2,10 +2,10 @@
 kind) pair named "<game>.<kind>".
 
 GroupSource[P] pairs one game's tensors with the sampler and loss of
-one positive kind; mypy checks the pairing where P is known (assembly's
-match on the source's kind). Past that point the trainer holds sources
-of both kinds as BatchSource, three calls per step (draw, features_of,
-loss).
+one positive kind; mypy checks the pairing where P is known (inside each
+kind's module, positive_kinds/). Past that point the trainer holds
+sources of every kind as BatchSource, three calls per step (draw,
+features_of, loss).
 """
 
 import math
@@ -17,12 +17,8 @@ import torch
 from src.schema.splits import Split
 from src.training.resident_training.game_tensors import GameTensors
 from src.training.resident_training.losses import BatchLoss, LossValue
-from src.training.resident_training.positive_groups import (
-    DeckGroups,
-    NeighbourLists,
-    P,
-)
-from src.training.resident_training.sampling import Sampler, SamplerSpec, TrainingBatch
+from src.training.resident_training.positive_groups import P
+from src.training.resident_training.sampling import Sampler, TrainingBatch
 
 
 class BatchSource(Protocol):
@@ -81,21 +77,20 @@ class GroupSource(Generic[P]):
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError if weight is negative or not finite; the
-            TRAIN or TEST structure has a group of fewer cards than
-            sampler.spec.cards_per_group (min_cards_per_group; any group
+            sampler cannot serve the structures or X (sampler.require_fits;
+            for decks and stars, a group of fewer cards than k: any group
             count serves any G, groups are drawn with replacement); batch_loss
             is bound to another game's rows (rows.require_same_rows) or
             holds tensors on another device than tensors (X and the
             structures already share one: GameTensors' check).
         """
-        name, spec = self.name, self.sampler.spec
+        name = self.name
         if not 0 <= self.weight < math.inf:
             raise ValueError(
                 f"{name}: weight must be finite and >= 0, got {self.weight}"
             )
-        # Every split's groups hold at least the sampler's k cards
-        for structures in (self.tensors.positives.train, self.tensors.positives.test):
-            _require_fits_sampler(name, structures, spec)
+        # The sampler's own fit (for decks and stars: groups of k cards)
+        self.sampler.require_fits(self.tensors, name)
         # The loss is bound to this game's rows and device, or to none
         rows = self.tensors.inputs.rows
         bound_rows, bound_device = self.batch_loss.rows, self.batch_loss.device
@@ -133,22 +128,3 @@ class GroupSource(Generic[P]):
             >>> source.loss(head(x), batch).loss.backward()
         """
         return self.batch_loss(embeddings, batch)
-
-
-def _require_fits_sampler(
-    name: str, structures: DeckGroups | NeighbourLists, spec: SamplerSpec
-) -> None:
-    """Private helper - single consumer is GroupSource.__post_init__.
-
-    Inputs: name (the source's), structures (one split's), spec.
-    Output: none. Side effects: none.
-    Exceptions: ValueError if structures has a group of fewer cards than
-        spec.cards_per_group.
-    """
-    split = structures.split
-    if structures.min_cards_per_group < spec.cards_per_group:
-        raise ValueError(
-            f"{name}: a {split} group holds {structures.min_cards_per_group} "
-            f"cards, fewer than cards_per_group {spec.cards_per_group} (built "
-            "for another k)"
-        )

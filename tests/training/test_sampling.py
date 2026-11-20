@@ -12,7 +12,9 @@ from src.training.resident_training.sampling import (
     NeighbourSampler,
     SamplerSpec,
     TrainingBatch,
+    _layout_masks,
     distinct_member_positions,
+    require_groups_hold_k,
 )
 from src.training.resident_training.variants.variant_factory import TEST_SLOT
 from tests.training.resident_structures import (
@@ -219,6 +221,16 @@ class TestMasks:
         assert second.positives.sum().item() == 2 * 3 * 2  # 2 cliques of 3
         assert second.negatives.sum().item() == 6 * 3
 
+    @pytest.mark.parametrize("sampler", [DeckSampler, NeighbourSampler])
+    def test_the_cached_positive_layout_has_no_diagonal(self, sampler: type) -> None:
+        positives, negatives = _layout_masks(
+            sampler._positive_pairs, 6, 3, torch.device("cpu")
+        )
+
+        assert not positives.diagonal().any()
+        assert not negatives.diagonal().any()
+        assert positives.sum().item() == (6 if sampler is DeckSampler else 4) * 2
+
     @pytest.mark.parametrize("seed", range(5))
     def test_masks_are_disjoint_with_an_empty_diagonal(self, seed: int) -> None:
         for batch in _some_batches(seed):
@@ -282,3 +294,28 @@ class TestDistinctMemberPositions:
         for g, row in enumerate(positions.tolist()):
             assert len(set(row)) == 2
             assert all(offsets[g] <= p < offsets[g + 1] for p in row)
+
+
+class TestRequireFits:
+    def test_groups_of_k_fit(self) -> None:
+        tensors = _deck_tensors([[1, 2, 3], [4, 5, 6]])
+
+        DeckSampler(SamplerSpec(2, 3)).require_fits(tensors, "mtg.decks")
+
+    def test_a_group_smaller_than_k_is_refused_by_name(self) -> None:
+        tensors = _deck_tensors([[1, 2, 3], [4, 5]])
+
+        with pytest.raises(
+            ValueError,
+            match=r"mtg.decks: a train group holds 2 cards, fewer than "
+            r"cards_per_group 3",
+        ):
+            DeckSampler(SamplerSpec(2, 3)).require_fits(tensors, "mtg.decks")
+
+    def test_stars_count_their_anchor(self) -> None:
+        tensors = _neighbour_tensors([1, 3], [[2], [4]])
+        groups = tensors.positives.train
+
+        require_groups_hold_k(groups, SamplerSpec(2, 2), "mtg.teacher_neighbours")
+        with pytest.raises(ValueError, match="holds 2 cards"):
+            require_groups_hold_k(groups, SamplerSpec(2, 3), "mtg.teacher_neighbours")

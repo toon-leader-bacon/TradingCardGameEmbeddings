@@ -24,6 +24,7 @@ from src.training.common.card_shelf import CardShelf
 from src.training.common.config_parsing.config_document import ConfigDocument
 from src.training.common.model_building import build_model
 from src.training.resident_training import assembly
+from src.training.resident_training.positive_kinds import teacher_neighbours
 from src.training.resident_training.assembly import AssemblyContext
 from src.training.resident_training.card_rows import card_rows_of
 from src.training.resident_training.resident_config import (
@@ -122,7 +123,7 @@ def patch_run(monkeypatch: pytest.MonkeyPatch) -> BuildCounter:
     monkeypatch.setattr(
         model_building, "load_text_encoder", lambda *_: FakeTextEncoder()
     )
-    monkeypatch.setattr(assembly, "teachers_for", _ring_teachers)
+    monkeypatch.setattr(teacher_neighbours, "teachers_for", _ring_teachers)
     real_build = assembly.build_card_inputs
 
     def counting_build(*args: Any, **kwargs: Any) -> Any:

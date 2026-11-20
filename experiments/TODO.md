@@ -353,6 +353,25 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   trainer runs 10k steps in 7-30 min where an offline loop on the same
   cached features takes 25-70 s.
 
+### Resident batch composition
+
+- **Deck card counts as member weights** (code, small; config toggle on
+  the decks kind). A deck group keeps only its distinct cards
+  (`DeckGroups` ignores the snapshot's `card_counts`), so a 4-of staple
+  and a 1-of tech card are equally likely deck-mates. Draw members in
+  proportion to their count instead, through the weighted path the
+  neighbour sampler already uses (Gumbel top-k over log-weights in
+  `distinct_member_positions`). Cost: a few more elementwise kernels per
+  step over `[G, largest deck]` (a weight gather, logs, Gumbel noise);
+  measure ms/step against the uniform draw, though it is likely small.
+  Compare deck AUC and Gwent AUC against the uniform draw. Open: raw
+  counts or something flatter (sqrt), and whether count-weighted decks
+  over-weight basic lands and other filler.
+- **Misfit and self-pair diet weights** (config-only, once
+  `plans/misfits.md` is built): a sweep of the `misfits` and
+  `self_pairs` sources' weights against the game's deck source, on
+  Dominion and Lorcana (misfits are most of their cards).
+
 ### Cross-game training
 
 - **Cross-game batches** (code: the resident step draws groups from
