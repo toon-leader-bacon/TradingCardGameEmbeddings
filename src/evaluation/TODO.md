@@ -57,6 +57,25 @@ docstring.
 - **Centered cosine**: subtract the table's mean vector before every
   cosine analysis (deck AUC included), as one shared vector transform
   rather than per analysis. Raised by the r2 referee.
+- **Source-driven negatives** (deferred 2026-11-19; the metric is kept as
+  is for now, read as weaker evidence than first thought). Every
+  same-game card is a negative, but many could never have been in the
+  deck for reasons of the data source, not the cards (see the
+  intrinsic README's "What the number does and does not measure").
+  Options, none built:
+  - candidate pools only where provable: a Limited deck's set (17lands
+    publishes per set; check our deck box keeps it), a source's known pool (Isotropic's expansions), a
+    dated deck plus card release dates (Limitless tournaments); all cards
+    otherwise;
+  - deck AUC per deck source (17lands vs Moxfield answer different
+    questions; today they are averaged);
+  - a "covered cards" variant: negatives limited to cards in any deck of
+    the source (cheap; drops the played-vs-unplayed signal, which can be
+    legitimate);
+  - synthetic negatives known to be wrong: invented cards, or text
+    spliced from two real cards (too complex for now).
+  Cheap checks first: the deck-source mix of the MTG evaluation decks,
+  and whether 17lands decks carry their set.
 
 ## run_evaluation.py: held-out dojos, cards and games
 

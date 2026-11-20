@@ -492,12 +492,14 @@ def _head_optimizer(
     head: torch.nn.Module, config: ResidentRunConfig
 ) -> torch.optim.Optimizer:
     """Private helper - single consumer is ResidentTrainer.train: AdamW
-    over the head's parameters (head_lr, weight_decay).
+    over the head's parameters (head_lr, weight_decay), fused (one kernel
+    per step instead of a foreach chain: optimizer step 0.32 -> 0.12 ms
+    on the 2026-11-17 profile; not bit-identical to foreach).
     Inputs: head, config. Output: AdamW. Side effects: none.
     Exceptions: none."""
     spec = config.optimizer
     return torch.optim.AdamW(
-        head.parameters(), lr=spec.head_lr, weight_decay=spec.weight_decay
+        head.parameters(), lr=spec.head_lr, weight_decay=spec.weight_decay, fused=True
     )
 
 

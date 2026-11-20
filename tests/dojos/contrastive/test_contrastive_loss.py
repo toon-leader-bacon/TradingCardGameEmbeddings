@@ -12,6 +12,7 @@ from src.dojos.contrastive.contrastive_loss import (
     constant_logit_baseline,
     info_nce_loss,
     info_nce_masks,
+    info_nce_on_device,
     same_key_mask,
 )
 from src.dojos.contrastive.styles.cross_slice_card import CrossSliceCardInfoNCELoss
@@ -244,6 +245,50 @@ class TestInfoNceLoss:
         masks = ComparisonMasks(empty, ~torch.eye(2, dtype=torch.bool))
         with pytest.raises(DegenerateBatchError):
             info_nce_loss(torch.randn(2, 4), masks, 0.07)
+
+
+class TestInfoNceOnDevice:
+    @staticmethod
+    def _masks_with_a_row_without_negatives() -> tuple[torch.Tensor, torch.Tensor]:
+        # Anchor 0: positive 1, no negative. Anchors 2, 3: one positive
+        # each and negatives
+        positive = torch.zeros(4, 4, dtype=torch.bool)
+        positive[0, 1] = positive[2, 3] = positive[3, 2] = True
+        negative = torch.zeros(4, 4, dtype=torch.bool)
+        negative[2, 0] = negative[2, 1] = negative[3, 0] = True
+        return positive, negative
+
+    def test_a_row_without_negatives_has_an_exactly_zero_gradient(self) -> None:
+        positive, negative = self._masks_with_a_row_without_negatives()
+        logits = (
+            torch.randn(4, 4, generator=torch.Generator().manual_seed(3)) * 10
+        ).requires_grad_()
+
+        info_nce_on_device(logits, positive, negative).backward()
+
+        assert logits.grad is not None
+        assert torch.equal(logits.grad[0], torch.zeros(4))
+        assert bool(torch.isfinite(logits.grad).all())
+
+    def test_fp16_logits_give_the_fp32_value(self) -> None:
+        # The non-negative fill comes from the dtype: no overflow in fp16
+        positive, negative = self._masks_with_a_row_without_negatives()
+        logits = torch.randn(4, 4, generator=torch.Generator().manual_seed(4)) * 14
+
+        half = info_nce_on_device(logits.half(), positive, negative)
+        full = info_nce_on_device(logits.half().float(), positive, negative)
+
+        assert bool(torch.isfinite(half))
+        assert half.item() == pytest.approx(full.item(), rel=1e-2)
+
+    def test_is_zero_when_no_anchor_has_a_positive(self) -> None:
+        empty = torch.zeros(3, 3, dtype=torch.bool)
+
+        result = info_nce_on_device(
+            torch.randn(3, 3), empty, ~torch.eye(3, dtype=torch.bool)
+        )
+
+        assert result.item() == 0.0
 
     def test_raises_on_a_unit_count_mismatch(self) -> None:
         masks = info_nce_masks(

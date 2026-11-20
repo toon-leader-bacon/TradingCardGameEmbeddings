@@ -353,6 +353,24 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   trainer runs 10k steps in 7-30 min where an offline loop on the same
   cached features takes 25-70 s.
 
+### Cross-game training
+
+- **Cross-game batches** (code: the resident step draws groups from
+  several sources into one batch; today a batch is one game and one
+  kind). Cross-game pairs as negatives give small games more distinct
+  negatives (chat topic 19). Risk: with no cross-game positives, the
+  cheapest fit is a game-identity direction, so each game becomes an
+  island. Measure per-game deck AUC, Gwent AUC, and a game-classifier
+  probe on the embeddings (how separable the games are).
+- **Cross-game positive pairs** (open research question; code). The only
+  thing that ties games together rather than pushing them apart. No
+  source exists yet. Candidates: cards sharing a mechanic in their text
+  ("draw a card", "destroy target"); analogue pairs labelled by an LLM;
+  aligned metric targets across games (cost, type) so the axes line up;
+  an adversarial loss against the game-identity direction. Judged by
+  Gwent AUC and a cross-game retrieval check (does "the Lorcana card most
+  like this MTG card" make sense to a player).
+
 ### Measuring training
 
 - **Cheaper, less noisy TEST** (config-only). Use fewer, longer rounds

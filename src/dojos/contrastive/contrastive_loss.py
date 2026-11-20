@@ -271,21 +271,26 @@ def info_nce_on_device(
     Output: scalar: the mean over anchors with a positive of the mean over
         their positives of logaddexp(l[i, p], lse(l[i, negatives])) -
         l[i, p]; an anchor with no negative contributes 0 with a zero
-        gradient; 0 when no anchor has a positive.
+        gradient; 0 when no anchor has a positive. Finite whenever logits
+        are.
     Side effects: none beyond autograd. Exceptions: none.
 
     Example:
         >>> info_nce_on_device(cosine_logits(units, 0.07), positive, negative)
         tensor(1.2345, device='cuda:0', grad_fn=...)
     """
-    # Each anchor's log-sum-exp over its negatives
+    # Each anchor's log-sum-exp over its negatives; a row with none is
+    # all fill, so its lse sits far below every logit
     negative_lse = _negative_log_sum_exp(logits, negative)  # (N,), finite
 
-    # Per (anchor, positive) loss; anchors without negatives give exactly 0
-    pair_losses = _pair_losses(logits, negative_lse, negative.any(dim=1))
+    # Every pair's term, logaddexp(l, lse) - l written as softplus(lse - l):
+    # exactly 0, with a zero gradient, in a row with no negative
+    pair_losses = torch.nn.functional.softplus(negative_lse.unsqueeze(1) - logits)
 
-    # Mean over each anchor's positives, then over anchors with positives
-    return _mean_over_anchors(pair_losses, positive)
+    # Mean over each anchor's positives, then over anchors with positives,
+    # as one weighted sum (pair_losses is finite, so the zero weights of
+    # non-positive pairs cannot leak NaN)
+    return (pair_losses * _anchor_mean_weights(positive, logits.dtype)).sum()
 
 
 def constant_logit_baseline_on_device(
@@ -431,62 +436,34 @@ def _negative_log_sum_exp(logits: torch.Tensor, negative: torch.Tensor) -> torch
 
     Private helper - single caller is info_nce_on_device.
     Inputs: logits (N, N), negative (N, N) bool on the same device.
-    Output: (N,). A row with no negative holds a finite placeholder, never
-        the result of a logsumexp over an all -inf row: the masked logits
-        are filled with a finite value in such rows before the reduction
-        (torch.where), and _pair_losses selects those rows away.
+    Output: (N,), finite. Non-negatives are filled with half the dtype's
+        lowest value, not -inf: a row with no negative then has an lse
+        that far below every finite logit (its softplus terms are exactly
+        0, with a zero gradient), and no reduction ever runs over an all
+        -inf row (whose NaN gradient would poison the batch). Half, so
+        subtracting a logit cannot overflow to -inf.
     Side effects: none beyond autograd. Exceptions: none.
     """
-    has_negative = negative.any(dim=1, keepdim=True)
-    masked = logits.masked_fill(~negative, float("-inf"))
-    # Rows with no negative get finite zeros, so logsumexp never sees an
-    # all -inf row; _pair_losses discards those rows
-    finite = torch.where(has_negative, masked, torch.zeros_like(logits))
-    return torch.logsumexp(finite, dim=1)
+    fill = torch.finfo(logits.dtype).min / 2
+    return torch.logsumexp(logits.masked_fill(~negative, fill), dim=1)
 
 
-def _pair_losses(
-    logits: torch.Tensor, negative_lse: torch.Tensor, has_negative: torch.Tensor
-) -> torch.Tensor:
-    """Every (anchor, candidate) pair's InfoNCE term.
+def _anchor_mean_weights(positive: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    """Each pair's weight in the mean over each anchor's positives, then
+    over the anchors with one: 1 / (the anchor's positive count x the
+    number of anchors with a positive) on positive pairs, 0 elsewhere.
 
     Private helper - single caller is info_nce_on_device.
-    Inputs: logits (N, N); negative_lse (N,), finite; has_negative (N,)
-        bool.
-    Output: (N, N): logaddexp(l[i, j], negative_lse[i]) - l[i, j] where
-        anchor i has a negative, exactly 0 (torch.where, zero gradient)
-        where it has none. Only positive pairs are read later.
-    Side effects: none beyond autograd. Exceptions: none.
+    Inputs: positive (N, N) bool; dtype (the logits').
+    Output: (N, N) dtype, no grad; all 0 when no anchor has a positive.
+        Counts are clamped to 1 on the device, so no sync.
+    Side effects: none. Exceptions: none.
     """
-    terms = torch.logaddexp(logits, negative_lse.unsqueeze(1)) - logits
-    return torch.where(has_negative.unsqueeze(1), terms, torch.zeros_like(terms))
-
-
-def _mean_over_anchors(
-    pair_losses: torch.Tensor, positive: torch.Tensor
-) -> torch.Tensor:
-    """Mean over each anchor's positives, then over anchors with one.
-
-    Private helper - single caller is info_nce_on_device.
-    Inputs: pair_losses (N, N), positive (N, N) bool on the same device.
-    Output: scalar. Non-positive pairs are excluded with torch.where (not
-        multiplication), so their values cannot leak NaN; the anchor count
-        is clamped to 1 on the device, so no sync.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    # Each anchor's mean over its positives
-    positive_sums = torch.where(
-        positive, pair_losses, torch.zeros_like(pair_losses)
-    ).sum(dim=1)
-    positive_counts = positive.sum(dim=1)
-    anchor_means = positive_sums / positive_counts.clamp(min=1)
-
-    # Mean over the anchors that have a positive
-    is_anchor = positive_counts > 0
-    anchor_total = torch.where(
-        is_anchor, anchor_means, torch.zeros_like(anchor_means)
-    ).sum()
-    return anchor_total / is_anchor.sum().clamp(min=1)
+    with torch.no_grad():
+        positive_counts = positive.sum(dim=1)
+        anchors = (positive_counts > 0).sum().clamp(min=1)
+        per_anchor = positive_counts.clamp(min=1) * anchors
+        return (positive / per_anchor.unsqueeze(1)).to(dtype)
 
 
 class ContrastiveLoss(Protocol):

@@ -11,7 +11,10 @@ from extraction:
   neighbour-neighbour pairs of one group are neither positive nor
   negative.
 
-Self pairs and two rows of the same card are neither. A pair from two
+Self pairs and two rows of the same card are neither. The layout part of
+both masks depends only on the group shape, B, k and the device, so it is
+built once per combination (_layout_masks, memoized) and each draw only
+removes the same-card pairs. A pair from two
 group slots is a negative. Groups are drawn uniformly with replacement
 (O(G) per step, as the replica drew its anchors), so a small structure
 serves any G; a group drawn twice fills two slots, and its two copies'
@@ -21,9 +24,10 @@ Every draw runs on the structures' device, from the caller's generator,
 with no host read (rule 1) and no per-group Python loop.
 """
 
+import functools
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Generic, Protocol
+from typing import Callable, Generic, Protocol
 
 import torch
 
@@ -156,14 +160,18 @@ class _GroupSampler(ABC, Generic[P]):
         # Each group's k card rows, anchor first: [G, k] -> [B]
         rows = self._group_rows(structures, group_ids, generator).reshape(-1)
 
-        # Each row's variant slot, then the two masks from the layout
+        # Each row's variant slot, then the two masks: the cached layout's,
+        # less the same-card pairs
         variants = _variant_slots(tensors.inputs, split, rows.shape[0], generator)
-        same_group, is_anchor = _batch_layout(
-            rows.shape[0], self._spec.cards_per_group, rows.device
+        positive_layout, negative_layout = _layout_masks(
+            type(self)._positive_pairs,
+            rows.shape[0],
+            self._spec.cards_per_group,
+            rows.device,
         )
         other_card = rows.unsqueeze(1) != rows.unsqueeze(0)
-        positives = self._positive_pairs(same_group, is_anchor) & other_card
-        negatives = ~same_group & other_card
+        positives = positive_layout & other_card
+        negatives = negative_layout & other_card
         return TrainingBatch(
             tensors.inputs.rows.game, split, rows, variants, positives, negatives
         )
@@ -180,13 +188,14 @@ class _GroupSampler(ABC, Generic[P]):
         """
         ...
 
+    @staticmethod
     @abstractmethod
     def _positive_pairs(
-        self, same_group: torch.Tensor, is_anchor: torch.Tensor
+        same_group: torch.Tensor, is_anchor: torch.Tensor
     ) -> torch.Tensor:
         """Which ordered pairs of the batch the group's shape makes
-        positive, before same-card pairs are removed. Device ops only (no
-        host data, so no copy per step).
+        positive, before same-card pairs are removed. Static and pure, so
+        _layout_masks can memoize its result per (B, k, device).
 
         Inputs: same_group (bool [B, B], True on the diagonal too),
             is_anchor (bool [B], each group's first row).
@@ -216,8 +225,9 @@ class DeckSampler(_GroupSampler[DeckGroups]):
         )
         return structures.decks.members[positions].long()
 
+    @staticmethod
     def _positive_pairs(
-        self, same_group: torch.Tensor, is_anchor: torch.Tensor
+        same_group: torch.Tensor, is_anchor: torch.Tensor
     ) -> torch.Tensor:
         """See _GroupSampler: a clique, every pair of one group (the
         diagonal goes with the same-card pairs)."""
@@ -254,8 +264,9 @@ class NeighbourSampler(_GroupSampler[NeighbourLists]):
         anchors = structures.anchors[group_ids].long().unsqueeze(1)
         return torch.cat([anchors, neighbours.members[positions].long()], dim=1)
 
+    @staticmethod
     def _positive_pairs(
-        self, same_group: torch.Tensor, is_anchor: torch.Tensor
+        same_group: torch.Tensor, is_anchor: torch.Tensor
     ) -> torch.Tensor:
         """See _GroupSampler: a star, pairs of one group with the anchor on
         either side; neighbour-neighbour pairs stay out."""
@@ -349,18 +360,29 @@ def _variant_slots(
     return torch.full((batch_size,), TEST_SLOT, dtype=torch.int64, device=device)
 
 
-def _batch_layout(
-    batch_size: int, cards_per_group: int, device: torch.device
+@functools.lru_cache(maxsize=32)
+def _layout_masks(
+    positive_pairs: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    batch_size: int,
+    cards_per_group: int,
+    device: torch.device,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Private helper - single consumer is _GroupSampler.draw. The
-    group-by-group layout as masks, built on device from aranges.
+    group-by-group layout's two masks, built on device from aranges once
+    per (shape, B, k, device) and then reused (memoized: a run holds one
+    or two entries). The returned tensors are shared: read them, never
+    write them.
 
-    Inputs: batch_size (B), cards_per_group (k), device.
-    Output: (same_group bool [B, B]: i // k == j // k; is_anchor bool [B]:
-        i % k == 0).
-    Side effects: none. Exceptions: none.
+    Inputs: positive_pairs (a sampler class's _positive_pairs, which
+        names the group shape), batch_size (B), cards_per_group (k),
+        device.
+    Output: (positive layout bool [B, B]: positive_pairs(same_group,
+        is_anchor), with same_group i // k == j // k and is_anchor
+        i % k == 0; negative layout bool [B, B]: ~same_group).
+    Side effects: fills the memo. Exceptions: none.
     """
     positions = torch.arange(batch_size, device=device)
     group = positions // cards_per_group
     same_group = group.unsqueeze(1) == group.unsqueeze(0)
-    return same_group, positions % cards_per_group == 0
+    is_anchor = positions % cards_per_group == 0
+    return positive_pairs(same_group, is_anchor), ~same_group

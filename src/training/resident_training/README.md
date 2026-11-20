@@ -141,7 +141,7 @@ The script follows this order, so the cheap failures come first:
    `resident_config.yaml` (the config as run, its `model:` block
    pointing at the copy), then `train()`.
 
-**The outer loop.** Only the embedding head trains: AdamW over its
+**The outer loop.** Only the embedding head trains: fused AdamW over its
 parameters at `head_lr` times the schedule's multiplier, whose horizon
 is `steps_per_round × max_rounds`. Each round draws every step's source
 up front on the CPU (`diet_choices`, seeded per round), so choosing a
@@ -280,7 +280,9 @@ draws one source, so a batch holds one game and one kind.
    cards is positive), a teacher neighbour group is a **star** (only
    anchor–neighbour pairs are positive; neighbour–neighbour pairs are
    neither positive nor negative). Self-pairs and two rows of the same
-   card are neither.
+   card are neither. The layout part of both masks depends only on the
+   shape, B, k and the device, so it is built once and reused; a draw
+   only removes the same-card pairs.
 6. **Loss.** InfoNCE scores each (row, positive) pair against that row's
    negatives and averages; the KL loss instead compares each row's
    student softmax over the batch with the teacher's. Every row is an

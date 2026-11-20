@@ -205,6 +205,20 @@ class TestMasks:
         i, j = fives
         assert not batch.positives[i, j] and not batch.negatives[i, j]
 
+    def test_a_cached_layout_is_not_changed_by_draws(self) -> None:
+        # Draws share the memoized layout; every batch's masks are fresh
+        # tensors, so writing one cannot reach the next batch
+        tensors = _deck_tensors([[1, 2, 3], [4, 5, 6]])
+        sampler = DeckSampler(SamplerSpec(2, 3))
+        first = sampler.draw(tensors, Split.TRAIN, _generator(0))
+        first.positives.fill_(False)
+        first.negatives.fill_(False)
+
+        second = sampler.draw(tensors, Split.TRAIN, _generator(0))
+
+        assert second.positives.sum().item() == 2 * 3 * 2  # 2 cliques of 3
+        assert second.negatives.sum().item() == 6 * 3
+
     @pytest.mark.parametrize("seed", range(5))
     def test_masks_are_disjoint_with_an_empty_diagonal(self, seed: int) -> None:
         for batch in _some_batches(seed):

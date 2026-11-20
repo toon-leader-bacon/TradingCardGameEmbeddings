@@ -149,6 +149,32 @@ directly here are shared by more than one family (or, like
     cards in the table, or no negative), `n_dropped_games`. Also writes
     `per_deck.csv` (one row per scored deck, with its per-tier AUCs) for
     paired comparison across encoders scored on the same decks.
+
+    **What the number does and does not measure.** It answers "are this
+    deck's cards closer to each other than to a random same-game card?",
+    which is a fair retrieval question, computed correctly. But a
+    negative can be outside the deck for two reasons: the cards (they do
+    not go together, or one is weak), or the data source (it could never
+    have been in this deck). The score mixes both, in proportions that
+    differ by game, so absolute values and cross-game comparisons are
+    weaker evidence than they look; comparing encoders on the same decks
+    is safer. Known cases:
+    - MTG: ~97% of the deck box is 17lands draft/sealed decks, each built
+      from one set's pool, so for most evaluation decks almost every
+      negative is from another set; the score is largely "same set?".
+    - Dominion: every deck is from Isotropic, which offered 7 of 17
+      expansions; ~79% of each deck's negatives could not have been in
+      it, and untrained cards that sit near everything can push the score
+      below chance.
+    - Lorcana: decks come from dated tournaments, so cards from later sets
+      could not have been in them.
+    Which cards could *not* have been in a deck is provable only from a
+    source's known pool, a Limited deck's set, or a dated deck plus card
+    release dates (a deck built today can hold cards of every era). A
+    model that changes where untrained or out-of-era cards sit (e.g.
+    self-positive anchors for cards in no deck) moves this score through
+    that confound, not only through better synergy. Candidate fixes are
+    in `src/evaluation/TODO.md`.
   - [deck_score.py](deck_retrieval/deck_score.py): `DeckScore` and
     `anchor_aucs`, one deck's scoring.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
