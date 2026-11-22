@@ -41,6 +41,19 @@ Not built; noted 2026-11-22 while designing the hyperparameter sweeps.
   their copies (or 1 + ln copies, as the teacher's `CopyCountRule`
   offers) would test whether how often a card is played should shape
   its pairs.
+- [ ] **Per-deck k: every valid member** (the human, 2026-11-22). Today
+  one k is shared by a source, and a deck group with fewer than k
+  visible distinct cards is dropped. Deck groups are small: the median
+  is 9-27 TRAIN-visible distinct cards by game
+  (`experiments/2026-11-22_resident_knob_sweeps`, Log, "Deck group
+  sizes"). A dynamic k would take each deck's group whole, so one deck
+  gives 13 members and another 9, and nothing is dropped. It needs a
+  ragged batch: a variable number of cards per group in one step, and an
+  InfoNCE / SupCon loss that masks by group rather than assuming k per
+  group. A fixed card budget per batch (B cards) is the natural
+  replacement for `groups_per_batch`. Worth building if the knob sweep
+  shows larger k helps (the natural end point is the largest k each
+  deck supports). The same applies to teacher stars.
 - [ ] **A warmup-stable-decay schedule** (MiniCPM, arXiv:2404.06395) in
   `src/training/common/learning_rate_schedule.py` beside `constant` and
   `cosine`: a short decay from any stable-phase checkpoint, so one run
