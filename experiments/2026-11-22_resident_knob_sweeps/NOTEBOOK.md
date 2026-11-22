@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting review (batch 0 done)
+**Status:** running (batch 1)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -776,6 +776,10 @@ games, not only a larger group (Known confounds, updated).
 - 15:50 · [base_s3 done](bench_notes/2026-11-22_1550_base_s3.md): exit 0, 7.9 min; final ranking statistic 0.8609; Gundam 0.576 (peak 0.593 at round 2)
 - 15:58 · [base_s4 done](bench_notes/2026-11-22_1558_base_s4.md): exit 0, 7.8 min; final ranking statistic 0.8521; Gundam 0.554
 - 16:05 · [batch 0 wrap-up](bench_notes/2026-11-22_1605_batch0_wrapup.md): 5/5 runs done, 41 min. Ranking statistic 0.8547 ± 0.0040 (SD, n = 5), so the bar is 0.008. Gundam 0.561 ± 0.016, below the frozen mean (0.575)
+
+### 2026-11-22 · Batch 1 (lab_technician)
+
+- 17:05 · [lr3e-5_t0.0175 done](bench_notes/2026-11-22_1705_lr3e-5_t0.0175.md): exit 0, 7.7 min; final ranking statistic 0.8419; Gundam 0.589 (peak 0.604 at round 2)
 
 ## Results
 
