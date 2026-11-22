@@ -788,6 +788,7 @@ games, not only a larger group (Known confounds, updated).
 - 17:52 · [lr0.0001_t0.035 done](bench_notes/2026-11-22_1752_lr0.0001_t0.035.md): exit 0, 7.8 min; final ranking statistic 0.8511; Gundam 0.573 (peak 0.597 at round 0)
 - 18:01 · [lr0.0001_t0.07 done](bench_notes/2026-11-22_1801_lr0.0001_t0.07.md): exit 0, 7.9 min; final ranking statistic 0.8498; Gundam 0.576 (peak 0.605 at round 0)
 - 18:09 · [lr0.0001_t0.14 done](bench_notes/2026-11-22_1809_lr0.0001_t0.14.md): exit 0, 8.1 min; final ranking statistic 0.8283; Gundam 0.567 (peak 0.592 at round 0)
+- 18:18 · [lr0.0001_t0.28 done](bench_notes/2026-11-22_1818_lr0.0001_t0.28.md): exit 0, 8.7 min; final ranking statistic 0.8060; Gundam 0.539 (peak 0.562 at round 1)
 
 ## Results
 
