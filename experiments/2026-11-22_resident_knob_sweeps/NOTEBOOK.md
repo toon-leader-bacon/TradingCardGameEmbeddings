@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** proposed
+**Status:** running (batch 0)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -767,6 +767,10 @@ launch.
 
 k = 16 stays, read as a selection of the most varied decks in the 4-of
 games, not only a larger group (Known confounds, updated).
+
+### 2026-11-22 · Batch 0 (lab_technician)
+
+- 15:25 · [base_s0 done](bench_notes/2026-11-22_1525_base_s0.md): exit 0, 7.7 min; final ranking statistic 0.8504; Gundam 0.574 (peak 0.606 at round 1)
 
 ## Results
 
