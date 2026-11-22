@@ -1,10 +1,12 @@
 """Fit a token whitening for a frozen text encoder and save it.
 
     PYTHONPATH=. python scripts/fit_whitening.py \
-        --holdout-from configs/training/<run>.yaml \
+        --holdout-from configs/<trainer>/<run>.yaml \
         --out data/whitening/modernbert_tokens.pt
 
-Only TRAIN-tier cards of the run's holdout are sampled (held-out games
+--holdout-from takes either trainer's run config (object or resident):
+only its `holdout:` and `model.checkpoint` are read, which both keep at
+the same place. Only TRAIN-tier cards of the run's holdout are sampled (held-out games
 never), so the stats can be used by any run with that same holdout; a run
 with another holdout refuses them. Without --holdout-from every card may
 be sampled (HoldoutSpec.no_holdout()), for offline analysis only. A run
@@ -37,10 +39,10 @@ from src.run_logging import (
 )
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.object_training.dojo_catalog import DOJO_CATALOG
 from src.training.common.card_shelf import CardShelf
-from src.training.object_training.run_config import RunConfig, parse_run_config
 from src.training.common.config_parsing.config_document import read_config_document
+from src.training.common.config_parsing.config_section import ConfigSection
+from src.training.common.config_parsing.holdout_parsing import parse_holdout
 
 _logger = script_logger(__file__)
 
@@ -57,6 +59,15 @@ class CommandLine:
     device: str
     out: Path
     logging: LoggingSettings
+
+
+@dataclass(frozen=True)
+class RunHoldout:
+    """What the fit takes from a run config: its holdout (which cards may
+    be sampled) and its text encoder's checkpoint."""
+
+    holdout: HoldoutSpec
+    checkpoint: str
 
 
 def parse_command_line() -> CommandLine:
@@ -77,7 +88,8 @@ def parse_command_line() -> CommandLine:
     parser.add_argument(
         "--holdout-from",
         type=Path,
-        help="a run config: sample its TRAIN tier only, fit its text encoder",
+        help="a run config (either trainer): sample its TRAIN tier only, fit "
+        "its text encoder",
     )
     parser.add_argument(
         "--games",
@@ -89,7 +101,9 @@ def parse_command_line() -> CommandLine:
     parser.add_argument(
         "--components", type=int, help="dimensions to keep (default: all)"
     )
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
     parser.add_argument("--out", type=Path, required=True)
     add_logging_arguments(parser)
     args = parser.parse_args()
@@ -112,7 +126,8 @@ def main() -> int:
     Side effects: loads card binders, may download the checkpoint, runs
         the text encoder on the device, writes the stats file, logs a
         summary.
-    Exceptions: ValueError for a bad config or an empty sample;
+    Exceptions: ValueError for a bad holdout or model.checkpoint, or an
+        empty sample;
         FileNotFoundError for a missing binder.
 
     Example:
@@ -122,10 +137,10 @@ def main() -> int:
     configure_logging(command_line.logging)
 
     # The run's holdout and text encoder, or no holdout and the default
-    config = _run_config_of(command_line.holdout_from)
-    holdout = config.plan.holdout if config else HoldoutSpec.no_holdout()
+    run = _run_holdout_of(command_line.holdout_from)
+    holdout = run.holdout if run else HoldoutSpec.no_holdout()
     checkpoint = command_line.checkpoint or (
-        config.model.checkpoint if config else DEFAULT_PRETRAINED_CHECKPOINT
+        run.checkpoint if run else DEFAULT_PRETRAINED_CHECKPOINT
     )
     games = command_line.games or _games_with_binders(holdout)
     sample_options = CalibrationSampleOptions(
@@ -152,16 +167,24 @@ def main() -> int:
     return 0
 
 
-def _run_config_of(config_path: Path | None) -> RunConfig | None:
-    """Private helper - single consumer is main.
+def _run_holdout_of(config_path: Path | None) -> RunHoldout | None:
+    """Private helper - single consumer is main. Reads only `holdout:`
+    and `model.checkpoint`, so either trainer's run config serves; the
+    rest of the config is not checked.
 
     Inputs: config_path (a run config) or None.
-    Output: the parsed RunConfig, or None.
-    Side effects: reads the config. Exceptions: ValueError for a bad config.
+    Output: RunHoldout, or None.
+    Side effects: reads the config.
+    Exceptions: ValueError naming the location for a missing or bad
+        holdout section or model.checkpoint.
     """
     if config_path is None:
         return None
-    return parse_run_config(read_config_document(config_path), tuple(DOJO_CATALOG))
+    root = ConfigSection(read_config_document(config_path), "config")
+    return RunHoldout(
+        holdout=parse_holdout(root.required_section("holdout")),
+        checkpoint=root.required_section("model").required("checkpoint", str),
+    )
 
 
 def _games_with_binders(holdout: HoldoutSpec) -> tuple[GameId, ...]:

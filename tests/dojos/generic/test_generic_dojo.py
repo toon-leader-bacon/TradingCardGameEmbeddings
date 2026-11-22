@@ -35,7 +35,7 @@ from src.dojos.loss.standardized_label_loss import StandardizedLabelLoss
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.schema.type_hints import TrainingDatum
 
@@ -294,7 +294,7 @@ def test_batches_can_be_replayed(tmp_path: Path) -> None:
 
 
 def test_held_out_cards_are_invisible_to_the_train_split_only(tmp_path: Path) -> None:
-    holdout = HoldoutSpec(seed=1, tier_ratios=(1, 1, 1), held_out_games=frozenset())
+    holdout = HoldoutSpec(seed=1, tier_ratios=(1, 1, 1), held_out_games=HeldOutGames())
     cards = [_card(f"c{i}") for i in range(60)]
     by_tier = {
         tier: {
@@ -607,7 +607,9 @@ class TestCalibration:
     ) -> None:
         # Every card of a held-out game is VALIDATION-tier: TRAIN sees none
         holdout = HoldoutSpec(
-            seed=0, tier_ratios=(8, 1, 1), held_out_games=frozenset({GameId.MTG})
+            seed=0,
+            tier_ratios=(8, 1, 1),
+            held_out_games=HeldOutGames.of_tiers(validation={GameId.MTG}),
         )
         with pytest.raises(ValueError, match="no TRAIN example"):
             _dojo(tmp_path, [_card("held out")], holdout)

@@ -492,7 +492,9 @@ def build_deck_groups(
         (41200, 312)
     """
     # Validate: the deck snapshot and split index belong to this row space
-    _require_decks_of(snapshot, split_index, rows, min_members)
+    if min_members < 2:
+        raise ValueError(f"min_members must be at least 2, got {min_members}")
+    require_deck_snapshot_of(snapshot, split_index, rows)
 
     deck_rows = split_index.rows_of(split)
     visible = rows.visible[split]
@@ -608,24 +610,24 @@ def build_single_card_groups(
     return SingleCardGroups(rows, split, cards)
 
 
-def _require_decks_of(
-    snapshot: DeckSnapshot,
-    split_index: DeckSplitIndex,
-    rows: CardRows,
-    min_members: int,
+def require_deck_snapshot_of(
+    snapshot: DeckSnapshot, split_index: DeckSplitIndex, rows: CardRows
 ) -> None:
-    """Private helper - single consumer is build_deck_groups.
+    """Refuse a deck snapshot or split index built for another row space:
+    the snapshot must index rows' game and card snapshot, and the split
+    index must number that snapshot under rows' holdout. build_deck_groups
+    and the scoring sets (game_scoring) both check this before reading.
 
-    Inputs: as build_deck_groups. Output: none. Side effects: none.
+    Inputs: snapshot, split_index, rows. Output: none. Side effects: none.
     Exceptions: ValueError if snapshot.source_game != rows.game,
         snapshot.stamp.card_snapshot != rows.snapshot_stamp,
-        split_index.snapshot_stamp != snapshot.stamp,
-        split_index.deck_split_key != rows.holdout.deck_split_key(game),
-        or min_members < 2.
+        split_index.snapshot_stamp != snapshot.stamp, or
+        split_index.deck_split_key != rows.holdout.deck_split_key(game).
+
+    Example:
+        >>> require_deck_snapshot_of(decks, split_index, rows)
     """
     game = rows.game
-    if min_members < 2:
-        raise ValueError(f"min_members must be at least 2, got {min_members}")
     if snapshot.source_game != game:
         raise ValueError(
             f"the deck snapshot is {snapshot.source_game.value}'s, not {game.value}'s"
@@ -645,10 +647,36 @@ def _require_decks_of(
         )
 
 
+def deck_member_mask(
+    snapshot: DeckSnapshot, deck_rows: np.ndarray, row_count: int
+) -> np.ndarray:
+    """bool [row_count]: the card rows that appear in at least one of
+    deck_rows' decks, gathered _DECK_CHUNK decks at a time. Not filtered
+    by any split's visibility (a caller masks it; the sentinel can be
+    marked when a deck lists the Unknown card).
+
+    Inputs: snapshot, deck_rows (int64), row_count (the card snapshot's).
+    Output: bool numpy array. Side effects: reads the mapped snapshot.
+    Exceptions: none.
+
+    Example:
+        >>> deck_member_mask(snapshot, split_index.rows_of(Split.TRAIN), rows.count).sum()
+        24811
+    """
+    result = np.zeros(row_count, dtype=bool)
+    for start in range(0, len(deck_rows), _DECK_CHUNK):
+        _, card_rows = _deck_card_slots(
+            snapshot, deck_rows[start : start + _DECK_CHUNK]
+        )
+        result[card_rows] = True
+    return result
+
+
 def _deck_card_slots(
     snapshot: DeckSnapshot, deck_rows: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Private helper - single consumer is build_deck_groups. Gathers the
+    """Private helper - consumers are build_deck_groups and
+    deck_member_mask. Gathers the
     CSR segments of deck_rows in one pass (np.repeat over segment
     lengths, no per-deck loop).
 

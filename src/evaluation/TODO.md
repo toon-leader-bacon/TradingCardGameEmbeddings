@@ -129,3 +129,20 @@ report 1 in its `reviews/`):
   (nearest-centroid, cluster agreement, deck AUC). Encoders differ in
   mean cosine from 0.53 to 0.99, which confounds the cross-encoder
   comparisons.
+
+## Device scoring follow-ups
+
+`device_scoring/` and `scripts/score_encoders.py` are built
+(2026-11-21). Still open:
+
+- **Missing-card recall@k** as a device metric: drop one card from a
+  deck, rank the game's cards by cosine to the mean of the rest;
+  `recall@k` and MRR, from `ScoringDecks`. The labels already exist for
+  six games (`data/metrics/final_decks/held_out_card_<game>.parquet`).
+- **`scripts/run_evaluation.py` onto the scorer**, retiring the
+  Gwent-only prototype's deck AUC path; `score_encoders.py`'s encoder
+  loading and config parsing then have two consumers and move to `src/`.
+- **Score HELDOUT_ANCHOR from ALL's anchor AUCs**: the two views share
+  mates and negatives, so one pass with per-view anchor weights would
+  halve the deck work per round (measure first; today's cost is small).
+

@@ -85,7 +85,10 @@ def run_document(run_directory: Path, **overrides: Any) -> ConfigDocument:
 
 
 class FakeShelf:
-    """The four CardShelf methods assembly calls, over the fake game."""
+    """The four CardShelf methods assembly calls, over the fake game. MTG
+    is the fake game; any other game (a held-out one) is the same cards
+    and decks under that game's id, built once per game, and a held-out
+    game's decks all take its tier's split, as HoldoutSpec deals them."""
 
     def __init__(self) -> None:
         self.cards = mtg_cards(CARD_COUNT)
@@ -94,20 +97,34 @@ class FakeShelf:
         self.deck_splits = [
             Split.TEST if deck % 3 == 0 else Split.TRAIN for deck in range(_DECK_COUNT)
         ]
+        self._snapshots: dict[GameId, CardSnapshot] = {GameId.MTG: self.snapshot}
+        self._deck_snapshots: dict[GameId, DeckSnapshot] = {GameId.MTG: self.decks}
 
     def card_snapshot(self, game: GameId) -> CardSnapshot:
-        return self.snapshot
+        if game not in self._snapshots:
+            self._snapshots[game] = snapshot_of(self.cards, game)
+        return self._snapshots[game]
 
     def deck_snapshot(self, game: GameId, deck_box_path: Path) -> DeckSnapshot:
-        return self.decks
+        if game not in self._deck_snapshots:
+            self._deck_snapshots[game] = deck_snapshot_of(
+                self.card_snapshot(game), _decks()
+            )
+        return self._deck_snapshots[game]
 
     def deck_split_index(
         self, snapshot: DeckSnapshot, holdout: HoldoutSpec
     ) -> DeckSplitIndex:
-        return split_index_of(snapshot, holdout, self.deck_splits)
+        tier = holdout.held_out_games.get(snapshot.source_game)
+        splits = self.deck_splits if tier is None else [tier.deck_split] * _DECK_COUNT
+        return split_index_of(snapshot, holdout, splits)
 
     def card_lookup(self, games: Sequence[GameId]) -> CardLookup:
         return lookup_of(self.cards)
+
+    def decks_as_lists(self) -> list[list[int]]:
+        """Each deck's card rows, as the deck snapshot holds them."""
+        return _decks()
 
 
 @dataclass

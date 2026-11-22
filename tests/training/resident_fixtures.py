@@ -11,12 +11,12 @@ from src.data_refinement.snapshots.stamps import CardSnapshotStamp
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from tests.dojos.mods.card_ids import content_uuid
 
 SENTINEL_UUID = UUID(int=0)
 STAMP = CardSnapshotStamp("binder-v1", 1)
-HOLDOUT = HoldoutSpec(seed=0, tier_ratios=(8, 1, 1), held_out_games=frozenset())
+HOLDOUT = HoldoutSpec(seed=0, tier_ratios=(8, 1, 1), held_out_games=HeldOutGames())
 
 
 def card_of(raw_content: dict[str, Any], game: GameId = GameId.MTG) -> GenericCard:

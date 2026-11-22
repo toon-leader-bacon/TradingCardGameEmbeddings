@@ -12,7 +12,7 @@ from src.data_refinement.snapshots.stamps import CardSnapshotStamp, DeckSnapshot
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import TopKNeighbours
 from src.teacher.teacher_inputs import TeacherInputs
@@ -32,7 +32,7 @@ def all_train_holdout(
     return HoldoutSpec(
         seed=0,
         tier_ratios=(1, 0, 0),
-        held_out_games=held_out_games,
+        held_out_games=HeldOutGames.of_tiers(validation=held_out_games),
         deck_split_ratios=(1, 0, 0),
     )
 

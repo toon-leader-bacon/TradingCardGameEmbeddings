@@ -4,6 +4,7 @@ from uuid import UUID
 import numpy as np
 import pytest
 
+from src.schema.holdout import HeldOutGames
 from src.schema.game_id import GameId
 from src.teacher import teacher_cache as teacher_cache_module
 from src.teacher.neighbour_rules import TopKNeighbours
@@ -98,7 +99,9 @@ class TestLoadOrBuildTeacher:
 
     def test_held_out_game_raises(self, tmp_path: Path) -> None:
         binder, cards = binder_and_cards(2)
-        holdout = all_train_holdout(held_out_games=frozenset({GameId.MTG}))
+        holdout = all_train_holdout(
+            held_out_games=HeldOutGames.of_tiers(validation={GameId.MTG})
+        )
         inputs = teacher_inputs(tmp_path / "decks", binder, [cards], holdout)
 
         with pytest.raises(ValueError, match="held out"):

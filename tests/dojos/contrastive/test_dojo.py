@@ -17,7 +17,7 @@ from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
 from src.dojos.mods.card_field_mods import RandomKeyMaskMod
 from src.dojos.mods.mod import MASK_TOKEN
 from src.dojos.mods.mod_pipeline import ModPipeline
-from src.schema.holdout import HoldoutSpec, UnknownDeckSplitError
+from src.schema.holdout import HeldOutGames, HoldoutSpec, UnknownDeckSplitError
 from src.schema.splits import Split
 from src.schema.card import GenericCard, GenericDeck, Provenance
 from src.schema.data_source import DataSource
@@ -109,7 +109,7 @@ def _deck_holdout(
     return HoldoutSpec(
         seed=1,
         tier_ratios=(1, 0, 0),
-        held_out_games=frozenset(),
+        held_out_games=HeldOutGames(),
         deck_split_ratios=deck_split_ratios,
     )
 
@@ -391,7 +391,7 @@ class TestVersionCheck:
             )
 
     def test_a_holdout_with_no_deck_split_is_refused(self) -> None:
-        unknown = HoldoutSpec(1, (1, 0, 0), frozenset(), deck_split_ratios=None)
+        unknown = HoldoutSpec(1, (1, 0, 0), HeldOutGames(), deck_split_ratios=None)
         with pytest.raises(UnknownDeckSplitError):
             ContrastiveDojo(
                 dealer=_dealer_with_decks(2),

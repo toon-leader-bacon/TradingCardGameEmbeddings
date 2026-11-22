@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from src.evaluation.intrinsic.deck_retrieval.deck_auc_summary import (
+    bootstrap_interval,
     summarize_deck_scores,
 )
 from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore
@@ -89,3 +90,20 @@ class TestSummarizeDeckScores:
         scores = [_score(list(rng.random(3))) for _ in range(50)]
         result = _summary(scores, draws=500)
         assert result["deck_auc_lo95"] < result["deck_auc"] < result["deck_auc_hi95"]
+
+
+class TestBootstrapInterval:
+    def test_brackets_the_mean(self) -> None:
+        values = np.array([0.6, 0.7, 0.8, 0.9])
+        lower, upper = bootstrap_interval(values, 500, np.random.default_rng(0))
+        assert lower <= values.mean() <= upper
+
+    def test_one_value_has_no_width(self) -> None:
+        assert bootstrap_interval(np.array([0.7]), 10, np.random.default_rng(0)) == (
+            0.7,
+            0.7,
+        )
+
+    def test_no_values_are_refused(self) -> None:
+        with pytest.raises(ValueError):
+            bootstrap_interval(np.array([]), 10, np.random.default_rng(0))

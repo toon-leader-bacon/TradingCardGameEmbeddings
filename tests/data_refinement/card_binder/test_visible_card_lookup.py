@@ -6,7 +6,7 @@ from src.data_refinement.card_binder.visible_card_lookup import VisibleCardLooku
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 
 
@@ -25,7 +25,7 @@ def _card(name: str, game: GameId = GameId.MTG) -> GenericCard:
 
 
 def _binder_with_one_card_per_tier() -> tuple[CardBinder, HoldoutSpec, dict]:
-    spec = HoldoutSpec(3, (4, 3, 3), frozenset())
+    spec = HoldoutSpec(3, (4, 3, 3), HeldOutGames())
     binder = CardBinder()
     by_tier: dict[CardTier, GenericCard] = {}
     i = 0

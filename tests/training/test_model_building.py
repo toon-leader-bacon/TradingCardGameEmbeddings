@@ -14,7 +14,7 @@ from src.encoder_model.pooling.attention_pooling import AttentionPooling
 from src.encoder_model.pooling.mean_pooling import MeanPooling
 from src.encoder_model.pooling.transformer_pooling import TransformerPooling
 from src.encoder_model.whitening.whitening_stats import WhiteningStats
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.training.common import model_building
 from src.training.common.model_building import (
     WHITENING_STATS_COPY_NAME,
@@ -118,9 +118,9 @@ def test_stats_from_another_holdout_are_refused(tmp_path: Path) -> None:
 
 def test_stats_under_another_deck_split_are_accepted(tmp_path: Path) -> None:
     # Whitening samples cards, never decks: only card tiers must match
-    fitted_under = HoldoutSpec(1, (8, 1, 1), frozenset(), deck_split_ratios=None)
+    fitted_under = HoldoutSpec(1, (8, 1, 1), HeldOutGames(), deck_split_ratios=None)
     spec = _whitening_spec(tmp_path, fitted_under)
-    run_holdout = HoldoutSpec(1, (8, 1, 1), frozenset(), deck_split_ratios=(6, 2, 2))
+    run_holdout = HoldoutSpec(1, (8, 1, 1), HeldOutGames(), deck_split_ratios=(6, 2, 2))
     require_whitening_fits_run(spec, run_holdout)
 
 

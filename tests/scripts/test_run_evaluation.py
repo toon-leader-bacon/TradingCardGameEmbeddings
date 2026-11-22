@@ -9,7 +9,7 @@ import pytest
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 
 _SCRIPT = Path("scripts/run_evaluation.py")
 
@@ -26,7 +26,7 @@ def _holdout(deck_split_ratios: tuple[float, float, float] | None) -> HoldoutSpe
     return HoldoutSpec(
         seed=0,
         tier_ratios=(1, 0, 0),
-        held_out_games=frozenset(),
+        held_out_games=HeldOutGames(),
         deck_split_ratios=deck_split_ratios,
     )
 

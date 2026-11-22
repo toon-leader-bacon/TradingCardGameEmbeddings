@@ -3,7 +3,10 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore, anchor_aucs
+from src.evaluation.intrinsic.deck_retrieval.deck_retrieval_auc import (
+    _member_aucs as anchor_aucs,  # the adapter onto device_scoring's anchor_aucs
+)
+from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore
 from src.schema.game_id import GameId
 
 

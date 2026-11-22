@@ -2,8 +2,9 @@
 run config (src/training/resident_training/resident_config.py).
 
 Reads the YAML, applies any --set overrides, builds the model, assembles
-every source (structures first, then X once per game), constructs the
-ResidentTrainer, then trains. Everything a run produces lands in its
+every source (structures and TEST scoring sets first, then X once per
+game, the sources and the round scorer), constructs the ResidentTrainer,
+then trains. Everything a run produces lands in its
 run_directory, which must not exist yet:
 
     <run_directory>/
@@ -15,6 +16,10 @@ run_directory, which must not exist yet:
         samples.csv           VRAM, RAM and feature cache every 10 s
         latest/               the last round's encoder files + manifest.json
         round<NNNN>/          each round's, with keep_round_encoders
+        scores.csv            with an evaluation: block, every round's TEST
+                              scores per game (and "mean")
+        best/                 with an evaluation: block, the best round's
+                              encoder files (its selection value highest)
         run.log               the full log
 
 Usage (from the project root, in the ROCm venv for a GPU run):
@@ -62,8 +67,11 @@ from src.training.common.run_directory import require_new_run_directory
 from src.training.resident_training.assembly import (
     AssembledStructures,
     AssemblyContext,
-    assemble_sources,
+    assemble_inputs,
+    assemble_scoring_sets,
     assemble_structures,
+    round_scorer_of,
+    sources_on,
     structure_counts,
 )
 from src.training.resident_training.resident_config import (
@@ -169,16 +177,20 @@ def main() -> int:
     ).to(config.device)
 
     with closing_feature_cache(model):
-        # 4: structures, the --check report, then X and the sources
+        # 4: structures and TEST scoring sets (the --check report), then X,
+        # the sources and the round scorer
         context = AssemblyContext(CardShelf(), config, model)
         structures = assemble_structures(context)
         log_structure_counts(structures)
-        sources = assemble_sources(context, structures)
+        scoring_sets = assemble_scoring_sets(context, structures)
+        inputs_by_game = assemble_inputs(context, structures)
+        sources = sources_on(context, structures, inputs_by_game)
+        scorer = round_scorer_of(scoring_sets, inputs_by_game, config.scoring)
 
         # 5: the trainer records the run directory's copy of the stats
         run_spec = with_run_whitening_stats(config.model, config.run_directory)
         trainer = ResidentTrainer(
-            dataclasses.replace(config, model=run_spec), sources, model
+            dataclasses.replace(config, model=run_spec), sources, model, scorer
         )
 
         # 6: --check stops here, having written nothing

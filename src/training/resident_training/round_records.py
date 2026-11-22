@@ -4,7 +4,9 @@ A RoundRecord holds host floats only (read from the device once, at the
 round's end). RoundRecorder writes it: one rounds.csv row per source (the
 object trainer's format, so existing readers work), one round_totals.csv
 row, and the `latest/` (and optionally `round<NNNN>/`) checkpoint in the
-shared encoder-file format plus a resident manifest.json.
+shared encoder-file format plus a resident manifest.json. A scored run
+(RoundRecord.scores set) also gets scores.csv rows and a `best/`
+checkpoint: the round with the highest selection value so far.
 """
 
 import json
@@ -13,6 +15,7 @@ from pathlib import Path
 from typing import Mapping
 
 from src.encoder_model.card_encoder_model import CardEncoderModel
+from src.evaluation.device_scoring.game_scores import MEAN_PREFIX
 from src.schema.holdout import HoldoutSpec
 from src.training.common.model_spec import ModelSpec
 from src.training.common.recording.csv_table import append_csv_rows
@@ -22,6 +25,7 @@ from src.training.common.recording.encoder_files import (
     staged_directory,
     write_encoder_files,
 )
+from src.training.resident_training.round_scorer import RoundScores
 from src.training.common.recording.rounds_csv import (
     DojoStatus,
     RoundRow,
@@ -31,7 +35,11 @@ from src.training.common.recording.rounds_csv import (
 ROUNDS_FILE = "rounds.csv"
 ROUND_TOTALS_FILE = "round_totals.csv"
 SAMPLES_FILE = "samples.csv"
+SCORES_FILE = "scores.csv"
 LATEST_DIRECTORY = "latest"
+BEST_DIRECTORY = "best"
+# scores.csv's game for the macro means over games
+MEAN_GAME = "mean"
 # rounds.csv's phase for every resident row, and its dojo name prefix
 RESIDENT_PHASE = "resident"
 _DOJO_PREFIX = "resident."
@@ -43,6 +51,7 @@ _ROUND_TOTALS_HEADER = (
     "normalized_train_loss",
     "clipped_steps",
 )
+_SCORES_HEADER = ("round_index", "steps", "game", "scalar", "value")
 
 
 @dataclass(frozen=True)
@@ -74,6 +83,7 @@ class RoundRecord:
     normalized_train_loss: mean over the round's steps of loss / baseline.
     clipped_steps: steps whose gradient norm exceeded max_grad_norm (0
     without clipping).
+    scores: the round's RoundScorer result; None for an unscored run.
     """
 
     round_index: int
@@ -84,6 +94,7 @@ class RoundRecord:
     normalized_train_loss: float
     test_loss_by_source: Mapping[str, SourceLoss]
     clipped_steps: int
+    scores: RoundScores | None = None
 
     def round_rows(self, elapsed_seconds: float) -> list[RoundRow]:
         """This round as rounds.csv rows: one per TEST source, phase
@@ -116,7 +127,10 @@ class RoundRecord:
 
 class RoundRecorder:
     """Writes each RoundRecord into the run directory. Construction touches
-    no file (the trainer's constructor may build one under --check)."""
+    no file (the trainer's constructor may build one under --check).
+
+    Holds the best selection value written to best/ so far: the resident
+    trainer never resumes a run, so it never needs restoring."""
 
     def __init__(
         self,
@@ -133,6 +147,7 @@ class RoundRecorder:
         self._spec = spec
         self._holdout = holdout
         self._keep_round_encoders = keep_round_encoders
+        self._best_value: float | None = None
 
     def record(
         self, record: RoundRecord, model: CardEncoderModel, elapsed_seconds: float
@@ -144,7 +159,9 @@ class RoundRecorder:
         Output: none.
         Side effects: appends to rounds.csv and round_totals.csv; replaces
             latest/; writes round<NNNN>/ with keep_round_encoders (each
-            through staged_directory + write_encoder_files + manifest.json).
+            through staged_directory + write_encoder_files + manifest.json);
+            with record.scores, appends to scores.csv and replaces best/
+            when the selection value beats every earlier round's.
         Exceptions: OSError; ValueError from write_encoder_files.
 
         Example:
@@ -161,6 +178,28 @@ class RoundRecorder:
         if self._keep_round_encoders:
             name = round_directory_name(record.round_index)
             self._write_checkpoint(run_directory / name, record, model)
+
+        # A scored round: its scores, and best/ when it is the best so far
+        if record.scores is not None:
+            _append_scores(run_directory, record, record.scores)
+            if self._is_new_best(record.scores):
+                self._write_checkpoint(run_directory / BEST_DIRECTORY, record, model)
+
+    def _is_new_best(self, scores: RoundScores) -> bool:
+        """Private helper - single consumer is record. Whether scores'
+        selection value beats every earlier round's (a round without one
+        never does); remembers it when it does.
+
+        Inputs: scores. Output: bool. Side effects: may update the best
+        value. Exceptions: none.
+        """
+        value = scores.selection_value
+        if value is None or (
+            self._best_value is not None and value <= self._best_value
+        ):
+            return False
+        self._best_value = value
+        return True
 
     def _write_checkpoint(
         self, directory: Path, record: RoundRecord, model: CardEncoderModel
@@ -231,6 +270,34 @@ def _append_round_total(run_directory: Path, record: RoundRecord) -> None:
     append_csv_rows(run_directory / ROUND_TOTALS_FILE, _ROUND_TOTALS_HEADER, [row])
 
 
+def _append_scores(
+    run_directory: Path, record: RoundRecord, scores: RoundScores
+) -> None:
+    """Private helper - single consumer is RoundRecorder.record. One
+    scores.csv row per (game, scalar), then one per macro mean under game
+    MEAN_GAME (the "mean." prefix dropped).
+
+    Inputs: run_directory, record, scores. Output: none.
+    Side effects: appends to the file. Exceptions: OSError.
+    """
+    rows: list[tuple[object, ...]] = [
+        (record.round_index, record.steps, game.value, scalar, value)
+        for game, scalars in scores.by_game.items()
+        for scalar, value in scalars.items()
+    ]
+    rows += [
+        (
+            record.round_index,
+            record.steps,
+            MEAN_GAME,
+            name.removeprefix(MEAN_PREFIX),
+            value,
+        )
+        for name, value in scores.means.items()
+    ]
+    append_csv_rows(run_directory / SCORES_FILE, _SCORES_HEADER, rows)
+
+
 def _manifest_json(record: RoundRecord) -> str:
     """Private helper - single consumer is RoundRecorder._write_checkpoint.
     The record as the checkpoint's manifest.json text.
@@ -253,7 +320,26 @@ def _manifest_json(record: RoundRecord) -> str:
         "train_loss_by_source": _losses_json(record.train_loss_by_source),
         "test_loss_by_source": _losses_json(record.test_loss_by_source),
     }
+    if record.scores is not None:
+        document["scores"] = _scores_json(record.scores)
     return json.dumps(document, indent=2, sort_keys=True)
+
+
+def _scores_json(scores: RoundScores) -> dict[str, object]:
+    """Private helper - single consumer is _manifest_json. The round's
+    scores: per game, the macro means, the selection and its value.
+
+    Inputs: scores. Output: JSON-ready dict. Side effects: none.
+    Exceptions: none.
+    """
+    return {
+        "by_game": {
+            game.value: dict(scalars) for game, scalars in scores.by_game.items()
+        },
+        "means": dict(scores.means),
+        "selection": scores.selection.name,
+        "selection_value": scores.selection_value,
+    }
 
 
 def _losses_json(losses: Mapping[str, SourceLoss]) -> dict[str, dict[str, object]]:

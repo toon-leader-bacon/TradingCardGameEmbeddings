@@ -39,7 +39,7 @@ from src.dojos.loss.regression_objective import RegressionObjective  # noqa: E40
 from src.evaluation.extrinsic.learning_curves import plot_learning_curves  # noqa: E402
 from src.evaluation.extrinsic.run_extrinsic import run_extrinsic  # noqa: E402
 from src.schema.splits import Split  # noqa: E402
-from src.schema.holdout import HoldoutSpec  # noqa: E402
+from src.schema.holdout import HeldOutGames, HoldoutSpec  # noqa: E402
 from src.training.object_training.dojo_catalog import DOJO_CATALOG, CardShelf, DojoBuildContext, build_dojos  # noqa: E402
 from src.training.object_training.plan import HardwareLimits  # noqa: E402
 
@@ -51,7 +51,7 @@ CONTROL_SEEDS = (0, 1, 2)
 
 def gwent_dojos(config) -> list:
     held = config.plan.holdout
-    holdout = HoldoutSpec(seed=held.seed, tier_ratios=held.tier_ratios, held_out_games=frozenset())
+    holdout = HoldoutSpec(seed=held.seed, tier_ratios=held.tier_ratios, held_out_games=HeldOutGames())
     context = DojoBuildContext(
         shelf=CardShelf(),
         holdout=holdout,

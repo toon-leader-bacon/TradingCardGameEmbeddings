@@ -3,8 +3,10 @@
 from pathlib import Path
 
 import numpy as np
+import torch
 from sklearn.metrics import silhouette_score
 
+from src.evaluation.device_scoring.geometry import nearest_centroid
 from src.evaluation.intrinsic.label_agreement.card_sample import CardSample
 from src.evaluation.intrinsic.embedding_analysis import (
     AnalysisResult,
@@ -92,47 +94,21 @@ def _nearest_centroid_scalars(
     "n_scored_cards", over the cards whose label has >= 2 cards (at least
     two, by the precondition). Side effects: none. Exceptions: none.
 
-    Each card is compared with every label's centroid; its own label's
-    centroid excludes the card: (sum - card) / (count - 1).
+    device_scoring's nearest_centroid (the one definition: each card's own
+    label centroid excludes the card) on float64 CPU tensors.
     """
-    # Label index, per-label sums and counts
-    names, label_index, counts = np.unique(
-        labels, return_inverse=True, return_counts=True
+    _, label_index, counts = np.unique(labels, return_inverse=True, return_counts=True)
+    accuracy, majority = nearest_centroid(
+        torch.from_numpy(np.ascontiguousarray(vectors, dtype=np.float64)),
+        torch.from_numpy(label_index.astype(np.int64)),
+        len(counts),
+        torch.arange(len(labels)),
     )
-    sums = np.zeros((len(names), vectors.shape[1]), dtype=np.float64)
-    np.add.at(sums, label_index, vectors)
-    centroids = sums / counts[:, None]
-
-    # Squared distance from every card to every label centroid
-    distances = _squared_distances(vectors, centroids)
-
-    # Replace each scored card's own-label distance with its leave-one-out one
-    scored = counts[label_index] >= 2
-    rows = np.flatnonzero(scored)
-    own = label_index[rows]
-    left_out = (sums[own] - vectors[rows]) / (counts[own] - 1)[:, None]
-    distances[rows, own] = np.sum((vectors[rows] - left_out) ** 2, axis=1)
-
-    # Score only the cards that had a leave-one-out centroid
-    predicted = np.argmin(distances[rows], axis=1)
     return {
-        "nearest_centroid_accuracy": float(np.mean(predicted == own)),
-        "majority_baseline": float(counts[counts >= 2].max() / len(rows)),
-        "n_scored_cards": float(len(rows)),
+        "nearest_centroid_accuracy": float(accuracy),
+        "majority_baseline": float(majority),
+        "n_scored_cards": float((counts[label_index] >= 2).sum()),
     }
-
-
-def _squared_distances(points: np.ndarray, centers: np.ndarray) -> np.ndarray:
-    """Inputs: points (n, d), centers (k, d). Output: (n, k) squared
-    Euclidean distances, float64, clipped at 0 against rounding. Side
-    effects: none. Exceptions: none."""
-    points64 = points.astype(np.float64)
-    result = (
-        np.sum(points64**2, axis=1)[:, None]
-        - 2.0 * points64 @ centers.T
-        + np.sum(centers**2, axis=1)[None, :]
-    )
-    return np.maximum(result, 0.0)
 
 
 def _require_a_repeated_label(labels: np.ndarray) -> None:

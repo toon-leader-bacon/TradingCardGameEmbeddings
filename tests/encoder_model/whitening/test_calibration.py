@@ -22,11 +22,13 @@ from src.encoder_model.whitening.whitening_stats import WhiteningStats
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from tests.encoder_model.fakes import HIDDEN, FakeTextEncoder
 
 HOLDOUT = HoldoutSpec(
-    seed=0, tier_ratios=(8, 1, 1), held_out_games=frozenset({GameId.GWENT})
+    seed=0,
+    tier_ratios=(8, 1, 1),
+    held_out_games=HeldOutGames.of_tiers(validation={GameId.GWENT}),
 )
 
 

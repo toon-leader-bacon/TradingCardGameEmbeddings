@@ -28,6 +28,7 @@ flowchart LR
     D --> T[training]
     E[encoder_model] --> T
     T -->|checkpoints + Trainer| V[evaluation]
+    V -->|device scoring| T
     E --> V
     D --> V
     CB --> V
@@ -57,7 +58,7 @@ Two flows hand data between containers as files on disk:
 | [`dojos/`](dojos/README.md) | in progress | Training tasks: each yields batches within the trainer's budget and scores embeddings with its own small decoder head and loss. |
 | [`teacher/`](teacher/README.md) | in progress (provisional placement) | Per-game teacher vectors from deck co-occurrence (PPMI + SVD, no text), and each card's teacher neighbours, cached per holdout under `data/teachers/`. The student (the encoder) trains on them through the `teacher_contrastive.<game>` dojos. |
 | [`training/`](training/README.md) | in progress | Two trainers over shared building blocks (`common/`): the object trainer (`object_training/`: phases, rounds and steps over a diet of dojos, with saturation-based stopping, fault isolation and checkpointing; runs from a YAML config via `scripts/run_training.py`, on CPU or GPU) and the resident trainer (`resident_training/`: the embedding head on device-resident tensors; runs from a YAML config via `scripts/run_resident_training.py`; GPU acceptance runs pending). |
-| [`evaluation/`](evaluation/README.md) | in progress | Post-training evaluation of encoder checkpoints (intrinsic: embedding-table analyses against card labels; extrinsic: fresh-dojo-head curves on a frozen encoder via `Trainer`). Distinct from a training run's own TEST signal on a trainable encoder. |
+| [`evaluation/`](evaluation/README.md) | in progress | Post-training evaluation of encoder checkpoints (intrinsic: embedding-table analyses against card labels; extrinsic: fresh-dojo-head curves on a frozen encoder via `Trainer`). Also `device_scoring/`: embeddings scored on the device from index tensors, the one definition of each statistic, which the resident trainer calls each round on TEST. |
 
 ## Logging
 

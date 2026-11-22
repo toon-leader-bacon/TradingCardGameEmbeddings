@@ -43,7 +43,17 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/x.yaml --c
   outer loop over the sources (diet, AdamW, schedule, TEST scoring);
   `diet_choices`, a round's per-step source draws.
 - [round_records.py](round_records.py): `SourceLoss`, `RoundRecord`, and
-  `RoundRecorder`, which writes the CSVs and checkpoints.
+  `RoundRecorder`, which writes the CSVs and checkpoints (`scores.csv`
+  and `best/` for a scored run).
+- [scoring_spec.py](scoring_spec.py): `ScoringSpec` and
+  `parse_scoring_spec`, the optional `evaluation:` block (see "Per-round
+  scoring" below).
+- [game_scoring.py](game_scoring.py): one game -> what
+  `evaluation/device_scoring` scores it on (`scoring_set_of`,
+  `row_space_key_of`, `label_column_of`, `LabelSource`) and its
+  embeddings (`canonical_embeddings`); shared with the offline driver.
+- [round_scorer.py](round_scorer.py): `RoundScorer` and `RoundScores`,
+  every trained game scored after a round.
 - [step_timing.py](step_timing.py): `StepTimer` and `TimingWindow`,
   where a step's time goes (see "Timing" below); `timing.csv`.
 - [card_rows.py](card_rows.py): `CardRows`, one game's row space: its
@@ -109,10 +119,10 @@ run_directory: data/runs/<experiment>/<run>   # must not exist yet
 device: cuda
 seed: 0
 precision: fp16                # how X is encoded and cached; the step runs fp32
-holdout: {...}
+holdout: {...}                 # held_out_games: [gwent] or {test: [gundam], validation: [gwent]}
 model: {...}                   # mean pooling, no group attention, no trainable text layers
 teacher: {...}                 # only with a teacher_neighbours source
-games: {mtg: {deck_box_path: data/final/decks/mtg.db}}   # optional
+games: {mtg: {deck_box_path: data/final/decks/mtg.db}}   # optional; also a scored held-out game's
 sources:                       # the diet; each named <game>.<kind>
   - {game: mtg, positives: teacher_neighbours, weight: 80}
   - {game: mtg, positives: decks, weight: 80}
@@ -167,13 +177,20 @@ The script follows this order, so the cheap failures come first:
    refuses any other pairing. The result keeps config order.
 4. Log `structure_counts`: kept, dropped and largest group per source
    and split. Nothing has been encoded yet, so a sweep over k is cheap.
-5. `assemble_sources`: refuse an empty split (named by source), build X
-   once per game (logging its `VariantTally`), then one `GroupSource`
-   per source on X's device, built by its structures
-   (`batch_source_on`). A game's sources share one `CardInputs`.
-6. Construct `ResidentTrainer`, which only validates. `--check` stops
-   here, having written nothing.
-7. Create the run directory: the whitening stats copy and
+5. With an `evaluation:` block, `assemble_scoring_sets`: each trained
+   game's TEST scoring set on the CPU, logged (decks, members, labelled
+   rows).
+6. `assemble_inputs`: refuse an empty split (named by source), then
+   build X once per game (logging its `VariantTally`); `sources_on`: one
+   `GroupSource` per source on X's device, built by its structures
+   (`batch_source_on`). A game's sources share one `CardInputs`
+   (`assemble_sources` is the two together). `round_scorer_of` moves the
+   scoring sets beside X and builds the `RoundScorer` (None without an
+   `evaluation:` block).
+7. Construct `ResidentTrainer`, which only validates (a scorer must be
+   built for the config's `evaluation:` block, and only then). `--check`
+   stops here, having written nothing.
+8. Create the run directory: the whitening stats copy and
    `resident_config.yaml` (the config as run, its `model:` block
    pointing at the copy), then `train()`.
 
@@ -210,11 +227,76 @@ round, and `RoundRecorder` writes:
                           holdout.json and manifest.json (the RoundRecord,
                           train and TEST loss per source)
     round<NNNN>/          the same per round, with keep_round_encoders
+    scores.csv            scored runs: one row per (round, game, scalar);
+                          game "mean" for the macro means over games
+    best/                 scored runs: the checkpoint of the round with the
+                          highest selection value so far, its manifest.json
+                          holding that round's scores
     run.log
 ```
 
 `load_checkpoint_model(run_directory / "latest", device, precision)`
-rebuilds the trained model from a checkpoint alone.
+rebuilds the trained model from a checkpoint alone (`best/` too).
+
+## Per-round scoring
+
+An optional `evaluation:` block scores every trained game, and every
+TEST-tier held-out game, after each round, on TEST only (VALIDATION and
+VALIDATION-tier games never enter the trainer;
+`scripts/score_encoders.py --final` scores them offline), and keeps the
+best round's checkpoint in `best/`:
+
+```yaml
+evaluation:
+  decks_per_game: 512        # TEST decks per game, seeded (min_cards 4)
+  seed: 0
+  labels:                    # optional: metric parquets of a scored game
+    - {game: hearthstone, grouping: class, parquets: [...]}
+  selection: mean.deck_auc.heldout_anchor
+```
+
+Per trained game, `scoring_set_of(rows, shelf, Split.TEST, ...)` builds
+an `evaluation/device_scoring` `GameScoringSet`:
+
+- decks: up to `decks_per_game` TEST decks (`sample_scoring_decks`, in
+  `deck_ordering_key` order), each keeping its TEST-visible members;
+- negatives: every TEST-visible row; `train_tier`: TRAIN-tier rows;
+  `played`: rows in some TRAIN deck (`deck_member_mask`);
+- population (labels, effective rank, mean cosine): TEST-tier cards,
+  which no training example holds (cold start);
+- labels: each `labels:` source's parquets coded over the rows.
+
+The deck snapshot and split index are checked against the rows first
+(`require_deck_snapshot_of`, the check `build_deck_groups` makes). After
+the round's TEST losses, `RoundScorer.score(head)` embeds each game's
+TEST-slot text (`canonical_embeddings`: X's slot 0 through the head, in
+eval mode, restored after), scores it (`score_game`; one host read per
+game) and takes the macro means. The scalars are `evaluation/
+device_scoring`'s (`deck_auc.<all | heldout_anchor | train_tier |
+played>`, `label.<grouping>.<nearest_centroid | majority>`,
+`effective_rank`, `mean_cosine`). `selection` is `mean.<scalar>` or
+`<game>.<scalar>`, refused at parse time unless the scalar is selectable
+(higher is better and depends on the embeddings: deck AUC, nearest
+centroid, effective rank); `best/` is replaced only when a round beats
+every earlier one (the recorder holds the best value; runs never
+resume).
+
+**TEST-tier held-out games.** With `held_out_games: {test: [gundam]}`
+every Gundam card is TEST-tier and every Gundam deck a TEST deck, so no
+source, teacher or whitening fit may use it, and the scoring scores it
+every round. `ScoringSpec.scored_held_out_deck_boxes` lists those games
+with their deck boxes (a `games:` entry's, else the default; such an
+entry is refused without an `evaluation:` block), derived from the
+holdout at parse time; `ResidentRunConfig` refuses a scoring spec whose
+games differ from the holdout's TEST tier. Assembly keeps their rows
+apart (`AssembledStructures.scored_held_out_rows`: no kind or coverage
+sees them), builds their X with the run's `inputs:` recipes and their
+TEST scoring sets beside the trained games'. Their scalars appear in
+`scores.csv` under their game and stay out of `mean.*` (the macro means
+are over the trained games). Every card is cold start, so
+`deck_auc.heldout_anchor` equals `deck_auc.all`; `train_tier` and
+`played` are always empty, so `<game>.deck_auc.train_tier` and
+`<game>.deck_auc.played` are refused as its selection.
 
 ## Timing
 

@@ -1,5 +1,6 @@
 """summarize_deck_scores: the scalars DeckRetrievalAuc writes, from its
-scored decks. Private to DeckRetrievalAuc (single consumer).
+scored decks; bootstrap_interval: one game's per-deck interval, shared
+with the offline device-scoring driver (scripts/score_encoders.py).
 
 Every mean is unweighted at each level: anchors within a deck (DeckScore),
 decks within a game, games overall - so a game with many sampled decks
@@ -64,6 +65,32 @@ def summarize_deck_scores(
     return result
 
 
+def bootstrap_interval(
+    values: np.ndarray, draws: int, rng: np.random.Generator
+) -> tuple[float, float]:
+    """The 95% percentile bootstrap interval of values' mean: draws means
+    of values resampled with replacement, then their 2.5th and 97.5th
+    percentiles (_bootstrap_means, then the same percentiles as
+    _add_interval). The public face of this module's bootstrap, for the
+    offline scoring driver's per-game intervals; summarize_deck_scores
+    keeps the draws themselves, since its overall interval averages them
+    across games.
+
+    Inputs: values (n,), n >= 1; draws (>= 1); rng (advanced).
+    Output: (lower, upper). Side effects: advances rng.
+    Exceptions: ValueError if values is empty or draws < 1.
+
+    Example:
+        >>> bootstrap_interval(np.array([0.8, 0.9, 0.7]), 1000, np.random.default_rng(0))
+        (0.733, 0.867)
+    """
+    if len(values) == 0 or draws < 1:
+        raise ValueError(
+            f"need values and draws >= 1, got {len(values)} values, {draws} draws"
+        )
+    return _percentile_interval(_bootstrap_means(values, draws, rng))
+
+
 def _group_by_game(
     scores: Sequence[DeckScore], deck_value: Callable[[DeckScore], float | None]
 ) -> dict[GameId, np.ndarray]:
@@ -110,6 +137,14 @@ def _add_interval(scalars: dict[str, float], key: str, draw_means: np.ndarray) -
     Inputs: scalars (mutated), key, draw_means (draws,). Output: None.
     Side effects: writes two keys into scalars. Exceptions: none.
     """
+    lower, upper = _percentile_interval(draw_means)
+    scalars[f"{key}_lo95"] = lower
+    scalars[f"{key}_hi95"] = upper
+
+
+def _percentile_interval(draw_means: np.ndarray) -> tuple[float, float]:
+    """The 2.5th and 97.5th percentiles of draw_means.
+    Inputs: draw_means (draws,). Output: (lower, upper).
+    Side effects: none. Exceptions: none."""
     lower, upper = np.percentile(draw_means, [_LOWER_PERCENTILE, _UPPER_PERCENTILE])
-    scalars[f"{key}_lo95"] = float(lower)
-    scalars[f"{key}_hi95"] = float(upper)
+    return float(lower), float(upper)

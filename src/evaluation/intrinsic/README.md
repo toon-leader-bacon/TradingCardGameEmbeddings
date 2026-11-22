@@ -26,7 +26,8 @@ directly here are shared by more than one family (or, like
   unsampled: exp(entropy) of the centered vectors' variance shares, i.e.
   how many directions the embedding really uses (`effective_rank`,
   `effective_rank_fraction`, `top1_variance_share`,
-  `top5_variance_share`). Flags dimensional collapse.
+  `top5_variance_share`). Flags dimensional collapse. The shares are
+  `device_scoring`'s `variance_shares`, run on float64 CPU tensors.
 
 - [embedding/](embedding/): cards to stored vectors.
   - [select_corpus.py](embedding/select_corpus.py): `CorpusSpec` (games,
@@ -87,7 +88,8 @@ directly here are shared by more than one family (or, like
   - [label_compactness.py](label_agreement/label_compactness.py):
     `LabelCompactness`: `silhouette`, and `nearest_centroid_accuracy`
     with leave-one-out centroids (a card never votes for itself) next to
-    its `majority_baseline`. Needs some label with two or more cards.
+    its `majority_baseline`. Needs some label with two or more cards. The
+    nearest-centroid scalars are `device_scoring`'s `nearest_centroid`.
 
 - [projection/](projection/): an illustrative t-SNE picture; report it
   next to a numeric analysis. Samples through `label_agreement/`'s
@@ -120,7 +122,8 @@ directly here are shared by more than one family (or, like
     `EvaluationDeck` (`deck_uuid`, `source_game`, `card_uuids`: distinct,
     in deck order, the game's Unknown placeholder removed),
     `EvaluationDeckSpec` (`count` per game, `seed`, `min_cards`, default
-    4) and `sample_evaluation_decks(deck_lookup, game, holdout, spec)`: up
+    4; defined in `device_scoring/deck_sampling.py` with
+    `deck_ordering_key`, shared with the snapshot sampler there) and `sample_evaluation_decks(deck_lookup, game, holdout, spec)`: up
     to `count` of the game's VALIDATION decks under the holdout's deck
     split (`HoldoutSpec.deck_split_of`), ordered by sha256 of (seed, deck
     uuid), so the same box, holdout and spec give the same decks on any
@@ -175,8 +178,9 @@ directly here are shared by more than one family (or, like
     self-positive anchors for cards in no deck) moves this score through
     that confound, not only through better synergy. Candidate fixes are
     in `src/evaluation/TODO.md`.
-  - [deck_score.py](deck_retrieval/deck_score.py): `DeckScore` and
-    `anchor_aucs`, one deck's scoring.
+  - [deck_score.py](deck_retrieval/deck_score.py): `DeckScore`, one
+    deck's scoring; each anchor's AUC is `device_scoring`'s
+    `anchor_aucs`.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
     from every game's deck scores.
 

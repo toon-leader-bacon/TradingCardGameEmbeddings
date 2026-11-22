@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher import cooccurrence as cooccurrence_module
 from src.teacher.cooccurrence import CooccurrenceCounts, count_cooccurrence
@@ -131,7 +131,7 @@ class TestSelection:
         holdout = HoldoutSpec(
             seed=0,
             tier_ratios=(1, 1, 0),
-            held_out_games=frozenset(),
+            held_out_games=HeldOutGames(),
             deck_split_ratios=(1, 0, 0),
         )
         inputs = teacher_inputs(tmp_path, binder, [cards], holdout)
@@ -151,7 +151,7 @@ class TestSelection:
         holdout = HoldoutSpec(
             seed=0,
             tier_ratios=(1, 0, 0),
-            held_out_games=frozenset(),
+            held_out_games=HeldOutGames(),
             deck_split_ratios=(1, 1, 0),
         )
         inputs = teacher_inputs(tmp_path, binder, [cards] * 40, holdout)

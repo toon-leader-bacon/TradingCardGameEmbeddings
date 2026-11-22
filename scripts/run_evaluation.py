@@ -60,9 +60,9 @@ from src.evaluation.intrinsic.effective_rank import EffectiveRank
 from src.evaluation.intrinsic.embedding_analysis import EmbeddingAnalysis
 from src.evaluation.intrinsic.label_agreement.label_compactness import LabelCompactness
 from src.evaluation.intrinsic.projection.projection_plot import ProjectionPlot
+from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
 from src.evaluation.intrinsic.deck_retrieval.evaluation_decks import (
     EvaluationDeck,
-    EvaluationDeckSpec,
     sample_evaluation_decks,
 )
 from src.evaluation.intrinsic.embedding.embed_corpus import embed_corpus

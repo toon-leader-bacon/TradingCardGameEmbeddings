@@ -3,7 +3,12 @@
 from pathlib import Path
 
 import numpy as np
+import torch
 
+from src.evaluation.device_scoring.geometry import (
+    effective_rank_of_shares,
+    variance_shares,
+)
 from src.evaluation.intrinsic.embedding_analysis import (
     AnalysisResult,
     require_fresh_output_dir,
@@ -12,8 +17,6 @@ from src.evaluation.intrinsic.embedding_analysis import (
 from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
 
 _TOP_DIRECTIONS = 5
-# Centered energy below this fraction of the raw energy is rounding, not variance
-_RELATIVE_TOLERANCE = 1e-12
 
 
 class EffectiveRank:
@@ -60,7 +63,7 @@ class EffectiveRank:
 
         shares = _variance_shares(vectors)
         scalars = {
-            "effective_rank": _effective_rank(shares),
+            "effective_rank": float(effective_rank_of_shares(torch.from_numpy(shares))),
             "top1_variance_share": float(shares[0]),
             "top5_variance_share": float(shares[:_TOP_DIRECTIONS].sum()),
             "n_cards": float(len(vectors)),
@@ -74,24 +77,16 @@ class EffectiveRank:
 
 def _variance_shares(vectors: np.ndarray) -> np.ndarray:
     """Each principal direction's share of the centered vectors' variance,
-    largest first.
+    largest first: device_scoring's variance_shares (the one definition)
+    on float64 CPU tensors, refusing what it marks NaN.
 
     Inputs: vectors (n, d), n >= 2. Output: 1-D array summing to 1.
     Side effects: none.
     Exceptions: ValueError if the vectors have no variance at all (relative
         to their size, so float rounding in the mean does not count).
     """
-    centered = vectors - vectors.mean(axis=0)
-    energy = np.linalg.svd(centered, compute_uv=False) ** 2
-    total = energy.sum()
-    if total <= _RELATIVE_TOLERANCE * max(float((vectors**2).sum()), 1.0):
+    tensor = torch.from_numpy(np.ascontiguousarray(vectors, dtype=np.float64))
+    shares = variance_shares(tensor, torch.arange(len(vectors))).numpy()
+    if np.isnan(shares).any():
         raise ValueError("every card has the same vector: no variance to measure")
-    return energy / total
-
-
-def _effective_rank(shares: np.ndarray) -> float:
-    """exp(Shannon entropy) of shares; zero shares contribute nothing.
-    Inputs: shares (sum 1). Output: float in [1, len(shares)].
-    Side effects: none. Exceptions: none."""
-    positive = shares[shares > 0]
-    return float(np.exp(-(positive * np.log(positive)).sum()))
+    return shares

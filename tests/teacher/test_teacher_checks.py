@@ -6,7 +6,7 @@ import pytest
 
 from src.data_refinement.snapshots.stamps import CardSnapshotStamp
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_checks import require_split_teachers, require_teacher_matches
 from tests.teacher.teacher_fixtures import stamp, table_of
@@ -14,7 +14,7 @@ from tests.teacher.teacher_fixtures import stamp, table_of
 _HOLDOUT = HoldoutSpec(
     seed=0,
     tier_ratios=(8, 1, 1),
-    held_out_games=frozenset(),
+    held_out_games=HeldOutGames(),
     deck_split_ratios=(8, 1, 1),
 )
 _CARD_SNAPSHOT = CardSnapshotStamp("binder-v1", 1)

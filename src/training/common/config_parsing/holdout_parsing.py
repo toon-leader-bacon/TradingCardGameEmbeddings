@@ -2,7 +2,7 @@
 trainers make of a teacher's views against it."""
 
 from src.schema.game_id import GameId
-from src.schema.holdout import DEFAULT_DECK_SPLIT_RATIOS, HoldoutSpec
+from src.schema.holdout import DEFAULT_DECK_SPLIT_RATIOS, HeldOutGames, HoldoutSpec
 from src.teacher.teacher_settings import TeacherViews
 from src.training.common.config_parsing.config_section import (
     ConfigSection,
@@ -12,21 +12,34 @@ from src.training.common.config_parsing.config_section import (
 
 _TIER_COUNT = 3
 
+_HELD_OUT_KEY = "held_out_games"
+
+# The two forms held_out_games takes, for error messages
+_FORMS = (
+    "held_out_games takes a list of games (each validation-tier) or "
+    "{test: [games], validation: [games]}"
+)
+
 
 def parse_holdout(section: ConfigSection) -> HoldoutSpec:
-    """{"seed", "tier_ratios": [train, test, validation], "held_out_games":
-    [GameId values], "deck_split_ratios": [train, test, validation]} ->
-    HoldoutSpec; held_out_games optional (empty), deck_split_ratios
-    optional (HoldoutSpec's default).
+    """{"seed", "tier_ratios": [train, test, validation], "held_out_games",
+    "deck_split_ratios": [train, test, validation]} -> HoldoutSpec.
+    held_out_games (optional: none held out) is either a list of games,
+    each VALIDATION-tier, or a mapping {test: [games], validation:
+    [games]}, both keys optional; deck_split_ratios is optional
+    (HoldoutSpec's default).
 
     Inputs: section ("holdout"). Output: HoldoutSpec.
     Side effects: none.
-    Exceptions: ValueError for a ratio list that is not three numbers, or
-        an unknown game.
+    Exceptions: ValueError for a ratio list that is not three numbers, an
+        unknown game, a held_out_games that is neither form, an unknown
+        tier key, or a game under both tiers.
 
     Example:
-        >>> parse_holdout(ConfigSection({"seed": 0, "tier_ratios": [8, 1, 1]}, "holdout"))
-        HoldoutSpec(seed=0, tier_ratios=(8.0, 1.0, 1.0), ...)
+        >>> parse_holdout(ConfigSection({"seed": 0, "tier_ratios": [8, 1, 1],
+        ...     "held_out_games": {"test": ["gundam"], "validation": ["gwent"]}}, "holdout"))
+        HoldoutSpec(seed=0, ..., held_out_games=HeldOutGames({gundam: test, gwent:
+            validation}), ...)
     """
     seed = section.required("seed", int)
     tier_ratios = parse_ratios(section, "tier_ratios")
@@ -35,10 +48,7 @@ def parse_holdout(section: ConfigSection) -> HoldoutSpec:
         if section.has("deck_split_ratios")
         else DEFAULT_DECK_SPLIT_RATIOS
     )
-    games = frozenset(
-        parse_game(value, section.location_of("held_out_games"))
-        for value in section.optional_str_list("held_out_games")
-    )
+    games = _held_out_games_of(section)
     section.reject_unread_keys()
     return construct_at(
         section.where,
@@ -48,6 +58,52 @@ def parse_holdout(section: ConfigSection) -> HoldoutSpec:
             held_out_games=games,
             deck_split_ratios=deck_split_ratios,
         ),
+    )
+
+
+def _held_out_games_of(section: ConfigSection) -> HeldOutGames:
+    """Private helper - single consumer is parse_holdout.
+
+    Inputs: section (the holdout section; reads held_out_games).
+    Output: HeldOutGames: a list's games at VALIDATION; a mapping's per
+        tier; HeldOutGames() when absent.
+    Side effects: marks held_out_games (and the mapping's keys) read.
+    Exceptions: ValueError naming the location for a value that is
+        neither a list nor a mapping, an unknown game or tier key, or a
+        game under both tiers.
+    """
+    # The plain list (or nothing): every game VALIDATION-tier. Its errors
+    # (a scalar, an unknown game) name both forms
+    if not section.holds_mapping(_HELD_OUT_KEY):
+        try:
+            validation = _games_listed_at(section, _HELD_OUT_KEY)
+        except ValueError as error:
+            raise ValueError(f"{error} ({_FORMS})") from error
+        return HeldOutGames.of_tiers(validation=validation)
+
+    # The mapping: one list per tier, a game under both refused
+    tiers = section.required_section(_HELD_OUT_KEY)
+    test = _games_listed_at(tiers, "test")
+    validation = _games_listed_at(tiers, "validation")
+    tiers.reject_unread_keys()
+    return construct_at(
+        section.location_of(_HELD_OUT_KEY),
+        lambda: HeldOutGames.of_tiers(test=test, validation=validation),
+    )
+
+
+def _games_listed_at(section: ConfigSection, key: str) -> frozenset[GameId]:
+    """Private helper - consumer is _held_out_games_of: section[key] (an
+    optional list) as games, each through parse_game.
+
+    Inputs: section, key. Output: frozenset[GameId] (empty when absent).
+    Side effects: marks key read.
+    Exceptions: ValueError naming the location for an unknown game or a
+        value that is not a list of strings.
+    """
+    return frozenset(
+        parse_game(value, section.location_of(key))
+        for value in section.optional_str_list(key)
     )
 
 

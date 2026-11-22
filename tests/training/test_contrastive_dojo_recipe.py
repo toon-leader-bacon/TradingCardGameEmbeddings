@@ -8,7 +8,7 @@ import pytest
 
 from src.dojos.file_managers.deck_split_index import deck_split_tag
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.training.object_training.dojo_recipes import contrastive_dojo_recipe
 from src.training.common.card_shelf import CardShelf
 from src.training.object_training.dojo_recipes.contrastive_dojo_recipe import (
@@ -24,15 +24,15 @@ def _tag(holdout: HoldoutSpec) -> str:
 
 
 def test_runs_under_different_deck_splits_never_share_a_cache() -> None:
-    a = HoldoutSpec(0, (8, 1, 1), frozenset())
-    b = HoldoutSpec(1, (8, 1, 1), frozenset())
+    a = HoldoutSpec(0, (8, 1, 1), HeldOutGames())
+    b = HoldoutSpec(1, (8, 1, 1), HeldOutGames())
     assert _tag(a) != _tag(b)
 
 
 def test_runs_under_the_same_deck_split_share_a_cache() -> None:
     # Card tiers and other held-out games do not change one game's deck split
-    a = HoldoutSpec(0, (8, 1, 1), frozenset())
-    b = HoldoutSpec(0, (1, 0, 0), frozenset({GameId.GWENT}))
+    a = HoldoutSpec(0, (8, 1, 1), HeldOutGames())
+    b = HoldoutSpec(0, (1, 0, 0), HeldOutGames.of_tiers(validation={GameId.GWENT}))
     assert _tag(a) == _tag(b)
 
 

@@ -7,10 +7,12 @@ import torch
 
 from src.encoder_model.whitening.whitening_stats import WhiteningStats
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 
 HOLDOUT = HoldoutSpec(
-    seed=3, tier_ratios=(8, 1, 1), held_out_games=frozenset({GameId.GWENT})
+    seed=3,
+    tier_ratios=(8, 1, 1),
+    held_out_games=HeldOutGames.of_tiers(validation={GameId.GWENT}),
 )
 
 

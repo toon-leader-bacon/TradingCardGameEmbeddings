@@ -10,7 +10,7 @@ from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from tests.snapshot_fixtures import (
     binder_with_cards,
@@ -41,7 +41,7 @@ def _holdout(
     return HoldoutSpec(
         seed=1,
         tier_ratios=(1, 0, 0),
-        held_out_games=held_out_games,
+        held_out_games=HeldOutGames.of_tiers(validation=held_out_games),
         deck_split_ratios=deck_split_ratios,
     )
 
@@ -119,7 +119,9 @@ class TestPartition:
         assert sorted(dealt) == sorted(deck.nocab_uuid for deck in decks)
 
     def test_a_held_out_games_decks_are_all_validation(self) -> None:
-        holdout = _holdout(held_out_games=frozenset({GameId.MTG}))
+        holdout = _holdout(
+            held_out_games=HeldOutGames.of_tiers(validation={GameId.MTG})
+        )
         assert _split_counts(dealer_over(_decks(10), holdout)) == (0, 0, 10)
 
     def test_deck_count_matches_decks_dealt(self) -> None:

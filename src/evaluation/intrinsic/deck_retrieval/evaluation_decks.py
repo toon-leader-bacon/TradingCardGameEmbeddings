@@ -7,16 +7,21 @@ labels come from labels/. Precedent: DeckSample.from_deck_box
 also takes a seeded sample of decks with distinct known cards. It ranks
 with uuids_ranked_randomly, has no split filter and holds CSR arrays this
 sampler does not need; deduplicating deck-sampling code is deferred to one
-later pass.
+later pass. EvaluationDeckSpec and deck_ordering_key are device_scoring's
+(deck_sampling.py), shared with the snapshot-based sampler there, so one
+seed orders decks the same way on both paths.
 """
 
-import hashlib
 import logging
 from dataclasses import dataclass
 from uuid import UUID
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_lookup import DeckLookup
+from src.evaluation.device_scoring.deck_sampling import (
+    EvaluationDeckSpec,
+    deck_ordering_key,
+)
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -42,29 +47,6 @@ class EvaluationDeck:
     card_uuids: tuple[UUID, ...]
 
 
-@dataclass(frozen=True)
-class EvaluationDeckSpec:
-    """How many decks to sample, and how.
-
-    count: decks wanted per game (fewer when the game has fewer).
-    seed: orders the candidates; the same seed gives the same decks.
-    min_cards: a deck needs at least this many distinct known cards.
-
-    Inputs: none (data holder). Output: n/a. Side effects: none.
-    Exceptions: ValueError if count < 1 or min_cards < 2.
-    """
-
-    count: int
-    seed: int
-    min_cards: int = 4
-
-    def __post_init__(self) -> None:
-        if self.count < 1:
-            raise ValueError(f"count must be >= 1, got {self.count}")
-        if self.min_cards < 2:
-            raise ValueError(f"min_cards must be >= 2, got {self.min_cards}")
-
-
 def sample_evaluation_decks(
     deck_lookup: DeckLookup,
     game: GameId,
@@ -77,8 +59,9 @@ def sample_evaluation_decks(
     The order is the sha256 of (seed, deck uuid), so it is the same across
     box rebuilds and machines and does not depend on SQLite row order. The
     VALIDATION candidates' (key, uuid) pairs are held in memory: a tenth of
-    the game's decks at the default 8/1/1 split, but every deck of a game
-    in holdout.held_out_games (all its decks are VALIDATION) - about 50 MB
+    the game's decks at the default 8/1/1 split, but every deck of a
+    VALIDATION-tier held-out game (all its decks are VALIDATION; a
+    TEST-tier one has none, so its sample is empty) - about 50 MB
     per million decks. Decks are loaded one at a
     time, in key order, until spec.count qualify. Card tiers are not
     filtered: the VALIDATION view sees every tier.
@@ -132,27 +115,18 @@ def sample_evaluation_decks(
 def _ranked_validation_uuids(
     deck_lookup: DeckLookup, game: GameId, holdout: HoldoutSpec, seed: int
 ) -> list[UUID]:
-    """game's VALIDATION deck uuids, sorted by _ordering_key.
+    """game's VALIDATION deck uuids, sorted by deck_ordering_key.
 
     Inputs: deck_lookup, game, holdout, seed. Output: list of UUID.
     Side effects: streams deck_lookup.all_uuids(game).
     Exceptions: UnknownDeckSplitError if holdout has no deck split.
     """
     keyed = [
-        (_ordering_key(seed, deck_uuid), deck_uuid)
+        (deck_ordering_key(seed, deck_uuid), deck_uuid)
         for deck_uuid in deck_lookup.all_uuids(game)
         if holdout.deck_split_of(deck_uuid, game) == Split.VALIDATION
     ]
     return [deck_uuid for _, deck_uuid in sorted(keyed)]
-
-
-def _ordering_key(seed: int, deck_uuid: UUID) -> bytes:
-    """sha256 of f"{seed}:{deck_uuid}": a stable, seeded sort key.
-
-    Inputs: seed, deck_uuid. Output: 32-byte digest. Side effects: none.
-    Exceptions: none.
-    """
-    return hashlib.sha256(f"{seed}:{deck_uuid}".encode()).digest()
 
 
 def _evaluation_deck_of(deck: GenericDeck, placeholder: UUID) -> EvaluationDeck:

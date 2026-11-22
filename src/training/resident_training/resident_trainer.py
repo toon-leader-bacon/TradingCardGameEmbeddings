@@ -10,13 +10,16 @@ drawn up front on the CPU from the diet weights (seeded per round, so
 picking a step's source reads no device value); per-source train loss
 and baseline accumulate on the device and are read every log_every
 steps and at round end (rule 1). After the round: a fixed-seed TEST
-loss per source, then RoundRecorder writes the CSVs and checkpoints.
+loss per source, the RoundScorer's scores when the run has one (TEST
+decks and TEST-tier cards of every trained game; never VALIDATION), then
+RoundRecorder writes the CSVs and checkpoints (best/ for a scored run).
 
 Construction only validates (rule 2) and touches no file, so --check
 can build the trainer; train() writes.
 """
 
 import contextlib
+import dataclasses
 import logging
 import time
 from dataclasses import dataclass
@@ -41,6 +44,7 @@ from src.training.resident_training.step_timing import (
     merged_windows,
 )
 from src.training.resident_training.resident_config import ResidentRunConfig
+from src.training.resident_training.round_scorer import RoundScorer
 from src.training.resident_training.round_records import (
     SAMPLES_FILE,
     RoundRecord,
@@ -66,24 +70,30 @@ class ResidentTrainer:
         config: ResidentRunConfig,
         sources: Sequence[BatchSource],
         model: CardEncoderModel,
+        scorer: RoundScorer | None = None,
     ) -> None:
         """Validate only (rule 2); touch no file.
 
         Inputs: config (model: the spec recorded in model_spec.yaml, its
             stats_path the run directory's copy), sources (one per
             config.sources entry, same order, on config.device), model
-            (built from config.model, on config.device).
+            (built from config.model, on config.device), scorer (the
+            run's RoundScorer, round_scorer_of; None for an unscored run).
         Output: none.
         Side effects: none.
         Exceptions: ValueError if the sources' names are not exactly
-            config.sources' names in order, their weights sum to 0, or the
-            model is not on config.device.
+            config.sources' names in order, their weights sum to 0, the
+            model is not on config.device, or the scorer's spec is not
+            config.scoring (a scorer without an `evaluation:` block, or a
+            block without a scorer).
 
         Example:
             >>> ResidentTrainer(config, sources, model)
         """
         _require_sources_match(config, sources)
         _require_model_on(model, config.device)
+        _require_scorer_matches(config, scorer)
+        self._scorer = scorer
         self._config = config
         self._sources = tuple(sources)
         self._model = model
@@ -135,6 +145,15 @@ class ResidentTrainer:
                 tally = self._train_round(round_index, optimizer, generator)
                 totals = tally.finish()
                 record = totals.record(round_index, self._steps, self._test_losses())
+                if self._scorer is not None:
+                    scores = self._scorer.score(self._head)
+                    record = dataclasses.replace(record, scores=scores)
+                    _logger.info(
+                        "round %d scores: %s = %s",
+                        round_index,
+                        scores.selection.name,
+                        scores.selection_value,
+                    )
                 self._recorder.record(record, self._model, time.monotonic() - started)
                 _log_round(record)
                 result.append(record)
@@ -466,6 +485,21 @@ def _require_sources_match(
         raise ValueError(f"sources {names} are not the config's {expected}")
     if sum(source.weight for source in sources) <= 0:
         raise ValueError("the sources' weights sum to 0")
+
+
+def _require_scorer_matches(
+    config: ResidentRunConfig, scorer: RoundScorer | None
+) -> None:
+    """Private helper - single consumer is ResidentTrainer.__init__.
+    Inputs: config, scorer. Output: none. Side effects: none.
+    Exceptions: ValueError unless scorer is None exactly when
+        config.scoring is, and otherwise was built for config.scoring."""
+    spec = None if scorer is None else scorer.spec
+    if spec != config.scoring:
+        raise ValueError(
+            "the round scorer must be built for the config's evaluation: block "
+            f"(scorer: {spec}, config: {config.scoring})"
+        )
 
 
 def _require_model_on(model: CardEncoderModel, device: torch.device) -> None:

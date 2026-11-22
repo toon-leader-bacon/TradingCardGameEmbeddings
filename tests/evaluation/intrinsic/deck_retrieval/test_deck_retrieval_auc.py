@@ -18,13 +18,13 @@ from src.evaluation.intrinsic.embedding.embedding_table_metadata import (
     EmbeddingTableMetadata,
 )
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 
 _WIDTH = 8
 
 
 def _holdout(tier_ratios: tuple[float, float, float] = (1, 1, 1)) -> HoldoutSpec:
-    return HoldoutSpec(seed=0, tier_ratios=tier_ratios, held_out_games=frozenset())
+    return HoldoutSpec(seed=0, tier_ratios=tier_ratios, held_out_games=HeldOutGames())
 
 
 def _table(path: Path, cards: dict[UUID, np.ndarray]) -> EmbeddingTable:

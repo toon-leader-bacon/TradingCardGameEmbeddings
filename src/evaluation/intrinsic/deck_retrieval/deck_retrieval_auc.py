@@ -15,12 +15,14 @@ from typing import Sequence
 from uuid import UUID
 
 import numpy as np
+import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
+from src.evaluation.device_scoring.deck_auc import anchor_aucs
 from src.evaluation.intrinsic.deck_retrieval.deck_auc_summary import (
     summarize_deck_scores,
 )
-from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore, anchor_aucs
+from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore
 from src.evaluation.intrinsic.embedding_analysis import (
     AnalysisResult,
     require_fresh_output_dir,
@@ -110,7 +112,8 @@ class _GameCards:
 class DeckRetrievalAuc:
     """Same-deck retrieval AUC over fixed decks (satisfies EmbeddingAnalysis).
 
-    Each anchor's AUC is a Mann-Whitney statistic (deck_score.anchor_aucs);
+    Each anchor's AUC is a Mann-Whitney statistic (device_scoring's
+    anchor_aucs, the project's one definition, run on float64 CPU tensors);
     anchors average into a deck AUC, decks into a game AUC, games into
     deck_auc. Anchors also split by holdout tier: a non-TRAIN anchor was
     never in a training example, though its deck-mates may have been.
@@ -259,7 +262,7 @@ class DeckRetrievalAuc:
         # Score each member as an anchor against the game's cards; record
         # its tier
         anchor_cosines = cards.unit_vectors[member_rows] @ cards.unit_vectors.T
-        aucs = anchor_aucs(anchor_cosines, member_rows, negative_rows)
+        aucs = _member_aucs(anchor_cosines, member_rows, negative_rows)
         is_train = np.array(
             [
                 self._is_train_anchor(cards.uuids[row], deck.source_game)
@@ -272,6 +275,32 @@ class DeckRetrievalAuc:
         """Inputs: card_uuid, game. Output: holdout tier is TRAIN.
         Side effects: none. Exceptions: none."""
         return self._holdout.tier_of(card_uuid, game) == CardTier.TRAIN
+
+
+def _member_aucs(
+    anchor_cosines: np.ndarray, member_rows: np.ndarray, negative_rows: np.ndarray
+) -> np.ndarray:
+    """Each deck member's AUC as an anchor: its deck-mates against the
+    negatives, through device_scoring.anchor_aucs on float64 CPU tensors.
+
+    Inputs: anchor_cosines float64 (k, g), row i member i's cosine to each
+        of the game's g cards; member_rows int (k,), distinct; negative_rows
+        int (n,), n >= 1, disjoint from member_rows.
+    Output: float64 (k,), each in [0, 1]. Side effects: none.
+    Exceptions: none (the caller guarantees k >= 2 and n >= 1).
+    """
+    member_count, card_count = anchor_cosines.shape
+    mates = np.zeros((member_count, card_count), dtype=bool)
+    mates[:, member_rows] = True
+    mates[np.arange(member_count), member_rows] = False
+    negatives = np.zeros((member_count, card_count), dtype=bool)
+    negatives[:, negative_rows] = True
+    result = anchor_aucs(
+        torch.from_numpy(anchor_cosines.astype(np.float64)),
+        torch.from_numpy(mates),
+        torch.from_numpy(negatives),
+    )
+    return result.numpy()
 
 
 def _member_rows(deck: EvaluationDeck, cards: _GameCards) -> np.ndarray:

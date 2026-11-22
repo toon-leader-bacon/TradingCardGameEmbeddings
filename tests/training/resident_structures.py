@@ -12,7 +12,7 @@ from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import TopKNeighbours
 from src.teacher.teacher_cache import Teacher
@@ -38,14 +38,14 @@ from tests.training.resident_fixtures import STAMP, mtg_cards, snapshot_of
 ALL_TRAIN = HoldoutSpec(
     seed=0,
     tier_ratios=(1, 0, 0),
-    held_out_games=frozenset(),
+    held_out_games=HeldOutGames(),
     deck_split_ratios=(1, 0, 0),
 )
 # Mixed tiers, for the visibility and anchor-tier rules
 MIXED = HoldoutSpec(
     seed=0,
     tier_ratios=(2, 1, 1),
-    held_out_games=frozenset(),
+    held_out_games=HeldOutGames(),
     deck_split_ratios=(8, 1, 1),
 )
 DECK_STAMP = DeckSnapshotStamp(STAMP, "box-v1", 1)

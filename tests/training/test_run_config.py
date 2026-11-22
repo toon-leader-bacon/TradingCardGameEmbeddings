@@ -23,7 +23,7 @@ from src.dojos.mods.mod_specs import (
     WeightedFieldMaskSpec,
 )
 from src.schema.game_id import GameId
-from src.schema.holdout import DEFAULT_DECK_SPLIT_RATIOS
+from src.schema.holdout import DEFAULT_DECK_SPLIT_RATIOS, HeldOutGames
 from src.schema.splits import Split
 from src.dojos.file_managers.neighbour_dealer import StudentSettings
 from src.dojos.loss.regression_objective import RegressionLossKind
@@ -210,7 +210,9 @@ class TestParseRunConfig:
     def test_held_out_games_are_parsed(self) -> None:
         document = _with(["holdout", "held_out_games"], ["gwent"])
         config = parse_run_config(document)
-        assert config.plan.holdout.held_out_games == frozenset({GameId.GWENT})
+        assert config.plan.holdout.held_out_games == HeldOutGames.of_tiers(
+            validation={GameId.GWENT}
+        )
 
     @pytest.mark.parametrize(
         ("diet", "expected"),

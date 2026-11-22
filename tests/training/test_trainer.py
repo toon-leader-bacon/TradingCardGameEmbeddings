@@ -10,7 +10,7 @@ import torch
 
 import src.training.object_training.trainer as trainer_module
 from src.dojos.dojo import BatchBudget, Dojo, DojoBatch
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.encoder_model.precision import Precision
 from src.training.object_training.diet.batch_feed import BatchFeed, open_batch_feed
@@ -306,7 +306,7 @@ class TestConstructorValidation:
     def test_rejects_a_dojo_with_a_different_holdout(self, tmp_path: Path) -> None:
         dojo = FakeDojo("a")
         dojo.holdout = HoldoutSpec(
-            seed=1, tier_ratios=(8, 1, 1), held_out_games=frozenset()
+            seed=1, tier_ratios=(8, 1, 1), held_out_games=HeldOutGames()
         )
         with pytest.raises(ValueError, match="holdout"):
             _trainer(tmp_path, [dojo])

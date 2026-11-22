@@ -4,14 +4,14 @@ import pytest
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
+from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
 from src.evaluation.intrinsic.deck_retrieval.evaluation_decks import (
     EvaluationDeck,
-    EvaluationDeckSpec,
     sample_evaluation_decks,
 )
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec, UnknownDeckSplitError
+from src.schema.holdout import HeldOutGames, HoldoutSpec, UnknownDeckSplitError
 from src.schema.splits import Split
 
 
@@ -22,7 +22,7 @@ def _holdout(
     return HoldoutSpec(
         seed=3,
         tier_ratios=(1, 0, 0),
-        held_out_games=held_out_games,
+        held_out_games=HeldOutGames.of_tiers(validation=held_out_games),
         deck_split_ratios=deck_split_ratios,
     )
 
@@ -88,7 +88,8 @@ class TestSampleEvaluationDecks:
     def test_held_out_game_decks_are_all_validation(self) -> None:
         box = _box(_decks_of_size(10))
         holdout = _holdout(
-            deck_split_ratios=(1, 0, 0), held_out_games=frozenset({GameId.MTG})
+            deck_split_ratios=(1, 0, 0),
+            held_out_games=HeldOutGames.of_tiers(validation={GameId.MTG}),
         )
         assert len(sample_evaluation_decks(box, GameId.MTG, holdout, _spec())) == 10
 

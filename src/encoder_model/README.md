@@ -63,7 +63,8 @@ so each card's embedding is contextualized by the rest of its group.
   checkpoint and holdout it came from. `WhiteningStats.save`/`load` use a
   `.pt` file; `require_fitted_on(checkpoint)` refuses another encoder.
   Command line: `scripts/fit_whitening.py --holdout-from <run config>
-  --out <path>`.
+  --out <path>` (either trainer's config; it reads only `holdout:` and
+  `model.checkpoint`).
 - `fixed_width_stage.py` - `FixedWidthStage`, the shared base of the
   enrichment, pooling and head interfaces: validated, read-only
   `input_dim` / `output_dim`.

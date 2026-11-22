@@ -1,5 +1,6 @@
-"""DeckScore and anchor_aucs: one deck's same-deck retrieval AUC per anchor
-card. Private to DeckRetrievalAuc (single consumer)."""
+"""DeckScore: one deck's same-deck retrieval AUC per anchor card. Private
+to DeckRetrievalAuc (single consumer); the per-anchor statistic is
+device_scoring.deck_auc.anchor_aucs."""
 
 from dataclasses import dataclass
 from uuid import UUID
@@ -76,57 +77,3 @@ class DeckScore:
         """
         chosen = self.anchor_aucs[self.anchor_is_train == train]
         return float(chosen.mean()) if len(chosen) else None
-
-
-def anchor_aucs(
-    anchor_cosines: np.ndarray, member_rows: np.ndarray, negative_rows: np.ndarray
-) -> np.ndarray:
-    """Each deck member's Mann-Whitney AUC as an anchor: over every
-    (deck-mate, negative) pair, 1 when the deck-mate's cosine to the anchor
-    is higher, 1/2 on a tie, 0 otherwise, divided by the number of pairs.
-
-    Every cosine comes from one product (anchor_cosines), so a deck-mate
-    and a negative with the same vector get the same cosine and tie. Per
-    anchor, the negatives' cosines are sorted once and each deck-mate's
-    wins counted by binary search: about k * n log n for k members and n
-    negatives.
-
-    Inputs: anchor_cosines float64 (k, g): row i is member i's cosine to
-        each of the game's g cards; member_rows int (k,), distinct: the
-        members' columns, in anchor_cosines' row order; negative_rows int
-        (n,), n >= 1: the negatives' columns, disjoint from member_rows.
-    Output: float64 (k,), each in [0, 1].
-    Side effects: none.
-    Exceptions: none (the caller guarantees k >= 2, n >= 1, disjoint rows).
-
-    Example:
-        >>> cosines = unit(game_vectors)[members] @ unit(game_vectors).T
-        >>> anchor_aucs(cosines, members, negatives)
-        array([0.91, 0.84, 0.88])
-    """
-    member_count = len(member_rows)
-    result = np.empty(member_count, dtype=np.float64)
-
-    # Split each anchor's cosines into deck-mates and (sorted) negatives
-    mate_cosines = anchor_cosines[:, member_rows]
-    negative_cosines = np.sort(anchor_cosines[:, negative_rows], axis=1)
-
-    # Count each anchor's wins and ties over its (deck-mate, negative) pairs
-    for anchor in range(member_count):
-        mates = np.delete(mate_cosines[anchor], anchor)
-        result[anchor] = _pair_win_share(mates, negative_cosines[anchor])
-    return result
-
-
-def _pair_win_share(
-    mate_cosines: np.ndarray, sorted_negative_cosines: np.ndarray
-) -> float:
-    """(wins + ties / 2) / pairs for one anchor.
-
-    Inputs: mate_cosines (k - 1,); sorted_negative_cosines (n,), ascending.
-    Output: float in [0, 1]. Side effects: none. Exceptions: none.
-    """
-    less = np.searchsorted(sorted_negative_cosines, mate_cosines, side="left")
-    less_or_equal = np.searchsorted(sorted_negative_cosines, mate_cosines, side="right")
-    wins = less.sum() + 0.5 * (less_or_equal - less).sum()
-    return float(wins / (len(mate_cosines) * len(sorted_negative_cosines)))

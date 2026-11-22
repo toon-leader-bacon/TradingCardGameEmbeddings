@@ -8,7 +8,7 @@ from src.data_refinement.snapshots.stamps import CardSnapshotStamp, DeckSnapshot
 from src.dojos.file_managers.deck_source import DeckSource
 from src.dojos.file_managers.neighbour_dealer import NeighbourDealer, StudentSettings
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import TopKNeighbours
 from src.teacher.teacher_cache import Teacher
@@ -21,7 +21,7 @@ _CARD_NAMESPACE = UUID("3c9b1e40-8a7d-4f26-b5e1-0d2c6f9a4e77")
 _HOLDOUT = HoldoutSpec(
     seed=0,
     tier_ratios=(1, 1, 0),
-    held_out_games=frozenset(),
+    held_out_games=HeldOutGames(),
     deck_split_ratios=(8, 1, 1),
 )
 

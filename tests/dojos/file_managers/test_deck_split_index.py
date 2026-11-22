@@ -14,7 +14,7 @@ from src.dojos.file_managers import deck_split_index as deck_split_index_module
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex, deck_split_tag
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec, UnknownDeckSplitError
+from src.schema.holdout import HeldOutGames, HoldoutSpec, UnknownDeckSplitError
 from src.schema.splits import Split
 from tests.snapshot_fixtures import binder_with_cards, built_snapshots, stamped_deck_box
 
@@ -26,7 +26,7 @@ def _holdout(
     return HoldoutSpec(
         seed=1,
         tier_ratios=(1, 0, 0),
-        held_out_games=held_out_games,
+        held_out_games=HeldOutGames.of_tiers(validation=held_out_games),
         deck_split_ratios=deck_split_ratios,
     )
 
@@ -77,7 +77,9 @@ class TestAssignment:
         assert not rows.flags.writeable
 
     def test_a_held_out_games_decks_are_all_validation(self, tmp_path: Path) -> None:
-        holdout = _holdout(held_out_games=frozenset({GameId.MTG}))
+        holdout = _holdout(
+            held_out_games=HeldOutGames.of_tiers(validation={GameId.MTG})
+        )
 
         index = DeckSplitIndex.load_or_build(
             _snapshot(tmp_path, 10), holdout, tmp_path / "s"

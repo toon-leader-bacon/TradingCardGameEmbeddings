@@ -8,7 +8,7 @@ import torch
 
 import src.evaluation.extrinsic.run_extrinsic as module
 from src.evaluation.extrinsic.run_extrinsic import ExtrinsicSpec, run_extrinsic
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import HeldOutGames, HoldoutSpec
 from src.training.object_training.plan import Proportional
 from src.training.object_training.recording.reports import SplitLoss
 from src.training.common.recording.rounds_csv import read_rounds_csv
@@ -158,7 +158,7 @@ def test_a_bad_label_is_refused_before_anything_is_written(
 def _other_holdout_dojo() -> FakeDojo:
     dojo = FakeDojo("b")
     dojo.holdout = HoldoutSpec(
-        seed=9, tier_ratios=(8, 1, 1), held_out_games=frozenset()
+        seed=9, tier_ratios=(8, 1, 1), held_out_games=HeldOutGames()
     )
     return dojo
 

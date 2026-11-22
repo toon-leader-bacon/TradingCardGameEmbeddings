@@ -1,0 +1,115 @@
+# evaluation/device_scoring
+
+Scores one game's card embeddings on the device (GPU or CPU) from index
+tensors: same-deck retrieval AUC in four views, leave-one-out nearest
+label centroid, variance shares and effective rank, and mean cosine.
+Nothing here knows cards, models or holdouts: rows are integers in a row
+space a driver chose (a card snapshot's row order under one holdout), and
+every input is a mask or an index tensor.
+
+It is the one definition of each statistic in the project. The offline
+analyses in `intrinsic/` compute through it (`DeckRetrievalAuc` through
+`anchor_aucs`, `LabelCompactness` through `nearest_centroid`,
+`EffectiveRank` through `variance_shares`), and so do the two drivers
+that score whole games: `training/resident_training`'s `RoundScorer`
+(TEST, every round) and `scripts/score_encoders.py` (offline: TEST, or
+VALIDATION with `--final`).
+
+**Import rule.** This package imports only `torch`, `numpy`,
+`src.schema` and `src.data_refinement.snapshots`; never `src.training` or
+`src.dojos`. Training imports it, not the other way round.
+
+## Files
+
+- [scoring_sets.py](scoring_sets.py): what one game is scored on.
+  `RowSpaceKey` (game, card snapshot stamp, holdout, row count; two
+  structures meet only when their keys are equal, `require_same`);
+  `ScoringRows` (bool masks over the rows: `negative_pool`, `train_tier`,
+  `played` = in some TRAIN-split deck); `ScoringDecks` (evaluation decks
+  as CSR over rows, int64, with deck uuids; derives `padded`,
+  `member_decks` and `member_count` once); `LabelColumn` (codes per row,
+  -1 = none); `GameScoringSet` (rows, decks or None, label columns, a
+  `population` mask; derives `population_rows` and `labelled_rows` once).
+  `moved_to(device)` copies a set once.
+- [deck_sampling.py](deck_sampling.py): `EvaluationDeckSpec` (count,
+  seed, min_cards) and `deck_ordering_key` (sha256 of `f"{seed}:{uuid}"`),
+  the one definition of which decks and in which order, shared with
+  `intrinsic/deck_retrieval/evaluation_decks.py`; `sample_scoring_decks
+  (snapshot, deck_rows, eligible, spec)`, a split's decks from a deck
+  snapshot in that order, each keeping its eligible members, or None.
+- [deck_auc.py](deck_auc.py): `anchor_aucs` (per-anchor Mann-Whitney:
+  P(mate closer than negative), ties 1/2), `DeckAucView` and `view_masks`
+  (the one definition of each view), `deck_aucs` (each deck's mean
+  anchor AUC in a view).
+- [geometry.py](geometry.py): `nearest_centroid`, `variance_shares`,
+  `effective_rank` (and `effective_rank_of_shares`), `mean_cosine`, each
+  over an int64 row index tensor.
+- [game_scores.py](game_scores.py): `score_game(embeddings, set) ->
+  GameScores` (device tensors; `host_scalars()` is the one read, NaN
+  scalars left out), the scalar-name grammar (`game_scalar_names`,
+  `deck_auc_name`, `label_scalar_names`), `macro_means` (`mean.<name>`
+  over the games that have it), and `SelectionScalar` with
+  `selectable_scalar_names`: the scalars a run may pick its best
+  checkpoint by (higher is better and depends on the embeddings: deck
+  AUC, nearest centroid, effective rank; not majority baselines or mean
+  cosine).
+
+## How it works
+
+**Deck AUC views** (`view_masks`): which members anchor, which rows are
+mates, which are negatives (the anchor's own deck is never a negative).
+
+| view | anchors | mates | negatives |
+|---|---|---|---|
+| `all` | every member | the deck's other members | the negative pool |
+| `heldout_anchor` | non-TRAIN-tier members (cold start) | as `all` | as `all` |
+| `train_tier` | TRAIN-tier members | TRAIN-tier members | TRAIN-tier pool rows |
+| `played` | every member | as `all` | pool rows in some TRAIN deck |
+
+`train_tier` is untouched by where untrained cards sit; `played` stops
+"never played" from being what separates a deck from its negatives. A
+held-out game has no TRAIN decks and no TRAIN-tier cards, so its `played`
+and `train_tier` views are always absent.
+
+**`anchor_aucs`** sorts each anchor's negative cosines once (rows that
+are not negatives set to +inf, so they sort last and never count) and
+counts each mate's wins and ties with two `searchsorted` calls. `deck_aucs`
+runs it over every member entry in chunks of about 2^22 cosines (about
+0.2 GB of work tensors at float32), so MTG fits on the device; an entry
+the view does not let anchor gets no mates, scores NaN and adds nothing.
+
+**Few device reads while scoring.** Index lists and padded decks are
+derived when a set is built; loop bounds are host ints fixed then; no
+mask is used to index. The one wait inside `score_game` is the SVD in
+`variance_shares` (torch's `svdvals` synchronises on CUDA and ROCm), run
+last; `GameScores.host_scalars()` then reads once per game. Each
+statistic runs in the embeddings' dtype: float64 on the CPU matches the
+old numpy code exactly; float32 on the GPU agrees with it to within
+1e-5 in the tests.
+
+**Scalars** (per game): `deck_auc.<view>`, `label.<grouping>.
+nearest_centroid`, `label.<grouping>.majority`, `effective_rank`,
+`mean_cosine`. `score_game` scales rows to unit length first, so its
+`effective_rank` is of unit rows; `EffectiveRank` reports raw vectors'.
+
+## How to run
+
+```python
+import torch
+from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec, sample_scoring_decks
+from src.evaluation.device_scoring.game_scores import macro_means, score_game
+from src.evaluation.device_scoring.scoring_sets import GameScoringSet, RowSpaceKey, ScoringRows
+
+key = RowSpaceKey(game, card_snapshot.stamp, holdout, card_snapshot.card_count)
+decks = sample_scoring_decks(deck_snapshot, split_index.rows_of(Split.TEST),
+                             visible_mask, EvaluationDeckSpec(count=512, seed=0))
+rows = ScoringRows(key, torch.from_numpy(visible_mask), torch.from_numpy(train_mask),
+                   torch.from_numpy(played_mask))
+scoring_set = GameScoringSet(rows, decks, (), torch.from_numpy(test_tier_mask)).moved_to(device)
+scores = score_game(embeddings, scoring_set).host_scalars()
+print(scores["deck_auc.heldout_anchor"], macro_means([scores]))
+```
+
+In practice `training/resident_training/game_scoring.py`'s
+`scoring_set_of(rows, shelf, split, ...)` builds the set from a game's
+`CardRows`.

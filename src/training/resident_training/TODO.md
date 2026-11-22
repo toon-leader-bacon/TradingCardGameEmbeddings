@@ -31,6 +31,22 @@ Open work on `ResidentTrainer`. The plan's Later list
   and larger-k experiments need; `searchsorted` on a cached CDF instead
   of `multinomial` saves only 0.5%.
 
+## Training signal and schedule
+
+Not built; noted 2026-11-22 while designing the hyperparameter sweeps.
+
+- [ ] **Deck cards at their real rate**: `build_deck_groups` drops each
+  card's copy count, so a deck group is its distinct cards, each drawn
+  equally. A sampler option to draw a deck's members in proportion to
+  their copies (or 1 + ln copies, as the teacher's `CopyCountRule`
+  offers) would test whether how often a card is played should shape
+  its pairs.
+- [ ] **A warmup-stable-decay schedule** (MiniCPM, arXiv:2404.06395) in
+  `src/training/common/learning_rate_schedule.py` beside `constant` and
+  `cosine`: a short decay from any stable-phase checkpoint, so one run
+  gives scores at several budgets, and a plateau is told apart from the
+  decay.
+
 ## Self pairs and misfits
 
 Built 2026-11-20 (README, "Self pairs and misfits"). Default for the
@@ -50,3 +66,22 @@ serious run: `self_pairs` at DATA:self_pairs 8:1, in place of `misfits`
 - [ ] **One shared frozen-split-masks helper** for `CardRows`
   (`_frozen_masks`) and `GameCoverage.__post_init__`, which repeat the
   copy, freeze and wrap steps.
+
+## Per-round scoring
+
+Built 2026-11-21 (README, "Per-round scoring").
+
+- [ ] **Head-only checkpoints**: write only the trainable weights (the
+  head) plus `model_spec.yaml`; `load_checkpoint_model` rebuilds the
+  frozen stages from the spec. Cuts a checkpoint from 576 MB to a few MB,
+  so round checkpoints are cheap in sweeps (and `score_encoders.py` loads
+  heads only anyway).
+- [ ] **Canonical-only X for scored held-out games**: assembly builds a
+  TEST-tier held-out game's X with every `inputs:` recipe, but
+  `RoundScorer` reads only slot 0, so (V-1)/V of that game's X is unused
+  VRAM. Small for Gundam (~1,100 cards); worth it if a large game is
+  ever held out at TEST.
+- [ ] **A warning when no round ever writes `best/`** (the selection
+  scalar absent every round, e.g. a label grouping with no TEST-tier
+  rows).
+

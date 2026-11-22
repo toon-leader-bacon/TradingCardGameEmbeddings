@@ -196,6 +196,17 @@ class ConfigSection:
             for index, item in enumerate(items)
         ]
 
+    def optional_section_list(self, key: str) -> list["ConfigSection"]:
+        """As required_section_list(), but no sections when key is absent.
+
+        Inputs: key. Output: list[ConfigSection].
+        Side effects: records key as read when present.
+        Exceptions: ValueError if present and not a list of mappings.
+        """
+        if key not in self._raw:
+            return []
+        return self.required_section_list(key)
+
     def keys(self) -> list[str]:
         """Every key present, in file order (for sections whose keys are
         data, like `mods:`). Does not count them as read.
@@ -207,6 +218,20 @@ class ConfigSection:
         """Whether key is present. Inputs: key. Output: bool.
         Side effects: none (does not count as reading). Exceptions: none."""
         return key in self._raw
+
+    def holds_mapping(self, key: str) -> bool:
+        """Whether key is present and its value is a mapping (for a key
+        that takes either a list or a mapping).
+
+        Inputs: key. Output: bool.
+        Side effects: none (does not count as reading, like has()).
+        Exceptions: none.
+
+        Example:
+            >>> ConfigSection({"g": {"test": []}}, "holdout").holds_mapping("g")
+            True
+        """
+        return isinstance(self._raw.get(key), dict)
 
     def reject_unread_keys(self) -> None:
         """Inputs: none. Output: none. Side effects: none.

@@ -126,7 +126,7 @@ def load_checkpoint_holdout(checkpoint_dir: Path) -> HoldoutSpec:
 
     Example:
         >>> load_checkpoint_holdout(Path("runs/a/pretrain_round0007"))
-        HoldoutSpec(seed=0, tier_ratios=(8.0, 1.0, 1.0), held_out_games=frozenset())
+        HoldoutSpec(seed=0, tier_ratios=(8.0, 1.0, 1.0), held_out_games=HeldOutGames())
     """
     return HoldoutSpec.from_json((checkpoint_dir / HOLDOUT_FILE).read_text())
 

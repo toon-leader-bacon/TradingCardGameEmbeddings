@@ -6,7 +6,7 @@ from src.evaluation.intrinsic.embedding.select_corpus import (
     select_corpus,
 )
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import CardTier, HeldOutGames, HoldoutSpec
 from tests.evaluation.intrinsic.fakes import FakeCardLookup, make_card
 
 _MTG = [make_card(f"m{i}") for i in range(40)]
@@ -29,7 +29,7 @@ def test_only_the_chosen_games() -> None:
 
 
 def test_a_tier_filter_keeps_exactly_its_tiers() -> None:
-    holdout = HoldoutSpec(seed=3, tier_ratios=(1, 1, 1), held_out_games=frozenset())
+    holdout = HoldoutSpec(seed=3, tier_ratios=(1, 1, 1), held_out_games=HeldOutGames())
     only_validation = TierFilter(holdout, frozenset({CardTier.VALIDATION}))
     spec = CorpusSpec(frozenset({GameId.MTG}), tier_filter=only_validation)
 
@@ -46,7 +46,9 @@ def test_a_tier_filter_keeps_exactly_its_tiers() -> None:
 
 def test_a_held_out_game_is_entirely_validation() -> None:
     holdout = HoldoutSpec(
-        seed=0, tier_ratios=(1, 0, 0), held_out_games=frozenset({GameId.GWENT})
+        seed=0,
+        tier_ratios=(1, 0, 0),
+        held_out_games=HeldOutGames.of_tiers(validation={GameId.GWENT}),
     )
     tier_filter = TierFilter(holdout, frozenset({CardTier.VALIDATION}))
     spec = CorpusSpec(frozenset({GameId.MTG, GameId.GWENT}), tier_filter)
