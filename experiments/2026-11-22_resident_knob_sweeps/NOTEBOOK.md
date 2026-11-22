@@ -189,7 +189,7 @@ Ranges run from clearly too small to clearly too large, in powers of 2
 | Knob | Values | Runs | Note |
 |---|---|---:|---|
 | Batch size B (k = 2) | 128, 256, 512, **1,024**, 2,048, 4,096, 8,192 | 6 | learning rate scaled with √(B / 1,024), the rule the B = 1,024 check used (and the square-root rule for adaptive optimisers); more cards per step at equal steps; compare at equal steps and at equal wall time |
-| Group size k (B fixed) | **2**, 4, 8, 16, 32 | 4 | self pairs off at k ≥ 8 (need V ≥ k slots); groups smaller than k are dropped, and a source left empty is dropped from that probe and logged |
+| Group size k (B fixed) | **2**, 4, 8, 16 (32 cut 2026-11-22, see Log) | 3 | self pairs off at k ≥ 8 (need V ≥ k slots); groups smaller than k are dropped, and a source left empty is dropped from that probe and logged |
 | DATA:self_pairs | off, 16:1, **8:1**, 4:1, 2:1, 1:1, 1:4 | 6 | 1:4 = four times as many self-pair batches as data batches |
 | decks : teacher per game | decks only, 4:1, **1:1**, 1:4, teacher only | 4 | |
 | Teacher `top_k` | 4, 8, 16, **32**, 64, 128 | 5 | |
@@ -204,7 +204,7 @@ Ranges run from clearly too small to clearly too large, in powers of 2
 | Game balance | **≈ √cards**, ∝ cards, uniform | 2 | |
 | Input variants V | 1, 2, **4**, 8 | 3 | ladder below; V = 1 forces self pairs off |
 | Learning-rate check at width extremes | width 128 and 4,096 × learning rate ×⅓ and ×3 | 4 | the best learning rate moves with width (μP) |
-| **Total** | | **60** | plus 2 confirmation seeds each time the edge rule fires |
+| **Total** | | **59** | plus 2 confirmation seeds each time the edge rule fires |
 
 **Teacher neighbourhoods at a fixed cosine** (measured 2026-11-22 on the
 cached teachers, confident cards only, old holdout). The first three
@@ -338,10 +338,12 @@ curves:
   metric's own weighting.
 - **Self pairs are off at k ≥ 8 and at V = 1.** Those probes change two
   things.
-- **Large k drops data.** At k = 16 and 32, decks with fewer distinct
-  cards than k (most Hearthstone, Pokemon and Yu-Gi-Oh decks hold about
-  15-30) and teacher stars smaller than k are dropped, possibly whole
-  sources. The `--check` counts (Prerequisites) are recorded first.
+- **Large k drops data.** A deck group is the deck's distinct
+  TRAIN-tier cards: copies collapse, and about 20% of cards are not
+  TRAIN-tier. So median groups are 9-27 cards (Log, 2026-11-22,
+  "Cutting k = 32"). At k = 16 the 4-of games (One Piece, DBFW, BSS)
+  keep only their most varied 13-15% of decks, so k = 16 is also a
+  selection of decks, not only a group size.
 - **B probes also change the learning rate** (√B scaling), by design.
 - **Dominion is in `best/`'s selection** but not in the ranking
   statistic, so a probe's `best/` round may differ from the round that
@@ -372,7 +374,7 @@ curves:
   |---|---:|---|
   | 0 | 5, after a one-off cache warm-up | about 1 h, plus about 35-45 min warm-up |
   | 1 | 24, plus 2 confirmation seeds | about 4.5 h |
-  | 2 | 60, plus any confirmation seeds | about 10-12 h, maybe split over two nights |
+  | 2 | 59, plus any confirmation seeds | about 10-12 h, maybe split over two nights |
   | 3 | 5-6 configurations × 3 runs at 3× budget, plus the evaluation module | about 8-10 h |
 
   Each batch stays under the ~24 h gate. Overall, about 3-4 nights.
@@ -415,7 +417,7 @@ curves:
    config per probe from the base plus overrides into `configs/`, and
    `collect_probes.py` (including the 13-game ranking statistic).
    `lab_technician` runs the queue.
-6. **`--check` every structural probe** (k = 4-32, every
+6. **`--check` every structural probe** (k = 4-16, every
    `cosine_threshold`, every `top_k`). Structure counts are logged
    first, but `--check` goes on to build X, so it is cheap only once the
    cache is warm (7). Record the groups kept and dropped per source in
@@ -722,6 +724,49 @@ How to read these probes:
 
 Seen: every structural probe is now launchable. Batch 0 waits for the
 human's go.
+
+### 2026-11-22 · Deck group sizes; cutting k = 32 (PI, with the human)
+
+The human asked whether 50-90% of decks in 8 games really hold fewer
+than 16 cards. They do not. A deck group is the deck's **distinct**
+cards that are **visible in the split**: card counts collapse, and a
+TRAIN group keeps only TRAIN-tier cards. Measured over every deck of
+each game (`DeckSnapshot`, base holdout; analysis script kept in the
+session scratchpad, not committed):
+
+| Game | cards (median) | distinct p10/p50/p90 | TRAIN-visible distinct p10/p50/p90 | < 16 TRAIN-visible | < 16 distinct |
+|---|---:|---|---|---:|---:|
+| Hearthstone | 30 | 16/18/26 | 12/15/20 | 57% | 4% |
+| Digimon | 54 | 17/20/24 | 13/16/20 | 41% | 2% |
+| One Piece | 51 | 15/17/19 | 11/13/16 | 85% | 16% |
+| Slay the Spire 2 | 25 | 8/18/27 | 6/15/22 | 55% | 38% |
+| DB Fusion World | 51 | 15/17/20 | 10/13/16 | 87% | 14% |
+| Lorcana | 60 | 16/18/21 | 13/15/18 | 55% | 3% |
+| Battle Spirits Saga | 50 | 15/17/20 | 11/13/16 | 86% | 23% |
+| Dominion | 31 | 8/11/14 | 6/9/12 | 99% | 96% |
+| MTG | 40 | 20/23/28 | 15/19/23 | 14% | 0% |
+| Yu-Gi-Oh | 55 | 25/34/44 | 19/27/36 | 3% | 1% |
+| Pokemon | 60 | 22/27/32 | 16/20/26 | 9% | 0% |
+| Flesh and Blood | 67 | 26/29/33 | 19/22/26 | 0% | 0% |
+| SW: Unlimited | 52 | 20/22/26 | 16/19/22 | 4% | 0% |
+| DB Masters | 62 | 23/27/31 | 19/22/26 | 1% | 0% |
+
+The "< 16 TRAIN-visible" column equals the k = 16 `--check` drop rates,
+so the check counts what it should.
+
+Why groups are small:
+- **4-of and 2-of games collapse copies.** A 50-card One Piece deck
+  holds about 17 distinct cards; a 30-card Hearthstone deck about 18.
+- **The TRAIN tier then removes about a fifth** of what is left.
+- **Dominion "decks" are kingdoms** of about 10 cards.
+
+Decision (the human): **k = 32 is cut.** It exceeds almost every
+deck's group. Batch 2 is now 59 probes; the k row reads 2, 4, 8, 16.
+The k = 32 prediction is left as written, since it was made before
+launch.
+
+k = 16 stays, read as a selection of the most varied decks in the 4-of
+games, not only a larger group (Known confounds, updated).
 
 ## Results
 

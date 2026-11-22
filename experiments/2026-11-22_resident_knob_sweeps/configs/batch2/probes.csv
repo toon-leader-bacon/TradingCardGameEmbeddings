@@ -8,7 +8,6 @@ batch2,B8192,batch size B,8192
 batch2,k4,group size k,4
 batch2,k8,group size k,8
 batch2,k16,group size k,16
-batch2,k32,group size k,32
 batch2,self_off,DATA:self_pairs,off
 batch2,self_16to1,DATA:self_pairs,16:1
 batch2,self_4to1,DATA:self_pairs,4:1

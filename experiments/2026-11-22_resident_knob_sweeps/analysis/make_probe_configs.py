@@ -106,12 +106,6 @@ def drop_sources(names: tuple[str, ...]) -> Change:
 
 # Sources the 2026-11-22 --check found with no group left, per probe
 EMPTY_AT_CHECK: dict[str, tuple[str, ...]] = {
-    "k32": (
-        "dragon_ball_masters.decks",
-        "dragon_ball_fusion_world.decks",
-        "lorcana.decks",
-        "battle_spirits_saga.decks",
-    ),
     "cos0.99": (
         "slay_the_spire_2.teacher_neighbours",
         "star_wars_unlimited.teacher_neighbours",
@@ -273,7 +267,7 @@ def batch_2(lr: float) -> list[Probe]:
         for b in (128, 256, 512, 2048, 4096, 8192)
     ]
     result += [
-        Probe(f"k{k}", "group size k", str(k), (group_size(k),)) for k in (4, 8, 16, 32)
+        Probe(f"k{k}", "group size k", str(k), (group_size(k),)) for k in (4, 8, 16)
     ]
     result.append(
         Probe("self_off", "DATA:self_pairs", "off", (drop_kind("self_pairs"),))
