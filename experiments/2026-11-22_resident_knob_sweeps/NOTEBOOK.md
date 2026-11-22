@@ -1,0 +1,653 @@
+# Resident trainer knob sweeps: what each hyperparameter does
+
+**Status:** proposed
+**Dates:** 2026-11-22 -
+**Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
+
+> Sweep each of the resident trainer's knobs, one at a time, from clearly
+> too small to clearly too large around one base point, to learn what
+> each knob does to quality, time and memory, and to pick about four
+> starting configurations for a full run and a later local search.
+
+## Aim
+
+**Problem (industry R&D first, understanding close behind).** No
+full-size resident run has been tuned. Every knob sits at a guess carried
+over from the object trainer or the shake-out. Before spending GPU nights
+on a full run or a search (TPE, Hyperband), we want:
+
+1. **A trend per knob.** For each knob, a curve of quality, wall time and
+   peak VRAM against its value. The curve should bracket the knob's
+   optimum: worse at both ends, best inside. A knob whose best value
+   sits at an end of its range is extended (see Method, "Edge rule")
+   until it falls off, or flagged as unbracketed.
+2. **About four starting configurations**, combining the winners, that
+   beat the base point on TEST deck AUC (cold start) by more than the
+   seed-to-seed noise. Each must also be confirmed on VALIDATION (the
+   trained games' VALIDATION tier and Gwent) with the full evaluation
+   module.
+
+**Answered when:** every swept knob is bracketed or flagged, and the
+finalists have been confirmed on VALIDATION. If they beat the base on
+TEST but not on VALIDATION, the problem is not met, and we record that
+the TEST gains did not generalise.
+
+**There is no single score.** Knobs trade quality for time or memory, or
+improve one view of the embedding at another's cost (Gundam vs the
+trained games, effective rank vs deck AUC). Every probe records the full
+set of numbers in Method, "Measurements". Probes are sorted first by
+TEST `mean.deck_auc.heldout_anchor`; the rest are read as trends.
+
+## Background
+
+- **The resident trainer.** It keeps X (pooled, whitened ModernBERT text
+  for every card, V variant texts each) on the GPU and trains only the
+  head. Measured at about 3.4 ms/step, about 18× the object trainer
+  (`src/training/resident_training/README.md`; shake-out
+  `data/runs/resident_shakeout`: 3.46 ms/step flat for 58 min, VRAM
+  2.2 GiB, host-bound). Batch size B = 1,024 was chosen on 2026-11-19
+  by a 60 s fixed-time check. It found B from 512 to 4,096 within ~0.01
+  on every score, and 1,024 costing the same ms/step as 512
+  (`src/training/resident_training/TODO.md`).
+- **Per-round scoring and `best/`** (built 2026-11-21). An `evaluation:`
+  block scores every trained game on TEST after each round, in the four
+  deck AUC views, plus effective rank and mean cosine. It keeps the best
+  round's checkpoint (README, "Per-round scoring"). This experiment is
+  its first real use.
+- **The parent experiment** (2026-11-11_teacher_vs_real_pairs, one
+  seed, object trainer). Teacher neighbours vs real decks: no clear
+  difference on deck AUC; teacher-only lost field information. A graded
+  KL target helps only with a wider head (0.897 offline, finding 3).
+  Head width is mostly not the limit within a game (finding 4). Masking
+  augmentation helped the unseen game (finding 6). Dominion's deck AUC
+  looks unreliable (finding 8).
+- **Self pairs** (built 2026-11-20). Each card is paired with its own
+  variant text: instance discrimination. Scratchpad checks spread the
+  clump of untrained cards, with deck AUC flat on Lorcana
+  (`experiments/TODO.md`, "Self-pair weight"). The default is
+  DATA:self_pairs 8:1.
+- **Literature.**
+  - Temperature sets how hard the negatives are, and so the balance of
+    uniformity and tolerance (Wang & Liu 2021, arXiv:2012.09740).
+  - More positives per anchor help supervised contrastive learning
+    (SupCon, Khosla et al. 2020, arXiv:2004.11362). Here, though, k
+    trades positives for groups at a fixed B.
+  - Learning rate and batch size interact (Goyal et al. 2017,
+    arXiv:1706.02677).
+  - The best learning rate moves with width under standard
+    parametrisation (μP, Yang et al. 2022, arXiv:2203.03466).
+  - One-knob sweeps find main effects but miss interactions. Random
+    search and TPE cover a space better (Bergstra & Bengio 2012, JMLR
+    13; Optuna, Akiba et al. 2019, arXiv:1907.10902; Hyperband, Li et
+    al. 2016, arXiv:1603.06560). That is the planned follow-up.
+
+## Method
+
+### Terms
+
+- **Probe:** one training run that differs from the base point in one
+  knob (or, in batch 1, in learning rate and temperature together).
+- **Base point:** the configuration every probe starts from.
+- **Batch:** a queue of probes run in one sitting (usually one night).
+- **Finalist:** one of the ~4 configurations taken to batch 3.
+
+### Data and holdout
+
+- **Games trained (14):** MTG, Yu-Gi-Oh, Pokemon, Hearthstone, Flesh and
+  Blood, Digimon, One Piece, Slay the Spire 2, Star Wars: Unlimited,
+  DB Masters, DB Fusion World, Lorcana, Battle Spirits Saga, Dominion.
+  Deck counts and coverage are in `plans/teacher_full_test_readiness.md`
+  (local only; plans/ is gitignored).
+- **Holdout:** seed 0, tier ratios 8:1:1, two held-out games (decided
+  2026-11-22):
+  - **Gundam, TEST-tier held-out game.** 1,088 cards, 2,450 Limitless
+    decks, 74% of cards in some deck, decks across every set. It is
+    scored inside training every round, as the transfer column of the
+    sweep. Caveat: Bandai siblings train (One Piece, Digimon, both
+    Dragon Ball games, BSS), so this is transfer within a family.
+  - **Gwent, VALIDATION-tier held-out game.** 1,261 cards, 60,292
+    decks, a digital game unlike the others. Touched only in batch 3.
+  - Config: `held_out_games: {test: [gundam], validation: [gwent]}`
+    (built 2026-11-22, Prerequisite 1). Every Gundam card is TEST-tier
+    and every Gundam deck a TEST deck, so Gundam has only the
+    `deck_auc.all` and `deck_auc.heldout_anchor` views; `train_tier`
+    and `played` are always empty for it.
+- **Tiers as used here** (the project's names are the reverse of the
+  literature's; a rename is in the root `TODO.md`):
+  - TRAIN: fits the head.
+  - **TEST** (the literature's dev or validation set): picks `best/`
+    within a run and ranks probes across runs.
+  - **VALIDATION** (the literature's test set): finalists only.
+- **Why Gundam:** chosen over Star Wars: Unlimited and Lorcana, whose
+  decks cover only their first few sets (32% and 28% of cards), and
+  DB Fusion World, whose sibling DB Masters shares its characters.
+
+### Base point
+
+The shake-out configuration (`configs/resident/shakeout.yaml`), changed
+as follows:
+
+| Knob | Base value |
+|---|---|
+| Diet | 14 games × {decks, teacher_neighbours} at equal weight within a game; game weights as the shake-out (about √card count: MTG 160, Yu-Gi-Oh 106, Pokemon 78, Hearthstone 66, FaB 62, Digimon 54, One Piece 40, StS2 21, SWU 20, DBM 19, DBFW 18, Lorcana 16, BSS 16, Dominion 12) |
+| Self pairs | one `self_pairs` source per game, weight = (decks + teacher weight) / 8, i.e. DATA:self_pairs 8:1 |
+| Teacher | `ppmi_svd` dim 128, `top_k` k = 32, `inverse_size` deck weighting; refit without Gundam |
+| Teacher loss | `info_nce`, `weighted_neighbours: false` |
+| Inputs | V = 4 ladder: canonical, mask 1 key, mask deck fields, deck fields + 1 key + shuffle; equal weights |
+| Model | frozen ModernBERT-base, mean pooling, whitening (refit without Gundam); `residual_mlp` hidden 512 × 3 blocks, output 256 |
+| Sampler | B = 1,024: `groups_per_batch: 512`, `cards_per_group` k = 2 |
+| Loss | temperature τ = 0.07 |
+| Optimizer | AdamW, `head_lr` 3e-4, weight decay 0.01, no clipping |
+| Schedule | 10 rounds × 10,000 steps (100k steps), warmup 2,000, cosine to 0.1 |
+| Scoring | `evaluation: {decks_per_game: 512, seed: 0, selection: mean.deck_auc.heldout_anchor}` |
+| Teacher games | the 14 trained games (Gundam and Gwent removed) |
+| Feature cache | new disk tier `data/feature_cache/2026-11-22_resident_knob_sweeps.sqlite` (the refit whitening changes the cache fingerprint, so the parent's cache cannot serve), `storage_dtype: fp16`, RAM tier 4,096 MiB as the shake-out |
+| Other | `precision: fp16` (X); `test: {batches_per_source: 8}`; `recording: {log_every: 2000, keep_round_encoders: false}` |
+| Seed | 0 (head init and sampling); holdout seed 0 throughout |
+
+**The ranking statistic (one for every rule).** The **final round's**
+TEST cold-start deck AUC, averaged over the trained games **except
+Dominion** (13 games; parent finding 8: Dominion's deck AUC is
+unreliable, and a ±0.2 swing there moves a 14-game mean by ±0.014, the
+size of the effects expected here). `collect_probes.py` computes it from
+`scores.csv`. The best round's value is reported beside it as a
+secondary column, never used by the rules: a maximum over 10 rounds is
+biased upwards, more so for noisy curves. `best/` itself is still chosen
+by the trainer's `mean.deck_auc.heldout_anchor`, which includes
+Dominion, because `selection` cannot leave out one game. The seed
+spread (batch 0) is computed on the same statistic.
+
+**Re-centring (decided before launch).** After batch 1, the base's
+(learning rate, τ) moves to the grid's best cell by the ranking
+statistic, but only if that cell beats the base by more than 2× the
+seed spread. The winning cell is first re-run on 2 more seeds, and the
+move is made only if its 3-seed mean still clears the bar. A single
+seed's best of 24 cells would clear a 2σ bar on noise alone about two
+times in three if the surface is flat. Otherwise the base stays. This is
+the only time the base moves. A dated Log entry records the decision.
+
+### What is swept
+
+Ranges run from clearly too small to clearly too large, in powers of 2
+(half-decades for learning rate). Base values are in bold.
+
+**Batch 0: noise floor and controls**
+
+| Probe | What | Runs |
+|---|---|---:|
+| base, seeds 0-4 | the seed-to-seed spread of every measurement (5 seeds, so the spread itself is not too uncertain) | 5 |
+| untrained head, frozen mean | controls: scored on TEST before the first step (see Prerequisites) | 0 extra |
+
+**Batch 1: learning rate × temperature grid** (they interact, so not one at a time)
+
+| Knob | Values | Runs |
+|---|---|---:|
+| `head_lr` × `temperature` | {3e-5, 1e-4, **3e-4**, 1e-3, 3e-3} × {0.0175, 0.035, **0.07**, 0.14, 0.28} | 24 |
+
+**Batch 2: one knob at a time around the (re-centred) base**
+
+| Knob | Values | Runs | Note |
+|---|---|---:|---|
+| Batch size B (k = 2) | 128, 256, 512, **1,024**, 2,048, 4,096, 8,192 | 6 | learning rate scaled with √(B / 1,024), the rule the B = 1,024 check used (and the square-root rule for adaptive optimisers); more cards per step at equal steps; compare at equal steps and at equal wall time |
+| Group size k (B fixed) | **2**, 4, 8, 16, 32 | 4 | self pairs off at k ≥ 8 (need V ≥ k slots); groups smaller than k are dropped, and a source left empty is dropped from that probe and logged |
+| DATA:self_pairs | off, 16:1, **8:1**, 4:1, 2:1, 1:1, 1:4 | 6 | 1:4 = four times as many self-pair batches as data batches |
+| decks : teacher per game | decks only, 4:1, **1:1**, 1:4, teacher only | 4 | |
+| Teacher `top_k` | 4, 8, 16, **32**, 64, 128 | 5 | |
+| Teacher `cosine_threshold` (max 128) | 0.99, 0.95, 0.9, 0.8, 0.6, 0.4 | 6 | one threshold for every game; see the neighbour table below |
+| Teacher loss | **`info_nce`**, `teacher_kl` | 1 | `teacher_kl` also limits neighbour lists to covered cards (a second change) |
+| Teacher loss × width | `teacher_kl` at width 2,048 | 1 | the parent's lead needed both together (finding 3); the one planned two-knob probe |
+| `weighted_neighbours` | **off**, on | 1 | |
+| Width `mlp_hidden_dim` | 128, 256, **512**, 1,024, 2,048, 4,096 | 5 | report parameter count and ms/step |
+| Depth `mlp_num_blocks` | 1, 2, **3**, 6, 12 | 4 | |
+| Output dimension `card_embedding_size` | 64, 128, **256**, 512, 1,024 | 4 | |
+| Teacher `method.dim` | 32, 64, **128**, 256, 512 | 4 | each refits the teacher |
+| Game balance | **≈ √cards**, ∝ cards, uniform | 2 | |
+| Input variants V | 1, 2, **4**, 8 | 3 | ladder below; V = 1 forces self pairs off |
+| Learning-rate check at width extremes | width 128 and 4,096 × learning rate ×⅓ and ×3 | 4 | the best learning rate moves with width (μP) |
+| **Total** | | **60** | plus 2 confirmation seeds each time the edge rule fires |
+
+**Teacher neighbourhoods at a fixed cosine** (measured 2026-11-22 on the
+cached teachers, confident cards only, old holdout). The first three
+columns are the median cosine of a card's 1st, 8th and 32nd neighbour.
+The last three are the median count of neighbours at or above a cosine.
+
+| Game | @1 | @8 | @32 | ≥ 0.8 | ≥ 0.6 | ≥ 0.4 |
+|---|---:|---:|---:|---:|---:|---:|
+| MTG | 0.91 | 0.82 | 0.73 | 11 | 107 | 339 |
+| Yu-Gi-Oh | 0.96 | 0.90 | 0.72 | 19 | 60 | 163 |
+| Pokemon | 0.93 | 0.82 | 0.71 | 11 | 67 | 182 |
+| Hearthstone | 0.95 | 0.85 | 0.67 | 13 | 45 | 94 |
+| One Piece | 0.95 | 0.80 | 0.38 | 7 | 17 | 30 |
+| Star Wars: Unlimited | 0.75 | 0.51 | 0.27 | 0 | 4 | 14 |
+| Lorcana | 0.77 | 0.45 | 0.17 | 0 | 3 | 10 |
+| Dominion | 0.64 | 0.44 | 0.31 | 0 | 1 | 12 |
+
+At 0.99 and 0.95, most cards in every game have no neighbour. At 0.8 the
+small games mostly drop out as anchors. A fixed threshold therefore
+shifts the diet towards the big games. That shift is part of what this
+sweep measures; per-game thresholds are an Open question. A teacher
+source left with no anchors may be refused at assembly. Such a source
+is dropped from that probe and logged.
+
+**Input variant ladder** (built only from today's steps; two slots with
+the same steps differ, because each slot draws its masks with its own
+random seed):
+
+| Slot | Recipe | V=1 | V=2 | V=4 | V=8 |
+|---|---|:-:|:-:|:-:|:-:|
+| 0 | canonical (the TEST slot) | ✓ | ✓ | ✓ | ✓ |
+| 1 | mask 1 key | | | ✓ | ✓ |
+| 2 | mask deck fields | | ✓ | ✓ | ✓ |
+| 3 | deck fields + 1 key + shuffle | | | ✓ | ✓ |
+| 4 | shuffle only | | | | ✓ |
+| 5 | mask 2 keys | | | | ✓ |
+| 6 | mask 1 key + shuffle | | | | ✓ |
+| 7 | deck fields + 2 keys + shuffle | | | | ✓ |
+
+V = 2 keeps deck-field masking, because the parent's finding 6 ties it to
+transfer. Equal draw weights everywhere.
+
+**Batch 3: finalists.** About 4 configurations, chosen with the human
+from the batch 1-2 trends: the winners combined, and any trade-off worth
+keeping, such as a cheaper or smaller configuration within noise of the
+best. **The base runs beside them as the control**: the re-centred base
+(the original base if batch 1 did not move it), and the original base
+too if they differ. Each runs 3 seeds at 3× the budget (300k steps), to
+check that the short-budget ranking holds. Then, once only, the full
+evaluation module runs on VALIDATION: the trained games' VALIDATION tier
+and Gwent. The aim's bar compares finalists with this batch-3 base, at
+equal budget.
+
+### Edge rule
+
+If a knob's best value is at an end of its range (better than its
+neighbour by more than 2× the seed spread on the ranking statistic),
+that end value is first re-run on 2 more seeds. If its 3-seed mean
+still clears the bar, two more values are added beyond that end in the
+next batch, with a Log entry. The exception is a
+value the machine cannot run (VRAM, time). Such a knob is reported as
+unbracketed, with the reason.
+
+### Measurements (every probe)
+
+- **Quality, TEST, every round** (`scores.csv`): per game and macro mean,
+  over the trained games:
+  - `deck_auc.all`, `deck_auc.heldout_anchor` (cold start),
+    `deck_auc.train_tier`, `deck_auc.played`;
+  - `effective_rank`, `mean_cosine`;
+  - Gundam's scalars, reported on their own and kept out of `mean.*`.
+- **Quality, TEST, controls:** the untrained head and the frozen mean,
+  scored once by `scripts/score_encoders.py` (Prerequisite 2), on the
+  same decks as the runs' per-round scoring.
+- **Loss:** TEST loss / baseline per source (`rounds.csv`).
+- **Time:** wall, host and GPU-stream ms/step and the device backlog
+  (`timing.csv`); wall time per round and for the whole run, including
+  the X build and scoring.
+- **Memory:** peak and reserved VRAM (`samples.csv`, every 10 s).
+- **Size:** trainable parameter count.
+- **Structure:** groups dropped per source (k and the neighbour rules);
+  anchors per teacher source.
+
+An `analysis/collect_probes.py` script joins these into
+`results/probes.csv`, one row per probe and round. It plots each knob's
+curves:
+- final-round values against the knob;
+- quality against wall time across rounds, so that B and model size are
+  compared at equal time as well as equal steps.
+
+### Noise and claims
+
+- One seed per probe, except the base (5 seeds), the finalists
+  (3 seeds each) and the confirmation seeds of the re-centring and edge
+  rules (2 more each).
+- Batch 0 gives each measurement's seed spread (SD over the 5 base
+  seeds). A probe within 2× that spread of the base is "no clear
+  difference".
+- Every trend claim names the batch, seed count and budget.
+- Per-game Dominion numbers are not trusted until its metric is checked
+  (parent finding 8).
+
+### Predictions (written before any results)
+
+| Knob | Prediction |
+|---|---|
+| Learning rate × τ | An interior optimum. Learning rate 3e-4 to 1e-3 (3e-5 under-trains in 100k steps; 3e-3 is unstable or worse). τ 0.035-0.14. Lower τ gives higher effective rank and lower mean cosine (Wang & Liu). |
+| B | At equal steps, deck AUC rises with B to 2,048-4,096, then flattens. ms/step flat up to about 1,024-2,048 (host-bound), then rising. VRAM grows with B. At equal wall time, the best B is 1,024-2,048. |
+| k | k = 4 equal to or slightly above k = 2; k ≥ 16 worse (decks dropped, few groups per batch). k = 32 drops most decks. |
+| Self pairs | Cold-start AUC and effective rank rise with more self pairs up to about 4:1. At 1:1 and 1:4, `deck_auc.all` and `played` fall. Gundam rises a little with more self pairs. |
+| decks : teacher | Mixed equal to or above either alone, by a small margin (parent: no clear difference). Teacher-only is lowest on effective rank. |
+| `top_k` | Inverted U, best at 16-64. 4 is too sparse; 128 includes weak neighbours. |
+| `cosine_threshold` | 0.99 and 0.95 clearly worse (most anchors gone). Best at 0.8-0.6 on the big games, but the macro mean is hurt by the small games dropping out. 0.4 behaves like top-128 in the big games. |
+| `teacher_kl` | No clear difference at width 512 (parent: KL alone adds about 0.003). |
+| `weighted_neighbours` | No clear difference. |
+| Width | 128 worse; small gains, if any, above 512 (parent finding 4); ms/step and VRAM rise past 2,048. |
+| Depth | Flat from 2 to 6; 1 slightly worse; 12 equal or worse (harder to optimise). |
+| Output dimension | 64 worse; flat from 256 to 1,024 on AUC; effective rank grows with dimension. |
+| Teacher dim | Inverted U, flat from 64 to 256. |
+| Game balance | Uniform raises the macro mean (it weights games equally, as the macro mean does) and lowers MTG. ∝ cards does the reverse. |
+| V | V = 1 equal or higher on TEST (scored on the canonical slot), lower on Gundam (parent finding 6). V = 8 about equal to V = 4. |
+
+### Known confounds
+
+- **Equal steps, unequal everything else.** B changes cards per step.
+  Width, depth and output dimension change parameter count and ms/step.
+  V changes the X build. Equal-time comparisons come from the per-round
+  curves.
+- **Game balance and the metric.** `mean.*` weights games equally,
+  while the diet does not. Re-weighting games partly optimises the
+  metric's own weighting.
+- **Self pairs are off at k ≥ 8 and at V = 1.** Those probes change two
+  things.
+- **Large k drops data.** At k = 16 and 32, decks with fewer distinct
+  cards than k (most Hearthstone, Pokemon and Yu-Gi-Oh decks hold about
+  15-30) and teacher stars smaller than k are dropped, possibly whole
+  sources. The `--check` counts (Prerequisites) are recorded first.
+- **B probes also change the learning rate** (√B scaling), by design.
+- **Dominion is in `best/`'s selection** but not in the ranking
+  statistic, so a probe's `best/` round may differ from the round that
+  is best on the ranking statistic.
+- **Fixed cosine thresholds change the diet** (which games keep
+  anchors), not only the neighbourhood size.
+- **Short budget.** Optima for learning rate, τ and size may shift at
+  longer training. Batch 3 re-runs the finalists at 3× budget.
+- **Re-centring.** Batch 2 is measured around a base that batch 1 may
+  have moved. It is not comparable to batch 1's curves except through
+  the shared cell.
+- **New holdout.** Gundam leaves training, and the whitening and
+  teachers are refit. Numbers are not comparable to earlier
+  experiments.
+- **Code changes during the series** (if any) are logged with their
+  diffs and the runs before and after them.
+
+### Cost
+
+- **Per probe:** about 10 min at the base: 100k steps at about 3.5 ms is
+  about 6 min, plus a warm X build of about 1 min, plus 10 rounds of
+  scoring (time unmeasured; batch 0 measures it). Large B, wide or deep
+  heads and teacher refits take longer; batch 0's measured figure
+  replaces this estimate before batch 2 is queued.
+- **Batches:**
+
+  | Batch | Runs | Time |
+  |---|---:|---|
+  | 0 | 5, after a one-off cache warm-up | about 1 h, plus about 35-45 min warm-up |
+  | 1 | 24, plus 2 confirmation seeds | about 4.5 h |
+  | 2 | 60, plus any confirmation seeds | about 10-12 h, maybe split over two nights |
+  | 3 | 5-6 configurations × 3 runs at 3× budget, plus the evaluation module | about 8-10 h |
+
+  Each batch stays under the ~24 h gate. Overall, about 3-4 nights.
+- **Disk:** about 1.2 GB per run (`latest/` and `best/` at about 576 MB
+  each), so about 110 GB in all. G: had 879 GB free on 2026-11-22.
+- **One-off costs:**
+  - whitening and teacher refits under the new holdout;
+  - **re-encoding all of X into the new cache**: the refit whitening
+    changes the cache fingerprint, so every V = 4 slot of every game is
+    encoded again, Gundam included. That is about 25-35 min (the shake-out's cold V = 4 build took about 22 min). It runs as a
+    warm-up before batch 0, so the first probe's time is not taken as
+    the per-probe figure;
+  - V = 8's four new slots encoded once (about 25 min, then cached);
+  - one teacher refit per `method.dim` probe.
+
+## Prerequisites (before batch 0)
+
+1. **Option (c): TEST-tier held-out games** (an `architect` session,
+   2026-11-22). **Built 2026-11-22**, uncommitted; not yet run on the GPU. `HoldoutSpec` gains held-out games per tier, e.g.
+   `held_out_games: {test: [gundam], validation: [gwent]}`, with the
+   plain list still meaning VALIDATION. Nothing trains on a held-out
+   game: not the sources, teacher, whitening or self pairs. The
+   per-round scorer scores the TEST held-out game every round, outside
+   `mean.*`. `score_encoders` scores each game on its tier.
+2. **Scores for the controls**, from config, not from the trainer. A
+   `score_encoders` config in `configs/` scores the frozen mean and the
+   untrained head on TEST (no `--final`), with `holdout_from` set to the
+   base config, so they can be scored before any run exists. They
+   compare with the runs' per-round scores when `decks_per_game` (512),
+   `seed` (0) and `min_cards` match the base's `evaluation:` block. Run
+   once, after the cache is warm (7).
+3. **Refit whitening** under the new holdout (`scripts/fit_whitening.py`
+   excludes held-out games). Its `--holdout-from` parses only object
+   trainer configs today; it needs a small edit to read a resident
+   config's `holdout:` and `model.checkpoint`. Teachers refit on first
+   use.
+4. **Commit** the uncommitted resident and evaluation work, so every
+   probe records a clean commit (EXPERIMENT_PRINCIPLES §4).
+5. **The sweep tooling** (`analysis/`): a script that writes one launch
+   config per probe from the base plus overrides into `configs/`, and
+   `collect_probes.py` (including the 13-game ranking statistic).
+   `lab_technician` runs the queue.
+6. **`--check` every structural probe** (k = 4-32, every
+   `cosine_threshold`, every `top_k`). Structure counts are logged
+   first, but `--check` goes on to build X, so it is cheap only once the
+   cache is warm (7). Record the groups kept and dropped per source in
+   the Log, and drop any source left empty from that probe's config.
+7. **Warm the new feature cache** before batch 0 with a short pilot of
+   the base (about 2 rounds × 2,000 steps). It is also the first GPU
+   run with a TEST-tier held-out game. Check that Gundam's rows appear
+   in `scores.csv`, outside `mean.*`, and that `best/` is written.
+
+Order: 3, 4, 5 (base config first), 7, 2, 6, then batch 0.
+
+## Recipe
+
+All commands run from the project root in the ROCm venv
+(`G:/Projects/venvs/tcg-rocm/Scripts/python.exe`, written `python`
+below) with `PYTHONPATH=.`. `$E` is
+`experiments/2026-11-22_resident_knob_sweeps`.
+
+**Files.**
+- `configs/base.yaml`: the base point (Method table), launch version.
+- `configs/batch<N>/<probe>.yaml` and `configs/batch<N>/probes.csv`
+  (batch, probe, knob, value): written by
+  `analysis/make_probe_configs.py`, which checks that each config parses.
+  Batch 2 is regenerated around the re-centred (learning rate, τ) once
+  batch 1 is in. Each launch version is replaced by its run's recorded
+  `resident_config.yaml` once it has run.
+- `configs/controls.yaml`: the `score_encoders` config for the frozen
+  mean and the untrained head (seed 0).
+- Runs land in `data/runs/2026-11-22_resident_knob_sweeps/<batch>/<probe>/`;
+  the pilot in `.../pilot/`.
+
+**1. Whitening** (GPU, minutes). Fitted on TRAIN-tier cards of the 14
+trained games, 1,000 per game (the parent's practice of naming the
+games):
+
+```
+python scripts/fit_whitening.py --holdout-from $E/configs/base.yaml \
+    --games mtg yugioh pokemon hearthstone flesh_and_blood digimon one_piece \
+            slay_the_spire_2 star_wars_unlimited dragon_ball_masters \
+            dragon_ball_fusion_world lorcana battle_spirits_saga dominion \
+    --out data/whitening/2026-11-22_resident_knob_sweeps.pt
+```
+
+Teachers are fitted on first use by the first run (CPU) and cached
+under `data/teachers/`; each `tdim` probe fits its own.
+
+**2. Pilot and cache warm-up** (GPU, about 35-45 min, mostly the X
+encode):
+
+```
+python scripts/run_resident_training.py $E/configs/base.yaml \
+    --set run_directory=data/runs/2026-11-22_resident_knob_sweeps/pilot \
+    --set schedule.steps_per_round=2000 --set schedule.max_rounds=2 \
+    --set schedule.warmup_steps=500
+```
+
+Check: `scores.csv` has `gundam` rows and `mean` rows, the means
+leaving Gundam out; `best/` exists; `holdout.json` names both tiers.
+
+**3. Controls** (GPU, minutes): `python scripts/score_encoders.py $E/configs/controls.yaml`
+writes `data/evaluations/2026-11-22_resident_knob_sweeps_controls/`.
+
+**4. Structural `--check`** (k, `top_k`, `cosine_threshold` probes):
+`python scripts/run_resident_training.py $E/configs/batch2/<probe>.yaml --check`.
+
+**5. Batches.** `lab_technician` runs `configs/batch<N>/*.yaml` in
+order with `python scripts/run_resident_training.py <config>`. After
+each batch: `python $E/analysis/collect_probes.py` writes
+`results/probes.csv` (one row per probe and round) and
+`results/probe_summary.csv` (one row per probe, with `final_rank_stat`,
+the ranking statistic).
+
+## Log
+
+### 2026-11-22 · Design (PI, with the human)
+
+What: designed the sweep over three discussions. The human's direction:
+a touch point for many small probes before any full run; learn what
+each knob does; ranges from too small to too large in powers of 2 or
+10; measure VRAM, wall time and quality.
+
+Decisions and why:
+- **Final held-out game: Gundam** (see Method, "Data and holdout").
+- **Tiers.** The human pointed out that sweeps must rank on TEST, and
+  that VALIDATION (including Gwent) is for the finalists only. The PI
+  had first proposed ranking on VALIDATION, mixing the literature's
+  names with the project's. Recorded in the root `TODO.md` as a rename
+  for later.
+- **Gundam as a TEST-tier held-out game**, scored inside training every
+  round. The human chose to build this (option (c)) over scoring Gundam
+  offline under the existing roles, or not until the end.
+- **One knob at a time around a fixed base**, not hill climbing. Each
+  curve then shares a reference point, the probes are independent (a
+  night runs unattended), and each curve answers "what does this knob
+  do". Learning rate and temperature are the exception: a grid,
+  because they interact and are the knobs most likely to make the base
+  a bad reference. Then a single re-centring by a rule fixed in
+  advance. Interactions are left to the later TPE or Hyperband search.
+- **No single score.** Sort by TEST cold-start deck AUC; read the rest
+  as trends; finalists go to the full evaluation module.
+- **Self pairs:** dropped 32:1 and added 1:4 (the human), to explore
+  more self pairs than data.
+- **Cosine thresholds:** the human proposed 0.99, 0.95, 0.9, 0.8, 0.6,
+  0.4, after the PI's measurement of the teacher neighbourhoods (Method
+  table). One threshold for every game, to see how a fixed rule behaves.
+  The measured fall-off in small games already suggests per-game rules
+  (Open questions).
+- **k = 8 and 16:** self pairs off (the human); revisit if self pairs
+  and larger k both look promising.
+- **Input variants:** V = 1, 2, 4, 8 from combinations of today's three
+  steps. Which variants help is a research topic of its own
+  (`experiments/TODO.md`, "Card inputs and variants").
+- **Kept fixed:** warmup, weight decay, gradient clipping,
+  `min_lr_fraction` and decay shape (until warmup-stable-decay exists);
+  the teacher's `context_smoothing`, `deck_size_rule` and
+  `copy_count_rule`; X precision.
+- **Not built, recorded in `src/training/resident_training/TODO.md`:**
+  deck cards at their real copy rate; a warmup-stable-decay schedule.
+
+Seen: no runs yet. Launch waits for the Prerequisites and the human's
+go.
+
+### 2026-11-22 · Design review (experiment-critic) and changes (PI)
+
+What: one design-mode review. Verdict: sound, launchable once concerns
+1-4 are fixed. All ten concerns were taken; the changes are in Method,
+Cost and Prerequisites:
+1. **No equal-budget control in batch 3.** The base now runs beside the
+   finalists (3 seeds, 300k steps, VALIDATION evaluation). The aim's bar
+   compares against it.
+2. **The rules would fire on noise.** Batch 0 now has 5 base seeds.
+   Re-centring and the edge rule re-run their winner on 2 more seeds
+   before acting.
+3. **No named statistic.** One statistic for every rule: the final
+   round's TEST cold-start deck AUC; the best round is a secondary
+   column only.
+4. **Dominion was in the ranking mean.** It is left out of the ranking
+   statistic (13 games); `best/` still includes it (named as a
+   confound).
+5. **The refit whitening empties the feature cache.** A new cache path,
+   a one-off re-encode in the cost, and a warm-up before batch 0.
+6. **The B sweep's learning rate was unstated.** It now scales with √B,
+   as the B = 1,024 check did; named as a confound.
+7. **Large k can empty sources.** `--check` every structural probe
+   first; empty sources are dropped and logged.
+8. **The parent's KL lead was untested.** One probe added: `teacher_kl`
+   at width 2,048.
+9. **Arithmetic.** The batch-2 total is now 60.
+10. **Missing base rows.** Test batches, recording, precision, feature
+    cache and teacher games added.
+
+Why: concerns 1-4 bear on whether the verdict can be trusted; 5-10 on
+cost, provenance and the configs generated from the base table.
+
+### 2026-11-22 · Prerequisites 1-2 settled; readiness check (PI)
+
+What: the human ran an `architect` → `design-recipe` session for
+option (c). It was built the same day, and is uncommitted:
+- `held_out_games` takes a game → tier mapping.
+- The per-round scorer scores each TEST-tier held-out game outside
+  `mean.*`.
+- `score_encoders` takes each game's role and split from the holdout
+  and writes a `split` column.
+
+The human decided that controls are a config matter, not trainer code,
+so Prerequisite 2 became a `score_encoders` config (above).
+
+Re-read the design before launch and fixed stale text:
+- Method still said option (c) was unbuilt.
+- "Noise and claims" still said 3 base seeds; batch 0 has 5.
+- Prerequisite 6 called `--check` cheap, but it builds X.
+
+Found one new gap: `fit_whitening.py --holdout-from` cannot read a
+resident config (Prerequisite 3).
+
+Seen: nothing run. Not ready to launch: Prerequisites 3-7 remain.
+
+### 2026-11-22 · Tooling and configs (PI)
+
+What: the non-GPU prerequisites, done before the commit.
+- **Prerequisite 3 (code part).** `scripts/fit_whitening.py
+  --holdout-from` now reads only `holdout:` and `model.checkpoint`, so
+  either trainer's config serves.
+- **Prerequisite 5.** Added `configs/base.yaml`,
+  `analysis/make_probe_configs.py` (89 configs: batch 0: 5, batch 1:
+  24, batch 2: 60, each checked by the config parser) and
+  `analysis/collect_probes.py` (checked on a synthetic run: ranking
+  statistic, Gundam kept apart, status, timing and parameter columns).
+  The Recipe above is filled in.
+- **Prerequisite 2 (config).** `configs/controls.yaml`; it parses, and
+  without `--final` it scores the 14 trained games and Gundam on TEST,
+  with Gwent skipped.
+
+Choices made in the generator that the Method tables left open:
+- **"∝ cards" game balance** is the square of each game's base weight,
+  since the base weights are about √cards. "Uniform" is 50 per kind per
+  game. Both keep each game's decks : teacher : self-pairs mix.
+- **decks : teacher probes** keep each game's data total (decks +
+  teacher) fixed; the self-pair weights stay at the base's.
+- **V = 2** is ladder slots 0 and 2. V = 8's new slots are: shuffle
+  only, mask 2 keys, mask 1 key + shuffle, and deck fields + 2 keys +
+  shuffle.
+- **k ≥ 8 and V = 1** drop the `self_pairs` sources, as designed.
+- **The feature cache's disk tier** is raised to 40 GiB. The parent's
+  V = 4 cache took 1.8 GB; V = 8 adds four slots.
+
+Plots are not written yet. They will be added to `collect_probes.py` once
+batch 0's real outputs exist to check them against.
+
+Seen: nothing run on the GPU. Halted before the whitening fit, at the
+human's request.
+
+## Results
+
+None yet.
+
+## Conclusions
+
+None yet.
+
+## Open questions
+
+- **Self pairs at k ≥ 8.** These need a V ≥ k variant ladder. Revisit
+  if self pairs and larger k both look promising.
+- **Per-game teacher neighbourhoods.** At a fixed cosine of 0.8, MTG
+  cards get about 11 neighbours, while Lorcana, SWU and Dominion cards
+  get about none. Options: a per-game cosine threshold, a percentile of
+  each card's own cosine distribution, or rank-relative rules.
+- **Variant research:** which kinds of variant help; the canonical
+  draw weight; new steps (drop rules-text sentences, perturb numbers,
+  LLM paraphrase or translation).
+- **Interactions:** a TPE or Hyperband search around the finalists, as
+  the next experiment.
+- **Real-rate deck sampling and warmup-stable-decay**, once built (see
+  `src/training/resident_training/TODO.md`).

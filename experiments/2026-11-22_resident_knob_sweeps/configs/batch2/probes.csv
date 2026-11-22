@@ -1,0 +1,61 @@
+batch,probe,knob,value
+batch2,B128,batch size B,128
+batch2,B256,batch size B,256
+batch2,B512,batch size B,512
+batch2,B2048,batch size B,2048
+batch2,B4096,batch size B,4096
+batch2,B8192,batch size B,8192
+batch2,k4,group size k,4
+batch2,k8,group size k,8
+batch2,k16,group size k,16
+batch2,k32,group size k,32
+batch2,self_off,DATA:self_pairs,off
+batch2,self_16to1,DATA:self_pairs,16:1
+batch2,self_4to1,DATA:self_pairs,4:1
+batch2,self_2to1,DATA:self_pairs,2:1
+batch2,self_1to1,DATA:self_pairs,1:1
+batch2,self_1to4,DATA:self_pairs,1:4
+batch2,decks_only,decks:teacher,decks only
+batch2,decks_teacher_4to1,decks:teacher,4:1
+batch2,decks_teacher_1to4,decks:teacher,1:4
+batch2,teacher_only,decks:teacher,teacher only
+batch2,topk4,teacher top_k,4
+batch2,topk8,teacher top_k,8
+batch2,topk16,teacher top_k,16
+batch2,topk64,teacher top_k,64
+batch2,topk128,teacher top_k,128
+batch2,cos0.99,teacher cosine_threshold,0.99
+batch2,cos0.95,teacher cosine_threshold,0.95
+batch2,cos0.9,teacher cosine_threshold,0.9
+batch2,cos0.8,teacher cosine_threshold,0.8
+batch2,cos0.6,teacher cosine_threshold,0.6
+batch2,cos0.4,teacher cosine_threshold,0.4
+batch2,teacher_kl,teacher loss,teacher_kl
+batch2,teacher_kl_w2048,teacher loss x width,teacher_kl x 2048
+batch2,weighted_neighbours,weighted_neighbours,on
+batch2,width128,width,128
+batch2,width256,width,256
+batch2,width1024,width,1024
+batch2,width2048,width,2048
+batch2,width4096,width,4096
+batch2,depth1,depth,1
+batch2,depth2,depth,2
+batch2,depth6,depth,6
+batch2,depth12,depth,12
+batch2,out64,output dimension,64
+batch2,out128,output dimension,128
+batch2,out512,output dimension,512
+batch2,out1024,output dimension,1024
+batch2,tdim32,teacher dim,32
+batch2,tdim64,teacher dim,64
+batch2,tdim256,teacher dim,256
+batch2,tdim512,teacher dim,512
+batch2,balance_cards,game balance,cards
+batch2,balance_uniform,game balance,uniform
+batch2,V1,variants V,1
+batch2,V2,variants V,2
+batch2,V8,variants V,8
+batch2,width128_lr0.0001,width x head_lr,128 x 0.0001
+batch2,width128_lr0.0009,width x head_lr,128 x 0.0009
+batch2,width4096_lr0.0001,width x head_lr,4096 x 0.0001
+batch2,width4096_lr0.0009,width x head_lr,4096 x 0.0009

@@ -11,7 +11,10 @@ this list is about runs and comparisons.
 - Same seed and `HoldoutSpec` across all runs in a series.
 - Equal step budget per run; saturation does not end a run early.
 - **Gwent is held out** from every training diet (its contrastive and
-  metric dojos alike), as the unseen game for evaluation.
+  metric dojos alike), as the unseen game for evaluation. From
+  2026-11-22 (resident series) **Gundam is held out too**, as a
+  TEST-tier game scored during training; Gwent stays VALIDATION-tier,
+  for final checks only.
   `cross_game.rarity_tier` is held out too: it is the intrinsic "medium"
   label set. About 10 more keys spread across games and cells are held
   out for extrinsic evaluation.
@@ -405,6 +408,13 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   like this MTG card" make sense to a player).
 
 ### Card inputs and variants
+
+- **Which input variants help** (research; mostly config, new steps are
+  code). `2026-11-22_resident_knob_sweeps` sweeps only V = 1/2/4/8
+  built from today's three steps. Open: which kinds of variant help
+  (content-dropping vs formatting), how many, the canonical slot's draw
+  weight, and new steps (drop rules-text sentences, perturb numbers,
+  LLM paraphrase or translation; the factory's boundary is text).
 
 - **Variant self-identification** (small, mostly no training). In raw X
   (pooled text embedding of a rendered card), a card's other variant
