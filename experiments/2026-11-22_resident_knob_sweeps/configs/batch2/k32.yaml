@@ -46,13 +46,9 @@ sources:
 - {game: star_wars_unlimited, positives: teacher_neighbours, weight: 20}
 - {game: star_wars_unlimited, positives: decks, weight: 20}
 - {game: dragon_ball_masters, positives: teacher_neighbours, weight: 19}
-- {game: dragon_ball_masters, positives: decks, weight: 19}
 - {game: dragon_ball_fusion_world, positives: teacher_neighbours, weight: 18}
-- {game: dragon_ball_fusion_world, positives: decks, weight: 18}
 - {game: lorcana, positives: teacher_neighbours, weight: 16}
-- {game: lorcana, positives: decks, weight: 16}
 - {game: battle_spirits_saga, positives: teacher_neighbours, weight: 16}
-- {game: battle_spirits_saga, positives: decks, weight: 16}
 - {game: dominion, positives: teacher_neighbours, weight: 12}
 - {game: dominion, positives: decks, weight: 12}
 positives:

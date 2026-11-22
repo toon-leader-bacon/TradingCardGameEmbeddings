@@ -628,6 +628,101 @@ batch 0's real outputs exist to check them against.
 Seen: nothing run on the GPU. Halted before the whitening fit, at the
 human's request.
 
+### 2026-11-22 · Whitening refit and pilot (PI, inline)
+
+At commit `6af40e1`, with the human's go.
+
+**Whitening** (Recipe step 1; log
+`data/runs/2026-11-22_resident_knob_sweeps/fit_whitening.log`). It fit
+768 → 768 on 13,022 TRAIN-tier cards of the 14 games in about 3 min.
+That is fewer than 14,000 because some games have fewer than 1,000
+TRAIN-tier cards. Saved to
+`data/whitening/2026-11-22_resident_knob_sweeps.pt`.
+
+**Pilot** (Recipe step 2;
+`data/runs/2026-11-22_resident_knob_sweeps/pilot/`, console log
+`pilot_console.log` beside it). 2 rounds × 2,000 steps, exit 0, in
+39 min wall time:
+- **Teachers refit** for the new holdout (one-off, now cached), with
+  structures: 10 min. MTG's two views took 154 s and 215 s.
+- **Cold X encode** of every game at V = 4 (one-off): 28.5 min at
+  about 200-400 texts/s. The new feature cache now holds 1.86 GB.
+- **Training:** 6.9 s and 6.1 s per 2,000 steps, about 3.1-3.5 ms per
+  step, as the shake-out measured. Scoring and TEST losses add about
+  5 s per round.
+- **Peak VRAM:** 2.47 GiB allocated, 3.72 GiB reserved.
+
+**The TEST-tier held-out game works on the GPU:**
+- `holdout.json` names both tiers.
+- Gundam has its own `scores.csv` rows. `deck_auc.all` equals
+  `deck_auc.heldout_anchor` (0.592 at round 1), and it has no
+  `train_tier` or `played` rows.
+- `mean.deck_auc.heldout_anchor` (0.8165) equals the plain mean over the
+  14 trained games recomputed from the per-game rows, so Gundam is
+  outside the means.
+- `best/` was written.
+
+The 13-game ranking statistic at round 1 is 0.821. These are only
+4,000 steps, so none of the numbers is a result.
+
+**Structure counts at the base** (k = 2):
+- Decks dropped as too small are under 0.2% everywhere (Hearthstone
+  797 of 661k, StS2 4,825 of 2.58M).
+- No source is empty.
+
+**Revised per-probe cost.** Teachers and the cache are now warm, so a
+base probe should take about 7 min of training plus about 1 min of
+scoring, plus assembly and a warm X load. Batch 0 measures this.
+
+### 2026-11-22 · Controls and structural checks (PI, inline)
+
+**Controls** (Recipe step 3;
+`data/evaluations/2026-11-22_resident_knob_sweeps_controls/scores.csv`).
+Scored on TEST, on the same deck samples as the runs' per-round scoring
+(512 decks per game, seed 0, min_cards 4). Gwent was skipped, as it is
+without `--final`. Values are `deck_auc.heldout_anchor`; 0.5 is chance.
+
+| Encoder | mean (14 trained games) | Gundam | effective rank (mean) |
+|---|---:|---:|---:|
+| untrained head, seed 0 | 0.621 | 0.562 | 77.9 |
+| frozen mean (whitened ModernBERT) | 0.661 | 0.575 | 112.8 |
+| pilot, 4,000 steps (for scale only) | 0.817 | 0.592 | 47.9 |
+
+A first sign worth watching: training lifts the trained games far more
+than Gundam (+0.16 vs +0.02 over the frozen mean after 4,000 steps).
+
+**Structural `--check`** (Recipe step 4; logs in
+`data/runs/2026-11-22_resident_knob_sweeps/checks/`). All 15 ran.
+Train groups dropped as too small, by source:
+
+| Probe | Result | Sources losing ≥ 20% of train groups |
+|---|---|---|
+| k = 4; `top_k` 4-128; cos 0.4 | pass | none |
+| k = 8 | pass | Dominion decks 24% |
+| k = 16 | pass | decks: Hearthstone 57%, Digimon 41%, One Piece 85%, StS2 55%, DBFW 87%, Lorcana 55%, BSS 87%, Dominion 99% |
+| k = 32 | **failed**: 4 empty sources | decks: every game 76-100%; DBM, DBFW, Lorcana and BSS empty; Yu-Gi-Oh keeps the most (24%) |
+| cos 0.6 | pass | teacher: SWU 27%, Lorcana 21%, BSS 23%, Dominion 42% |
+| cos 0.8 | pass | teacher: StS2 34%, SWU 65%, DBM 39%, DBFW 38%, Lorcana 58%, BSS 56%, Dominion 87% |
+| cos 0.9 | pass | teacher: every game, 25% (Digimon) to 96% (Dominion); MTG 48% |
+| cos 0.95 | **failed**: Dominion teacher empty | teacher: every game 39-96% |
+| cos 0.99 | **failed**: StS2, SWU and Dominion teacher empty | teacher: every game 63-94% |
+
+As the design says, the empty sources were dropped from those three
+probes. `make_probe_configs.py` now has an `EMPTY_AT_CHECK` table, and
+the three were re-checked; all pass (`*_rerun.log`).
+
+How to read these probes:
+- **k = 32 is almost a decks-free diet.** Even the deck sources it keeps
+  lose most of their groups. Its point on the k curve mixes "larger
+  groups" with "nearly no decks", so it should be read beside
+  `teacher_only`, not as a clean k effect. k = 16 is partly so too.
+- **cos ≥ 0.9 removes most teacher anchors** in the small games, as the
+  2026-11-22 neighbourhood table predicted. Read these probes as
+  diet-shifting (Method, "Known confounds").
+
+Seen: every structural probe is now launchable. Batch 0 waits for the
+human's go.
+
 ## Results
 
 None yet.

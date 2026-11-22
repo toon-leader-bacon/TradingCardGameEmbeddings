@@ -48,10 +48,8 @@ sources:
 - {game: one_piece, positives: teacher_neighbours, weight: 40}
 - {game: one_piece, positives: decks, weight: 40}
 - {game: one_piece, positives: self_pairs, weight: 10}
-- {game: slay_the_spire_2, positives: teacher_neighbours, weight: 21}
 - {game: slay_the_spire_2, positives: decks, weight: 21}
 - {game: slay_the_spire_2, positives: self_pairs, weight: 5.25}
-- {game: star_wars_unlimited, positives: teacher_neighbours, weight: 20}
 - {game: star_wars_unlimited, positives: decks, weight: 20}
 - {game: star_wars_unlimited, positives: self_pairs, weight: 5}
 - {game: dragon_ball_masters, positives: teacher_neighbours, weight: 19}
@@ -66,7 +64,6 @@ sources:
 - {game: battle_spirits_saga, positives: teacher_neighbours, weight: 16}
 - {game: battle_spirits_saga, positives: decks, weight: 16}
 - {game: battle_spirits_saga, positives: self_pairs, weight: 4}
-- {game: dominion, positives: teacher_neighbours, weight: 12}
 - {game: dominion, positives: decks, weight: 12}
 - {game: dominion, positives: self_pairs, weight: 3}
 positives:

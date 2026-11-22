@@ -92,6 +92,35 @@ def set_key(dotted: str, value: Any) -> Change:
     return change
 
 
+def drop_sources(names: tuple[str, ...]) -> Change:
+    """Remove the named sources ("<game>.<kind>"): sources the --check
+    found empty at this probe's structure (NOTEBOOK.md, Prerequisite 6)."""
+
+    def change(config: Config) -> None:
+        config["sources"] = [
+            s for s in config["sources"] if f"{s['game']}.{s['positives']}" not in names
+        ]
+
+    return change
+
+
+# Sources the 2026-11-22 --check found with no group left, per probe
+EMPTY_AT_CHECK: dict[str, tuple[str, ...]] = {
+    "k32": (
+        "dragon_ball_masters.decks",
+        "dragon_ball_fusion_world.decks",
+        "lorcana.decks",
+        "battle_spirits_saga.decks",
+    ),
+    "cos0.99": (
+        "slay_the_spire_2.teacher_neighbours",
+        "star_wars_unlimited.teacher_neighbours",
+        "dominion.teacher_neighbours",
+    ),
+    "cos0.95": ("dominion.teacher_neighbours",),
+}
+
+
 def drop_kind(kind: str) -> Change:
     """Remove every source of a kind, its positives: entry, and the
     teacher block once no teacher_neighbours source is left."""
@@ -410,6 +439,8 @@ def write_batch(name: str, probes: list[Probe], centre: tuple[float, float]) -> 
         config["optimizer"]["head_lr"], config["loss"]["temperature"] = centre
         for change in probe.changes:
             change(config)
+        if probe.name in EMPTY_AT_CHECK:
+            drop_sources(EMPTY_AT_CHECK[probe.name])(config)
         config["run_directory"] = f"{RUNS_ROOT}/{name}/{probe.name}"
         config = rounded(config)
         parse_resident_config(copy.deepcopy(config))
