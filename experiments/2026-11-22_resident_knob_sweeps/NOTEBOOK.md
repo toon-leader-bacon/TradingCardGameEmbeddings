@@ -926,6 +926,7 @@ probes.
 - 16:40 · **The human on batch 2's purpose and the k edge** (2026-11-23): "Generally the goal is to understand the low precision results of these various knobs. Then we'll pick a few key points we want to explore deeply and do a grid search around them in higher precision." So batch 2 stays a one-seed survey: no k = 3 is added although k = 2 is at the edge, and edge cases are noted for the later high-precision grid rather than filled in now.
 - 16:40 · Chunk 3 launched (the human: "Go for the next chunk"): 13 probes (neighbour top-k, cosine threshold, teacher_kl, weighted_neighbours), queue estimate 105 min, from chunk 2's measured 7.5-7.8 min per probe.
 - 18:45 · [topk4 done](bench_notes/2026-11-23_1845_topk4.md): exit 0, 7.9 min; final ranking statistic 0.8508; Gundam 0.574 (peak 0.618 at round 2)
+- 18:53 · [topk8 done](bench_notes/2026-11-23_1853_topk8.md): exit 0, 8.2 min; final ranking statistic 0.8623; Gundam 0.574 (peak 0.632 at round 2)
 
 ## Results
 
