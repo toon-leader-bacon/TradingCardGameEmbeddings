@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 2, chunk 2)
+**Status:** awaiting go-ahead (batch 2, chunk 2 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -922,6 +922,7 @@ probes.
 - 16:03 · [decks_teacher_4to1 done](bench_notes/2026-11-23_1603_decks_teacher_4to1.md): exit 0, 7.7 min; final ranking statistic 0.8694; Gundam 0.577 (peak 0.609 at round 2)
 - 16:11 · [decks_teacher_1to4 done](bench_notes/2026-11-23_1611_decks_teacher_1to4.md): exit 0, 7.8 min; final ranking statistic 0.8603; Gundam 0.562 (peak 0.598 at round 0)
 - 16:19 · [teacher_only done](bench_notes/2026-11-23_1619_teacher_only.md): exit 0, 7.5 min; final ranking statistic 0.8107; Gundam 0.583 (peak 0.586 at round 2)
+- 16:20 · [batch 2 chunk 2 wrap-up (group size k, self-pairs, decks : teacher)](bench_notes/2026-11-23_1620_batch2_chunk2_wrapup.md): 13/13 runs done, 103 min. k: k4 −0.018, k8 −0.066, k16 −0.061 (k = 2 best, at the edge). Self-pairs: bracketed at 8:1-4:1; off −0.049; self_2to1 Gundam +0.051 (the only Gundam past its bar above). Decks : teacher: 4:1 and decks only within noise, 1:4 −0.010, teacher only −0.060. Figures `results/batch2_group_size.png`, `batch2_self_pairs.png`, `batch2_decks_teacher.png`
 
 ## Results
 
