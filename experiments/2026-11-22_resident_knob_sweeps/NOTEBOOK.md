@@ -909,6 +909,7 @@ probes.
 - 14:28 · [B4096 done](bench_notes/2026-11-23_1428_B4096.md): exit 0, 26.2 min; final ranking statistic 0.8667; Gundam 0.606 (peak 0.612 at round 2)
 - 14:40 · [batch 2 chunk 1 wrap-up (batch size B)](bench_notes/2026-11-23_1440_batch2_chunk1_wrapup.md): 6/6 runs done, 151 min of runs. B128 and B256 below the base past the bar (−0.020, −0.016); B512-B8192 within noise (−0.004 to +0.000). Above B = 1,024 each step is slower (5.2-51 ms) and behind the base at equal time. Gundam: no trend. Figure `results/batch2_batch_size.png`
 - 14:36 · Chunk 2 launched (the human, 2026-11-23: "Yes please start"): 13 probes (group size k, `self_pairs` ratio, decks : teacher), queue estimate 121 min. The human asked that the per-knob figures be kept for later review: each is committed in `results/` as `batch2_<knob>.png` and each chunk wrap-up embeds its figures.
+- 14:43 · [k4 done](bench_notes/2026-11-23_1443_k4.md): exit 0, 7.7 min; final ranking statistic 0.8532; Gundam 0.585 (peak 0.593 at round 7)
 
 ## Results
 
