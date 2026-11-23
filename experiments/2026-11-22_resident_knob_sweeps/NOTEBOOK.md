@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 1)
+**Status:** awaiting review (batch 1 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -804,6 +804,7 @@ games, not only a larger group (Known confounds, updated).
 - 20:03 · [lr0.003_t0.07 done](bench_notes/2026-11-22_2003_lr0.003_t0.07.md): exit 0, 8.3 min; final ranking statistic 0.8522; Gundam 0.595 (peak 0.623 at round 1)
 - 20:11 · [lr0.003_t0.14 done](bench_notes/2026-11-22_2011_lr0.003_t0.14.md): exit 0, 8.4 min; final ranking statistic 0.8419; Gundam 0.552 (peak 0.621 at round 2)
 - 20:19 · [lr0.003_t0.28 done](bench_notes/2026-11-22_2019_lr0.003_t0.28.md): exit 0, 8.1 min; final ranking statistic 0.8045; Gundam 0.529 (peak 0.590 at round 1)
+- 20:25 · [batch 1 wrap-up](bench_notes/2026-11-22_2025_batch1_wrapup.md): 24/24 runs done, 3 h 23 min, no retries. Five cells beat the base past the bar on one seed, all at learning rate 1e-3 or 3e-3 with τ ≤ 0.07; best lr0.003_t0.0175 0.8684 (+0.014). τ 0.14 and 0.28 are worse at every learning rate. Gundam peaks at round 0-2 in every cell
 
 ## Results
 
