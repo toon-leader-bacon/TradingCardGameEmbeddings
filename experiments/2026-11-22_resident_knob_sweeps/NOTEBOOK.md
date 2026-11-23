@@ -925,6 +925,7 @@ probes.
 - 16:20 · [batch 2 chunk 2 wrap-up (group size k, self-pairs, decks : teacher)](bench_notes/2026-11-23_1620_batch2_chunk2_wrapup.md): 13/13 runs done, 103 min. k: k4 −0.018, k8 −0.066, k16 −0.061 (k = 2 best, at the edge). Self-pairs: bracketed at 8:1-4:1; off −0.049; self_2to1 Gundam +0.051 (the only Gundam past its bar above). Decks : teacher: 4:1 and decks only within noise, 1:4 −0.010, teacher only −0.060. Figures `results/batch2_group_size.png`, `batch2_self_pairs.png`, `batch2_decks_teacher.png`
 - 16:40 · **The human on batch 2's purpose and the k edge** (2026-11-23): "Generally the goal is to understand the low precision results of these various knobs. Then we'll pick a few key points we want to explore deeply and do a grid search around them in higher precision." So batch 2 stays a one-seed survey: no k = 3 is added although k = 2 is at the edge, and edge cases are noted for the later high-precision grid rather than filled in now.
 - 16:40 · Chunk 3 launched (the human: "Go for the next chunk"): 13 probes (neighbour top-k, cosine threshold, teacher_kl, weighted_neighbours), queue estimate 105 min, from chunk 2's measured 7.5-7.8 min per probe.
+- 18:45 · [topk4 done](bench_notes/2026-11-23_1845_topk4.md): exit 0, 7.9 min; final ranking statistic 0.8508; Gundam 0.574 (peak 0.618 at round 2)
 
 ## Results
 
