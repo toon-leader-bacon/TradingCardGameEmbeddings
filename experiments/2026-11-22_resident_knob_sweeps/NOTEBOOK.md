@@ -911,6 +911,7 @@ probes.
 - 14:36 · Chunk 2 launched (the human, 2026-11-23: "Yes please start"): 13 probes (group size k, `self_pairs` ratio, decks : teacher), queue estimate 121 min. The human asked that the per-knob figures be kept for later review: each is committed in `results/` as `batch2_<knob>.png` and each chunk wrap-up embeds its figures.
 - 14:43 · [k4 done](bench_notes/2026-11-23_1443_k4.md): exit 0, 7.7 min; final ranking statistic 0.8532; Gundam 0.585 (peak 0.593 at round 7)
 - 14:51 · [k8 done](bench_notes/2026-11-23_1451_k8.md): exit 0, 7.7 min; final ranking statistic 0.8050; Gundam 0.555 (peak 0.589 at round 0)
+- 14:59 · [k16 done](bench_notes/2026-11-23_1459_k16.md): exit 0, 7.7 min; final ranking statistic 0.8102; Gundam 0.546 (peak 0.578 at round 0)
 
 ## Results
 
