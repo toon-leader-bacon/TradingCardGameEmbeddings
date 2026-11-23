@@ -830,6 +830,7 @@ Runs: `configs/recentre/` (4 configs: batch 1's launch configs with
 `seed` 1 or 2 and their own run directories; the holdout and evaluation
 seeds stay 0, as in batch 0). Queue order: lr0.003_t0.0175_s1, _s2, then
 lr0.001_t0.0175_s1, _s2; about 35 min.
+- 08:56 · [lr0.003_t0.0175_s1 done](bench_notes/2026-11-23_0856_lr0.003_t0.0175_s1.md): exit 0, 21.7 min; final ranking statistic 0.8748; Gundam 0.608 (peak 0.616 at round 7)
 
 ## Results
 
