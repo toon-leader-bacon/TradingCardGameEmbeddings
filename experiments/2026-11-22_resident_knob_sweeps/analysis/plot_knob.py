@@ -42,12 +42,27 @@ def read(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+ENDS = {"off": 0.0, "teacher only": 0.0, "decks only": float("inf")}
+
+
+def knob_position(value: str) -> float:
+    """A value's place on its knob's axis: a number as itself, a ratio
+    "a:b" as a / b, and the named ends ("off", "teacher only" low, "decks
+    only" high). knob_position("16:1") == 16.0."""
+    if value in ENDS:
+        return ENDS[value]
+    if ":" in value:
+        numerator, denominator = value.split(":")
+        return float(numerator) / float(denominator)
+    return float(value)
+
+
 def knob_order(values: list[str], base_value: str) -> list[str]:
-    """The knob's values with the base's, numerically if every value is a
-    number, else in probes.csv order with the base first."""
+    """The knob's values with the base's, by knob_position if every value
+    has one, else in probes.csv order with the base first."""
     result = [base_value, *values]
     try:
-        return sorted(result, key=float)
+        return sorted(result, key=knob_position)
     except ValueError:
         return result
 
