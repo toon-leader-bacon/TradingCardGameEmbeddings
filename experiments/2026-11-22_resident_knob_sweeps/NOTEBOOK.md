@@ -832,6 +832,7 @@ seeds stay 0, as in batch 0). Queue order: lr0.003_t0.0175_s1, _s2, then
 lr0.001_t0.0175_s1, _s2; about 35 min.
 - 08:56 · [lr0.003_t0.0175_s1 done](bench_notes/2026-11-23_0856_lr0.003_t0.0175_s1.md): exit 0, 21.7 min; final ranking statistic 0.8748; Gundam 0.608 (peak 0.616 at round 7)
 - 09:05 · [lr0.003_t0.0175_s2 done](bench_notes/2026-11-23_0905_lr0.003_t0.0175_s2.md): exit 0, 8.6 min; final ranking statistic 0.8692; Gundam 0.564 (peak 0.596 at round 5)
+- 09:13 · [lr0.001_t0.0175_s1 done](bench_notes/2026-11-23_0913_lr0.001_t0.0175_s1.md): exit 0, 7.8 min; final ranking statistic 0.8684; Gundam 0.591 (peak 0.591 at round 9)
 
 ## Results
 
