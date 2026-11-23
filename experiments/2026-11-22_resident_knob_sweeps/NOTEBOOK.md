@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (re-centring seeds)
+**Status:** awaiting review (re-centring seeds done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -834,6 +834,7 @@ lr0.001_t0.0175_s1, _s2; about 35 min.
 - 09:05 · [lr0.003_t0.0175_s2 done](bench_notes/2026-11-23_0905_lr0.003_t0.0175_s2.md): exit 0, 8.6 min; final ranking statistic 0.8692; Gundam 0.564 (peak 0.596 at round 5)
 - 09:13 · [lr0.001_t0.0175_s1 done](bench_notes/2026-11-23_0913_lr0.001_t0.0175_s1.md): exit 0, 7.8 min; final ranking statistic 0.8684; Gundam 0.591 (peak 0.591 at round 9)
 - 09:21 · [lr0.001_t0.0175_s2 done](bench_notes/2026-11-23_0921_lr0.001_t0.0175_s2.md): exit 0, 7.8 min; final ranking statistic 0.8672; Gundam 0.580 (peak 0.592 at round 2)
+- 09:25 · [re-centring seeds wrap-up](bench_notes/2026-11-23_0925_recentre_wrapup.md): 4/4 runs done, 47 min. 3-seed means: lr0.003_t0.0175 0.8708 ± 0.0035, lr0.001_t0.0175 0.8677 ± 0.0006; both clear the bar (0.8627). Gundam 0.585 and 0.589, neither past its bar (0.592)
 
 ## Results
 
