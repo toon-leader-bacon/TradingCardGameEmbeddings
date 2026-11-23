@@ -42,13 +42,15 @@ def read(name: str) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
-ENDS = {"off": 0.0, "teacher only": 0.0, "decks only": float("inf")}
+# A ratio "a:b" is the other sources' weight to the named one's, so "off"
+# (self-pairs: none) and "decks only" sit past the largest ratio.
+ENDS = {"off": float("inf"), "teacher only": 0.0, "decks only": float("inf")}
 
 
 def knob_position(value: str) -> float:
     """A value's place on its knob's axis: a number as itself, a ratio
-    "a:b" as a / b, and the named ends ("off", "teacher only" low, "decks
-    only" high). knob_position("16:1") == 16.0."""
+    "a:b" as a / b, and the named ends ("teacher only" low, "off" and
+    "decks only" high). knob_position("16:1") == 16.0."""
     if value in ENDS:
         return ENDS[value]
     if ":" in value:
