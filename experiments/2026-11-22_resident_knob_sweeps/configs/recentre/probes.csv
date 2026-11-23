@@ -1,0 +1,5 @@
+batch,probe,knob,value
+recentre,lr0.003_t0.0175_s1,seed (re-centring),0.003 x 0.0175 seed 1
+recentre,lr0.003_t0.0175_s2,seed (re-centring),0.003 x 0.0175 seed 2
+recentre,lr0.001_t0.0175_s1,seed (re-centring),0.001 x 0.0175 seed 1
+recentre,lr0.001_t0.0175_s2,seed (re-centring),0.001 x 0.0175 seed 2

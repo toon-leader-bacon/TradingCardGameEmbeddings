@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting review (batch 1 done)
+**Status:** running (re-centring seeds)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -805,6 +805,31 @@ games, not only a larger group (Known confounds, updated).
 - 20:11 · [lr0.003_t0.14 done](bench_notes/2026-11-22_2011_lr0.003_t0.14.md): exit 0, 8.4 min; final ranking statistic 0.8419; Gundam 0.552 (peak 0.621 at round 2)
 - 20:19 · [lr0.003_t0.28 done](bench_notes/2026-11-22_2019_lr0.003_t0.28.md): exit 0, 8.1 min; final ranking statistic 0.8045; Gundam 0.529 (peak 0.590 at round 1)
 - 20:25 · [batch 1 wrap-up](bench_notes/2026-11-22_2025_batch1_wrapup.md): 24/24 runs done, 3 h 23 min, no retries. Five cells beat the base past the bar on one seed, all at learning rate 1e-3 or 3e-3 with τ ≤ 0.07; best lr0.003_t0.0175 0.8684 (+0.014). τ 0.14 and 0.28 are worse at every learning rate. Gundam peaks at round 0-2 in every cell
+
+### 2026-11-23 · Re-centring after batch 1 (PI, with the human)
+
+Batch 1's best cell by the ranking statistic is lr0.003_t0.0175 (0.8684,
++0.014 on seed 0; [wrap-up](bench_notes/2026-11-22_2025_batch1_wrapup.md)).
+The rule fixed before launch re-runs only that cell on 2 more seeds.
+
+**Deviation, agreed with the human:** the runner-up, lr0.001_t0.0175
+(0.8675), is also re-run on seeds 1 and 2. Reasons:
+- the two cells are 0.0009 apart on one seed each, far inside the seed
+  SD (0.0040), so the rule's "best cell" is a coin toss between them;
+- lr 3e-3 is the edge of the grid;
+- lr0.001_t0.0175 is also past Gundam's bar (0.594).
+
+The bar is unchanged. A cell qualifies only if its 3-seed mean beats
+the base (0.8547) by more than 0.008, so it needs at least 0.8627. If
+both qualify, the base moves to the higher 3-seed mean. If neither does,
+the base stays. Picking the better of two qualifying cells adds a little
+of the selection bias the rule was written to limit. Both cells are
+reported with their 3-seed means and SDs, so a reader can judge.
+
+Runs: `configs/recentre/` (4 configs: batch 1's launch configs with
+`seed` 1 or 2 and their own run directories; the holdout and evaluation
+seeds stay 0, as in batch 0). Queue order: lr0.003_t0.0175_s1, _s2, then
+lr0.001_t0.0175_s1, _s2; about 35 min.
 
 ## Results
 
