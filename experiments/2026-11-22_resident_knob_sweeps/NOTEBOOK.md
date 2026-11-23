@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting review (re-centring seeds done)
+**Status:** running (batch 2, chunk 1)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -835,6 +835,72 @@ lr0.001_t0.0175_s1, _s2; about 35 min.
 - 09:13 · [lr0.001_t0.0175_s1 done](bench_notes/2026-11-23_0913_lr0.001_t0.0175_s1.md): exit 0, 7.8 min; final ranking statistic 0.8684; Gundam 0.591 (peak 0.591 at round 9)
 - 09:21 · [lr0.001_t0.0175_s2 done](bench_notes/2026-11-23_0921_lr0.001_t0.0175_s2.md): exit 0, 7.8 min; final ranking statistic 0.8672; Gundam 0.580 (peak 0.592 at round 2)
 - 09:25 · [re-centring seeds wrap-up](bench_notes/2026-11-23_0925_recentre_wrapup.md): 4/4 runs done, 47 min. 3-seed means: lr0.003_t0.0175 0.8708 ± 0.0035, lr0.001_t0.0175 0.8677 ± 0.0006; both clear the bar (0.8627). Gundam 0.585 and 0.589, neither past its bar (0.592)
+
+### 2026-11-23 · Base moved; batch 2 regenerated and split into chunks (PI, with the human)
+
+**Base move.** Under the re-centring rule, both cells qualify. The base
+moves to the higher 3-seed mean, **lr0.003_t0.0175**: `head_lr` 3e-3, τ
+0.0175, ranking statistic 0.8708 ± 0.0035
+([wrap-up](bench_notes/2026-11-23_0925_recentre_wrapup.md)). The human
+agreed on 2026-11-23 ("Ok, let's start working our way through the
+Batch 2"). Recorded for the reader:
+- lr0.001_t0.0175 is within noise of the new base (0.8677 ± 0.0006,
+  0.0031 lower) and has a tighter seed spread;
+- **the edge rule does not fire for learning rate or τ.** Both are at
+  an end of batch 1's grid, but neither beats its neighbour by more
+  than 2 × the seed spread (0.008): lr 3e-3 against 1e-3 is +0.0031 on
+  3 seeds; τ 0.0175 against 0.035 at lr 3e-3 is +0.003 on 1 seed. So
+  no extra values are added, and both knobs are reported as flat at
+  the edge, not as bracketed.
+
+**The reference for batch 2.** Each probe is compared with the new
+base's 3-seed mean, 0.8708 on the ranking statistic and 0.585 on
+Gundam. A probe within 2 × batch 0's seed SD (0.0040 and 0.016) is
+"no clear difference".
+
+**Configs.** `analysis/make_probe_configs.py --batch 2 --head-lr 0.003
+--temperature 0.0175`. The 55 probes that kept their names changed
+only `head_lr` and `temperature` (2 lines each). The four width ×
+learning-rate checks are renamed for the new centre, ×⅓ and ×3:
+`width{128,4096}_lr0.001` and `_lr0.009`. The old `_lr0.0001` and
+`_lr0.0009` files are removed. The B probes scale to
+3e-3 × √(B / 1,024), so 1.06e-3 at B = 128 up to 8.5e-3 at B = 8,192.
+The structural `--check` results (empty sources) do not depend on the
+learning rate or τ, so they stand.
+
+**Divergence watch.** Gradient clipping is off (`max_grad_norm: null`),
+and two probes run above any learning rate tried so far: B8192
+(8.5e-3) and width4096_lr0.009 (9e-3). Each runs first in its chunk,
+and its log is checked after its first rounds. If the loss is NaN, or
+rising past round 0's, the run is stopped and recorded as a result
+(the learning rate the probe cannot train at), not retried.
+
+**Cost, re-estimated.** The 8.2 h figure in the batch 1 wrap-up was a
+flat 8.3 min per probe. Large B and wide heads are slower. The
+B-check of 2026-11-19 measured 2.5 ms/step at B = 1,024, 5.3 at 2,048
+and 13.5 at 4,096. Width 4,096 has about 54.5M parameters, 41 × the
+base. V8 encodes four new slots once (about 25 min). The new estimate
+is about 12-13 h, in line with the Method's 10-12 h. Each probe's
+estimate is replaced by its measured time as runs finish.
+
+**Chunks** (the human's request: about 2 h each, not one night). Each
+chunk is run by `lab_technician` and ends with a chunk wrap-up bench
+note (`collect_probes.py`, with a table per finished knob). The next
+chunk starts only when the human says so. Chunks are grouped by knob,
+so each wrap-up covers whole knobs:
+
+| chunk | probes | estimate |
+|---|---|---|
+| 1 | B8192, B128, B256, B512, B2048, B4096 | about 2 h 10 min |
+| 2 | k4, k8, k16, self_off, self_16to1, self_4to1, self_2to1, self_1to1, self_1to4, decks_only, decks_teacher_4to1, decks_teacher_1to4, teacher_only | about 1 h 50 min |
+| 3 | topk4, topk8, topk16, topk64, topk128, cos0.99, cos0.95, cos0.9, cos0.8, cos0.6, cos0.4, teacher_kl, weighted_neighbours | about 1 h 50 min |
+| 4 | width4096, width128, width256, width1024, width2048, teacher_kl_w2048 | about 2 h |
+| 5 | depth1, depth2, depth6, depth12, out64, out128, out512, out1024, balance_cards, balance_uniform, tdim32, tdim64, tdim256, tdim512 | about 2 h 10 min |
+| 6 | V1, V2, V8, width128_lr0.001, width128_lr0.009 | about 1 h 10 min |
+| 7 | width4096_lr0.009, width4096_lr0.001 | about 1 h 50 min |
+
+Chunks 6 and 7 are re-packed once chunks 1-5 have measured the slow
+probes.
 
 ## Results
 

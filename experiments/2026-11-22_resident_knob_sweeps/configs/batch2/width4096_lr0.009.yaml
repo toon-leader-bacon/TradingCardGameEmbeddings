@@ -1,4 +1,4 @@
-run_directory: data/runs/2026-11-22_resident_knob_sweeps/batch2/width128_lr0.0009
+run_directory: data/runs/2026-11-22_resident_knob_sweeps/batch2/width4096_lr0.009
 device: cuda
 seed: 0
 precision: fp16
@@ -12,7 +12,7 @@ model:
   embedding_head: residual_mlp
   checkpoint: answerdotai/ModernBERT-base
   card_embedding_size: 256
-  mlp_hidden_dim: 128
+  mlp_hidden_dim: 4096
   mlp_num_blocks: 3
   pooling: {kind: mean}
   enrichment: {kind: whitening, stats_path: data/whitening/2026-11-22_resident_knob_sweeps.pt}
@@ -92,8 +92,8 @@ inputs:
     - {mask_random_keys: 1}
     - shuffle_keys
 sampler: {groups_per_batch: 512, cards_per_group: 2}
-loss: {temperature: 0.07}
-optimizer: {head_lr: 0.0009, weight_decay: 0.01, max_grad_norm: null}
+loss: {temperature: 0.0175}
+optimizer: {head_lr: 0.009, weight_decay: 0.01, max_grad_norm: null}
 schedule: {steps_per_round: 10000, max_rounds: 10, warmup_steps: 2000, decay: cosine, min_lr_fraction: 0.1}
 evaluation: {decks_per_game: 512, seed: 0, min_cards: 4, selection: mean.deck_auc.heldout_anchor}
 test: {batches_per_source: 8}

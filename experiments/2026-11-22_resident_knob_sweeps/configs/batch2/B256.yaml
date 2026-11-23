@@ -92,8 +92,8 @@ inputs:
     - {mask_random_keys: 1}
     - shuffle_keys
 sampler: {groups_per_batch: 128, cards_per_group: 2}
-loss: {temperature: 0.07}
-optimizer: {head_lr: 0.00015, weight_decay: 0.01, max_grad_norm: null}
+loss: {temperature: 0.0175}
+optimizer: {head_lr: 0.0015, weight_decay: 0.01, max_grad_norm: null}
 schedule: {steps_per_round: 10000, max_rounds: 10, warmup_steps: 2000, decay: cosine, min_lr_fraction: 0.1}
 evaluation: {decks_per_game: 512, seed: 0, min_cards: 4, selection: mean.deck_auc.heldout_anchor}
 test: {batches_per_source: 8}

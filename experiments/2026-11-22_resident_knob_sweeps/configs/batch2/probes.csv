@@ -54,7 +54,7 @@ batch2,balance_uniform,game balance,uniform
 batch2,V1,variants V,1
 batch2,V2,variants V,2
 batch2,V8,variants V,8
-batch2,width128_lr0.0001,width x head_lr,128 x 0.0001
-batch2,width128_lr0.0009,width x head_lr,128 x 0.0009
-batch2,width4096_lr0.0001,width x head_lr,4096 x 0.0001
-batch2,width4096_lr0.0009,width x head_lr,4096 x 0.0009
+batch2,width128_lr0.001,width x head_lr,128 x 0.001
+batch2,width128_lr0.009,width x head_lr,128 x 0.009
+batch2,width4096_lr0.001,width x head_lr,4096 x 0.001
+batch2,width4096_lr0.009,width x head_lr,4096 x 0.009
