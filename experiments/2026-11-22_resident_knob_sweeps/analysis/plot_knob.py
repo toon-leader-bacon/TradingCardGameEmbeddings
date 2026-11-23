@@ -24,6 +24,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.ticker import FuncFormatter, NullFormatter  # noqa: E402
 
 EXPERIMENT = Path(__file__).resolve().parents[1]
 RESULTS = EXPERIMENT / "results"
@@ -128,30 +129,63 @@ def final_panel(axis, order, finals, base, column, title) -> None:
     axis.set_title(title, loc="left", fontsize=9, color=INK)
 
 
+def spread_labels(
+    ends: list[tuple[float, float, str]], gap: float
+) -> list[tuple[float, float, str]]:
+    """The end labels (x, y, text), each moved up just enough to sit at
+    least `gap` in y from every label whose x is within 25% of its own
+    (labels far apart in x never collide). spread_labels([(1, 0.5, "a"),
+    (1, 0.5, "b"), (9, 0.5, "c")], 0.1) == [(1, 0.5, "a"), (1, 0.6, "b"),
+    (9, 0.5, "c")]."""
+    result: list[tuple[float, float, str]] = []
+    for x, y, text in sorted(ends, key=lambda end: end[1]):
+        near = [placed for px, placed, _ in result if max(x, px) / min(x, px) < 1.25]
+        for placed in sorted(near):
+            if abs(y - placed) < gap:
+                y = placed + gap
+        result.append((x, y, text))
+    return result
+
+
 def time_panel(axis, order, probe_of, lines, base_curves) -> None:
     """Ranking statistic against cumulative training time, one line per
     value (light to dark with the value); the base seeds in gray."""
     for curve in base_curves:
         axis.plot(*zip(*curve), color=BASE_COLOUR, lw=1, alpha=0.6)
     shades = iter(RAMP[-len(probe_of) :] if len(probe_of) <= len(RAMP) else RAMP)
+    ends: list[tuple[float, float, str]] = []
     for value in order:
         if value not in probe_of:
             continue
         xs, ys = zip(*lines[probe_of[value]])
-        colour = next(shades)
-        axis.plot(xs, ys, color=colour, lw=2, marker="o", ms=4)
+        axis.plot(xs, ys, color=next(shades), lw=2, marker="o", ms=4)
+        ends.append((xs[-1], ys[-1], value))
+    every_y = [
+        y for c in (*base_curves, *(lines[p] for p in probe_of.values())) for _, y in c
+    ]
+    for x, y, value in spread_labels(ends, 0.035 * (max(every_y) - min(every_y))):
         axis.annotate(
             value,
-            (xs[-1], ys[-1]),
+            (x, y),
             xytext=(4, 0),
             textcoords="offset points",
             fontsize=7.5,
             color=INK,
             va="center",
         )
-    axis.set_xscale("log")
+    # Log time only when the probes' training times differ several-fold
+    totals = [x for x, _, _ in ends] + [c[-1][0] for c in base_curves]
+    logged = max(totals) / min(totals) > 3
+    if logged:
+        axis.set_xscale("log")
+        axis.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+        axis.xaxis.set_minor_formatter(NullFormatter())
     axis.margins(y=0.08)
-    axis.set_xlabel("cumulative training time, s (log)", fontsize=8, color=MUTED)
+    axis.set_xlabel(
+        "cumulative training time, s" + (" (log)" if logged else ""),
+        fontsize=8,
+        color=MUTED,
+    )
     axis.set_title(
         "Ranking statistic against training time (gray: base seeds)",
         loc="left",
