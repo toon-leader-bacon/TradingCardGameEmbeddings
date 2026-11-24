@@ -964,6 +964,7 @@ probes.
 - 13:50 · [batch 2 chunk 5 wrap-up (depth, output dimension, game balance, teacher dimension)](bench_notes/2026-11-24_1350_batch2_chunk5_wrapup.md): 13/14 runs done, 139 min; **tdim512 not launched** (teacher builds grow with dimension: 1,192 s at 256; 512 could take 40-80 min), left queued for the human. depth: 1 −0.025, 2 −0.016, 6 +0.009, 12 +0.021 (rising over the whole range; ties the base at matched training time). Output dimension 64-1,024: all within the bar. Game balance: ∝ cards −0.034, uniform +0.001; per-game scores move as predicted. Teacher dim: 32 −0.008, 64 −0.006, 256 −0.012. Gundam within its bar for all 13. Figures `results/batch2_depth.png`, `batch2_output_dimension.png`, `batch2_game_balance.png`, `batch2_teacher_dim.png`
 - 2026-11-24 14:01 · Chunk 6 launched with tdim512 (the human: "Ok, let's go for chunk 6 now with tdim512 please"): 6 probes (tdim512; V = 8, 1, 2; width128 at head_lr 0.001 and 0.009), queue estimate 135 min. tdim512 runs first, estimated at 70 min (teacher builds 40-80 min, from the tdim256 trend); its hang limit is 3 × that.
 - 14:50 · [tdim512 done](bench_notes/2026-11-24_1450_tdim512.md): exit 0, 48.5 min; final ranking statistic 0.8712; Gundam 0.579 (peak 0.601 at round 1)
+- 15:27 · [V8 done](bench_notes/2026-11-24_1527_V8.md): exit 0, 37.0 min; final ranking statistic 0.8694; Gundam 0.584 (peak 0.600 at round 2)
 
 ## Results
 
