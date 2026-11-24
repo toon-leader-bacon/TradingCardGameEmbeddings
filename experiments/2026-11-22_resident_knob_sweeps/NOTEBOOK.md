@@ -960,6 +960,7 @@ probes.
 - 12:52 · [balance_uniform done](bench_notes/2026-11-24_1252_balance_uniform.md): exit 0, 7.7 min; final ranking statistic 0.8723; Gundam 0.568 (peak 0.599 at round 1)
 - 13:05 · [tdim32 done](bench_notes/2026-11-24_1305_tdim32.md): exit 0, 12.1 min; final ranking statistic 0.8631; Gundam 0.600 (peak 0.626 at round 2)
 - 13:18 · [tdim64 done](bench_notes/2026-11-24_1318_tdim64.md): exit 0, 12.8 min; final ranking statistic 0.8646; Gundam 0.597 (peak 0.604 at round 6)
+- 13:46 · [tdim256 done](bench_notes/2026-11-24_1346_tdim256.md): exit 0, 27.6 min; final ranking statistic 0.8586; Gundam 0.599 (peak 0.607 at round 2)
 
 ## Results
 
