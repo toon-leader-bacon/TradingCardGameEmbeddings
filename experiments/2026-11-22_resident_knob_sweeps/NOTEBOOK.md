@@ -965,6 +965,7 @@ probes.
 - 2026-11-24 14:01 · Chunk 6 launched with tdim512 (the human: "Ok, let's go for chunk 6 now with tdim512 please"): 6 probes (tdim512; V = 8, 1, 2; width128 at head_lr 0.001 and 0.009), queue estimate 135 min. tdim512 runs first, estimated at 70 min (teacher builds 40-80 min, from the tdim256 trend); its hang limit is 3 × that.
 - 14:50 · [tdim512 done](bench_notes/2026-11-24_1450_tdim512.md): exit 0, 48.5 min; final ranking statistic 0.8712; Gundam 0.579 (peak 0.601 at round 1)
 - 15:27 · [V8 done](bench_notes/2026-11-24_1527_V8.md): exit 0, 37.0 min; final ranking statistic 0.8694; Gundam 0.584 (peak 0.600 at round 2)
+- 15:34 · [V1 done](bench_notes/2026-11-24_1534_V1.md): exit 0, 7.0 min; final ranking statistic 0.8494; Gundam 0.539 (peak 0.607 at round 0)
 
 ## Results
 
