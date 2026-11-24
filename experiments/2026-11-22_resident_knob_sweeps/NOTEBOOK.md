@@ -944,6 +944,7 @@ probes.
 - 09:16 · [width128 done](bench_notes/2026-11-24_0916_width128.md): exit 0, 7.8 min; final ranking statistic 0.8346; Gundam 0.582 (peak 0.608 at round 6)
 - 09:24 · [width256 done](bench_notes/2026-11-24_0924_width256.md): exit 0, 7.8 min; final ranking statistic 0.8486; Gundam 0.567 (peak 0.611 at round 2)
 - 09:34 · [width1024 done](bench_notes/2026-11-24_0934_width1024.md): exit 0, 10.1 min; final ranking statistic 0.8827; Gundam 0.605 (peak 0.609 at round 4)
+- 09:55 · [width2048 done](bench_notes/2026-11-24_0955_width2048.md): exit 0, 20.3 min; final ranking statistic 0.8911; Gundam 0.597 (peak 0.605 at round 1)
 
 ## Results
 
