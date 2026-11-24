@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 2, chunk 3)
+**Status:** awaiting go-ahead (batch 2, chunk 3 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -938,6 +938,7 @@ probes.
 - 20:11 · [cos0.4 done](bench_notes/2026-11-23_2011_cos0.4.md): exit 0, 8.5 min; final ranking statistic 0.8576; Gundam 0.603 (peak 0.610 at round 7)
 - 20:20 · [teacher_kl done](bench_notes/2026-11-23_2020_teacher_kl.md): exit 0, 8.7 min; final ranking statistic 0.8494; Gundam 0.597 (peak 0.614 at round 6)
 - 20:28 · [weighted_neighbours done](bench_notes/2026-11-23_2028_weighted_neighbours.md): exit 0, 7.7 min; final ranking statistic 0.8585; Gundam 0.590 (peak 0.619 at round 2)
+- 20:29 · [batch 2 chunk 3 wrap-up (teacher neighbours: top-k, cosine threshold, loss, weighting)](bench_notes/2026-11-23_2029_batch2_chunk3_wrapup.md): 13/13 runs done, 111 min (started 2 h after the launch line). top_k: 4 −0.020, 8 −0.009, 16 −0.008, 64 +0.001, 128 −0.007 (plateau at 32-64). Cosine thresholds 0.99-0.4: all −0.005 to −0.013. teacher_kl −0.021; weighted_neighbours −0.012. Gundam within its bar for all 13. Figures `results/batch2_teacher_top_k.png`, `batch2_teacher_cosine_threshold.png`, `batch2_teacher_loss.png`, `batch2_weighted_neighbours.png`
 
 ## Results
 
