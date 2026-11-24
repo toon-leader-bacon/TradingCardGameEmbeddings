@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting go-ahead (batch 2, chunk 5 done; tdim512 held)
+**Status:** running (batch 2, chunk 6)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -962,6 +962,7 @@ probes.
 - 13:18 · [tdim64 done](bench_notes/2026-11-24_1318_tdim64.md): exit 0, 12.8 min; final ranking statistic 0.8646; Gundam 0.597 (peak 0.604 at round 6)
 - 13:46 · [tdim256 done](bench_notes/2026-11-24_1346_tdim256.md): exit 0, 27.6 min; final ranking statistic 0.8586; Gundam 0.599 (peak 0.607 at round 2)
 - 13:50 · [batch 2 chunk 5 wrap-up (depth, output dimension, game balance, teacher dimension)](bench_notes/2026-11-24_1350_batch2_chunk5_wrapup.md): 13/14 runs done, 139 min; **tdim512 not launched** (teacher builds grow with dimension: 1,192 s at 256; 512 could take 40-80 min), left queued for the human. depth: 1 −0.025, 2 −0.016, 6 +0.009, 12 +0.021 (rising over the whole range; ties the base at matched training time). Output dimension 64-1,024: all within the bar. Game balance: ∝ cards −0.034, uniform +0.001; per-game scores move as predicted. Teacher dim: 32 −0.008, 64 −0.006, 256 −0.012. Gundam within its bar for all 13. Figures `results/batch2_depth.png`, `batch2_output_dimension.png`, `batch2_game_balance.png`, `batch2_teacher_dim.png`
+- 2026-11-24 14:01 · Chunk 6 launched with tdim512 (the human: "Ok, let's go for chunk 6 now with tdim512 please"): 6 probes (tdim512; V = 8, 1, 2; width128 at head_lr 0.001 and 0.009), queue estimate 135 min. tdim512 runs first, estimated at 70 min (teacher builds 40-80 min, from the tdim256 trend); its hang limit is 3 × that.
 
 ## Results
 
