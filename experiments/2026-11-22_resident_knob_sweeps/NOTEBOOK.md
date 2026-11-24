@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 2, chunk 4)
+**Status:** awaiting go-ahead (batch 2, chunk 4 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -946,6 +946,7 @@ probes.
 - 09:34 · [width1024 done](bench_notes/2026-11-24_0934_width1024.md): exit 0, 10.1 min; final ranking statistic 0.8827; Gundam 0.605 (peak 0.609 at round 4)
 - 09:55 · [width2048 done](bench_notes/2026-11-24_0955_width2048.md): exit 0, 20.3 min; final ranking statistic 0.8911; Gundam 0.597 (peak 0.605 at round 1)
 - 10:16 · [teacher_kl_w2048 done](bench_notes/2026-11-24_1016_teacher_kl_w2048.md): exit 0, 20.6 min; final ranking statistic 0.8881; Gundam 0.590 (peak 0.608 at round 5)
+- 10:17 · [batch 2 chunk 4 wrap-up (head width; teacher_kl at width 2048)](bench_notes/2026-11-24_1017_batch2_chunk4_wrapup.md): 6/6 runs done, 125 min. width: 128 −0.036, 256 −0.022, 1024 +0.012, 2048 +0.020, 4096 +0.027 (rising over the whole range, best at the widest end). At about 300 s of training (the base's whole run) width1024 matches the base and 2048/4096 are below it. teacher_kl at 2048: 0.003 below info_nce at 2048 (−0.021 at 512). Gundam within its bar except width4096 (+0.032). Figure `results/batch2_width.png`
 
 ## Results
 
