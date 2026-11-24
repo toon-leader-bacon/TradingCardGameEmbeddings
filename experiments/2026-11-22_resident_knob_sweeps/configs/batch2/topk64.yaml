@@ -4,74 +4,194 @@ seed: 0
 precision: fp16
 holdout:
   seed: 0
-  tier_ratios: [8, 1, 1]
+  tier_ratios:
+  - 8
+  - 1
+  - 1
   held_out_games:
-    test: [gundam]
-    validation: [gwent]
+    test:
+    - gundam
+    validation:
+    - gwent
 model:
   embedding_head: residual_mlp
   checkpoint: answerdotai/ModernBERT-base
   card_embedding_size: 256
   mlp_hidden_dim: 512
   mlp_num_blocks: 3
-  pooling: {kind: mean}
-  enrichment: {kind: whitening, stats_path: data/whitening/2026-11-22_resident_knob_sweeps.pt}
+  pooling:
+    kind: mean
+  enrichment:
+    kind: whitening
+    stats_path: data/runs/2026-11-22_resident_knob_sweeps/batch2/topk64/whitening_stats.pt
   feature_cache:
+    cut: pooled
     storage_dtype: fp16
-    ram: {capacity_mib: 4096, policy: lru, admission: first_offer}
-    disk: {path: data/feature_cache/2026-11-22_resident_knob_sweeps.sqlite, capacity_mib: 40960, write: warm_only}
+    ram:
+      capacity_mib: 4096
+      policy: lru
+      admission: first_offer
+    disk:
+      path: data/feature_cache/2026-11-22_resident_knob_sweeps.sqlite
+      capacity_mib: 40960
+      write: warm_only
+  trainable_text_layers: 0
 teacher:
-  games: [mtg, yugioh, pokemon, hearthstone, flesh_and_blood, digimon, one_piece, slay_the_spire_2, star_wars_unlimited,
-    dragon_ball_masters, dragon_ball_fusion_world, lorcana, battle_spirits_saga, dominion]
-  method: {kind: ppmi_svd, dim: 128}
-  neighbours: {kind: top_k, k: 64}
-  cooccurrence: {deck_size_rule: inverse_size}
+  games:
+  - mtg
+  - yugioh
+  - pokemon
+  - hearthstone
+  - flesh_and_blood
+  - digimon
+  - one_piece
+  - slay_the_spire_2
+  - star_wars_unlimited
+  - dragon_ball_masters
+  - dragon_ball_fusion_world
+  - lorcana
+  - battle_spirits_saga
+  - dominion
+  method:
+    kind: ppmi_svd
+    dim: 128
+  neighbours:
+    kind: top_k
+    k: 64
+  cooccurrence:
+    deck_size_rule: inverse_size
 sources:
-- {game: mtg, positives: teacher_neighbours, weight: 160}
-- {game: mtg, positives: decks, weight: 160}
-- {game: mtg, positives: self_pairs, weight: 40}
-- {game: yugioh, positives: teacher_neighbours, weight: 106}
-- {game: yugioh, positives: decks, weight: 106}
-- {game: yugioh, positives: self_pairs, weight: 26.5}
-- {game: pokemon, positives: teacher_neighbours, weight: 78}
-- {game: pokemon, positives: decks, weight: 78}
-- {game: pokemon, positives: self_pairs, weight: 19.5}
-- {game: hearthstone, positives: teacher_neighbours, weight: 66}
-- {game: hearthstone, positives: decks, weight: 66}
-- {game: hearthstone, positives: self_pairs, weight: 16.5}
-- {game: flesh_and_blood, positives: teacher_neighbours, weight: 62}
-- {game: flesh_and_blood, positives: decks, weight: 62}
-- {game: flesh_and_blood, positives: self_pairs, weight: 15.5}
-- {game: digimon, positives: teacher_neighbours, weight: 54}
-- {game: digimon, positives: decks, weight: 54}
-- {game: digimon, positives: self_pairs, weight: 13.5}
-- {game: one_piece, positives: teacher_neighbours, weight: 40}
-- {game: one_piece, positives: decks, weight: 40}
-- {game: one_piece, positives: self_pairs, weight: 10}
-- {game: slay_the_spire_2, positives: teacher_neighbours, weight: 21}
-- {game: slay_the_spire_2, positives: decks, weight: 21}
-- {game: slay_the_spire_2, positives: self_pairs, weight: 5.25}
-- {game: star_wars_unlimited, positives: teacher_neighbours, weight: 20}
-- {game: star_wars_unlimited, positives: decks, weight: 20}
-- {game: star_wars_unlimited, positives: self_pairs, weight: 5}
-- {game: dragon_ball_masters, positives: teacher_neighbours, weight: 19}
-- {game: dragon_ball_masters, positives: decks, weight: 19}
-- {game: dragon_ball_masters, positives: self_pairs, weight: 4.75}
-- {game: dragon_ball_fusion_world, positives: teacher_neighbours, weight: 18}
-- {game: dragon_ball_fusion_world, positives: decks, weight: 18}
-- {game: dragon_ball_fusion_world, positives: self_pairs, weight: 4.5}
-- {game: lorcana, positives: teacher_neighbours, weight: 16}
-- {game: lorcana, positives: decks, weight: 16}
-- {game: lorcana, positives: self_pairs, weight: 4}
-- {game: battle_spirits_saga, positives: teacher_neighbours, weight: 16}
-- {game: battle_spirits_saga, positives: decks, weight: 16}
-- {game: battle_spirits_saga, positives: self_pairs, weight: 4}
-- {game: dominion, positives: teacher_neighbours, weight: 12}
-- {game: dominion, positives: decks, weight: 12}
-- {game: dominion, positives: self_pairs, weight: 3}
+- game: mtg
+  positives: teacher_neighbours
+  weight: 160
+- game: mtg
+  positives: decks
+  weight: 160
+- game: mtg
+  positives: self_pairs
+  weight: 40
+- game: yugioh
+  positives: teacher_neighbours
+  weight: 106
+- game: yugioh
+  positives: decks
+  weight: 106
+- game: yugioh
+  positives: self_pairs
+  weight: 26.5
+- game: pokemon
+  positives: teacher_neighbours
+  weight: 78
+- game: pokemon
+  positives: decks
+  weight: 78
+- game: pokemon
+  positives: self_pairs
+  weight: 19.5
+- game: hearthstone
+  positives: teacher_neighbours
+  weight: 66
+- game: hearthstone
+  positives: decks
+  weight: 66
+- game: hearthstone
+  positives: self_pairs
+  weight: 16.5
+- game: flesh_and_blood
+  positives: teacher_neighbours
+  weight: 62
+- game: flesh_and_blood
+  positives: decks
+  weight: 62
+- game: flesh_and_blood
+  positives: self_pairs
+  weight: 15.5
+- game: digimon
+  positives: teacher_neighbours
+  weight: 54
+- game: digimon
+  positives: decks
+  weight: 54
+- game: digimon
+  positives: self_pairs
+  weight: 13.5
+- game: one_piece
+  positives: teacher_neighbours
+  weight: 40
+- game: one_piece
+  positives: decks
+  weight: 40
+- game: one_piece
+  positives: self_pairs
+  weight: 10
+- game: slay_the_spire_2
+  positives: teacher_neighbours
+  weight: 21
+- game: slay_the_spire_2
+  positives: decks
+  weight: 21
+- game: slay_the_spire_2
+  positives: self_pairs
+  weight: 5.25
+- game: star_wars_unlimited
+  positives: teacher_neighbours
+  weight: 20
+- game: star_wars_unlimited
+  positives: decks
+  weight: 20
+- game: star_wars_unlimited
+  positives: self_pairs
+  weight: 5
+- game: dragon_ball_masters
+  positives: teacher_neighbours
+  weight: 19
+- game: dragon_ball_masters
+  positives: decks
+  weight: 19
+- game: dragon_ball_masters
+  positives: self_pairs
+  weight: 4.75
+- game: dragon_ball_fusion_world
+  positives: teacher_neighbours
+  weight: 18
+- game: dragon_ball_fusion_world
+  positives: decks
+  weight: 18
+- game: dragon_ball_fusion_world
+  positives: self_pairs
+  weight: 4.5
+- game: lorcana
+  positives: teacher_neighbours
+  weight: 16
+- game: lorcana
+  positives: decks
+  weight: 16
+- game: lorcana
+  positives: self_pairs
+  weight: 4
+- game: battle_spirits_saga
+  positives: teacher_neighbours
+  weight: 16
+- game: battle_spirits_saga
+  positives: decks
+  weight: 16
+- game: battle_spirits_saga
+  positives: self_pairs
+  weight: 4
+- game: dominion
+  positives: teacher_neighbours
+  weight: 12
+- game: dominion
+  positives: decks
+  weight: 12
+- game: dominion
+  positives: self_pairs
+  weight: 3
 positives:
   decks: {}
-  teacher_neighbours: {loss: info_nce, weighted_neighbours: false}
+  teacher_neighbours:
+    loss: info_nce
+    weighted_neighbours: false
   self_pairs: {}
 inputs:
   recipes:
@@ -81,20 +201,39 @@ inputs:
   - name: low
     weight: 1
     steps:
-    - {mask_random_keys: 1}
+    - mask_random_keys: 1
   - name: medium
     weight: 1
-    steps: [mask_deck_fields]
+    steps:
+    - mask_deck_fields
   - name: high
     weight: 1
     steps:
     - mask_deck_fields
-    - {mask_random_keys: 1}
+    - mask_random_keys: 1
     - shuffle_keys
-sampler: {groups_per_batch: 512, cards_per_group: 2}
-loss: {temperature: 0.0175}
-optimizer: {head_lr: 0.003, weight_decay: 0.01, max_grad_norm: null}
-schedule: {steps_per_round: 10000, max_rounds: 10, warmup_steps: 2000, decay: cosine, min_lr_fraction: 0.1}
-evaluation: {decks_per_game: 512, seed: 0, min_cards: 4, selection: mean.deck_auc.heldout_anchor}
-test: {batches_per_source: 8}
-recording: {log_every: 2000, keep_round_encoders: false}
+sampler:
+  groups_per_batch: 512
+  cards_per_group: 2
+loss:
+  temperature: 0.0175
+optimizer:
+  head_lr: 0.003
+  weight_decay: 0.01
+  max_grad_norm: null
+schedule:
+  steps_per_round: 10000
+  max_rounds: 10
+  warmup_steps: 2000
+  decay: cosine
+  min_lr_fraction: 0.1
+evaluation:
+  decks_per_game: 512
+  seed: 0
+  min_cards: 4
+  selection: mean.deck_auc.heldout_anchor
+test:
+  batches_per_source: 8
+recording:
+  log_every: 2000
+  keep_round_encoders: false
