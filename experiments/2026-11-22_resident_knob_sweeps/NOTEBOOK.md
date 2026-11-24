@@ -948,6 +948,7 @@ probes.
 - 10:16 · [teacher_kl_w2048 done](bench_notes/2026-11-24_1016_teacher_kl_w2048.md): exit 0, 20.6 min; final ranking statistic 0.8881; Gundam 0.590 (peak 0.608 at round 5)
 - 10:17 · [batch 2 chunk 4 wrap-up (head width; teacher_kl at width 2048)](bench_notes/2026-11-24_1017_batch2_chunk4_wrapup.md): 6/6 runs done, 125 min. width: 128 −0.036, 256 −0.022, 1024 +0.012, 2048 +0.020, 4096 +0.027 (rising over the whole range, best at the widest end). At about 300 s of training (the base's whole run) width1024 matches the base and 2048/4096 are below it. teacher_kl at 2048: 0.003 below info_nce at 2048 (−0.021 at 512). Gundam within its bar except width4096 (+0.032). Figure `results/batch2_width.png`
 - 2026-11-24 11:26 · **The human on chunk 4** (2026-11-24): "Seems like larger is better on head width. Noted." Chunk 5 launched ("Let's move on to chunk 5 now please"): 14 probes (depth 1, 2, 6, 12; output size 64, 128, 512, 1024; balance by cards or uniform; teacher dimension 32, 64, 256, 512), queue estimate 125 min. depth12 runs first, so its measured time checks the estimate.
+- 11:39 · [depth12 done](bench_notes/2026-11-24_1139_depth12.md): exit 0, 12.5 min; final ranking statistic 0.8914; Gundam 0.590 (peak 0.596 at round 0)
 
 ## Results
 
