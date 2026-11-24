@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 2, chunk 6)
+**Status:** awaiting go-ahead (batch 2, chunk 6 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -969,6 +969,7 @@ probes.
 - 15:42 · [V2 done](bench_notes/2026-11-24_1542_V2.md): exit 0, 7.3 min; final ranking statistic 0.8740; Gundam 0.580 (peak 0.585 at round 5)
 - 15:50 · [width128_lr0.001 done](bench_notes/2026-11-24_1550_width128_lr0.001.md): exit 0, 7.9 min; final ranking statistic 0.8330; Gundam 0.568 (peak 0.589 at round 0)
 - 15:58 · [width128_lr0.009 done](bench_notes/2026-11-24_1558_width128_lr0.009.md): exit 0, 7.8 min; final ranking statistic 0.8307; Gundam 0.570 (peak 0.598 at round 3)
+- 16:00 · [batch 2 chunk 6 wrap-up (teacher dimension 512, variants V, width128 learning rates)](bench_notes/2026-11-24_1600_batch2_chunk6_wrapup.md): 6/6 runs done, 117 min. tdim512 +0.000 (teacher dim 32-512: no trend; only 256 past the bar). V: 1 −0.021 (Gundam −0.046, no self pairs), 2 +0.003, 8 −0.001. width 128 at head_lr 0.001/0.003/0.009: 0.833/0.835/0.831. The four probes without self pairs share the lowest spread of batch 2. Three corrections to the V1 page. Figures `results/batch2_teacher_dim.png` (redrawn), `batch2_variants.png`
 
 ## Results
 
