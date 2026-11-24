@@ -940,6 +940,7 @@ probes.
 - 20:28 · [weighted_neighbours done](bench_notes/2026-11-23_2028_weighted_neighbours.md): exit 0, 7.7 min; final ranking statistic 0.8585; Gundam 0.590 (peak 0.619 at round 2)
 - 20:29 · [batch 2 chunk 3 wrap-up (teacher neighbours: top-k, cosine threshold, loss, weighting)](bench_notes/2026-11-23_2029_batch2_chunk3_wrapup.md): 13/13 runs done, 111 min (started 2 h after the launch line). top_k: 4 −0.020, 8 −0.009, 16 −0.008, 64 +0.001, 128 −0.007 (plateau at 32-64). Cosine thresholds 0.99-0.4: all −0.005 to −0.013. teacher_kl −0.021; weighted_neighbours −0.012. Gundam within its bar for all 13. Figures `results/batch2_teacher_top_k.png`, `batch2_teacher_cosine_threshold.png`, `batch2_teacher_loss.png`, `batch2_weighted_neighbours.png`
 - 2026-11-24 08:10 · Chunk 4 launched (the human: "Ok, go for chunk 4 now please"): 6 probes (head width 128, 256, 1024, 2048, 4096; teacher_kl at width 2048), queue estimate 120 min. width4096 runs first, so its measured time checks the estimates for the wide heads.
+- 09:08 · [width4096 done](bench_notes/2026-11-24_0908_width4096.md): exit 0, 57.0 min; final ranking statistic 0.8978; Gundam 0.617 (peak 0.627 at round 2)
 
 ## Results
 
