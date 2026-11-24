@@ -44,8 +44,16 @@ def read(name: str) -> list[dict[str, str]]:
 
 
 # A ratio "a:b" is the other sources' weight to the named one's, so "off"
-# (self-pairs: none) and "decks only" sit past the largest ratio.
-ENDS = {"off": float("inf"), "teacher only": 0.0, "decks only": float("inf")}
+# (self-pairs: none) and "decks only" sit past the largest ratio. Game
+# balance is ordered by the exponent on each game's card count.
+ENDS = {
+    "off": float("inf"),
+    "teacher only": 0.0,
+    "decks only": float("inf"),
+    "uniform": 0.0,
+    "√cards": 0.5,
+    "cards": 1.0,
+}
 
 
 def knob_position(value: str) -> float:
