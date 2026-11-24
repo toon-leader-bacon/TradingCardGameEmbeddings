@@ -950,6 +950,7 @@ probes.
 - 2026-11-24 11:26 · **The human on chunk 4** (2026-11-24): "Seems like larger is better on head width. Noted." Chunk 5 launched ("Let's move on to chunk 5 now please"): 14 probes (depth 1, 2, 6, 12; output size 64, 128, 512, 1024; balance by cards or uniform; teacher dimension 32, 64, 256, 512), queue estimate 125 min. depth12 runs first, so its measured time checks the estimate.
 - 11:39 · [depth12 done](bench_notes/2026-11-24_1139_depth12.md): exit 0, 12.5 min; final ranking statistic 0.8914; Gundam 0.590 (peak 0.596 at round 0)
 - 11:46 · [depth1 done](bench_notes/2026-11-24_1146_depth1.md): exit 0, 6.8 min; final ranking statistic 0.8456; Gundam 0.573 (peak 0.611 at round 2)
+- 11:54 · [depth2 done](bench_notes/2026-11-24_1154_depth2.md): exit 0, 7.3 min; final ranking statistic 0.8548; Gundam 0.604 (peak 0.605 at round 6)
 
 ## Results
 
