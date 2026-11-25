@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (batch 3)
+**Status:** awaiting review (batch 3 done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -999,6 +999,7 @@ probes.
 - 11:05 · [B4096_depth6 done](bench_notes/2026-11-25_1105_B4096_depth6.md): exit 0, 31.8 min; final ranking statistic 0.8717; Gundam 0.548 (peak 0.616 at round 2)
 - 11:19 · [depth12_s1 done](bench_notes/2026-11-25_1119_depth12_s1.md): exit 0, 13.7 min; final ranking statistic 0.8884; Gundam 0.621 (peak 0.626 at round 2)
 - 11:33 · [decks_only_depth12_s1 done](bench_notes/2026-11-25_1133_decks_only_depth12_s1.md): exit 0, 13.4 min; final ranking statistic 0.8845; Gundam 0.590 (peak 0.603 at round 5)
+- 11:40 · [batch 3 wrap-up (depth × training length, seeds, edges, deeper-head interactions)](bench_notes/2026-11-25_1140_batch3_wrapup.md): 19/19 runs done, 312 min. Longer training does not lift the base (depth 3: 0.871, 0.873, 0.873 at 100k, 200k, 300k); each depth levels off at its own height (6: about 0.888; 12-24: 0.890-0.893), and depth 12 at 100k beats every longer, shallower run at less training time. 3 seeds: depth 6 +0.010; decks only −0.004 (−0.007 at depth 12 on 2 seeds); self pairs 2:1 −0.010 on the trained games and +0.037 on Gundam, both past their bars. Edges closed: temperature 0.00875 ±0.000, head_lr 0.009 −0.011. B4096 at depth 6 −0.009 (one seed, head_lr confound). 6 of 10 predictions hold. Figures `results/batch3_frontier.png`, `batch3_seeds.png`
 
 ## Results
 
