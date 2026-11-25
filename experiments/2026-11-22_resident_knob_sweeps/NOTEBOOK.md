@@ -979,6 +979,7 @@ probes.
   - **(D) Two flat knobs on a deeper head** (were they flat because the head is small?): decks_only at depth 12, and B = 4,096 at depth 6 (head_lr scaled by √(B / 1,024), as in batch 2).
   - **Predictions, written before any run:** (A1) the base keeps rising with steps: steps300k is above the base's 3-seed mean by more than the bar. (A2) At equal training time, more depth wins over more steps: depth6_steps200k (about 740 s of training) is at or above steps300k (about 840 s). (A3) The depth gain survives longer training: depth12_steps300k is the highest final of the batch. (A4) depth24 is within the bar of depth12 (the depth gain flattens). (B1) depth6's 3-seed mean is at least 0.005 above the base's. (B2) decks_only's 3-seed mean is within 0.008 of the base's. (B3) self_2to1's 3-seed Gundam mean falls back to within 0.031 of the base's. (C) Both edges are within the bar of the centre or below it. (D) decks_only_depth12 is within the bar of depth12, and B4096_depth6 within the bar of depth6. If D's knobs separate on the deeper head, "the head was too small" explains batch 2's flat knobs; if not, it does not.
   - **Run order:** A, then B, C, D, so the main question is answered first if the queue stops early.
+- 06:40 · [steps200k done](bench_notes/2026-11-25_0640_steps200k.md): exit 0, 19.4 min; final ranking statistic 0.8732; Gundam 0.599 (peak 0.610 at round 10)
 
 ## Results
 
