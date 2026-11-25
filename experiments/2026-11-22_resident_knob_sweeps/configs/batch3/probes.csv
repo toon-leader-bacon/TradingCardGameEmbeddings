@@ -1,0 +1,18 @@
+batch,probe,knob,value
+batch3,steps200k,depth x steps,3 x 200k
+batch3,steps300k,depth x steps,3 x 300k
+batch3,depth6_steps200k,depth x steps,6 x 200k
+batch3,depth6_steps300k,depth x steps,6 x 300k
+batch3,depth12_steps200k,depth x steps,12 x 200k
+batch3,depth12_steps300k,depth x steps,12 x 300k
+batch3,depth24,depth x steps,24 x 100k
+batch3,depth6_s1,depth,6 seed 1
+batch3,depth6_s2,depth,6 seed 2
+batch3,decks_only_s1,decks:teacher,decks only seed 1
+batch3,decks_only_s2,decks:teacher,decks only seed 2
+batch3,self_2to1_s1,DATA:self_pairs,2:1 seed 1
+batch3,self_2to1_s2,DATA:self_pairs,2:1 seed 2
+batch3,t0.00875,temperature,0.00875
+batch3,lr0.009,head_lr,0.009
+batch3,decks_only_depth12,decks:teacher x depth,decks only x 12
+batch3,B4096_depth6,batch size B x depth,4096 x 6

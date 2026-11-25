@@ -400,6 +400,101 @@ def batch_2(lr: float) -> list[Probe]:
     return result
 
 
+def batch_3(lr: float) -> list[Probe]:
+    """Follow-ups to batch 2 around the same centre (NOTEBOOK.md Log,
+    2026-11-25): (A) depth x training length, (B) more seeds on three
+    decision points, (C) the two open edges, (D) two flat knobs on a
+    deeper head. Listed in run order."""
+    result: list[Probe] = []
+    # (A) depth x training length: rounds of 10k steps, cosine over the whole run
+    for depth in (3, 6, 12):
+        for rounds in (20, 30):
+            name = (
+                f"steps{rounds * 10}k"
+                if depth == 3
+                else f"depth{depth}_steps{rounds * 10}k"
+            )
+            result.append(
+                Probe(
+                    name,
+                    "depth x steps",
+                    f"{depth} x {rounds * 10}k",
+                    (
+                        set_key("model.mlp_num_blocks", depth),
+                        set_key("schedule.max_rounds", rounds),
+                    ),
+                )
+            )
+    result.append(
+        Probe(
+            "depth24",
+            "depth x steps",
+            "24 x 100k",
+            (set_key("model.mlp_num_blocks", 24),),
+        )
+    )
+    # (B) seeds 1 and 2 of three batch 2 probes
+    repeats: list[tuple[str, str, str, tuple[Change, ...]]] = [
+        ("depth6", "depth", "6", (set_key("model.mlp_num_blocks", 6),)),
+        (
+            "decks_only",
+            "decks:teacher",
+            "decks only",
+            (decks_teacher(1, 0), drop_kind("teacher_neighbours")),
+        ),
+        ("self_2to1", "DATA:self_pairs", "2:1", (self_pair_ratio(2, 1),)),
+    ]
+    for name, knob, value, changes in repeats:
+        for seed in (1, 2):
+            result.append(
+                Probe(
+                    f"{name}_s{seed}",
+                    knob,
+                    f"{value} seed {seed}",
+                    (*changes, set_key("seed", seed)),
+                )
+            )
+    # (C) the two edges where batch 1's best value sat at the end of its range
+    result.append(
+        Probe(
+            "t0.00875",
+            "temperature",
+            "0.00875",
+            (set_key("loss.temperature", 0.00875),),
+        )
+    )
+    result.append(
+        Probe(
+            f"lr{tag(lr * 3)}",
+            "head_lr",
+            f"{lr * 3:.3g}",
+            (set_key("optimizer.head_lr", lr * 3),),
+        )
+    )
+    # (D) flat knobs on a deeper head
+    result.append(
+        Probe(
+            "decks_only_depth12",
+            "decks:teacher x depth",
+            "decks only x 12",
+            (
+                decks_teacher(1, 0),
+                drop_kind("teacher_neighbours"),
+                set_key("model.mlp_num_blocks", 12),
+            ),
+        )
+    )
+    result.append(
+        Probe(
+            "B4096_depth6",
+            "batch size B x depth",
+            "4096 x 6",
+            (batch_size(4096, lr), set_key("model.mlp_num_blocks", 6)),
+        )
+    )
+    return result
+
+
 # --- Writing ---------------------------------------------------------------
 
 
@@ -454,7 +549,7 @@ def write_batch(name: str, probes: list[Probe], centre: tuple[float, float]) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--batch", type=int, choices=(0, 1, 2), required=True)
+    parser.add_argument("--batch", type=int, choices=(0, 1, 2, 3), required=True)
     parser.add_argument(
         "--head-lr", type=float, default=BASE_LR, help="batch 2's centre"
     )
@@ -467,8 +562,10 @@ def main() -> None:
         write_batch("batch0", batch_0(), base_centre)
     elif args.batch == 1:
         write_batch("batch1", batch_1(), base_centre)
-    else:
+    elif args.batch == 2:
         write_batch("batch2", batch_2(args.head_lr), (args.head_lr, args.temperature))
+    else:
+        write_batch("batch3", batch_3(args.head_lr), (args.head_lr, args.temperature))
 
 
 if __name__ == "__main__":
