@@ -16,3 +16,5 @@ batch3,t0.00875,temperature,0.00875
 batch3,lr0.009,head_lr,0.009
 batch3,decks_only_depth12,decks:teacher x depth,decks only x 12
 batch3,B4096_depth6,batch size B x depth,4096 x 6
+batch3,depth12_s1,depth,12 seed 1
+batch3,decks_only_depth12_s1,decks:teacher x depth,decks only x 12 seed 1

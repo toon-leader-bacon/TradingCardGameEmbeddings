@@ -492,6 +492,25 @@ def batch_3(lr: float) -> list[Probe]:
             (batch_size(4096, lr), set_key("model.mlp_num_blocks", 6)),
         )
     )
+    # (E) added after decks_only_depth12 (Log, 2026-11-25): seed 1 of both
+    # sides of the teacher x depth comparison
+    depth12 = set_key("model.mlp_num_blocks", 12)
+    result.append(
+        Probe("depth12_s1", "depth", "12 seed 1", (depth12, set_key("seed", 1)))
+    )
+    result.append(
+        Probe(
+            "decks_only_depth12_s1",
+            "decks:teacher x depth",
+            "decks only x 12 seed 1",
+            (
+                decks_teacher(1, 0),
+                drop_kind("teacher_neighbours"),
+                depth12,
+                set_key("seed", 1),
+            ),
+        )
+    )
     return result
 
 

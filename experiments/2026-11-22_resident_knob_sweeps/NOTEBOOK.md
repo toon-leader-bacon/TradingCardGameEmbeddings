@@ -995,6 +995,7 @@ probes.
 - 10:10 · [t0.00875 done](bench_notes/2026-11-25_1010_t0.00875.md): exit 0, 8.1 min; final ranking statistic 0.8706; Gundam 0.565 (peak 0.591 at round 2)
 - 10:19 · [lr0.009 done](bench_notes/2026-11-25_1019_lr0.009.md): exit 0, 8.4 min; final ranking statistic 0.8598; Gundam 0.587 (peak 0.596 at round 8)
 - 10:33 · [decks_only_depth12 done](bench_notes/2026-11-25_1033_decks_only_depth12.md): exit 0, 13.3 min; final ranking statistic 0.8819; Gundam 0.576 (peak 0.613 at round 5)
+- 10:36 · **Batch 3 extended by two runs (PI).** decks_only_depth12 came out 0.0095 below depth12 (one seed each), against 0.004 on 3 seeds at depth 3, which would mean the teacher's share grows with the head's depth (prediction D said within the bar). Seed 1 of depth12 and of decks_only_depth12 (`configs/batch3/`, about 13 min each) are queued after B4096_depth6, so the wrap-up can say whether the gap repeats. Covered by the human's instruction to run whatever is useful while away; the queue grows from 272 to about 300 min.
 
 ## Results
 
