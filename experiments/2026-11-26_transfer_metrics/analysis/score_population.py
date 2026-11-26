@@ -395,8 +395,7 @@ def _write_run_info(output: Path, args: argparse.Namespace) -> None:
         "args": vars(args),
     }
     with (output / "run_info.jsonl").open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(info) + "
-")
+        handle.write(json.dumps(info) + chr(10))
 
 
 def main() -> int:
