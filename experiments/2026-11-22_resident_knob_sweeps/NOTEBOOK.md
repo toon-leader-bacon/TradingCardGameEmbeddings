@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting review (batch 4 done; the scoring pass and the Gwent check wait for the human after a memory stop)
+**Status:** awaiting the human (the scoring pass stopped twice for low memory)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -1022,6 +1022,8 @@ probes.
 - 00:33 · [self_2to1_depth12_s1 done](bench_notes/2026-11-26_0033_self_2to1_depth12_s1.md): exit 0, 13.7 min; final ranking statistic 0.8741; Gundam 0.609 (peak 0.615 at round 7)
 - 00:47 · [self_4to1_depth12 done](bench_notes/2026-11-26_0047_self_4to1_depth12.md): exit 0, 13.8 min; final ranking statistic 0.8807; Gundam 0.607 (peak 0.614 at round 4)
 - 00:55 · [batch 4 wrap-up (width × depth, self pairs at depth 12)](bench_notes/2026-11-26_0055_batch4_wrapup.md): 7/7 runs done, 182 min. Width and depth add: width1024_depth12 0.9008, width2048_depth6 0.9001, width2048_depth12 0.8974, width1024_depth6 0.8923; a plateau near 0.900 from about 14M head parameters, and at about 53M depth 12 and depth 3 are level. Self pairs at depth 12 keep their cost on the trained games (2:1 −0.013, 4:1 −0.009) and lose their Gundam gain (2:1 0.593, 4:1 0.607, against 0.605 at 8:1). Predictions: A1, A3 hold; A2 half; B1 fails; B2 half. The scoring pass and the Gwent check have not run (memory stop, 21:44); configs ready. Figures `results/batch4_width_depth.png`, `batch4_self_pairs.png`
+- 2026-11-26 · **Scoring pass and Gwent check approved (PI).** The human, after the batch 4 wrap-up: "evaluation module is a go", noting that the memory stop of 2026-11-25 21:44 can happen when the computer goes into pre-sleep mode. Part C (`configs/eval_styles.yaml`, all 19 encoders, TEST only) runs now; part D (`configs/eval_final.yaml`, `--final`) follows, with the finalists and predictions G1-G3 as written on 2026-11-25. The human also asked why width 4096 was not tried deeper: at 31.8 ms per step, depth 6 and 12 would take about 1.8 h and 3.5 h per seed, and batch 4 put width 2048 × depth 12 (52.5M) level with width 4096 × depth 3 (54.6M), both on the plateau near 0.900; width 4096 × depth 6 stays a candidate edge probe after the evaluation.
+- 09:20 · [incident: scoring pass stopped for low memory again](bench_notes/2026-11-26_0920_incident_scoring_memory_stop_2.md): stopped about two minutes in, after all 18 model-backed encoders had loaded; nothing scored. Likely the scorer's footprint growing with the number of encoders it loads (one full model each). Not retried; a split re-run (3-4 encoders per process) proposed to the human.
 
 ## Results
 
