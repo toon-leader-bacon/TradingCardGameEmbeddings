@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from scipy.stats import rankdata
 
 EXPERIMENT = Path(__file__).resolve().parents[1]
 RESULTS = EXPERIMENT / "results"
@@ -62,13 +63,26 @@ def summary_table(scores: pd.DataFrame) -> pd.DataFrame:
     table = pd.DataFrame(parts)
     meta = scores.groupby("encoder")[["config", "kind"]].first()
     table = meta.join(table)
-    for goal in ("cards", "game"):
-        for tier in sorted(scores.tier.unique()):
-            columns = [f"{goal}.{tier}.{f}" for f in FAMILIES if f"{goal}.{tier}.{f}" in table]
-            if len(columns) >= 2:
-                table[f"{goal}.{tier}.panel"] = table[columns].rank(ascending=True).mean(axis=1)
+    table = with_panels(table)
     if "cards.test.deck_auc_cold" in table:
         table[INCUMBENT] = table["cards.test.deck_auc_cold"]
+    return table
+
+
+PANEL_PREFIXES = ("cards", "game", "gundam", "gwent")
+
+
+def with_panels(table: pd.DataFrame) -> pd.DataFrame:
+    """table with each <prefix>.<tier>.panel column: the mean, over the
+    families present, of each family's rank within table's rows (higher is
+    better). Recomputed per population, so a panel ranks only the encoders
+    being compared."""
+    table = table.copy()
+    for prefix in PANEL_PREFIXES:
+        for tier in ("train", "test", "validation"):
+            columns = [f"{prefix}.{tier}.{f}" for f in FAMILIES if f"{prefix}.{tier}.{f}" in table]
+            if len(columns) >= 2:
+                table[f"{prefix}.{tier}.panel"] = table[columns].rank(ascending=True).mean(axis=1)
     return table
 
 
@@ -145,20 +159,38 @@ def spearman(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.corrcoef(ra, rb)[0, 1])
 
 
-def config_bootstrap(
-    table: pd.DataFrame, measure: str, outcome: str, rng: np.random.Generator
-) -> tuple[np.ndarray, np.ndarray]:
-    """Bootstrap draws of rho(measure) and rho(incumbent) with outcome,
-    resampling configs with replacement (paired)."""
-    configs = table.config.unique()
-    groups = {c: table.index[table.config == c] for c in configs}
-    rho, base = np.empty(DRAWS), np.empty(DRAWS)
-    for i in range(DRAWS):
-        drawn = rng.choice(configs, size=len(configs), replace=True)
-        rows = table.loc[np.concatenate([groups[c] for c in drawn])]
-        rho[i] = spearman(rows[measure].to_numpy(float), rows[outcome].to_numpy(float))
-        base[i] = spearman(rows[INCUMBENT].to_numpy(float), rows[outcome].to_numpy(float))
-    return rho, base
+def bootstrap_rhos(
+    population: pd.DataFrame, measures: list[str], outcome: str, rng: np.random.Generator
+) -> np.ndarray:
+    """Bootstrap draws of every measure's Spearman rho with outcome,
+    resampling configs with replacement: float [DRAWS, len(measures)].
+    Rows missing the outcome are dropped; measures must be complete there."""
+    frame = population[population[outcome].notna()]
+    configs = frame.config.to_numpy()
+    unique = np.unique(configs)
+    members = [np.flatnonzero(configs == c) for c in unique]
+    values = frame[measures].to_numpy(float)
+    target = frame[outcome].to_numpy(float)
+    result = np.full((DRAWS, len(measures)), np.nan)
+    for draw in range(DRAWS):
+        picked = rng.integers(0, len(unique), len(unique))
+        rows = np.concatenate([members[i] for i in picked])
+        if len(rows) < 5:
+            continue
+        ranked = rankdata(values[rows], axis=0)
+        ranked_target = rankdata(target[rows])
+        result[draw] = _column_correlations(ranked, ranked_target)
+    return result
+
+
+def _column_correlations(matrix: np.ndarray, vector: np.ndarray) -> np.ndarray:
+    """Pearson correlation of each column of matrix with vector (NaN for a
+    constant column)."""
+    centred = matrix - matrix.mean(axis=0)
+    target = vector - vector.mean()
+    denominator = np.sqrt((centred**2).sum(axis=0) * (target**2).sum())
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return (centred * target[:, None]).sum(axis=0) / denominator
 
 
 def reliability(table: pd.DataFrame, column: str) -> float:
@@ -180,64 +212,107 @@ def populations(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
     best = checkpoints[INCUMBENT].max()
     competitive = checkpoints[checkpoints[INCUMBENT] >= best - COMPETITIVE_MARGIN]
     no_out = ~checkpoints.index.str.match(OUT_DIM_PROBE)
-    return {
+    chosen = {
         "all": checkpoints,
         "competitive": competitive,
         "all_no_outdim": checkpoints[no_out],
         "competitive_no_outdim": competitive[~competitive.index.str.match(OUT_DIM_PROBE)],
     }
+    return {name: with_panels(frame) for name, frame in chosen.items()}
 
 
 def ladder_rows(table: pd.DataFrame, measures: list[str], outcomes: list[str]) -> pd.DataFrame:
-    """Every (population, measure, outcome) row of the ladder."""
+    """Every (population, measure, outcome) row of the ladder. Measures
+    with a missing value in a population are left out of it."""
     rng = np.random.default_rng(SEED)
     rows = []
     for name, population in populations(table).items():
-        ceilings = {c: reliability(population, c) for c in measures + outcomes}
         for outcome in outcomes:
-            for measure in measures:
-                if measure == outcome:
-                    continue
-                rho = spearman(population[measure].to_numpy(float), population[outcome].to_numpy(float))
-                draws, base = config_bootstrap(population, measure, outcome, rng)
-                diff = draws - base
+            frame = population[population[outcome].notna()]
+            usable = [m for m in measures if m != outcome and frame[m].notna().all()]
+            if INCUMBENT not in usable or len(frame) < 5:
+                continue
+            draws = bootstrap_rhos(frame, usable, outcome, rng)
+            incumbent_draws = draws[:, usable.index(INCUMBENT)]
+            observed = _column_correlations(
+                rankdata(frame[usable].to_numpy(float), axis=0), rankdata(frame[outcome].to_numpy(float))
+            )
+            base = observed[usable.index(INCUMBENT)]
+            ceiling_outcome = reliability(frame, outcome)
+            for i, measure in enumerate(usable):
+                diff = draws[:, i] - incumbent_draws
                 rows.append(
                     {
                         "population": name,
-                        "n": len(population),
+                        "n": len(frame),
                         "measure": measure,
                         "outcome": outcome,
-                        "rho": rho,
-                        "rho_lo": np.nanpercentile(draws, 2.5),
-                        "rho_hi": np.nanpercentile(draws, 97.5),
-                        "diff_vs_incumbent": rho - spearman(population[INCUMBENT].to_numpy(float), population[outcome].to_numpy(float)),
+                        "rho": observed[i],
+                        "rho_lo": np.nanpercentile(draws[:, i], 2.5),
+                        "rho_hi": np.nanpercentile(draws[:, i], 97.5),
+                        "diff_vs_incumbent": observed[i] - base,
                         "diff_lo": np.nanpercentile(diff, 2.5),
                         "diff_hi": np.nanpercentile(diff, 97.5),
-                        "ceiling": float(np.sqrt(ceilings[measure] * ceilings[outcome])),
+                        "reliability_measure": reliability(frame, measure),
+                        "reliability_outcome": ceiling_outcome,
                     }
                 )
-    return pd.DataFrame(rows).round(4)
+    result = pd.DataFrame(rows)
+    result["ceiling"] = np.sqrt(result.reliability_measure * result.reliability_outcome)
+    return result.round(4)
+
+
+def rung_columns(table: pd.DataFrame) -> dict[str, tuple[list[str], list[str]]]:
+    """Each rung's (measures, outcomes) present in table. A measure is
+    never scored against an outcome built from its own tier and goal."""
+    columns = [c for c in table.columns if c not in ("config", "kind")]
+    train = [c for c in columns if c.startswith("cards.train.") and not c.endswith(".panel")]
+    test_trained = [INCUMBENT] + [
+        c for c in columns if c.startswith("cards.test.") and not c.endswith(".panel")
+    ]
+    test_unseen = [c for c in columns if c.startswith(("game.test.", "gundam.test.", "riftbound.test.", "union_arena.test."))]
+    unseen_outcomes = [
+        c
+        for c in test_unseen
+        if c.endswith(".panel") or c.split(".")[-1] in FAMILIES
+    ]
+    validation = [c for c in columns if ".validation." in c]
+    validation_outcomes = [c for c in validation if c.endswith(".panel") or c.split(".")[-1] in FAMILIES]
+    rungs = {
+        "train->test": ([INCUMBENT] + train, ["cards.test.panel", *unseen_outcomes]),
+        "test(trained)->test(unseen)": (test_trained, unseen_outcomes),
+    }
+    if validation_outcomes:
+        rungs["train->validation"] = ([INCUMBENT] + train, validation_outcomes)
+        rungs["test->validation"] = (test_trained + test_unseen, validation_outcomes)
+    return {
+        name: ([m for m in measures if m in table], [o for o in outcomes if o in table])
+        for name, (measures, outcomes) in rungs.items()
+    }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--name", required=True)
-    parser.add_argument("--pass", dest="scoring_pass", default="test")
+    parser.add_argument("--name", required=True, help="pass folder(s), comma-separated")
     parser.add_argument("--no-bootstrap", action="store_true")
     args = parser.parse_args()
-    scores = pd.read_csv(RUNS / args.name / "scores.csv")
+    names = args.name.split(",")
+    scores = pd.concat([pd.read_csv(RUNS / name / "scores.csv") for name in names])
+    tag = "_".join(names)
     table = summary_table(scores)
     RESULTS.mkdir(exist_ok=True)
-    table.round(5).to_csv(RESULTS / f"encoder_summary_{args.name}.csv")
-    outcomes = [c for c in table.columns if c.endswith(".panel")] + [
-        c for c in table.columns if c.startswith("game.") and c.split(".")[-1] in FAMILIES
-    ]
-    measures = [c for c in table.columns if c not in ("config", "kind") and c not in outcomes]
+    table.round(5).to_csv(RESULTS / f"encoder_summary_{tag}.csv")
     if args.no_bootstrap:
         return
-    ladder = ladder_rows(table, measures, outcomes)
-    ladder.to_csv(RESULTS / f"ladder_{args.name}.csv", index=False)
-    print(ladder[ladder.population == "competitive"].sort_values("rho", ascending=False).head(30).to_string())
+    parts = []
+    for rung, (measures, outcomes) in rung_columns(table).items():
+        part = ladder_rows(table, measures, outcomes)
+        part.insert(0, "rung", rung)
+        parts.append(part)
+    ladder = pd.concat(parts, ignore_index=True)
+    ladder.to_csv(RESULTS / f"ladder_{tag}.csv", index=False)
+    focus = ladder[(ladder.population == "competitive") & ladder.outcome.str.endswith(".panel")]
+    print(focus.sort_values("rho", ascending=False).head(40).to_string())
 
 
 if __name__ == "__main__":
