@@ -1,0 +1,35 @@
+# The Gwent check (NOTEBOOK.md Log, 2026-11-25, batch 4 design, part D): the
+# experiment's one use of the VALIDATION game. Run once with --final; nothing
+# is tuned on these numbers afterwards. Finalists fixed by the rule written
+# before batch 4; the width x depth finalist is the batch 4 run with the
+# highest final ranking statistic: width1024_depth12 (0.9008; next
+# width2048_depth6, 0.9001).
+name: 2026-11-22_resident_knob_sweeps_final
+holdout_from: experiments/2026-11-22_resident_knob_sweeps/configs/base.yaml
+device: cuda
+precision: fp16
+encoders:
+  - {label: frozen_mean, frozen_mean: true}
+  - {label: untrained_s0, untrained: experiments/2026-11-22_resident_knob_sweeps/configs/base.yaml}
+  - {label: base, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch1/lr0.003_t0.0175/latest}
+  - {label: depth12, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch2/depth12/latest}
+  - {label: depth12_s1, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch3/depth12_s1/latest}
+  - {label: decks_only_depth12, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch3/decks_only_depth12/latest}
+  - {label: decks_only_depth12_s1, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch3/decks_only_depth12_s1/latest}
+  - {label: self_2to1_depth12, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch4/self_2to1_depth12/latest}
+  - {label: self_2to1_depth12_s1, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch4/self_2to1_depth12_s1/latest}
+  - {label: width1024_depth12, checkpoint: data/runs/2026-11-22_resident_knob_sweeps/batch4/width1024_depth12/latest}
+games: [mtg, yugioh, pokemon, hearthstone, flesh_and_blood, digimon, one_piece, slay_the_spire_2, star_wars_unlimited, dragon_ball_masters, dragon_ball_fusion_world, lorcana, battle_spirits_saga, dominion, gundam, gwent]
+decks_per_game: 512
+min_cards: 4
+seed: 0
+bootstrap_draws: 1000
+labels:
+  - {game: mtg, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: pokemon, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: hearthstone, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: flesh_and_blood, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: slay_the_spire_2, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: gwent, grouping: rarity_tier, parquets: [data/metrics/cross_game/rarity_tier.parquet]}
+  - {game: gwent, grouping: faction, parquets: [data/metrics/gwent_one/faction_mask.parquet]}
+  - {game: gwent, grouping: type, parquets: [data/metrics/gwent_one/type_mask.parquet]}
