@@ -389,6 +389,65 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
     (field-recovery probes, Gwent AUC) and the best ratio by those
     measures; fall back to `misfits` 16:1 if the spread costs.
 
+### Batch size against card vocabulary
+
+A theory to develop, and possibly a paper: how batch size, a game's
+unique card count (its vocabulary, the "unique token count") and how
+often each card occurs in decks (token occurrence) interact in in-batch
+contrastive training. Raised by the human from
+[2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md)
+(2026-11-25): from B = 512 to 8,192 the ranking statistic is flat
+(0.8705, base 0.871 on 3 seeds, 0.8707, 0.8667, 0.8686; one seed each,
+head_lr scaled by √(B / 1,024)), and B = 4,096 at depth 6 came in 0.009
+below depth 6. The theory: once a batch's rows approach a game's
+vocabulary, more rows stop adding information and may start to harm.
+
+- **Why it might happen.** A resident batch holds one game and one kind.
+  Rows of the same card in different groups are masked (neither positive
+  nor negative); every other row is a negative, including cards that are
+  deck-mates elsewhere (false negatives). Training cards per game (the
+  self_pairs train groups in the B4096 run log): Slay the Spire 2 467,
+  Dominion 654, Battle Spirits Saga 901, Dragon Ball Fusion World 1,519,
+  Star Wars Unlimited 1,776, Lorcana 2,011, One Piece 2,271, Digimon
+  3,519, Flesh and Blood 4,124, Hearthstone 4,916, Dragon Ball Masters
+  5,216, Yu-Gi-Oh 11,540, Pokémon 13,544, MTG 27,759. At B = 4,096 a
+  Slay the Spire 2 batch holds each card about 9 times on average, an
+  MTG batch about 0.15. Deck batches see fewer distinct cards still,
+  since play concentrates on staples. Three effects to separate:
+  1. distinct negatives saturate at the vocabulary, so B beyond it only
+     repeats negatives (a reweighting, not new information);
+  2. the same-card mask removes a growing share of each row's negatives;
+  3. false negatives grow with B and with a card's popularity: staples
+     turn up as negatives most often, the sampling bias recommender
+     systems correct with a log-q term (Yi et al., "Sampling-bias-
+     corrected neural modeling for large corpus item recommendations",
+     RecSys 2019).
+- **Variables.** B; vocabulary N per game; the occurrence distribution
+  (likely Zipf-like). Candidate summaries: expected distinct cards per
+  batch, repeats per card, and false-negative pairs per row, under the
+  real sampler.
+- **Step 1, offline, no training.** Per-game deck AUC across the knob
+  sweeps' B runs (`data/runs/2026-11-22_resident_knob_sweeps/batch2/B*/scores.csv`
+  holds every game per round): does each game's best B rise with its N?
+  A table and a figure of per-game ΔAUC against B / N. One seed per B,
+  so look for a trend across the 13 games, not single cells.
+- **Step 2, offline.** Simulate the sampler on each game's deck groups:
+  distinct cards, repeats and deck-mate negatives per batch, against B.
+- **Step 3, runs, if steps 1-2 support it.** B crossed with game size,
+  with head_lr held fixed (the sweep's √B scaling confounds B with the
+  learning rate); then the fixes the theory predicts: a per-game B
+  proportional to N, masking known deck-mates (a debiased loss, Chuang
+  et al., arXiv:2007.00224), a log-q correction, or dropping repeated
+  rows.
+- **Related work:** word2vec's negative sampling over a unigram^0.75
+  distribution (arXiv:1310.4546); SimCLR's batch-size results
+  (arXiv:2002.05709); SigLIP's batch-size study (arXiv:2303.15343);
+  alignment and uniformity (arXiv:2005.10242).
+- **Why it could be publishable.** Contrastive work mostly assumes a
+  vocabulary far larger than the batch. Here the 14 trained games span
+  vocabularies from about 500 to 28,000 cards under one pipeline, a
+  natural range for measuring where B meets N.
+
 ### Cross-game training
 
 - **Cross-game batches** (code: the resident step draws groups from

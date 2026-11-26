@@ -514,6 +514,55 @@ def batch_3(lr: float) -> list[Probe]:
     return result
 
 
+def batch_4(lr: float) -> list[Probe]:
+    """The closing batch (NOTEBOOK.md Log, 2026-11-25): (A) width x depth,
+    the corners widths 1024 and 2048 x depths 6 and 12, the two
+    parameter-matched pairs first; (B) self-pair ratio on the depth-12
+    default. Listed in run order."""
+    result: list[Probe] = []
+    # (A) width x depth; width 1024 x 12 and 2048 x 12 match widths 2048 and
+    # 4096 at depth 3 in head parameters
+    for width, depth in ((1024, 12), (2048, 12), (1024, 6), (2048, 6)):
+        result.append(
+            Probe(
+                f"width{width}_depth{depth}",
+                "width x depth",
+                f"{width} x {depth}",
+                (
+                    set_key("model.mlp_hidden_dim", width),
+                    set_key("model.mlp_num_blocks", depth),
+                ),
+            )
+        )
+    # (B) self-pair ratio at depth 12 (the base is 8:1)
+    depth12 = set_key("model.mlp_num_blocks", 12)
+    result.append(
+        Probe(
+            "self_2to1_depth12",
+            "DATA:self_pairs x depth",
+            "2:1 x 12",
+            (self_pair_ratio(2, 1), depth12),
+        )
+    )
+    result.append(
+        Probe(
+            "self_2to1_depth12_s1",
+            "DATA:self_pairs x depth",
+            "2:1 x 12 seed 1",
+            (self_pair_ratio(2, 1), depth12, set_key("seed", 1)),
+        )
+    )
+    result.append(
+        Probe(
+            "self_4to1_depth12",
+            "DATA:self_pairs x depth",
+            "4:1 x 12",
+            (self_pair_ratio(4, 1), depth12),
+        )
+    )
+    return result
+
+
 # --- Writing ---------------------------------------------------------------
 
 
@@ -568,7 +617,7 @@ def write_batch(name: str, probes: list[Probe], centre: tuple[float, float]) -> 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--batch", type=int, choices=(0, 1, 2, 3), required=True)
+    parser.add_argument("--batch", type=int, choices=(0, 1, 2, 3, 4), required=True)
     parser.add_argument(
         "--head-lr", type=float, default=BASE_LR, help="batch 2's centre"
     )
@@ -583,8 +632,10 @@ def main() -> None:
         write_batch("batch1", batch_1(), base_centre)
     elif args.batch == 2:
         write_batch("batch2", batch_2(args.head_lr), (args.head_lr, args.temperature))
-    else:
+    elif args.batch == 3:
         write_batch("batch3", batch_3(args.head_lr), (args.head_lr, args.temperature))
+    else:
+        write_batch("batch4", batch_4(args.head_lr), (args.head_lr, args.temperature))
 
 
 if __name__ == "__main__":

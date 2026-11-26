@@ -1,0 +1,8 @@
+batch,probe,knob,value
+batch4,width1024_depth12,width x depth,1024 x 12
+batch4,width2048_depth12,width x depth,2048 x 12
+batch4,width1024_depth6,width x depth,1024 x 6
+batch4,width2048_depth6,width x depth,2048 x 6
+batch4,self_2to1_depth12,DATA:self_pairs x depth,2:1 x 12
+batch4,self_2to1_depth12_s1,DATA:self_pairs x depth,2:1 x 12 seed 1
+batch4,self_4to1_depth12,DATA:self_pairs x depth,4:1 x 12
