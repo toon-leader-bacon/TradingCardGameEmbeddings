@@ -145,4 +145,17 @@ report 1 in its `reviews/`):
 - **Score HELDOUT_ANCHOR from ALL's anchor AUCs**: the two views share
   mates and negatives, so one pass with per-view anchor weights would
   halve the deck work per round (measure first; today's cost is small).
+- **`score_encoders.py` runs out of memory with many encoders** (bug,
+  found 2026-11-26). Two runs of the knob sweeps' scoring pass (12 and
+  19 encoders) were stopped by Claude Code's low-memory check right
+  after the last encoder loaded; the controls run (one model) was not
+  (incidents in `experiments/2026-11-22_resident_knob_sweeps/bench_notes/`,
+  2026-11-25_2144 and 2026-11-26_0920). `load_encoders` loads every
+  encoder as a full `CardEncoderModel` (text encoder included) and keeps
+  only its head, so the footprint likely grows with the encoder count.
+  Likely fix: load a checkpoint's head without building its text encoder
+  (the frozen-stage fingerprint check needs the spec, not the weights),
+  or free each dropped model before the next. Measure the process's peak
+  working set before and after. Workaround until then: several runs of
+  3-4 encoders each into one evaluation (the scorer skips what is scored).
 
