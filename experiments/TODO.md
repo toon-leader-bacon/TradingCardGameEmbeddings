@@ -115,6 +115,24 @@ Proposed experiments:
   - A learned variant (human, 2026-10-14): an attention head over both
     the whitened text embedding and a contrastive-trained refinement of
     it, instead of a fixed skip or concatenation.
+  - **Next experiment** (agreed 2026-11-26). The knob sweeps
+    ([2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md),
+    Conclusions, finding 1) found every trained resident head below the
+    frozen mean on Gwent (deck AUC 0.578-0.600 against 0.632; faction
+    0.48-0.61 against 0.846) and on rarity-tier recovery in the trained
+    games (lift over majority +0.026 to +0.169 against +0.300), while
+    trained-game deck AUC rose from 0.661 to 0.90. Much of the Gwent
+    deck-AUC loss is already there in the untrained head (0.597; trained
+    base 0.593), so the random head itself discards information; training
+    then costs more label information (rarity lift: untrained +0.176,
+    base +0.078). A skip or concatenation addresses both. Cheapest first step,
+    no training: concatenate the frozen mean with a trained head's output
+    (for example width1024_depth12's `latest/`) and score both measures.
+    Options after that: a skip path from the frozen features to the
+    output; a penalty keeping the head's similarity structure close to
+    the frozen one (CKA, Kornblith et al., arXiv:1905.00414); more self
+    pairs (they kept the most label information among the knobs). Select
+    with the statistic below, not trained-game AUC alone.
 - [ ] **B. Curriculum (multi-stage diet).** Contrastive pre-training, then (i) metric heads on
   the frozen encoder, (ii) a full metric fine-tune, (iii) mixed from the
   start, at equal steps.
@@ -489,6 +507,56 @@ vocabulary, more rows stop adding information and may start to harm.
   the GPU) score higher. The measure is cheap and needs no training,
   so it can screen encoder and X designs before any run. Per-token X
   may carry the same template structure.
+
+### Selection statistic beyond trained-game deck AUC
+
+The most important follow-up of the knob sweeps (human, 2026-11-26).
+Trained-game deck AUC, the statistic those sweeps ranked on, picked the
+heads that transfer worst: across the 8 Gwent finalists it has Spearman
+ρ −0.07 with Gwent deck AUC and −0.29 with Gwent faction recovery
+([2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md),
+`results/metric_correlations.csv`). Gundam, the one TEST-tier game, does
+not predict Gwent either (ρ −0.46). Candidates, cheapest first, each to
+be checked against the finalists' Gwent numbers already on file:
+
+- **Effective rank of the trained games** (label-free, already recorded
+  every round): ρ +0.52 with Gwent deck AUC, +0.62 with Gwent faction,
+  +0.61 with rarity lift (17 encoders). Its use for model selection
+  without labels is RankMe (Garrido et al., arXiv:2210.02885). Risk: it
+  rewards spread for its own sake (τ ≥ 0.14 lowers it, self pairs raise
+  it).
+- **Retention of the frozen structure**, label-free: CKA or k-NN overlap
+  between the head's output and the frozen features on TEST cards
+  (Kornblith et al., arXiv:1905.00414). Measures directly what training
+  throws away.
+- **Held-out label recovery per round**: a closed-form ridge (linear
+  probe) on TEST cards for the held-out label sets (`cross_game.rarity_tier`
+  and the other held-out keys in the holdout), scored as lift over the
+  majority label. Cheap on the device; nearest-centroid accuracy is a
+  weaker version already in `device_scoring/`.
+- **More than one TEST-tier game**: one held-out game is too noisy a
+  transfer measure; hold out two or three small games at TEST tier (or
+  rotate them), so the transfer term is a mean over games. Costs those
+  games' training data.
+- **Missing-card recall@k** (`src/evaluation/TODO.md`), a task closer to
+  deck building than deck AUC.
+- **A combined statistic**: trained-game deck AUC plus transfer terms,
+  each expressed as gain over the frozen mean (and the untrained head),
+  so no term can win by destroying another. Weighting is the human's
+  call; report the parts beside the sum.
+
+Gwent has now been scored once (2026-11-26); keep it out of any
+selection, or it becomes a TEST game.
+
+### Mixed diet on the resident trainer
+
+Contrastive plus metric dojos on the resident trainer (human,
+2026-11-26), the resident counterpart of series 1's mixed diet. The
+resident trainer runs contrastive kinds only, so each metric dojo needs a
+resident implementation (targets as device tensors, a loss per kind):
+an `architect` session first. The question: do metric targets keep the
+card information that contrastive-only training loses (knob sweeps,
+finding 1)? Compare on the selection statistic above.
 
 ### Measuring training
 

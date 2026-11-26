@@ -1,7 +1,7 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** awaiting review (evaluation done)
-**Dates:** 2026-11-22 -
+**Status:** concluded (2026-11-26)
+**Dates:** 2026-11-22 - 2026-11-26
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
 > Sweep each of the resident trainer's knobs, one at a time, from clearly
@@ -488,7 +488,52 @@ order with `python scripts/run_resident_training.py <config>`. After
 each batch: `python $E/analysis/collect_probes.py` writes
 `results/probes.csv` (one row per probe and round) and
 `results/probe_summary.csv` (one row per probe, with `final_rank_stat`,
-the ranking statistic).
+the ranking statistic). Re-centring (two more seeds of the two leading batch 1 cells) used
+`configs/recentre/`; `results/recentre_summary.csv` holds their means.
+Figures: `analysis/plot_batch3.py` and `analysis/plot_batch4.py` (and the
+earlier batch plots named in the Log) write `results/*.png`.
+
+**6. Scoring pass and Gwent check** (GPU, about 23 min in all). The
+scorer is run in parts of 4 encoders (one process each), because one
+process with more encoders tripped the memory check
+(`src/evaluation/TODO.md`):
+
+```
+python $E/analysis/run_scoring_parts.py $E/configs/eval_styles.yaml 4
+python $E/analysis/run_scoring_parts.py $E/configs/eval_final.yaml 4 --final
+python $E/analysis/eval_tables.py            # results/eval_styles.csv, eval_final.csv
+python $E/analysis/metric_correlations.py    # results/metric_correlations.csv
+```
+
+`eval_final.yaml` is the one use of Gwent (VALIDATION): run it once.
+Outputs land in `data/evaluations/2026-11-22_resident_knob_sweeps_styles/`
+and `..._final/`.
+
+**Hardware.** AMD Ryzen 7 3700X, 32 GB RAM, AMD RX 6800 (16 GB VRAM),
+ROCm venv (torch 2.10); each run's `provenance/<run>/versions.txt` has
+the exact versions.
+
+**Data sizes** (training groups per game and kind, from the run log
+`data/runs/2026-11-22_resident_knob_sweeps/logs/width1024_depth12.log`;
+self-pair groups = training cards; decks = training deck snapshots;
+teacher = cards with a neighbour list):
+
+| game | cards | decks | teacher |
+|---|---:|---:|---:|
+| mtg | 27,759 | 5,719,236 | 25,518 |
+| pokemon | 13,544 | 355,396 | 6,033 |
+| yugioh | 11,540 | 150,178 | 11,340 |
+| dragon_ball_masters | 5,216 | 287 | 370 |
+| hearthstone | 4,916 | 660,911 | 4,335 |
+| flesh_and_blood | 4,124 | 635,612 | 3,825 |
+| digimon | 3,519 | 23,185 | 2,880 |
+| one_piece | 2,271 | 36,956 | 1,594 |
+| lorcana | 2,011 | 562 | 265 |
+| star_wars_unlimited | 1,776 | 1,453 | 391 |
+| dragon_ball_fusion_world | 1,519 | 1,723 | 329 |
+| battle_spirits_saga | 901 | 567 | 243 |
+| dominion | 654 | 425,639 | 144 |
+| slay_the_spire_2 | 467 | 2,576,570 | 451 |
 
 ## Log
 
@@ -1027,27 +1072,308 @@ probes.
 - 09:40 · **Scoring split into parts (PI, approved by the human).** The scoring pass and then the Gwent check run as processes of 4 encoders each (`data/runs/2026-11-22_resident_knob_sweeps/scoring/run_parts.py`: part configs are slices of `configs/eval_styles.yaml` and `configs/eval_final.yaml`, identical settings, written under `scoring/parts/`), with the lowest free RAM per part logged. Each encoder is still scored once on each split; the Gwent check starts only if every scoring part succeeds. The scorer's memory growth is a bug to fix later (`src/evaluation/TODO.md`, Device scoring follow-ups).
 - 10:10 · [evaluation: scoring pass and Gwent check](bench_notes/2026-11-26_1010_evaluation.md): 8 parts, all exit 0, about 6.5 GB per 4-encoder part. The frozen mean leads every encoder on Gwent (deck AUC 0.632 against 0.578-0.600 for trained heads; faction 0.846 against 0.48-0.61) and on rarity-tier recovery in the trained games (lift +0.300 against at most +0.169). Among trained heads, decks only and self pairs 2:1 transfer best; the depth-12 heads worst on Gwent. G1 fails; G2 holds (+0.012); G3 holds as written (+0.018, in favour of dropping the teacher). Tables `results/eval_styles.csv`, `results/eval_final.csv`
 - 10:20 · **Correction to the [evaluation bench note](bench_notes/2026-11-26_1010_evaluation.md) (PI).** (1) "On Gundam, the trained heads sit 0.006-0.060 above the frozen mean (0.575)" is wrong: the trained heads range 0.539-0.635 on Gundam, and three are below the frozen mean (V1 0.539, decks_only 0.564, self_off 0.572). (2) The heads below Gwent's type majority baseline (0.744) also include depth12_s1 (0.696). (3) "Trained heads are at or below untrained on Gwent deck AUC" has one exception, decks_only_depth12_s1 (0.600 against 0.597), as the note's G1 row says.
+- 2026-11-26 · **Concluded (PI, with the human).** The human agreed with the reading of the evaluation: stop selecting on trained-game deck AUC alone ("I think this is the big one. We need a better training metric"), drop the teacher, keep V and self pairs as defaults; and expects deeper and wider heads to pay off once transfer is protected. Next steps named by the human, promoted to `experiments/TODO.md`: a better selection statistic; a head that keeps the frozen information; a mixed contrastive + metric diet on the resident trainer (which needs resident versions of the metric dojos). Added `analysis/metric_correlations.py` (`results/metric_correlations.csv`) for the selection-statistic question, from the evaluation tables already on file. Results, Conclusions and Open questions written; experiment-critic run in conclusion mode before the commit.
+- 2026-11-26 · **Conclusion review (PI).** experiment-critic, conclusion mode: three blocking items fixed before the commit (Part 2's verdict now states the changed protocol and that the transfer evidence comes mostly from the depth-12 variants; finding 1 reworded, since most of the Gwent deck-AUC drop is already in the untrained head; the batch 1-2 predictions scored in Results), and the smaller ones (within-noise wording, one ms/step column, the B row's Gundam change, Recipe step 6, hardware, data sizes, the loose depth edge rule). The split runner of 09:40 (`data/runs/.../scoring/run_parts.py`, unversioned) is now `analysis/run_scoring_parts.py`, the same code with its paths made project-relative.
 
 ## Results
 
-None yet.
+All numbers are final-round values from `results/probe_summary.csv`
+(`analysis/collect_probes.py`) unless a table names another file. The
+ranking statistic is TEST `deck_auc.heldout_anchor` averaged over 13
+trained games. The no-clear-difference bar is 2 × batch 0's seed SD:
+0.008 on the ranking statistic, 0.031 on Gundam. Most probes are one seed;
+seeds are given where there are more.
+
+**Controls** (`results/eval_styles.csv`, TEST, 14-game mean): frozen mean
+0.661, untrained head 0.621; Gundam 0.575 and 0.562.
+
+### Learning rate × temperature (batch 1, re-centring)
+
+The original base (lr 3e-4, τ 0.07) scored 0.8547 ± 0.0040 (5 seeds).
+lr 3e-3 × τ 0.0175 scored 0.8708 ± 0.0035 (3 seeds; +0.016,
+`results/recentre_summary.csv`) and became the centre of batches 2-4
+(the "base" below). τ 0.14 and 0.28 lose at every learning rate; 3e-5
+loses everywhere (figure `results/batch1_lr_tau_grid.png`). The two edges
+closed in batch 3: τ 0.00875 0.8706, head_lr 0.009 0.8598.
+
+### One knob at a time (batch 2, around the base, 0.8708)
+
+| knob (base value) | values → final ranking statistic | reading |
+|---|---|---|
+| batch size B (1,024) | 128 0.851, 256 0.855, 512 0.8705, 2,048 0.8707, 4,096 0.8667, 8,192 0.8686 | falls below 512, flat above (head_lr scaled with √B) |
+| group size k (2) | 4 0.853, 8 0.805, 16 0.810 | k = 2 best |
+| DATA:self_pairs (8:1) | off 0.822, 16:1 0.8545, 4:1 0.8686, 2:1 0.861 (3 seeds 0.8607), 1:1 0.861, 1:4 0.853 | bracketed; 4:1-8:1 best |
+| decks:teacher (1:1) | decks only 0.869 (3 seeds 0.8670), 4:1 0.869, 1:4 0.860, teacher only 0.811 | flat from decks only to 1:1 |
+| teacher top_k (32) | 4 0.851, 8 0.862, 16 0.863, 64 0.871, 128 0.863 | bracketed; 32-64 |
+| teacher cosine threshold (none) | 0.99-0.4: 0.858-0.865 | every threshold below the base |
+| teacher loss (info_nce) | teacher_kl 0.849; at width 2,048 0.888 (info_nce 0.891) | no gain |
+| weighted_neighbours (off) | on 0.8585 | worse |
+| width (512) | 128 0.835, 256 0.849, 1,024 0.883, 2,048 0.891, 4,096 0.898 | rising at depth 3 |
+| depth (3) | 1 0.846, 2 0.855, 6 0.880 (3 seeds 0.8806), 12 0.891 (2 seeds 0.8899), 24 0.8925 | flat from 12 |
+| output dimension (256) | 64 0.873, 128 0.8635, 512 0.866, 1,024 0.867 | flat |
+| teacher dim (128) | 32 0.863, 64 0.865, 256 0.859, 512 0.871 | flat |
+| game balance (≈ √cards) | ∝ cards 0.837, uniform 0.872 | ∝ cards worse |
+| variants V (4) | 1 0.849, 2 0.874, 8 0.869 | V = 1 worse (it also turns self pairs off) |
+| head_lr at width 128 / 4,096 | 128: 0.833, 0.835, 0.831 (×⅓, ×1, ×3); 4,096 × 3: 0.894 | head_lr 0.003 is the best tried at both widths (by 0.0016 at width 128, 0.004 at 4,096) |
+
+Figures: `results/batch2_*.png`, one per knob. Run pages and chunk
+wrap-ups in `bench_notes/` (Log, 2026-11-23 to 2026-11-24).
+
+### Depth × training length (batch 3)
+
+| depth | 100k steps | 200k | 300k |
+|---|---:|---:|---:|
+| 3 | 0.8708 (3 seeds) | 0.8732 | 0.8728 |
+| 6 | 0.8806 (3 seeds) | 0.8862 | 0.8879 |
+| 12 | 0.8899 (2 seeds) | 0.8931 | 0.8904 |
+
+Figure `results/batch3_frontier.png`; wrap-up
+[2026-11-25_1140](bench_notes/2026-11-25_1140_batch3_wrapup.md).
+
+### Width × depth (batch 4, 100k steps)
+
+| depth \ width | 512 | 1,024 | 2,048 | 4,096 |
+|---|---:|---:|---:|---:|
+| 3 | 0.8708, 1.3M | 0.8827, 4.2M | 0.8911, 14.7M | 0.8978, 54.6M |
+| 6 | 0.8806, 2.1M | 0.8923, 7.4M | 0.9001, 27.3M | |
+| 12 | 0.8899, 3.7M | 0.9008, 13.7M | 0.8974, 52.5M | |
+
+Gundam over the grid 0.567-0.617. Figure `results/batch4_width_depth.png`;
+wrap-up [2026-11-26_0055](bench_notes/2026-11-26_0055_batch4_wrapup.md).
+
+### Self pairs × depth (batches 2-4)
+
+| setting | seeds | ranking statistic | Gundam |
+|---|---:|---:|---:|
+| 8:1, depth 3 (base) | 3 | 0.8708 | 0.585 |
+| 2:1, depth 3 | 3 | 0.8607 | 0.622 |
+| 8:1, depth 12 | 2 | 0.8899 | 0.605 |
+| 4:1, depth 12 | 1 | 0.8807 | 0.607 |
+| 2:1, depth 12 | 2 | 0.8766 | 0.593 |
+
+Figures `results/batch3_seeds.png`, `results/batch4_self_pairs.png`.
+
+### Evaluation: label recovery and Gwent
+
+From [the evaluation page](bench_notes/2026-11-26_1010_evaluation.md)
+(with its correction in the Log, 2026-11-26 10:20), tables
+`results/eval_styles.csv` (TEST) and `results/eval_final.csv` (Gwent,
+VALIDATION, scored once). Rarity lift is nearest-label-centroid accuracy
+on `cross_game.rarity_tier` minus the majority label, over five trained
+games.
+
+| encoder | trained deck AUC (TEST, 14 games) | rarity lift | Gwent deck AUC | Gwent faction (majority 0.193) |
+|---|---:|---:|---:|---:|
+| frozen mean | 0.6608 | +0.300 | 0.632 | 0.846 |
+| untrained | 0.6214 | +0.176 | 0.597 | 0.620 |
+| base | 0.8686 | +0.078 | 0.593 | 0.588 |
+| V1 | 0.8415 | −0.018 | | |
+| self_off | 0.8177 | −0.001 | | |
+| teacher_only | 0.8117 | +0.026 | | |
+| decks_only | 0.8697 | +0.169 | | |
+| self_2to1 | 0.8637 | +0.130 | | |
+| depth12 | 0.8931 | +0.067 | 0.580, 0.578 (2 seeds) | 0.498, 0.482 |
+| decks_only_depth12 | | | 0.594, 0.600 (2 seeds) | 0.564, 0.610 |
+| self_2to1_depth12 | 0.8806, 0.8759 | +0.099, +0.118 | 0.591, 0.592 (2 seeds) | 0.565, 0.579 |
+| width1024_depth12 | 0.9023 | +0.067 | 0.586 | 0.517 |
+
+On Gwent, the trained heads' mean cosine is 0.80-0.85 against 0.354 for
+the frozen mean, and their effective rank 70-83 against 154. Predictions
+G1-G3: G1 (every trained finalist beats the frozen mean and untrained on
+Gwent) fails; G2 (self pairs 2:1 beats depth 12 on Gwent) holds, +0.012;
+G3 (decks only within 0.02 of depth 12) holds as written, +0.018, in
+favour of dropping the teacher.
+
+### Which per-round measures go with transfer
+
+Spearman correlations across encoders, `results/metric_correlations.csv`
+(`analysis/metric_correlations.py`; 17 and 8 encoders, mostly one seed).
+
+| measure | → rarity lift (17) | → Gwent deck AUC (8) | → Gwent faction (8) |
+|---|---:|---:|---:|
+| trained deck AUC | +0.44 (TEST) | −0.07 (VALIDATION) | −0.29 (VALIDATION) |
+| trained effective rank (TEST) | +0.61 | +0.52 | +0.62 |
+| Gundam deck AUC (TEST) | +0.40 | −0.46 | −0.24 |
+| Gundam effective rank (TEST) | | −0.05 | +0.24 |
+
+### The batch 1-2 predictions, scored
+
+From the Method's prediction table (written before any results), against
+the numbers above. "Within the bar" means within 0.008 of the base.
+
+| knob | prediction | result | holds? |
+|---|---|---|---|
+| learning rate × τ | interior optimum at lr 3e-4 to 1e-3, τ 0.035-0.14; lower τ gives higher effective rank and lower mean cosine | best lr 3e-3 (9e-3 worse), τ 0.0175 (0.00875 equal); lower τ gives higher effective rank but **higher** mean cosine (about 0.78 at 0.0175, 0.16-0.19 at 0.07) | no (location); effective rank yes, mean cosine no |
+| B | deck AUC rises to 2,048-4,096; ms/step flat to 1,024-2,048; VRAM grows with B | falls below 512, flat from 512 to 8,192; wall ms/step about 2.8 up to 512, 3.1 at 1,024, 5.2 at 2,048; VRAM 2.5 GiB to 2,048, 4.3 GiB at 8,192 | no (AUC); timing and VRAM yes |
+| k | k = 4 equal to or slightly above k = 2; k ≥ 16 worse | k = 4 −0.018; k 8 and 16 −0.061 to −0.066 | no (k = 4); yes (k ≥ 16) |
+| self pairs | AUC and effective rank rise with more self pairs to about 4:1; 1:1 and 1:4 fall; Gundam rises a little | rises from off to 8:1-4:1, falls at 1:1 and 1:4; Gundam +0.037 at 2:1 (3 seeds) | yes |
+| decks : teacher | mixed equal to or above either alone; teacher only lowest effective rank | mixed 0.8708 against decks only 0.8670 (3 seeds), within the bar; teacher only 0.811 and effective rank 42.6 (decks only 63.9, base 54.9) | yes |
+| top_k | inverted U, best at 16-64 | 4 and 128 lower; 32-64 best | yes |
+| cosine threshold | 0.99 and 0.95 clearly worse; best at 0.8-0.6 | every threshold 0.858-0.865, no trend | no |
+| teacher_kl | no clear difference at width 512 | −0.021 | no |
+| weighted_neighbours | no clear difference | −0.012 | no |
+| width | 128 worse; small gains, if any, above 512 | 128 −0.036; above 512 +0.012 to +0.027 at depth 3 | no (above 512) |
+| depth | flat from 2 to 6; 1 slightly worse; 12 equal or worse | 2 −0.016, 6 +0.010, 12 +0.019 (2 seeds); 1 −0.025 | no |
+| output dimension | 64 worse; flat from 256; effective rank grows with dimension | 64 0.873 (highest, within the bar); flat; effective rank 34.1, 48.4, 54.9, 56.4, 55.9 for 64-1,024 | no (64); yes (flat, rank to 512) |
+| teacher dim | inverted U, flat from 64 to 256 | flat from 32 to 512 (0.859-0.871) | partly (flat, no U) |
+| game balance | uniform raises the macro mean and lowers MTG; ∝ cards the reverse | uniform 0.872, within the bar; ∝ cards −0.034; MTG not checked here | no (uniform); yes (∝ cards) |
+| V | V = 1 equal or higher on TEST, lower on Gundam; V = 8 about equal to V = 4 | V = 1 −0.021 on TEST, Gundam 0.539; V = 8 within the bar | no (TEST); yes (Gundam, V = 8) |
+
+The capacity predictions (width, depth) were the most wrong, and the
+experiment's main TEST gains came from them.
+
+### What did not work or was not run
+
+- Training longer: no gain at depth 3; at depths 6 and 12 the changes are within the bar (one seed each; table above).
+- Every teacher variation (top_k, threshold, dimension, KL loss, weighted neighbours) is at or below the base; teacher only is far below.
+- Two scoring attempts were stopped for low memory ([2026-11-25_2144](bench_notes/2026-11-25_2144_incident_scoring_memory_stop.md), [2026-11-26_0920](bench_notes/2026-11-26_0920_incident_scoring_memory_stop_2.md)); the split re-run worked (about 6.5 GB per 4-encoder part).
+- Not run: width 4,096 deeper than 3 (about 1.8 h and 3.5 h per seed); width 4,096 × head_lr ÷ 3 (dropped, Log 2026-11-25); self pairs at k ≥ 8.
 
 ## Conclusions
 
-None yet.
+Agreed with the human on 2026-11-26 after the evaluation. Scope throughout:
+the resident trainer, frozen ModernBERT with mean pooling and whitening, a
+residual MLP head, contrastive training only (decks, teacher neighbours,
+self pairs) on 14 trained games, 100k steps unless stated; Gundam
+(TEST tier) and Gwent (VALIDATION tier) held out; mostly one seed per
+probe, with seeds stated where there are more.
+
+**Problem, part 1 (a trend per knob): met.** Every swept knob is
+bracketed, flat, or flagged (Results, batch 2 table): learning rate,
+self-pair ratio and teacher top_k are bracketed; group size is best at its
+floor (k = 2); batch size, output dimension, teacher dimension, V ≥ 2,
+temperature ≤ 0.035 and the decks:teacher ratio up to 1:1 are flat; width
+was unbracketed at depth 3 and levels off once width and depth grow
+together (batch 4). The edge rule was applied loosely for depth: depth 12
+beat depth 6 past the bar, and the rule's two confirmation seeds and two
+values beyond the edge became one extra seed of depth 12 and one run at
+depth 24, so depth's plateau rests on one seed at 24. Time and VRAM are in each run's page and the batch
+wrap-ups.
+
+**Problem, part 2 (about four starting configurations that beat the base
+on TEST and hold on VALIDATION): not met.** Four configurations beat the
+base past the bar on TEST: width1024_depth12 0.9008, width2048_depth6
+0.9001, width4096 (depth 3) 0.8978, width2048_depth12 0.8974; and depth12
+0.8899 on 2 seeds. The gain holds on the trained games' VALIDATION decks
+(width1024_depth12 0.894 against the base's 0.863,
+`results/eval_final.csv`). It does not hold on the unseen game: on Gwent,
+every trained finalist scores 0.578-0.600, below the frozen mean (0.632);
+only the two decks-only heads (0.594, 0.600) are above the base (0.593),
+the first within the base's interval and the base one seed,
+and the depth-12 heads are lowest (0.578, 0.580). By the
+aim's own rule, the TEST gains did not generalise to an unseen game.
+
+This verdict is judged under a changed protocol. The Method planned
+finalists at 3 seeds and 300k steps beside an equal-budget base, then the
+full evaluation module on VALIDATION. What ran (Log 2026-11-25, batch 4
+design, and 2026-11-26): Gwent finalists fixed by rule before batch 4, at
+100k steps with 1-2 seeds each, and a one-seed base. Of the four TEST
+winners named above, only width1024_depth12 was scored on VALIDATION and
+Gwent; the evidence on unseen-game transfer comes mostly from the depth-12
+variants (depth 12, decks only, self pairs 2:1; 2 seeds each), not from
+the four configurations. The "not met" reading rests on every trained
+finalist being below the frozen mean on Gwent, which none of the unscored
+configurations is likely to reverse but none was tested.
+
+### What each knob does
+
+| knob | trained-game deck AUC (TEST) | transfer (Gundam, label recovery, Gwent) | cost |
+|---|---|---|---|
+| width × depth (capacity) | **the main lever**: +0.030 at width 1,024 × depth 12; plateau near 0.900 from about 14M head parameters | none on Gundam (0.567-0.617, all within the bar except width 4,096 at 0.617, just past it); **worse on Gwent** (depth 12: 0.579, base 0.593) and on labels | median GPU ms/step grows with parameters: 11.7 at 13.7M, 18.3 at 27.3M, 34.8 at 52.5M; depth gives more per parameter up to about 14M |
+| learning rate, temperature | lr 3e-3 × τ 0.0175: +0.016 over the original base; edges closed | τ ≥ 0.14 lowers effective rank (15-36 against 59) and the score; otherwise no clear effect | none |
+| self-pair ratio | best 4:1-8:1; 2:1 costs 0.010 (depth 3) to 0.013 (depth 12); off costs 0.049 | **helps**: 2:1 at depth 3 raises Gundam +0.037 (3 seeds) and rarity lift to +0.130; at depth 12, +0.012 on Gwent (2 seeds) but not on Gundam; off removes label information (−0.001 lift) | none |
+| variants V | V = 1 costs 0.021; 2-8 flat | V = 1 has the lowest Gundam of batch 2 and of the scored encoders (0.539; some batch 1 τ 0.28 cells are lower) and the lowest rarity lift (−0.018) | V = 8: 37 min a run against about 8 for the base (31 min building X) |
+| teacher neighbours | none: decks only −0.004 (3 seeds) to −0.007 (depth 12, 2 seeds); teacher only −0.060; every teacher setting at or below the base | **hurts labels**: rarity lift decks only +0.169, base +0.078, teacher only +0.026; Gwent decks only +0.018 over depth 12 (2 seeds) | teacher builds (up to about 40 min at dim 512) |
+| batch size B | falls below 512; flat 512-8,192 | B = 4,096 at depth 6: Gundam 0.548 against depth 6's 0.596 (3 seeds), −0.048, past the bar (one seed, head_lr confounded); its ranking statistic −0.009 | ms/step grows fast above 2,048 |
+| group size k | k = 2 best (k ≥ 4 costs 0.018-0.066) | no gain | |
+| training length | no gain at depth 3; at depth 6 and 12 the changes with 2-3 × the steps (+0.007; 0.8931 → 0.8904 from 200k to 300k) are within the bar, one seed each | Gundam peaks by round 5 in most runs of batches 3-4 and does not rise | linear |
+| output dim, teacher dim, game balance | flat (∝ cards balance −0.034) | no clear effect | |
+
+### Further findings
+
+1. **The head loses transferable information, much of it before any
+   training.** Frozen mean → untrained head → trained base: Gwent deck AUC
+   0.632 → 0.597 → 0.593 (untrained and base overlap: [0.593, 0.602] and
+   [0.588, 0.598]); Gwent faction 0.846 → 0.620 → 0.588; rarity lift on
+   the trained games +0.300 → +0.176 → +0.078; trained deck AUC 0.661 →
+   0.621 → 0.869. So on the unseen game's deck AUC the drop comes from
+   putting a randomly initialised head on the frozen features, not from
+   training; training then lifts the trained games and costs further
+   label information. Trained heads also compress the unseen game (Gwent
+   mean cosine 0.80-0.85, untrained 0.627, frozen mean 0.354). Scope:
+   this contrastive diet and head; nearest-centroid label probes (a
+   linear probe might find more); one unseen game; one seed of the base
+   and the untrained head.
+2. **Trained-game deck AUC is a poor selection statistic for transfer.**
+   Across the 8 Gwent finalists it has ρ −0.07 with Gwent deck AUC and
+   −0.29 with Gwent faction. Gundam, the one TEST-tier game, does not
+   predict Gwent either (ρ −0.46). The trained games' effective rank,
+   label-free and recorded every round, goes with all three transfer
+   measures (ρ +0.52 to +0.62). Small samples: a lead, not a result.
+3. **The batch-size reading** (the human's): flat or worse above B = 512
+   may come from batches that approach small games' card vocabularies.
+   Untested here; recorded in `experiments/TODO.md`.
+
+### Configurations to start from
+
+- **Best trained-game deck AUC:** `configs/batch4/width1024_depth12.yaml`
+  (recorded config): width 1,024, depth 12, head_lr 0.003, τ 0.0175,
+  B 1,024, k 2, V 4, self pairs 8:1, decks:teacher 1:1, 100k steps.
+  TEST 0.9008, VALIDATION 0.894, about 26 min a run. Gwent 0.586.
+- **Cheap stand-in:** `configs/batch2/depth12.yaml` (width 512): 0.8899
+  on 2 seeds, about 10-13 min a run.
+- **Transfer-leaning starting point (an untested combination):** the
+  depth-12 config with the teacher dropped (decks only) and self pairs at
+  2:1-4:1. Each change helped transfer separately (decks only Gwent 0.597,
+  self pairs 2:1 Gwent 0.592, both 2 seeds at depth 12; depth 12 0.579);
+  together they have not been run.
+- Fixed and no longer worth sweeping in this setting: head_lr 0.003,
+  τ 0.0175, B 1,024, k 2, V 4, output dimension 256, game balance
+  ≈ √cards, 100k steps.
+
+Gwent has now been scored once. Any later selection that looks at Gwent
+turns it into a TEST game; a future experiment that needs an untouched
+final check needs another VALIDATION-tier game.
+
+**Promoted to:**
+- `experiments/TODO.md`, "Selection statistic beyond trained-game deck
+  AUC" (new): finding 2 and the candidate measures.
+- `experiments/TODO.md`, item A "A head that keeps the frozen features":
+  this experiment's evidence (finding 1) added; the next experiment.
+- `experiments/TODO.md`, "Mixed diet on the resident trainer" (new):
+  contrastive plus metric dojos, which needs resident versions of the
+  metric dojos (an `architect` session first).
+- `experiments/TODO.md`, "Batch size against card vocabulary" (added
+  2026-11-25): finding 3.
+- `src/evaluation/TODO.md`: the scorer's memory growth with encoder count.
+- `experiments/README.md`, typical environment: resident-trainer run
+  times and scoring memory.
+- No project default config was changed: the configurations above are
+  pointers for the next experiment's design.
 
 ## Open questions
 
-- **Self pairs at k ≥ 8.** These need a V ≥ k variant ladder. Revisit
-  if self pairs and larger k both look promising.
+- **Does capacity help once transfer is protected?** The human expects
+  deeper and wider heads to pay off eventually. Re-test width × depth
+  under a head that keeps the frozen features, selected on a statistic
+  that includes transfer.
+- **Width 4,096 deeper than 3** (about 1.8 h per seed at depth 6), if the
+  size edge needs closing.
+- **A linear probe for labels.** Nearest-centroid accuracy may understate
+  what the trained heads keep; a ridge probe on TEST cards would say.
+- **More than one TEST-tier game.** One game (Gundam) did not predict
+  Gwent; a transfer measure averaged over several held-out games would be
+  steadier.
+- **Self pairs at k ≥ 8.** These need a V ≥ k variant ladder.
 - **Per-game teacher neighbourhoods.** At a fixed cosine of 0.8, MTG
   cards get about 11 neighbours, while Lorcana, SWU and Dominion cards
-  get about none. Options: a per-game cosine threshold, a percentile of
-  each card's own cosine distribution, or rank-relative rules.
+  get about none. Lower priority now that the teacher hurts labels.
 - **Variant research:** which kinds of variant help; the canonical
   draw weight; new steps (drop rules-text sentences, perturb numbers,
-  LLM paraphrase or translation).
-- **Interactions:** a TPE or Hyperband search around the finalists, as
-  the next experiment.
+  LLM paraphrase or translation). V and self pairs are the knobs that
+  keep label information.
+- **Interactions:** a TPE or Hyperband search, once the selection
+  statistic is settled; searching on trained-game AUC alone would
+  optimise against transfer.
 - **Real-rate deck sampling and warmup-stable-decay**, once built (see
   `src/training/resident_training/TODO.md`).

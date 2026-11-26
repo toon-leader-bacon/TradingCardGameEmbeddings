@@ -43,7 +43,7 @@ session, without `lab_technician`.
 | [2026-10-21_cache_shakeout](2026-10-21_cache_shakeout/NOTEBOOK.md) | 10-21 - 10-22 | Problem + hypotheses: where does a full-diet run spend its time with the frozen feature cache (mods, TEST, deep copies, cached vs uncached)? | awaiting review | - | model_by_diet_r2 |
 | [2026-10-29_throughput_shakeout](2026-10-29_throughput_shakeout/NOTEBOOK.md) | 10-29 - | Problem: steady-state throughput, bottleneck and memory of a contrastive-only run over MTG, FaB and Dominion with snapshots and a baked key shuffle; projection for one pass over every TRAIN deck | awaiting review | - | scale_profile |
 | [2026-11-11_teacher_vs_real_pairs](2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) | 11-11 - 11-12 | Hypothesis: teacher-neighbour pairs train a better and faster single-card contrastive encoder than real-deck pairs, at equal steps | concluded | speed: no clear difference (T +0.006-0.015 early, under the 0.02 bar); quality: refuted (deck AUC -0.003, linear-cls -0.108); probes: the yes/no top-32 target saturates at ~0.87, while KL similarity distillation with a 2048-wide head reaches 0.897 offline; one seed | model_by_diet_r2 |
-| [2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md) | 11-22 - | Problem: what each resident-trainer knob does to quality, time and VRAM, swept one at a time around a base point; pick ~4 starting configurations | proposed | - | teacher_vs_real_pairs |
+| [2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md) | 11-22 - 11-26 | Problem: what each resident-trainer knob does to quality, time and VRAM, swept one at a time around a base point; pick ~4 starting configurations | concluded | part 1 met (every knob bracketed, flat or flagged); part 2 not met: capacity lifts trained-game deck AUC 0.871 → 0.901 (width 1024 × depth 12) and holds on their VALIDATION decks, but every trained head is below the frozen mean on Gwent (0.578-0.600 vs 0.632) and loses label information; trained-game AUC does not predict transfer; mostly one seed | teacher_vs_real_pairs |
 
 ### Migrated experiments
 
@@ -103,6 +103,20 @@ measured run times.
   - peak VRAM 4.6-4.9 GiB allocated, 7.7-9.9 GiB reserved.
 - **Offline distillation on cached features** (that experiment's
   `analysis/distill_probes.py`): 10k steps in 25-70 s.
+- **Resident trainer** (single-card head over GPU-resident X, contrastive
+  only, 14 games, 100k steps, B 1,024; measured 2026-11-22 to 11-26 in
+  `2026-11-22_resident_knob_sweeps`):
+  - width 512 × depth 3 (1.3M head parameters): about 8 min a run
+    (1.7 ms per GPU step); depth 12: about 10-14 min (3.0-3.6 ms);
+  - width 1,024 × depth 12 (13.7M): about 26 min (11.7 ms); width
+    2,048 × depth 12 (52.5M): about 63 min (35 ms); width 4,096 ×
+    depth 3 (54.6M): about 57 min (32 ms);
+  - V = 8 adds about 30 min of X build; a new teacher dimension about
+    40 min of teacher builds (cached afterwards);
+  - peak VRAM 2.0-4.7 GiB;
+  - `scripts/score_encoders.py`: about 6.5 GB of RAM for a run of 3-4
+    encoders, about 3 min; more encoders per run tripped the memory
+    check (`src/evaluation/TODO.md`).
 - **Disk per run:** about 2.4 GB. Checkpoints include the frozen
   ModernBERT.
 - **Pre-flight thresholds (provisional, to be replaced by measured
