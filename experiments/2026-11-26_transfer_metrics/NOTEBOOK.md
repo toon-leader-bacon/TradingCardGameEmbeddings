@@ -475,3 +475,51 @@ Concerns and responses:
     raised to 2-4 h, to be re-estimated from the pilot.
 12. *Minor.* P3 and P4 now name their rungs and a magnitude; E4 is cross-
     referenced to TODO item A.
+
+### 2026-11-26 18:40 · Phase 0: scripts written, smoke runs and pilot (PI, inline)
+
+What: wrote the `analysis/` scripts (Recipe), smoke-tested them on 2-5
+encoders and 2-5 games, then ran the pilot: 20 encoders × 17 games at
+TEST (`data/runs/2026-11-26_transfer_metrics/pilot/`, commit 1fde6a2).
+Fixes found by the smoke runs, before the pilot:
+- **Ridge speed.** The first smoke run spent over 10 min on one encoder:
+  the D × D eigendecomposition on the CPU takes about 2 s at D = 768. On
+  the GPU in float64 it takes about 30 ms after warm-up, so the solve
+  moved to the device.
+- **Few-shot penalty choice.** With 100 fit rows and D ≥ 256, GCV and a
+  plain leave-one-out both picked near-interpolating penalties (leverage
+  near 1 makes the leave-one-out residuals 0/0 and spuriously small),
+  giving R² around −1 where a moderate penalty gives +0.31 (checked by
+  hand on Gundam `level`, base_s0). Fits up to 2,048 rows now choose the
+  penalty by exact leave-one-out in the dual, skipping penalties whose
+  largest leverage is above 0.9; larger fits keep GCV.
+Seen in the pilot (a code and cost check; no conclusions):
+- **The incumbent reproduces** the parent's `rank_stat` to 4 decimals on
+  all 15 pilot checkpoints (same decks: 512 per game, seed 0, ≥ 4 cards),
+  and deck AUC matches the parent's per-round `scores.csv` exactly.
+- **Time:** about 23 s per 256-wide head, 43 s for the frozen mean, 60 s
+  per E4 row, 29 s per E1 tap; games build in 83 s once the deck-split
+  caches exist (about 10 min the first time, mostly Slay the Spire 2).
+- **Memory:** peak VRAM 1.3-2.2 GiB; the process working set grows from
+  7.0 to 7.8 GiB over 20 encoders (about 40 MB per encoder), so Phase 1
+  runs in resumable chunks of 40 encoders, each a fresh process.
+- Coverage: Yu-Gi-Oh, Digimon, One Piece, SWU, the two Dragon Ball games,
+  Lorcana and Battle Spirits have no probe targets (no label parquets;
+  the cross-game rarity tier covers MTG, Pokémon and Hearthstone only).
+  Their deck tasks and label-free measures are still scored. Several
+  small games have few TEST decks (Dragon Ball Masters 36, Battle Spirits
+  58, Lorcana 79).
+- Added after the pilot (not in its rows): the cross-game pilot measure
+  (rarity-tier agreement of the nearest card in another game, minus the
+  random-neighbour rate), smoke-tested on 3 encoders.
+
+### 2026-11-26 18:45 · Phase 1 launched (PI, inline)
+
+What: the TEST pass over the whole population (147 encoders: 117
+checkpoints, the frozen mean, 3 untrained heads, 8 E4 rows, 18 E1 taps),
+`--name test_pass`, chunks of 40, commit ae274fa.
+Why inline rather than `lab_technician`: about 70 min estimated from the
+pilot, offline scoring only, no training, and the PI is present. It reads
+TEST-tier data only; Gwent and the VALIDATION splits are not touched.
+Phase 2 (the freeze) and Phase 3 (the VALIDATION pass) wait for the
+human.
