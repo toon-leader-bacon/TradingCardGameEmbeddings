@@ -1,0 +1,23 @@
+population,n,measure,target,spearman
+all,117,rank_stat,gundam.deck_auc.all,0.477
+all,117,mean.deck_auc.all,gundam.deck_auc.all,0.46
+all,117,mean.deck_auc.heldout_anchor,gundam.deck_auc.all,0.474
+all,117,mean.effective_rank,gundam.deck_auc.all,0.241
+all,117,mean.mean_cosine,gundam.deck_auc.all,0.134
+all,117,gundam.effective_rank,gundam.deck_auc.all,0.258
+all,117,gundam.mean_cosine,gundam.deck_auc.all,0.175
+all,117,test_loss_norm,gundam.deck_auc.all,-0.436
+all,117,mean.deck_auc.all,mean.deck_auc.heldout_anchor,0.966
+competitive,33,rank_stat,gundam.deck_auc.all,0.404
+competitive,33,mean.deck_auc.all,gundam.deck_auc.all,0.194
+competitive,33,mean.deck_auc.heldout_anchor,gundam.deck_auc.all,0.323
+competitive,33,mean.effective_rank,gundam.deck_auc.all,-0.257
+competitive,33,mean.mean_cosine,gundam.deck_auc.all,0.01
+competitive,33,gundam.effective_rank,gundam.deck_auc.all,-0.023
+competitive,33,gundam.mean_cosine,gundam.deck_auc.all,0.2
+competitive,33,test_loss_norm,gundam.deck_auc.all,-0.183
+competitive,33,mean.deck_auc.all,mean.deck_auc.heldout_anchor,0.93
+batch0 base seeds,5,gundam.deck_auc.all sd,,0.0156
+all,117,gundam.deck_auc.all min..max,,0.522..0.635
+competitive,33,mean.deck_auc.all min..max,,0.921..0.945
+competitive,33,rank_stat min..max,,0.871..0.901
