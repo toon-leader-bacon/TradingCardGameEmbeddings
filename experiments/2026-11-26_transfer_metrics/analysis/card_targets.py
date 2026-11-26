@@ -62,6 +62,7 @@ class CardTarget:
     values: CLASSES: int64 [n] codes, -1 where a row has no label;
         NUMBER: float32 [n], NaN where a row has no value.
     class_count: CLASSES: codes run 0..class_count-1; NUMBER: 0.
+    class_names: CLASSES: the label text of each code; NUMBER: empty.
 
     Inputs: none (data holder). Output: n/a. Side effects: none.
     Exceptions: ValueError if values disagree with kind.
@@ -73,6 +74,7 @@ class CardTarget:
     kind: TargetKind
     values: torch.Tensor
     class_count: int
+    class_names: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind == TargetKind.CLASSES and self.values.dtype != torch.int64:
@@ -185,6 +187,7 @@ def _target_of(
         source.kind,
         torch.from_numpy(codes),
         len(names),
+        tuple(names),
     )
 
 

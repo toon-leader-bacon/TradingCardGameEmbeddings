@@ -206,7 +206,7 @@ def _add_probes(plan: GamePlan, split: Split, device: torch.device) -> None:
     for target in targets:
         moved = CardTarget(
             target.game, target.name, target.family, target.kind,
-            target.values.to(device), target.class_count,
+            target.values.to(device), target.class_count, target.class_names,
         )
         for tier, full in _probe_splits(plan, moved, split, device):
             plan.probes.append(
@@ -268,11 +268,46 @@ def score_encoder(encoder, plans: list[GamePlan]) -> list[Row]:
                 pick = sample[:SPECIALISATION_ROWS]
                 by_tier_units.setdefault(tier, []).append(unit[pick])
                 specialisation.setdefault(tier, []).append((embeddings[pick], code))
+    cross = _cross_game_rarity(plans, encoder)
+    if cross == cross:
+        rows.append(Row("test", "trained", "cross_game", "rarity_tier_neighbour", "agreement_lift", cross))
     for tier, units in by_tier_units.items():
         rows.append(Row(tier, "trained", "geometry", "between_game_share", "value", between_game_share(units)))
     if "train" in specialisation and "test" in specialisation:
         rows.append(Row("test", "trained", "geometry", "game_id_probe", "lift", _game_id_probe(specialisation)))
     return rows
+
+
+def _cross_game_rarity(plans: list[GamePlan], encoder) -> float:
+    """Cross-game pilot: for TEST-tier cards of the trained games with a
+    rarity tier, the share whose nearest neighbour among the other games'
+    such cards has the same tier, minus the share expected by picking a
+    neighbour at random from the other games."""
+    units, names, games = [], [], []
+    for code, plan in enumerate(plans):
+        if plan.role != GameRole.TRAINED or "test" not in plan.geometry:
+            continue
+        target = next((p.target for p in plan.probes if p.target.name == "rarity_tier"), None)
+        if target is None:
+            continue
+        sample = plan.geometry["test"]
+        sample = sample[target.values[sample] >= 0]
+        unit = torch.nn.functional.normalize(embed(encoder, plan.x[sample]).float(), dim=1)
+        units.append(unit)
+        names += [target.class_names[int(c)] for c in target.values[sample].tolist()]
+        games.append(torch.full((sample.numel(),), code, device=unit.device))
+    if len(units) < 2:
+        return float("nan")
+    unit, game = torch.cat(units), torch.cat(games)
+    vocabulary = {name: i for i, name in enumerate(sorted(set(names)))}
+    tier = torch.tensor([vocabulary[n] for n in names], device=unit.device)
+    similarity = unit @ unit.T
+    similarity[game.unsqueeze(0) == game.unsqueeze(1)] = -torch.inf
+    hit = (tier[similarity.argmax(dim=1)] == tier).double().mean()
+    other = game.unsqueeze(0) != game.unsqueeze(1)
+    same = tier.unsqueeze(0) == tier.unsqueeze(1)
+    expected = ((same & other).sum(dim=1).double() / other.sum(dim=1).double()).mean()
+    return float(hit - expected)
 
 
 def _deck_rows(plan: GamePlan, embeddings: torch.Tensor, unit: torch.Tensor) -> list[Row]:
@@ -420,9 +455,11 @@ def main() -> int:
         handlers=[logging.StreamHandler(), logging.FileHandler(output / "run.log", encoding="utf-8")],
     )
     _write_run_info(output, args)
-    specs = selected_specs(args.only, args.match, args.limit)
+    specs = selected_specs(args.only, args.match, None)
     done = scored_labels(output / "scores.csv")
     specs = [s for s in specs if s.label not in done]
+    if args.limit:
+        specs = specs[: args.limit]  # after the skip, so chunked runs resume
     _logger.info("pass %s: %d encoders to score (%d already done)", scoring_pass.value, len(specs), len(done))
     if not specs:
         return 0

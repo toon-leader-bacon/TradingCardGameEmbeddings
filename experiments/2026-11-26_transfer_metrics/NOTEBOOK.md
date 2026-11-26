@@ -362,13 +362,39 @@ deck snapshots under `data/derived/`, the metric parquets under
 
 ```bash
 PY=G:/Projects/venvs/tcg-rocm/Scripts/python.exe
+A=experiments/2026-11-26_transfer_metrics/analysis
 # what the parent's numbers already say (no new scoring)
-$PY experiments/2026-11-26_transfer_metrics/analysis/prior_correlations.py
-# the scoring scripts: filled in as they are written (Log)
+$PY $A/prior_correlations.py
+# Phase 0 pilot / Phase 1 (TEST pass): every encoder, or a subset
+PYTHONPATH=. $PY $A/score_population.py --pass test --name pilot --only frozen_mean,batch0/base_s0,...
+PYTHONPATH=. $PY $A/score_population.py --pass test --name test_pass
+# Phase 3, once only, after the freeze entry in the Log
+PYTHONPATH=. $PY $A/score_population.py --pass validation --name validation_pass --this-is-the-validation-pass
+# summaries and the ladder
+$PY $A/ladder.py --name test_pass
 ```
 
-Outputs: `data/runs/2026-11-26_transfer_metrics/` (long-format CSVs),
-summaries in `results/`.
+The scripts:
+- `card_targets.py`: per-card targets as tensors over a game's rows
+  (masks, regressions, rarity tier, binder fields, card statistics).
+- `ridge_probes.py`: closed-form ridge on the device (GCV in the primal
+  for fits over 2,048 rows, exact leave-one-out in the dual below that,
+  skipping near-interpolating penalties); tiered, cross-validated and
+  few-shot splits.
+- `deck_tasks.py`: completion, intruder, deck-mate cosine.
+- `geometry_measures.py`: effective rank, α, mean cosine, CKA and 10-NN
+  overlap with X, uniformity, between-game share.
+- `encoder_population.py`: the population; heads rebuilt from
+  `encoder.pt` slices; E1 taps; E4 concatenations.
+- `score_population.py`: the driver (resumable; `run_info.jsonl` records
+  commit, versions and argv; `timing.csv` records seconds, peak VRAM and
+  working set per encoder).
+- `ladder.py`: per-encoder summary and the ladder correlations.
+
+Outputs: `data/runs/2026-11-26_transfer_metrics/<name>/` (`scores.csv`,
+long format; `timing.csv`; `run.log`; `run_info.jsonl`), summaries in
+`results/`. Building the games takes about 10 minutes per pass (X from the
+feature cache; Slay the Spire 2's deck split about 5 of them).
 
 ## Log
 

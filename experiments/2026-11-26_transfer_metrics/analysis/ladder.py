@@ -54,6 +54,11 @@ def summary_table(scores: pd.DataFrame) -> pd.DataFrame:
         **_geometry_columns(unseen, "game"),
         **_specialisation_columns(scores),
     }
+    # each unseen game on its own (the TEST cell is mostly Gundam)
+    for game in sorted(unseen.game.unique()):
+        alone = unseen[unseen.game == game]
+        parts.update({f"{game}.{k.split('.', 1)[1]}": v for k, v in _deck_columns(alone, "game", set()).items()})
+        parts.update({f"{game}.{k.split('.', 1)[1]}": v for k, v in _probe_columns(alone, "game").items()})
     table = pd.DataFrame(parts)
     meta = scores.groupby("encoder")[["config", "kind"]].first()
     table = meta.join(table)
