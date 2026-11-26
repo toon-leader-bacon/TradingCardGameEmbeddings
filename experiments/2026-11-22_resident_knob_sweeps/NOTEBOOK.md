@@ -1,6 +1,6 @@
 # Resident trainer knob sweeps: what each hyperparameter does
 
-**Status:** running (the scoring pass and the Gwent check, in parts)
+**Status:** awaiting review (evaluation done)
 **Dates:** 2026-11-22 -
 **Parent:** [2026-11-11_teacher_vs_real_pairs](../2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md) · **Branch:** residency_training
 
@@ -1025,6 +1025,7 @@ probes.
 - 2026-11-26 · **Scoring pass and Gwent check approved (PI).** The human, after the batch 4 wrap-up: "evaluation module is a go", noting that the memory stop of 2026-11-25 21:44 can happen when the computer goes into pre-sleep mode. Part C (`configs/eval_styles.yaml`, all 19 encoders, TEST only) runs now; part D (`configs/eval_final.yaml`, `--final`) follows, with the finalists and predictions G1-G3 as written on 2026-11-25. The human also asked why width 4096 was not tried deeper: at 31.8 ms per step, depth 6 and 12 would take about 1.8 h and 3.5 h per seed, and batch 4 put width 2048 × depth 12 (52.5M) level with width 4096 × depth 3 (54.6M), both on the plateau near 0.900; width 4096 × depth 6 stays a candidate edge probe after the evaluation.
 - 09:20 · [incident: scoring pass stopped for low memory again](bench_notes/2026-11-26_0920_incident_scoring_memory_stop_2.md): stopped about two minutes in, after all 18 model-backed encoders had loaded; nothing scored. Likely the scorer's footprint growing with the number of encoders it loads (one full model each). Not retried; a split re-run (3-4 encoders per process) proposed to the human.
 - 09:40 · **Scoring split into parts (PI, approved by the human).** The scoring pass and then the Gwent check run as processes of 4 encoders each (`data/runs/2026-11-22_resident_knob_sweeps/scoring/run_parts.py`: part configs are slices of `configs/eval_styles.yaml` and `configs/eval_final.yaml`, identical settings, written under `scoring/parts/`), with the lowest free RAM per part logged. Each encoder is still scored once on each split; the Gwent check starts only if every scoring part succeeds. The scorer's memory growth is a bug to fix later (`src/evaluation/TODO.md`, Device scoring follow-ups).
+- 10:10 · [evaluation: scoring pass and Gwent check](bench_notes/2026-11-26_1010_evaluation.md): 8 parts, all exit 0, about 6.5 GB per 4-encoder part. The frozen mean leads every encoder on Gwent (deck AUC 0.632 against 0.578-0.600 for trained heads; faction 0.846 against 0.48-0.61) and on rarity-tier recovery in the trained games (lift +0.300 against at most +0.169). Among trained heads, decks only and self pairs 2:1 transfer best; the depth-12 heads worst on Gwent. G1 fails; G2 holds (+0.012); G3 holds as written (+0.018, in favour of dropping the teacher). Tables `results/eval_styles.csv`, `results/eval_final.csv`
 
 ## Results
 
