@@ -553,7 +553,7 @@ Seen, beyond the predictions:
   (recall@10 0.145, checkpoint best 0.131), and on every inference
   target.
 
-### 2026-11-26 23:35 · Phase 2: the freeze (PI, with the human)
+### 2026-11-26 23:25 · Phase 2: the freeze (PI, with the human)
 
 What: the human approved the proposed freeze ("Ok, I like this plan",
 after the proposal to adopt the primary, drop the noise-ceiling
@@ -601,6 +601,14 @@ And on the trained games' VALIDATION panel (unseen cards): incumbent
 Over all 117 checkpoints, every ρ with the Gwent panel is expected
 higher (the frozen-to-head frontier spans more range); the ordering
 TRAIN T4 > CKA > incumbent is expected to hold there too.
+
+### 2026-11-26 23:32 · Phase 3 launched: the one VALIDATION pass (PI, inline)
+
+What: `score_population.py --pass validation --name validation_pass
+--this-is-the-validation-pass`, the same 147 encoders, chunks of 40 in
+fresh processes, commit 446cb0e (the freeze). Reads the trained games'
+VALIDATION split and Gwent. After it, Gwent has been used once for metric
+selection. Console: `data/runs/2026-11-26_transfer_metrics/validation_pass_console.log`.
 
 ## Results
 

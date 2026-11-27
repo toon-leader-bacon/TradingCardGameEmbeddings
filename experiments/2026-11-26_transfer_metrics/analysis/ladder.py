@@ -79,7 +79,7 @@ def summary_table(scores: pd.DataFrame) -> pd.DataFrame:
 
 
 PANEL_PREFIXES = ("cards", "game", "gundam", "gwent")
-# the Phase 2 freeze (NOTEBOOK.md Log, 2026-11-26 23:35): mean ranks,
+# the Phase 2 freeze (NOTEBOOK.md Log, 2026-11-26 23:25): mean ranks,
 # recomputed per population like the panels
 PRIMARY = "primary"
 P5_MEASURE = "p5.test.retention_and_gundam_panel"

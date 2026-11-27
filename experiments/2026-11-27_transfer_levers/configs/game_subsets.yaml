@@ -1,0 +1,37 @@
+games1_d0:
+- battle_spirits_saga
+games1_d1:
+- dragon_ball_masters
+games3_d0:
+- pokemon
+- digimon
+- slay_the_spire_2
+games3_d1:
+- mtg
+- yugioh
+- battle_spirits_saga
+games5_d0:
+- digimon
+- slay_the_spire_2
+- dragon_ball_masters
+- dragon_ball_fusion_world
+- dominion
+games5_d1:
+- mtg
+- digimon
+- slay_the_spire_2
+- dragon_ball_masters
+- battle_spirits_saga
+games10_d0:
+- mtg
+- yugioh
+- pokemon
+- digimon
+- slay_the_spire_2
+- star_wars_unlimited
+- dragon_ball_masters
+- dragon_ball_fusion_world
+- battle_spirits_saga
+- dominion
+games1_mtg:
+- mtg
