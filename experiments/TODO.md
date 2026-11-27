@@ -556,6 +556,332 @@ be checked against the finalists' Gwent numbers already on file:
 Gwent has now been scored once (2026-11-26); keep it out of any
 selection, or it becomes a TEST game.
 
+### Few-shot adaptation to a new game
+
+The next measure proposed by `2026-11-27_transfer_levers` (human,
+2026-11-27; drafted before the architect session on the GPU tensor
+architecture, and best built on top of it, see "Code needed" below).
+Not yet a notebook: when it is picked up, it becomes
+`experiments/<date>_few_shot_adaptation/` with this entry as the
+starting design, and goes through `experiment-critic` in design mode
+before launch.
+
+**Why.** Both overnight experiments found that zero-shot transfer to a
+new game comes from the frozen text features, not from the trained
+head:
+- `2026-11-26_transfer_metrics`: on Gwent, no trained head beats the
+  frozen mean on any task.
+- `2026-11-27_transfer_levers`: anchors toward frozen X and training on
+  1-10 games both sit below the frozen/head blend frontier on the five
+  unseen games (U5). Co-occurrence training lifts the games it trains
+  on (U5 deck AUC 0.59 → 0.86 when four of the five are trained) and
+  not the others.
+
+Zero-shot may be the wrong test of "pre-training", though. The BERT
+pattern (Devlin et al., arXiv:1810.04805) is pre-train, then adapt with
+a little task data: the pre-trained model's value is that it **adapts
+faster**, not that it works untouched. The practical case matches. A
+new game arrives with few or no decks, and we want good embeddings
+after its first few hundred.
+
+**Aim (draft).** Problem and hypothesis together; understanding
+matters more than a fix this time.
+- **Hypothesis HF:** a head pre-trained on deck co-occurrence in other
+  games adapts to a new game from k of its decks better than a head
+  trained from scratch on the same k decks, **on cards that are not in
+  those k decks**.
+- **Refuted if** at k ≤ 300 the pre-trained head's unseen-card deck
+  AUC and completion are within 2 SD of the fresh head's, or below
+  them, on the U5 mean and on Gundam alone.
+- **Problem:** report the k at which each start first beats the frozen
+  mean on the target game (the zero-shot result is "never at k = 0").
+
+**What would change a decision.**
+- HF holds on unseen cards: pre-training followed by adaptation is the
+  training plan. Few-shot adaptation becomes the transfer term of the
+  resident evaluation suite. Metric dojos are judged by whether they
+  speed adaptation, not by zero-shot transfer.
+- HF holds on seen cards only: the pre-trained head is a faster
+  memoriser of co-occurrence. That is useful for onboarding new games,
+  but it is not evidence of card judgment that crosses games. Transfer
+  work moves to the input side (per-field pooling, token-level X, the
+  text encoder).
+- HF is refuted: the co-occurrence head adds nothing that carries
+  across games. The frozen mean plus a small per-game adapter is the
+  new-game recipe. Head capacity goes to in-game quality, judged
+  separately.
+
+#### Target games and data
+
+The five U5 games from `transfer_levers`, none of them trained by the
+10-game pool heads. Each game's deck counts are from the knob-sweeps
+`base_s0` run log, after the trainer's filters. Gundam's are from
+`data/final/decks/gundam.db`.
+
+| game | support pool (draw k from) | scoring decks | max k | leak note |
+|---|---|---|---|---|
+| Gundam | 1,938 (all 2,450 minus the scoring set) | the 512 TEST-tier decks already used by the scorer (seed 0) | 1,000 | clean: in neither the whitening fit nor the teacher build |
+| Hearthstone | 660,911 TRAIN | 512 TEST decks (the parent's set) | 1,000 | in the whitening fit and the teacher build |
+| Flesh and Blood | 635,612 TRAIN | 512 TEST decks | 1,000 | same |
+| One Piece | 36,956 TRAIN | 512 TEST decks | 1,000 | same |
+| Lorcana | 562 TRAIN | 79 TEST decks (all of them) | 300 | same; the scoring set is small, so its SD will be large |
+
+- **Gundam is the headline result**, because it is the only clean
+  game. The U5 mean is the larger-sample result, read with the leak in
+  mind. The levers experiment found the anchors' U5 gain came only from
+  the four leaked games, so a result that appears on the U5 mean but
+  not on Gundam is suspect.
+- **Gundam's support draws must exclude the scoring set.** Those 512
+  decks are already the Gundam TEST panel, and Gundam keeps its
+  TEST-tier role. Gwent (VALIDATION) is not touched. At most one final
+  Gwent check, on the human's say-so, after the design is frozen.
+- Unseen-card coverage per draw has to be measured: Gundam decks
+  average about 16 distinct cards (38,779 deck-card rows over 2,450
+  decks) out of 1,088 cards.
+
+#### Starting points (arms)
+
+| start | what is trained on the k decks | role |
+|---|---|---|
+| F0: frozen mean | nothing | the floor; one number per game, constant in k |
+| FA: frozen mean + adapter | a linear 768 → 256 adapter, or a small residual adapter, on frozen X | "a probe on the frozen mean": the cheapest adaptable baseline |
+| R: fresh head | the base-recipe head (width 512 × depth 3, out 256), random init, all weights | the untrained head; the main comparison for HF |
+| P: pool control head | `games10_d0`, `_s1`, `_s2` (3 seeds), all weights | the pre-trained head being tested |
+| PA: pool control + adapter | the head frozen, a linear 256 → 256 adapter on its output (seed 0 only) | is the pre-trained structure usable as is (the LP-FT question)? |
+| PL: LP-FT | adapter first for a fixed share of steps, then all weights (seed 0 only) | LP-FT (Kumar et al., arXiv:2202.10054): fine-tuning after a probe distorts pre-trained features less |
+| A: best anchor head | `anchor_recon_b1`, all weights | do anchors help adaptation even though they did not help zero-shot? |
+
+**References, not arms:**
+- The zero-shot (k = 0) points for every head are already in
+  `transfer_levers` `results/levers_encoders.csv`. Re-score them with
+  the new seen/unseen-card split (below), so k = 0 is on the same
+  footing.
+- **Ceiling for the four leaked games:** knob-sweeps `base_s0..s4`,
+  which trained on all of those games' TRAIN decks. They are 14-game
+  heads, so this is a rough ceiling, not a paired one.
+- **Ceiling for Gundam:** none exists. Optionally, one R run on all
+  1,938 support decks.
+- **Free extra at scoring time:** blend every fine-tuned head with the
+  frozen mean at a = 0.25, 0.5 and 0.75 (the levers W arm's
+  arithmetic). Report it as secondary. It shows whether the blend dial
+  still matters after adaptation.
+
+All starts share whitening and canonical X; the scorer checks the
+enrichment digest.
+
+#### Shots and draws
+
+- **k ∈ {30, 100, 300, 1,000} decks**, capped at 300 for Lorcana.
+- **Three draws per (game, k):** seeds 0, 1 and 2, sampled without
+  replacement from the support pool. Every start sees the identical
+  decks for a given draw, so arms are paired by draw.
+- **Draws are nested** (the 30 decks are inside the 100, which are
+  inside the 300, and so on). The learning curve is then not confounded
+  with which decks were drawn.
+- Record per draw: distinct cards covered; the share of the game's
+  cards covered; the share of scoring-deck card slots that fall on
+  covered cards.
+
+#### Fine-tuning protocol (held constant across starts)
+
+- **Loss:** the base recipe's deck InfoNCE (group size 2, τ 0.07), on
+  the target game's k decks only.
+  - **Main arm:** no teacher neighbours, because Gundam has no teacher
+    and the other four games' teachers are part of the leak.
+  - **Variant (secondary):** add self pairs (label-free, available for
+    any game) at the base ratio, since self pairs raised Gundam in the
+    knob sweeps.
+- **Batch size: decide in the pilot. This is the main design risk.**
+  B 1,024 in-batch negatives from 30 decks (perhaps 300 distinct
+  cards) means many repeated cards in a batch. Repeats become false
+  negatives unless the trainer masks same-card collisions.
+  - **Option 1:** a fixed small B, e.g. 128, for every k, so B is not
+    confounded with k.
+  - **Option 2:** draw negatives from the whole target-game card pool,
+    not only from cards in the k decks.
+  - Check which the trainer supports. Use the same choice for every
+    start.
+- **Step budget:** fixed, the same for every start and k, with no
+  early stopping, because with 30 decks any selection peeks at the
+  score.
+  - The pilot picks it from the **support-set loss** plateau of R at
+    k = 1,000 on One Piece, so no TEST score feeds the choice.
+  - For orientation: 1,000-3,000 steps.
+- **Learning curve:** score at fixed checkpoints (for example 0, 10%,
+  25%, 50% and 100% of the budget) and report the whole curve. The
+  final checkpoint is the pre-registered primary; the curve is
+  descriptive.
+- **Learning rate:** the pilot tries the base LR and base LR / 10 for
+  R and for P on One Piece, chosen by the support-set loss at the end
+  of the budget. Every start gets the same two-LR tuning, so no start
+  is tuned more than another.
+  - If R and P prefer different LRs, each uses its own and the
+    notebook says so: fresh heads usually want a higher LR than
+    fine-tuned ones, and forcing one LR handicaps one side.
+- **Schedule and optimizer:** the base recipe's, scaled to the budget.
+  No warm restart tricks.
+- **Seeds:** the fine-tune seed equals the draw seed. P's three
+  pre-training seeds give the pre-training noise, and the draws give
+  the data noise; report both SDs.
+
+#### Outcomes (TEST tier only)
+
+Scored with the parent's scorer (`score_population.py`) plus one new
+split.
+- **Primary: target-game completion recall@10 and deck AUC (`all`
+  view), restricted to unseen cards.** These are cards that appear in
+  none of the k support decks:
+  - completion: the held-out card is unseen;
+  - deck AUC: the positive is unseen.
+  - This split is the test of HF. Gain there means the head judged a
+    card it never saw co-occur in the new game, using its text and
+    what it learned elsewhere.
+- **Secondary:**
+  - the same metrics on seen cards;
+  - the same metrics on all cards;
+  - intruder AUC (all, seen, unseen);
+  - Gundam's inference probe (log(1 + deck count)), cold and few-shot,
+    as in the parent.
+- **Data efficiency.** The "effective data transferred" of Hernandez
+  et al. (arXiv:2102.01293): the number of decks R needs to match P
+  at k, by interpolation along R's k curve in log k. Report it at
+  k = 100 and k = 300, for example "pre-training is worth 3× the
+  decks". If R never reaches P inside k ≤ 1,000, report a lower bound.
+- **Forgetting (P, PA, PL and A only):** pool completion and deck AUC
+  on the 10 pool games after fine-tuning, minus before. This is cheap
+  and tells whether adaptation is per game or needs a per-game copy of
+  the head.
+- **Frozen-similarity diagnostics** (from the transfer_metrics panel):
+  CKA and 10-NN overlap with frozen X on target-game cards, before and
+  after fine-tuning. Does adaptation pull the head toward or away from
+  the frozen structure?
+
+**Chance and baselines:**
+- deck AUC chance is 0.5;
+- completion recall@10 chance is about 10 / (game cards);
+- F0 is the frozen mean per game. At k = 0 it is the levers U5 value:
+  completion 0.123, deck AUC 0.641.
+
+**Noise:**
+- **SD per (game, k, metric):** the larger of the 3-draw SD (with the
+  start fixed) and P's 3-pre-training-seed SD.
+- **Paired difference P − R:** the per-draw difference, averaged over
+  draws. Its SD comes from the draws.
+- **"Clear" means above 2 SD.** That is the transfer_levers rule; the
+  diff SD is SD·√(4/3) where the seed counts differ.
+
+#### Predictions (to be re-stated in the notebook before launch)
+
+- **HF supported:** P − R on unseen cards is above 2 SD at k = 30 and
+  k = 100 on Gundam and on the U5 mean, and the gap shrinks as k grows,
+  the usual pre-training curve. PA close to P would mean the
+  pre-trained structure is usable without touching the head.
+- **Faster memoriser only:** P − R is clear on seen cards and within
+  noise on unseen cards.
+- **HF refuted:** P − R is within noise or negative on unseen cards at
+  every k. FA (frozen + adapter) matching or beating R and P would
+  mean the frozen features plus a per-game linear map are the new-game
+  recipe.
+- **A vs P:** if A adapts better than P on unseen cards, anchoring
+  earns a place through adaptation even though it failed zero-shot.
+  Prior: no difference (levers found no anchor gain on Gundam).
+- **My prior** (2026-11-27, for the record): HF is partly supported.
+  Clear gains on seen cards at k ≤ 100. Small gains on unseen cards,
+  clearer on the leaked games than on Gundam. FA competitive at
+  k ≤ 100.
+
+#### Known confounds
+
+- **Leak:** four of the five targets are in the whitening fit and the
+  teacher build. Gundam is reported separately.
+- **Batch size and false negatives at small k** (above). Fixed
+  per-design, identical across starts.
+- **Steps vs k:** a fixed step budget means k = 30 is seen many more
+  epochs than k = 1,000, so overfitting is part of the small-k
+  result. That is intended: it is the real few-shot situation. The
+  learning curve shows it.
+- **LR asymmetry** between fresh and pre-trained starts (see
+  protocol).
+- **Capacity:**
+  - FA and PA train far fewer parameters than R, P and A;
+  - report trainable parameter counts beside each start.
+- **The ceiling heads differ in training set** (14 games), so they
+  bound the result but are not paired with anything.
+- **Lorcana's 79 scoring decks** make its per-game numbers noisy.
+  Report it, and weight the U5 mean equally per game as before.
+
+#### Cost (estimate; the pilot replaces it)
+
+- **Fine-tunes:** 5 games × 4 k (3 for Lorcana) × 3 draws × about 9
+  trained starts (FA, R, P ×3, PA, PL, A, and the self-pairs variant
+  of P and R at k = 100 only). That is roughly 450 fine-tunes, plus
+  the k = 0 re-scores.
+- **Per fine-tune:** a few thousand steps at small B on the resident
+  path, about 0.5-1 min, plus target-game scoring at 5 checkpoints
+  (time to be measured in the pilot) and a pool forgetting score
+  at the end for the pre-trained starts.
+- **Total:** about 5-8 h, one overnight queue. Disk is small: save
+  final heads only, plus a per-checkpoint score CSV.
+- **Pilot first:**
+  - One Piece and Gundam, k = 100, one draw, R and P;
+  - both LRs and both batch-size options;
+  - measures time per fine-tune, the support-loss plateau, the
+    seen/unseen coverage and the false-negative rate per batch.
+
+#### Code needed (preferably on the new GPU tensor architecture)
+
+The planned architect session on the GPU tensor architecture rebuilds the cache, X,
+masking, label and neighbour tensors. This experiment needs:
+- **Deck-subset sources:**
+  - a deck source restricted to a seeded subset of one game's decks,
+    with nested draws;
+  - the Gundam support pool excludes the scoring set by construction.
+- **Card masks per draw:** seen and unseen card masks on the device,
+  feeding the scorer's completion, deck-AUC and intruder metrics.
+  These are the same masks the "unseen cards" panel uses.
+- **Initialising from a checkpoint:** start the trainer from an
+  existing head (drop `anchor_decoder.` keys, as `score_levers.py`
+  does) and optionally freeze it.
+- **Adapters:** a linear or residual adapter module on frozen X or on
+  a head's output, and the LP-FT two-phase schedule.
+- **Duplicate masking:** same-card masking in InfoNCE negatives, if
+  the trainer lacks it.
+- **Learning-curve scoring:** score at fixed fractions of the budget,
+  as the resident trainer's per-round TEST scoring already does.
+- **Pool forgetting:** a pool score after fine-tuning (exists in the
+  scorer).
+
+If it is run before the rebuild, it is a proof-of-concept driver in
+the experiment's `analysis/`, like `anchored_training.py`, wrapping
+the resident trainer's sources.
+
+#### If HF holds: the cheap version for the evaluation suite
+
+A per-checkpoint few-shot probe for the resident evaluation suite:
+- Gundam only;
+- k = 100, one fixed draw;
+- the adapter-only start (PA), which needs no copy of the head's
+  optimizer state;
+- a few hundred steps;
+- score unseen-card completion.
+
+It would be logged next to TRAIN-tier label recovery, CKA or 10-NN
+overlap with frozen X, and trained-game completion and deck AUC.
+Before adopting it, check that this cheap version ranks the
+transfer_levers heads the same way the full grid does (Spearman ρ
+across starts).
+
+#### Related
+
+- `transfer_levers` Open questions, first bullet.
+- The "Selection statistic" entry above.
+- "Mixed diet on the resident trainer" (metric dojos judged by
+  adaptation speed).
+- Tian et al., "Rethinking few-shot image classification: a good
+  embedding is all you need" (arXiv:2003.11539). A frozen embedding
+  plus a linear probe is a strong few-shot baseline, which is why FA
+  is an arm.
+
 ### Mixed diet on the resident trainer
 
 Contrastive plus metric dojos on the resident trainer (human,
