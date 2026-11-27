@@ -523,3 +523,126 @@ pilot, offline scoring only, no training, and the PI is present. It reads
 TEST-tier data only; Gwent and the VALIDATION splits are not touched.
 Phase 2 (the freeze) and Phase 3 (the VALIDATION pass) wait for the
 human.
+
+### 2026-11-26 20:05 · Phase 1 done; Phase 1 analysis (PI, inline)
+
+What: the TEST pass finished: 147 encoders, none skipped (every
+checkpoint's enrichment matched the reference), 82 min wall time (66 min
+scoring, the rest five game builds of 82-250 s), peak working set
+8.1 GiB, peak VRAM 2.1 GiB
+(`data/runs/2026-11-26_transfer_metrics/test_pass/`: `scores.csv`,
+`timing.csv`, `run_info.jsonl`). Then `ladder.py --name test_pass`,
+`phase1_findings.py` and `figures.py`. Results below (Phase 1 interim).
+Not done: no VALIDATION data was read; the freeze (Phase 2) is the
+human's.
+Seen, beyond the predictions:
+- **The two goals trade off among competitive heads.** The incumbent
+  has ρ −0.28 with unseen-game retention, and TRAIN-tier retention
+  +0.18 with the unseen-cards panel (`results/phase1_combinations.csv`).
+  `results/transfer_scatter_test_pass.png` shows it as a frontier: the
+  E1 taps run from the frozen mean (high retention, low deck AUC) to the
+  heads (the reverse).
+- **The noise ceiling as specified does not work for the competitive
+  set.** The unseen-game panel's competitive reliability comes out 0.19
+  (ceiling about 0.42), yet TRAIN-tier retention reaches ρ 0.62 with it.
+  The within-config variance comes from about nine seeded configs near
+  the base, so it is not representative of the competitive set's
+  spread. The bar's fallback (ρ / ρ_max ≥ 0.75) cannot be used as
+  written; **for the human** at the freeze.
+- **The frozen mean beats every checkpoint on Gundam completion**
+  (recall@10 0.145, checkpoint best 0.131), and on every inference
+  target.
+
+## Results
+
+### Phase 1 (TEST pass, interim: VALIDATION not yet read)
+
+117 checkpoints; competitive = the incumbent within 0.03 of the best
+(33 checkpoints). ρ is Spearman; intervals are 95% bootstrap over configs
+(1,000 draws). Tables: `results/ladder_test_pass.csv` (every rung,
+measure, outcome and population), `results/encoder_summary_test_pass.csv`
+(one row per encoder), `results/phase1_*.csv`. Figures:
+`results/ladder_heatmap_test_pass.png`,
+`results/transfer_scatter_test_pass.png`.
+
+**Unseen cards (the trained games' TEST panel).** The incumbent is the
+best predictor: ρ 0.61 [0.31, 0.80] competitive, 0.81 [0.68, 0.89] all.
+TRAIN-tier inference probes come next (0.54 competitive).
+
+**Unseen game (the TEST unseen-game panel: Gundam's deck tasks and
+statistic, retention on Gundam, Riftbound and Union Arena).**
+
+| measure | competitive ρ (n 33) | diff vs incumbent | all ρ (n 117) | diff vs incumbent |
+|---|---:|---:|---:|---:|
+| incumbent (cold-start deck AUC) | 0.14 | | 0.44 | |
+| T4 retention, TRAIN tier (5-fold within TRAIN-tier cards) | **0.62** [0.30, 0.82] | +0.48 [−0.02, 0.91] | **0.75** [0.63, 0.83] | +0.31 [0.13, 0.50] |
+| T4 retention, TEST tier (H1's variant) | 0.46 [0.13, 0.72] | +0.33 [−0.16, 0.73] | 0.71 [0.58, 0.79] | +0.27 [0.10, 0.44] |
+| CKA with frozen X, TEST | 0.38 [−0.02, 0.74] | +0.25 [−0.16, 0.65] | 0.69 [0.55, 0.79] | +0.25 [0.09, 0.42] |
+| 10-NN overlap with frozen X, TEST | 0.38 [−0.00, 0.71] | +0.24 [−0.23, 0.67] | 0.64 [0.49, 0.75] | +0.20 [0.00, 0.39] |
+| effective rank, TEST | −0.03 | | 0.45 | |
+
+(`results/ladder_test_pass.csv`, outcome `game.test.panel`.) The
+three-game retention panel alone behaves the same way, more strongly
+(TRAIN-tier T4 0.81 competitive, incumbent −0.28).
+
+**H1's shared-method check** (Gundam's deck-only panel: completion,
+intruder, deck AUC, log deck count; no probed fields;
+`results/phase1_deck_only.csv`): TRAIN-tier T4 retention is still the top
+candidate: 0.62 [0.46, 0.74] all, paired diff vs incumbent [+0.03, +0.39];
+0.46 [0.12, 0.72] competitive, paired diff [−0.29, +0.62]. TEST-tier T4
+0.58 all and 0.30 competitive; the incumbent 0.41 and 0.28.
+
+**Candidate combinations** (mean rank; fitted on TEST outcomes only,
+`results/phase1_combinations.csv`), competitive / all:
+
+| candidate | unseen-cards panel | unseen-game panel | Gundam deck-only panel |
+|---|---:|---:|---:|
+| incumbent | 0.61 / 0.81 | 0.14 / 0.44 | 0.28 / 0.41 |
+| TRAIN-tier T4 retention | 0.18 / 0.65 | 0.62 / 0.75 | 0.46 / 0.62 |
+| incumbent + TRAIN-tier T4 retention | **0.61 / 0.85** | 0.53 / 0.68 | **0.54** / 0.59 |
+| incumbent + TRAIN T4 + TEST CKA | 0.63 / 0.84 | 0.47 / 0.73 | 0.41 / 0.63 |
+
+**Predictions so far (TEST parts only):**
+- P1 (TEST part): holds. Incumbent competitive ρ 0.14 with the unseen-game
+  panel (< 0.35). The VALIDATION parts wait for Phase 3.
+- P2: holds. T4 retention (TEST) competitive ρ 0.77 with unseen-game
+  retention (≥ 0.5) and 0.46 with the unseen-game panel (≥ 0.3).
+- P3: holds at TEST. CKA beats effective rank on both rungs (competitive,
+  unseen-game panel: TEST 0.38 vs −0.03; TRAIN 0.35 vs −0.07; unseen-cards
+  panel from TRAIN: 0.15 vs −0.13).
+- P4: does not hold. Between-game share has competitive ρ −0.04 with the
+  unseen-game panel (not ≤ −0.2), and +0.36 with unseen-game retention.
+- P5: waits for Phase 3.
+- P6: holds. Completion's competitive spread is 49.5× its base-seed SD,
+  deck AUC's 18.3× (`results/phase1_spread.csv`); on Gundam both are
+  small (3.1× and 4.7×).
+- P7: refuted. No checkpoint beats the frozen mean on any inference
+  target, trained games (frozen 0.336, best checkpoint 0.277) or Gundam
+  (0.345 vs 0.244) (`results/phase1_frozen_vs_trained.csv`).
+- E1 spur: holds. All 18 taps keep more unseen-game retention than their
+  head's output (+0.10 to +0.25); none reaches the frozen mean on
+  retention (−0.01 to −0.17); all 18 are above the frozen mean on Gundam
+  deck AUC (+0.015 to +0.030, Gundam's seed SD 0.016) and Gundam
+  completion (+0.008 to +0.030), while losing 0.08-0.20 of incumbent
+  against their head (`results/phase1_spurs.csv`).
+- E4 spur: does not hold as built. The equal-weight concatenations are
+  about level with the frozen mean on unseen games (retention −0.006 to
+  −0.023; Gundam deck AUC +0.002 to +0.013), but lose 0.10-0.11 of
+  incumbent against their head (the base: −0.025). Unit-length halves
+  give each part equal weight in the cosine, which halves the head's deck
+  signal.
+
+### Proposed freeze (for the human; not yet adopted)
+
+- **Primary measure:** the mean rank of the incumbent and TRAIN-tier T4
+  retention. It keeps the incumbent's unseen-cards prediction
+  (competitive 0.61) and adds unseen-game prediction (0.53; best on the
+  deck-only panel at 0.54), and needs no held-out cards beyond what the
+  incumbent already uses. Its parts stay reported as secondary.
+- **H1** stays as written (TEST-tier T4 retention against the label-free
+  measures and the incumbent).
+- **The bar's noise-ceiling fallback** needs a better reliability
+  estimate before Phase 3, or dropping (Log, 20:05).
+- Phase 3 then scores every encoder once on VALIDATION (trained games'
+  VALIDATION split and Gwent), and the bar is judged on the primary
+  measure alone.

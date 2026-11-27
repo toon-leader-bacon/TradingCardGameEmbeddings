@@ -1,0 +1,12 @@
+family,competitive_spread,base_seed_sd,spread_over_sd
+cards.test.deck_auc,0.0223,0.0012,18.2619
+cards.test.completion,0.1406,0.0028,49.5174
+cards.test.intruder,0.0083,0.0019,4.32
+cards.test.retention,0.183,0.0048,37.7777
+cards.test.inference,0.1929,0.029,6.6632
+game.test.deck_auc,0.0732,0.0156,4.6916
+game.test.completion,0.0643,0.0206,3.1279
+game.test.intruder,0.111,0.0256,4.3389
+game.test.retention,0.2434,0.0034,70.7808
+game.test.inference,0.101,0.0249,4.0499
+cards.test.rarity_tier_neighbour,0.0413,0.013,3.1787
