@@ -1,0 +1,13 @@
+encoder,metric,value,control_mean,frozen,sds_above_control,above_max_frozen_control,retained_gain,frontier_at_retained,sds_above_frontier
+anchor_recon_b0.3,u5.deck_auc,0.5932,0.5911,0.6406,0.6067,False,0.9684,0.608,-4.1507
+anchor_recon_b0.3,u5.completion,0.0485,0.0514,0.1231,-0.4912,False,0.9684,0.0713,-3.873
+anchor_recon_b1,u5.deck_auc,0.6023,0.5911,0.6406,3.1524,False,0.9675,0.6081,-1.6537
+anchor_recon_b1,u5.completion,0.0605,0.0514,0.1231,1.5549,False,0.9675,0.0715,-1.8619
+anchor_recon_b3,u5.deck_auc,0.6065,0.5911,0.6406,4.3595,False,0.9135,0.6178,-3.1652
+anchor_recon_b3,u5.completion,0.0691,0.0514,0.1231,3.0173,False,0.9135,0.0831,-2.3639
+anchor_relational_b0.3,u5.deck_auc,0.6031,0.5911,0.6406,3.3799,False,0.8772,0.6213,-5.1365
+anchor_relational_b0.3,u5.completion,0.0677,0.0514,0.1231,2.7706,False,0.8772,0.0877,-3.4017
+anchor_relational_b1,u5.deck_auc,0.6095,0.5911,0.6406,5.1922,False,0.7444,0.6325,-6.5024
+anchor_relational_b1,u5.completion,0.077,0.0514,0.1231,4.3586,False,0.7444,0.1037,-4.5276
+anchor_relational_b3,u5.deck_auc,0.6172,0.5911,0.6406,7.3608,False,0.5167,0.6405,-6.5673
+anchor_relational_b3,u5.completion,0.0851,0.0514,0.1231,5.7215,False,0.5167,0.1184,-5.6671

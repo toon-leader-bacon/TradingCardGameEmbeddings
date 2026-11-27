@@ -1,0 +1,16 @@
+encoder,retained_gain,u5.completion,u5.deck_auc,gundam.completion
+blend0.05:games10_d0,0.9979,0.0606,0.5995,0.0894
+blend0.1:batch0/base_s0,0.8738,0.342,0.8616,0.1098
+blend0.1:batch2/depth12,0.9267,0.3525,0.871,0.1033
+blend0.1:batch4/width1024_depth12,1.0226,0.3703,0.8769,0.1038
+blend0.1:games10_d0,0.9894,0.0667,0.6041,0.0946
+blend0.25:batch0/base_s0,0.8168,0.3269,0.8587,0.1242
+blend0.25:batch2/depth12,0.6708,0.2858,0.8457,0.1332
+blend0.25:batch4/width1024_depth12,0.7512,0.3073,0.8538,0.14
+blend0.25:games10_d0,0.9159,0.0827,0.6175,0.1122
+blend0.4:games10_d0,0.7965,0.0981,0.6291,0.1311
+blend0.5:games10_d0,0.7067,0.1078,0.635,0.1431
+blend0.75:batch0/base_s0,0.4043,0.2108,0.7771,0.1485
+blend0.75:batch2/depth12,0.1947,0.1609,0.6982,0.1448
+blend0.75:batch4/width1024_depth12,0.216,0.1664,0.7018,0.1519
+blend0.75:games10_d0,0.4424,0.1226,0.6426,0.1528
