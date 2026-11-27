@@ -133,6 +133,7 @@ def frozen_rows(table: pd.DataFrame) -> pd.DataFrame:
         "cards.validation.intruder",
         "cards.validation.retention",
         "cards.validation.inference",
+        INCUMBENT,
     ]
     rows = []
     for column in columns:
@@ -146,8 +147,17 @@ def frozen_rows(table: pd.DataFrame) -> pd.DataFrame:
                 "checkpoint_max": checkpoints[column].max(),
                 "checkpoint_argmax": checkpoints[column].idxmax(),
                 "checkpoints_above_frozen": int((checkpoints[column] > frozen).sum()),
+                "base_seed_sd": table.loc[
+                    table.index.str.match(r"^batch0/base_s\d$"), column
+                ].std(),
                 "e1_tap_max": table[table.kind == "e1_tap"][column].max(),
+                "e1_taps_above_frozen": int(
+                    (table[table.kind == "e1_tap"][column] > frozen).sum()
+                ),
                 "e4_concat_max": table[table.kind == "e4_concat"][column].max(),
+                "e4_above_frozen": int(
+                    (table[table.kind == "e4_concat"][column] > frozen).sum()
+                ),
             }
         )
     return pd.DataFrame(rows).round(4)

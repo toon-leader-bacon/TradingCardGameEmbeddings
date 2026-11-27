@@ -133,6 +133,14 @@ Proposed experiments:
     the frozen one (CKA, Kornblith et al., arXiv:1905.00414); more self
     pairs (they kept the most label information among the knobs). Select
     with the statistic below, not trained-game AUC alone.
+    *Update 2026-11-27:* the cheapest first step is done
+    ([transfer_metrics](2026-11-26_transfer_metrics/NOTEBOOK.md), E4 and
+    E1, Phase 3): equal-weight frozen ⊕ head concatenations are level
+    with or slightly above the frozen mean on Gwent's deck tasks while
+    keeping about half the trained-game gain; shallow head taps similar
+    with less gain kept. The similarity-structure penalty and weighted
+    blends are being tested in
+    [transfer_levers](2026-11-27_transfer_levers/NOTEBOOK.md) (arms A, W).
 - [ ] **B. Curriculum (multi-stage diet).** Contrastive pre-training, then (i) metric heads on
   the frozen encoder, (ii) a full metric fine-tune, (iii) mixed from the
   start, at equal steps.

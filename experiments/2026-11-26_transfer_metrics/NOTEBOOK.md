@@ -370,8 +370,17 @@ PYTHONPATH=. $PY $A/score_population.py --pass test --name pilot --only frozen_m
 PYTHONPATH=. $PY $A/score_population.py --pass test --name test_pass
 # Phase 3, once only, after the freeze entry in the Log
 PYTHONPATH=. $PY $A/score_population.py --pass validation --name validation_pass --this-is-the-validation-pass
+# Phase 1 and Phase 3 ran in chunks of 40 encoders, each a fresh process
+# (resumable; the scorer's memory grows about 40 MB per encoder):
+#   for i in 1 2 3 4; do PYTHONPATH=. $PY $A/score_population.py ... --limit 40; done
 # summaries and the ladder
 $PY $A/ladder.py --name test_pass
+$PY $A/phase1_findings.py
+PYTHONPATH=. $PY $A/figures.py --name test_pass
+# Phase 3 analysis
+$PY $A/ladder.py --name test_pass,validation_pass
+$PY $A/phase3_findings.py
+PYTHONPATH=. $PY $A/figures.py --name test_pass_validation_pass
 ```
 
 The scripts:
@@ -644,6 +653,50 @@ VALIDATION panels to the heatmap, and a Gwent completion scatter).
 Results below (Phase 3). Gwent has now been used once for metric
 selection.
 
+### 2026-11-27 00:55 · Conclusion review (experiment-critic) and changes (PI)
+
+The critic checked the Phase 3 numbers against `results/` (nearly all
+traced) and raised ten concerns; responses:
+1. The E1 conclusion overstated it ("keeping most of the trained-game
+   gain"): the taps above the frozen mean on Gwent keep about 15% of
+   the gain; deeper taps keep more and fall below it. Reworded as a
+   frontier, with seed SDs added to the controls table
+   (`phase3_findings.py` now writes them and the tap and concatenation
+   counts).
+2. H1 "supported" overclaimed: split into the two refutation conditions;
+   not refuted on the full panel; not shown better than CKA or 10-NN;
+   the deck-only check fails condition 2 among competitive heads and
+   passes over all 117. The criterion is read on the competitive set.
+3. "The measure to use" was picked after Gwent: restated as secondary,
+   post-hoc readings with the confirmation they need (Open questions).
+4. The E4 inference count was wrong (2 of 8, not 0, within noise); the
+   counts are now written by the script and the table regenerated.
+5. E4 had no VALIDATION verdict: added; `experiments/TODO.md` item A
+   noted.
+6. The unseen-cards conclusion is now judged against P1 (refuted) and
+   says "no clear difference", with the measure/outcome overlap noted.
+7. The pass's commit changed between chunks: chunk 1 ran at 446cb0e,
+   chunks 2-4 at 67fe76b (`validation_pass/run_info.jsonl`). Between
+   them only `analysis/ladder.py` changed (a comment's timestamp); the
+   scorer does not import it, so all 147 encoders were scored by the
+   same code.
+8. Intervals were quoted from two bootstraps: the candidate table now
+   comes from the ladder file only, with the Monte Carlo difference
+   (about ±0.02) noted.
+9. The prediction scorecard at VALIDATION is completed (P2, P6, P7, E4).
+10. Recipe and record gaps: the Phase 3 commands and the chunk loop
+    added to the Recipe. Run facts: 147 encoders, 34 min of scoring
+    (about 14 s each) plus four game builds of about 4.5 min; peak
+    working set 8.1 GiB, peak VRAM 2.1 GiB (`validation_pass/timing.csv`).
+    VALIDATION decks per game: 512 for MTG, Yu-Gi-Oh, Pokémon,
+    Hearthstone, Flesh and Blood, Digimon, One Piece, Slay the Spire 2,
+    Dominion and Gwent; Star Wars Unlimited 189, Dragon Ball Masters 44,
+    Dragon Ball Fusion World 228, Lorcana 62, Battle Spirits Saga 82
+    (`validation_pass/run.log`). Completion's chance level is about
+    10 / the candidate pool (Gwent: 1,261 cards, about 0.008). Panel
+    values are mean ranks within the population being compared (higher
+    is better; 1 to n).
+
 ## Results
 
 ### Phase 1 (TEST pass, interim: VALIDATION not yet read)
@@ -781,114 +834,181 @@ competitive, config bootstrap of 1,000 draws). Tables:
 The bar is **not met**: ρ 0.44 < 0.6 (predicted 0.40). The paired
 part is met: the primary is above the incumbent on both populations.
 
-**Unseen cards (the trained games' VALIDATION panel).** Competitive:
-completion (TEST) 0.74, CKA 0.60, primary 0.58 [0.22, 0.84], incumbent
-0.54 [0.23, 0.79]; all: primary 0.84 [0.73, 0.91], completion 0.81,
-incumbent 0.77 [0.63, 0.86] (primary minus incumbent [−0.01, +0.17]).
-
 **Every pre-specified candidate against the Gwent panel**
 (`results/ladder_test_pass_validation_pass.csv`, rungs TRAIN →
-VALIDATION and TEST → VALIDATION; competitive / all):
+VALIDATION and TEST → VALIDATION; every number in this table from that
+file; `phase3_*.csv` draw their own bootstraps, so the same interval can
+differ by about ±0.02 between files):
 
-| measure | predicted (competitive) | competitive ρ | paired diff vs incumbent | all ρ |
-|---|---:|---:|---:|---:|
-| TRAIN-tier T4 retention | 0.45 | **0.81** [0.63, 0.91] | [+0.59, +1.36] | 0.82 |
-| 10-NN overlap with X, TEST | | 0.78 [0.57, 0.93] | [+0.54, +1.37] | 0.84 |
-| unseen-game retention, TEST (3 games) | | 0.78 | [+0.53, +1.37] | 0.84 |
-| P5: TEST unseen retention + Gundam panel | | 0.72 | [+0.50, +1.29] | 0.82 |
-| TEST-tier T4 retention (H1) | 0.40 | 0.67 [0.39, 0.86] | [+0.43, +1.27] | 0.79 |
-| CKA with X, TEST | 0.30 | 0.67 [0.37, 0.86] | [+0.42, +1.27] | 0.79 |
-| primary | 0.40 | 0.44 | [+0.37, +0.90] | 0.67 |
-| Gundam deck AUC | | 0.16 | [−0.02, +0.70] | 0.48 |
-| effective rank, TEST | 0.0 | 0.18 [−0.20, 0.52] | [−0.25, +0.93] | 0.50 |
-| incumbent | 0.10 | −0.20 | | 0.34 |
+| measure | predicted (competitive) | competitive ρ | paired diff vs incumbent | all ρ | paired diff vs incumbent, all |
+|---|---:|---:|---:|---:|---:|
+| TRAIN-tier T4 retention | 0.45 | 0.81 [0.63, 0.91] | [+0.59, +1.36] | 0.82 | [+0.29, +0.69] |
+| 10-NN overlap with X, TEST | | 0.78 [0.57, 0.93] | [+0.54, +1.37] | 0.84 | [+0.29, +0.70] |
+| unseen-game retention, TEST (3 games) | | 0.78 [0.52, 0.91] | [+0.53, +1.37] | 0.84 | [+0.30, +0.71] |
+| P5: TEST unseen retention + Gundam panel | | 0.72 [0.45, 0.87] | [+0.50, +1.29] | 0.82 | [+0.30, +0.67] |
+| TEST-tier T4 retention (H1) | 0.40 | 0.67 [0.38, 0.85] | [+0.43, +1.27] | 0.79 | [+0.27, +0.65] |
+| CKA with X, TEST | 0.30 | 0.67 [0.37, 0.86] | [+0.42, +1.27] | 0.79 | [+0.27, +0.65] |
+| **primary (the bar's measure)** | 0.40 | 0.44 [0.08, 0.72] | [+0.37, +0.90] | 0.67 | [+0.21, +0.47] |
+| Gundam deck AUC | | 0.16 [−0.19, 0.51] | [−0.02, +0.70] | 0.48 | [−0.03, +0.32] |
+| effective rank, TEST | 0.0 | 0.17 [−0.20, 0.52] | [−0.23, +0.93] | 0.50 | [−0.11, +0.45] |
+| incumbent | 0.10 | −0.20 [−0.56, 0.20] | | 0.34 | |
 
-The ordering TRAIN-tier T4 > CKA > incumbent over all 117 holds (0.82 >
-0.79 > 0.34), as predicted. Every retention or frozen-structure measure
-came out higher than predicted; the incumbent lower.
+Only the primary is judged against the bar; the other rows are
+secondary readings, and picking the best of them now would be selecting
+on Gwent (Method, "One primary measure at VALIDATION"). Every retention
+or frozen-structure measure came out higher than predicted and the
+incumbent lower. Over all 117 the predicted ordering TRAIN-tier T4 >
+CKA > incumbent holds on point estimates (0.82 > 0.79 > 0.34); the first
+gap is within noise.
 
 **Gwent by family** (`results/phase3_families.csv`, competitive):
 TRAIN-tier T4 retention has ρ 0.55 with Gwent completion, 0.61 with
 intruder, 0.74 with deck AUC, 0.77 with retention, 0.30 with inference;
 the incumbent −0.15, 0.05, 0.03, −0.25, −0.27.
 
-**H1** (`results/phase3_h1.csv`). TEST-tier T4 retention against the
-incumbent on the Gwent panel: competitive paired interval [+0.43, +1.22]
-(above 0). No label-free measure has a paired interval above 0 against
-T4 at TEST or at VALIDATION (the closest, 10-NN overlap: TEST [−0.37,
-+0.20], VALIDATION [−0.05, +0.32]). On Gwent's deck-only panel
-(completion, intruder, deck AUC: no probes), T4 has ρ 0.51 competitive
-(paired vs incumbent [−0.06, +0.99]) and 0.67 all ([+0.18, +0.59]); there
-the frozen-structure measures are at least as high (10-NN overlap 0.73 /
-0.81, CKA 0.72 / 0.77; TRAIN-tier T4 0.69 / 0.71).
+**H1** (`results/phase3_h1.csv`; the refutation criterion is read on the
+competitive set, the design's primary population, with all 117 beside
+it):
+- Condition 2, T4 vs the incumbent at VALIDATION: on the Gwent panel,
+  competitive paired interval [+0.43, +1.22], above 0: **not refuted**.
+  On Gwent's deck-only panel (completion, intruder, deck AUC: no probes),
+  the shared-method check, T4 has ρ 0.51 and the paired interval is
+  [−0.06, +0.99]: **not above 0 among competitive heads**; over all 117
+  it is ([+0.18, +0.59]).
+- Condition 1, a label-free measure above T4 at both tiers: no paired
+  interval is above 0 at TEST or at VALIDATION (closest, 10-NN overlap:
+  TEST [−0.37, +0.20], VALIDATION [−0.05, +0.32]): **not refuted**.
+  But T4 is not shown better than CKA or 10-NN either (intervals span
+  0 at both tiers, and 10-NN leads on the Gwent point estimate, 0.78 vs
+  0.67, and on the deck-only panel, 0.73 vs 0.51). T4 is better than
+  the spectral measures (effective rank, α, uniformity, between-game
+  share: paired intervals below 0 at VALIDATION, except between-game
+  share [−0.73, +0.02]).
 
-**Other predictions at VALIDATION.**
+**Predictions, scorecard at VALIDATION.**
 - P1: the unseen-game part holds (incumbent −0.20 < 0.35); the
-  unseen-cards part fails (competitive 0.54, predicted ≥ 0.7; all 0.77).
+  unseen-cards part is **refuted** (competitive 0.54, predicted ≥ 0.7;
+  all 0.78).
+- P2 (TEST only by design) held at TEST; on Gwent, TEST-tier T4 has
+  competitive ρ 0.69 with Gwent retention and 0.67 with the panel
+  (`phase3_families.csv`, ladder).
 - P3 holds: CKA above effective rank for both goals (Gwent panel 0.67 vs
-  0.18; unseen cards 0.60 vs 0.03).
-- P4 fails: between-game share +0.31 with the Gwent panel (predicted
+  0.17; unseen cards 0.60 vs 0.03).
+- P4 refuted: between-game share +0.31 with the Gwent panel (predicted
   ≤ −0.2).
 - P5 holds: 0.72 against Gundam deck AUC's 0.16.
+- P6 (TEST only): held at TEST.
+- P7 refuted again: no head beats the frozen mean on Gwent inference
+  (0.240; best head 0.174) or the trained games' VALIDATION inference
+  (0.318; best 0.260).
 - T1 lead with and without the parent's 8 Gwent finalists
   (`results/phase3_t1_finalists.csv`): effective rank 0.18 competitive
   (0.06 without them, n 26), 0.50 all (0.51 without).
 
-**Controls on Gwent** (`results/phase3_frozen_vs_trained.csv`, and
-`results/gwent_completion_scatter_test_pass_validation_pass.png`):
+**Unseen cards (the trained games' VALIDATION panel).** Competitive:
+completion (TEST) 0.74 [0.51, 0.87], CKA 0.60, primary 0.58 [0.19,
+0.84], incumbent 0.54 [0.19, 0.79]; all: primary 0.84, completion 0.81,
+incumbent 0.78. Completion against the incumbent: [−0.11, +0.52]
+competitive, [−0.06, +0.13] all: no clear difference. (TEST completion
+against a VALIDATION panel that contains completion is partly a
+test-retest of one task on other decks.)
 
-| Gwent family | frozen mean | median head | best head | heads above frozen | E1 taps above frozen (of 18) | E4 above frozen (of 8) |
-|---|---:|---:|---:|---:|---:|---:|
-| completion recall@10 | 0.088 | 0.042 | 0.063 | 0 | 15 | 7 |
-| intruder AUC | 0.728 | 0.657 | 0.699 | 0 | 18 | 8 |
-| deck AUC | 0.632 | 0.586 | 0.612 | 0 | 11 | 7 |
-| retention | 0.897 | 0.672 | 0.749 | 0 | 0 | 0 |
-| inference (inclusion rate) | 0.240 | 0.095 | 0.174 | 0 | 0 | 0 |
+**Controls on Gwent** (`results/phase3_frozen_vs_trained.csv`; seed SD =
+the five base seeds; `results/gwent_completion_scatter_test_pass_validation_pass.png`):
+
+| Gwent family | frozen mean | base seed SD | median head | best head | heads above frozen | E1 taps above frozen (of 18) | E4 above frozen (of 8) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| completion recall@10 | 0.088 | 0.005 | 0.042 | 0.063 | 0 | 15 | 7 |
+| intruder AUC | 0.728 | 0.015 | 0.657 | 0.699 | 0 | 18 | 8 |
+| deck AUC | 0.632 | 0.005 | 0.586 | 0.612 | 0 | 11 | 7 |
+| retention | 0.897 | 0.008 | 0.672 | 0.749 | 0 | 0 | 0 |
+| inference (inclusion rate) | 0.240 | 0.015 | 0.095 | 0.174 | 0 | 0 | 2 |
 
 On the trained games' VALIDATION split every head is above the frozen
 mean on the deck tasks (completion median 0.330 vs 0.118) and none on
-retention or inference, as at TEST. **E1 replicates and extends on
-Gwent:** every tap is above the frozen mean on Gwent intruder AUC, 15 of
-18 on completion, 11 of 18 on deck AUC, while all 18 are also above it
-on the trained games' VALIDATION completion (0.135-0.234 vs 0.118) and
-the incumbent (0.69-0.82 vs 0.66). Even the tap after the input
-projection alone (block 0) is above the frozen mean on Gwent completion
-in all four heads. Which tap is best on Gwent is not used to choose
-anything (it would be selection on VALIDATION); the counts are the
-finding.
+retention or inference, as at TEST.
+
+**E1 on Gwent: a frontier, not a free lunch.** The taps that are above
+the frozen mean on all three Gwent deck tasks are the shallow ones
+(block 0, after the input projection alone: Gwent completion
+0.094-0.099 vs 0.088, deck AUC 0.638-0.643 vs 0.632, intruder
+0.739-0.748 vs 0.728: about 1-2 seed SDs, one seed each), and they keep
+little of the trained-game gain (incumbent 0.694-0.700 vs frozen 0.659
+and heads about 0.86-0.89; trained-game VALIDATION completion
+0.135-0.139 vs 0.118 and 0.330 for the median head). The deeper taps
+keep more (depth 24 at blocks 12-21: incumbent 0.79-0.82) but fall
+below the frozen mean on Gwent completion and deck AUC
+(`encoder_summary_test_pass_validation_pass.csv`). Which tap is best on
+Gwent is not used to choose anything.
+
+**E4 on Gwent.** The verdict at TEST was "does not hold as built" (about
+level with the frozen mean on unseen games, −0.10 to −0.11 incumbent
+against its head). On Gwent the equal-weight concatenations are level
+with or slightly above the frozen mean (completion 0.087-0.100, deck AUC
+0.620-0.638, intruder 0.732-0.743; within about 2 seed SDs, one above
+on completion by 2.4) while keeping about half the trained-game gain
+(incumbent 0.77-0.83; trained VALIDATION completion 0.21-0.26). The
+pre-registered E4 prediction (≥ frozen on the unseen-game panel and
+within 0.02 of the head on trained deck AUC) still fails on its second
+part. E4 sits on the same frontier as E1, at a better point: more
+in-game gain for the same unseen-game level.
 
 ### Proposed conclusions (for the human; not yet adopted)
 
 - **Problem: not met.** The frozen primary reached ρ 0.44 with the Gwent
-  panel among competitive heads (bar 0.6), though well above the
-  incumbent (−0.20; paired interval above 0). The combination was a
-  hedge between two goals that trade off, and on Gwent the incumbent
-  half pulled it down.
-- **H1: supported, with a qualifier.** TEST-tier label recovery beats the
-  incumbent on the unseen game at VALIDATION, and no label-free measure
-  beats it at either tier. But on Gwent's deck-only panel, the
-  frozen-structure measures (10-NN overlap, CKA) are as good or better:
-  the shared lesson is "keeping the frozen information predicts
-  transfer", read by probes or by neighbourhoods.
-- **The measure to use for the unseen-game goal** is TRAIN-tier label
-  recovery (competitive 0.62 at TEST, 0.81 on Gwent; label-free 10-NN
-  overlap at TEST is the label-free alternative, 0.78). It was the TEST
-  leader and a pre-specified candidate, not picked on Gwent; still, the
-  number 0.81 is its first VALIDATION reading.
-- **For unseen cards** the incumbent is adequate (0.54 competitive, 0.77
-  all) but TEST completion was better (0.74 / 0.81); the two goals still
-  need two numbers, reported side by side rather than averaged.
+  panel among competitive heads (bar 0.6), though above the incumbent
+  (−0.20; paired interval [+0.37, +0.90]). The combination hedged two
+  goals that trade off, and on Gwent the incumbent half pulled it down.
+- **H1: not refuted on the full panel, with two qualifiers.** TEST-tier
+  label recovery beats the incumbent and the spectral measures on the
+  unseen game at VALIDATION, and no label-free measure beats it at either
+  tier. But (1) it is not shown better than the frozen-structure
+  measures (CKA, 10-NN overlap), which are level or ahead on point
+  estimates; and (2) on the probe-free deck-only panel its advantage over
+  the incumbent holds over all 117 heads but not among the competitive
+  33. The supported reading is the shared one: **keeping the frozen
+  information predicts transfer**, measured by probes or by
+  neighbourhoods.
+- **Secondary readings, post hoc:** TRAIN-tier label recovery reached
+  0.81 on Gwent (it was the TEST leader at 0.62, a pre-specified
+  candidate; 0.81 is its first VALIDATION reading), and 10-NN overlap
+  0.78 (fourth at TEST, 0.38). Neither is judged against the bar, since
+  the bar was frozen on the primary. Confirming either needs a fresh
+  unseen game or new heads (Open questions).
+- **Unseen cards:** P1's unseen-cards part is refuted (incumbent 0.54
+  competitive, predicted ≥ 0.7); no clear difference between the
+  incumbent, the primary and TEST completion. The two goals still need
+  two numbers, side by side.
 - **The incumbent is not a transfer measure:** −0.20 with Gwent among
-  competitive heads.
-- **The best embedding for new games is inside the head** (E1): early
-  taps beat the frozen mean on Gwent's deck tasks while keeping most of
-  the trained-game gain; no head output does.
+  competitive heads, 0.34 over all.
+- **Where the best embedding is (E1, E4):** no head output beats the
+  frozen mean on any Gwent task. Shallow taps and frozen ⊕ head
+  concatenations are level with or a little above it on Gwent's deck
+  tasks (within about 1-2.5 seed SDs, one seed each) while keeping part of
+  the trained-game gain (shallow taps about 15%, concatenations about
+  half). They trace a frontier between the two goals; nothing here sits
+  above both ends.
 - Promotions (pending the human): per-round logging of TRAIN-tier
-  retention (ridge probes) and completion beside the incumbent, into the
-  resident evaluation suite planned for the architect session; the E1
-  finding to that session (an embedding read from an early block, or a
-  training objective that keeps it); Riftbound decks remain an open data
-  question.
+  retention (ridge probes), a frozen-structure measure (CKA or 10-NN
+  overlap) and completion beside the incumbent, into the resident
+  evaluation suite planned for the architect session; the E1/E4
+  frontier to that session and to `experiments/TODO.md` item A (its
+  "cheapest first step", the concatenation, is done here); the levers
+  experiment (`2026-11-27_transfer_levers`) tests whether training can
+  move the frontier.
+
+### Open questions
+
+- Does TRAIN-tier label recovery (or 10-NN overlap) hold at about 0.8 on
+  a new unseen game and a new family of heads (mixed diets, anchored
+  heads)? Riftbound decks (Limitless) would give a second deck-bearing
+  unseen game at TEST.
+- Is the transfer frontier a property of deck-contrastive training, or
+  can an objective that keeps frozen information (metric dojos, anchors)
+  sit above it?
+- Few-shot adaptation to a new game (fine-tuning on a few hundred of its
+  decks) is closer to the BERT analogy than zero-shot transfer and is
+  not measured yet.
 
 ### Proposed freeze (adopted 2026-11-26 23:25; see the Log)
 
