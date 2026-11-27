@@ -35,7 +35,14 @@ from pathlib import Path
 import torch
 
 from scripts.run_resident_training import create_run_directory, log_structure_counts
-from src.run_logging import RUN_LOG_NAME, mirror_log_into
+from src.run_logging import (
+    RUN_LOG_NAME,
+    add_logging_arguments,
+    configure_logging,
+    logging_settings_from,
+    mirror_log_into,
+    script_log_path,
+)
 from src.training.common.card_shelf import CardShelf
 from src.training.common.config_parsing.config_document import (
     apply_overrides,
@@ -234,10 +241,9 @@ def main() -> int:
     parser.add_argument(
         "--pilot", action="store_true", help="allow a run_directory of any name"
     )
+    add_logging_arguments(parser)
     args = parser.parse_args()
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s"
-    )
+    configure_logging(logging_settings_from(args, script_log_path(__file__)))
     document = apply_overrides(read_config_document(args.config), args.overrides)
     config = parse_resident_config(document)
     expected = f"anchor_{args.anchor}_b{args.beta:g}"

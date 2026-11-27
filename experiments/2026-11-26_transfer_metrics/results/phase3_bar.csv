@@ -1,0 +1,9 @@
+check,population,n,outcome,measure,reference,rho,rho_lo,rho_hi,diff_lo,diff_hi
+bar,all,117,game.validation.panel,primary,incumbent,0.6699,0.5446,0.7704,0.2088,0.4699
+bar,all,117,game.validation.panel,incumbent,incumbent,0.3421,0.1229,0.5283,0.0,0.0
+bar,competitive,33,game.validation.panel,primary,incumbent,0.4426,0.1054,0.6983,0.3789,0.8963
+bar,competitive,33,game.validation.panel,incumbent,incumbent,-0.1999,-0.5437,0.1749,0.0,0.0
+bar,all,117,cards.validation.panel,primary,incumbent,0.8416,0.7269,0.9121,-0.0145,0.1672
+bar,all,117,cards.validation.panel,incumbent,incumbent,0.7748,0.6294,0.8634,0.0,0.0
+bar,competitive,33,cards.validation.panel,primary,incumbent,0.5834,0.2153,0.8373,-0.3048,0.3476
+bar,competitive,33,cards.validation.panel,incumbent,incumbent,0.5412,0.2286,0.7866,0.0,0.0

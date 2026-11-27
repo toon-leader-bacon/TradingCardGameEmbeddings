@@ -35,6 +35,7 @@ DIVERGING = LinearSegmentedColormap.from_list(
     "blue_gray_red", ["#e34948", "#f0efec", "#2a78d6"]
 )
 HEATMAP_MEASURES = (
+    "primary",
     "incumbent",
     "cards.test.deck_auc",
     "cards.test.completion",
@@ -60,6 +61,8 @@ HEATMAP_OUTCOMES = (
     "game.test.panel",
     "game.test.retention",
     "gundam.test.panel",
+    "cards.validation.panel",
+    "game.validation.panel",
 )
 
 
@@ -113,7 +116,7 @@ def heatmap(ladder: pd.DataFrame, path: Path) -> None:
     for spine in axes.spines.values():
         spine.set_visible(False)
     axes.set_title(
-        f"Spearman rho with each outcome, competitive checkpoints (n = {n}), TEST pass",
+        f"Spearman rho with each outcome, competitive checkpoints (n = {n})",
         fontsize=9,
         color=THEME.text_primary,
         loc="left",
@@ -126,7 +129,13 @@ def heatmap(ladder: pd.DataFrame, path: Path) -> None:
     plt.close(figure)
 
 
-def scatter(summary: pd.DataFrame, path: Path, y: str) -> None:
+def scatter(
+    summary: pd.DataFrame,
+    path: Path,
+    y: str,
+    y_label: str = "(unseen games, TEST)",
+    title: str = "The selection statistic against unseen-game label recovery",
+) -> None:
     """Incumbent against an unseen-game outcome."""
     figure, axes = plt.subplots(figsize=(6.5, 4.5), dpi=THEME.dpi)
     figure.patch.set_facecolor(THEME.surface)
@@ -160,7 +169,11 @@ def scatter(summary: pd.DataFrame, path: Path, y: str) -> None:
                 linewidth=1.0,
                 zorder=4,
             )
-            offset = (6, -9) if name == "untrained_base" else (6, 3)
+            offset = {
+                "untrained_base": (6, 8),
+                "untrained_depth12": (8, -14),
+                "untrained_width1024_depth12": (8, -3),
+            }.get(name, (6, 3))
             axes.annotate(
                 name,
                 (row["incumbent"], row[y]),
@@ -180,7 +193,7 @@ def scatter(summary: pd.DataFrame, path: Path, y: str) -> None:
         fontsize=8,
         color=THEME.text_secondary,
     )
-    axes.set_ylabel(f"{y} (unseen games, TEST)", fontsize=8, color=THEME.text_secondary)
+    axes.set_ylabel(f"{y} {y_label}", fontsize=8, color=THEME.text_secondary)
     axes.legend(
         fontsize=7,
         frameon=False,
@@ -189,7 +202,7 @@ def scatter(summary: pd.DataFrame, path: Path, y: str) -> None:
         labelcolor=THEME.text_secondary,
     )
     axes.set_title(
-        "The selection statistic against unseen-game label recovery",
+        title,
         fontsize=9,
         color=THEME.text_primary,
         loc="left",
@@ -209,6 +222,14 @@ def main() -> None:
     scatter(
         summary, RESULTS / f"transfer_scatter_{args.name}.png", "game.test.retention"
     )
+    if "gwent.validation.completion" in summary:
+        scatter(
+            summary,
+            RESULTS / f"gwent_completion_scatter_{args.name}.png",
+            "gwent.validation.completion",
+            "(Gwent, VALIDATION)",
+            "The selection statistic against Gwent deck completion",
+        )
 
 
 if __name__ == "__main__":

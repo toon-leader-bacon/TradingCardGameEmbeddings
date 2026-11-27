@@ -1,0 +1,69 @@
+check,population,n,outcome,measure,reference,rho,rho_lo,rho_hi,diff_lo,diff_hi
+label-free minus T4,all,117,game.test.panel,cards.test.retention,cards.test.retention,0.7052,0.5778,0.8015,0.0,0.0
+label-free minus T4,all,117,game.test.panel,incumbent,cards.test.retention,0.4385,0.2493,0.6039,-0.4334,-0.0938
+label-free minus T4,all,117,game.test.panel,cards.test.cka_frozen,cards.test.retention,0.6919,0.5576,0.8017,-0.1107,0.0784
+label-free minus T4,all,117,game.test.panel,cards.test.knn_overlap_frozen,cards.test.retention,0.6412,0.5002,0.7618,-0.1619,0.0243
+label-free minus T4,all,117,game.test.panel,cards.test.effective_rank,cards.test.retention,0.4454,0.2231,0.6313,-0.4844,-0.0807
+label-free minus T4,all,117,game.test.panel,cards.test.spectrum_alpha,cards.test.retention,-0.4599,-0.6389,-0.2461,-1.422,-0.8914
+label-free minus T4,all,117,game.test.panel,cards.test.uniformity,cards.test.retention,0.1247,-0.1201,0.3455,-0.8191,-0.3419
+label-free minus T4,all,117,game.test.panel,cards.test.between_game_share,cards.test.retention,0.2493,0.043,0.4422,-0.6501,-0.2751
+label-free minus T4,competitive,33,game.test.panel,cards.test.retention,cards.test.retention,0.4638,0.1276,0.7136,0.0,0.0
+label-free minus T4,competitive,33,game.test.panel,incumbent,cards.test.retention,0.1358,-0.2166,0.4619,-0.7558,0.1602
+label-free minus T4,competitive,33,game.test.panel,cards.test.cka_frozen,cards.test.retention,0.381,-0.0036,0.7167,-0.4303,0.2872
+label-free minus T4,competitive,33,game.test.panel,cards.test.knn_overlap_frozen,cards.test.retention,0.378,-0.0094,0.7064,-0.3679,0.2021
+label-free minus T4,competitive,33,game.test.panel,cards.test.effective_rank,cards.test.retention,-0.0313,-0.3987,0.3311,-0.9792,-0.0059
+label-free minus T4,competitive,33,game.test.panel,cards.test.spectrum_alpha,cards.test.retention,0.0313,-0.3498,0.3893,-0.9421,0.1075
+label-free minus T4,competitive,33,game.test.panel,cards.test.uniformity,cards.test.retention,0.1791,-0.1646,0.5035,-0.6887,0.1188
+label-free minus T4,competitive,33,game.test.panel,cards.test.between_game_share,cards.test.retention,-0.044,-0.342,0.319,-0.9065,-0.0936
+label-free minus T4,all,117,game.validation.panel,cards.test.retention,cards.test.retention,0.7929,0.6963,0.8595,0.0,0.0
+label-free minus T4,all,117,game.validation.panel,incumbent,cards.test.retention,0.3421,0.1229,0.5283,-0.6529,-0.2699
+label-free minus T4,all,117,game.validation.panel,cards.test.cka_frozen,cards.test.retention,0.7891,0.677,0.867,-0.0943,0.0741
+label-free minus T4,all,117,game.validation.panel,cards.test.knn_overlap_frozen,cards.test.retention,0.8386,0.7495,0.8977,-0.026,0.1158
+label-free minus T4,all,117,game.validation.panel,cards.test.effective_rank,cards.test.retention,0.5042,0.2852,0.6854,-0.5025,-0.1045
+label-free minus T4,all,117,game.validation.panel,cards.test.spectrum_alpha,cards.test.retention,-0.5757,-0.7408,-0.3784,-1.5735,-1.1362
+label-free minus T4,all,117,game.validation.panel,cards.test.uniformity,cards.test.retention,0.2442,0.0066,0.4364,-0.7788,-0.3362
+label-free minus T4,all,117,game.validation.panel,cards.test.between_game_share,cards.test.retention,0.4899,0.3158,0.6438,-0.481,-0.1485
+label-free minus T4,competitive,33,game.validation.panel,cards.test.retention,cards.test.retention,0.6727,0.3873,0.8577,0.0,0.0
+label-free minus T4,competitive,33,game.validation.panel,incumbent,cards.test.retention,-0.1999,-0.5437,0.1749,-1.2243,-0.4323
+label-free minus T4,competitive,33,game.validation.panel,cards.test.cka_frozen,cards.test.retention,0.6692,0.3796,0.8754,-0.2309,0.2171
+label-free minus T4,competitive,33,game.validation.panel,cards.test.knn_overlap_frozen,cards.test.retention,0.784,0.57,0.9362,-0.0518,0.3224
+label-free minus T4,competitive,33,game.validation.panel,cards.test.effective_rank,cards.test.retention,0.175,-0.2134,0.4947,-0.9908,-0.018
+label-free minus T4,competitive,33,game.validation.panel,cards.test.spectrum_alpha,cards.test.retention,-0.2569,-0.547,0.119,-1.2448,-0.5112
+label-free minus T4,competitive,33,game.validation.panel,cards.test.uniformity,cards.test.retention,0.124,-0.2443,0.4846,-0.9193,-0.1392
+label-free minus T4,competitive,33,game.validation.panel,cards.test.between_game_share,cards.test.retention,0.3117,0.0195,0.5925,-0.7332,0.021
+minus incumbent,all,117,game.validation.panel,cards.test.retention,incumbent,0.7929,0.6963,0.8595,0.2699,0.6529
+minus incumbent,all,117,game.validation.panel,incumbent,incumbent,0.3421,0.1229,0.5283,0.0,0.0
+minus incumbent,all,117,game.validation.panel,cards.test.cka_frozen,incumbent,0.7891,0.677,0.867,0.2684,0.6384
+minus incumbent,all,117,game.validation.panel,cards.test.knn_overlap_frozen,incumbent,0.8386,0.7495,0.8977,0.2958,0.7118
+minus incumbent,all,117,game.validation.panel,cards.test.effective_rank,incumbent,0.5042,0.2852,0.6854,-0.1317,0.4416
+minus incumbent,all,117,game.validation.panel,cards.test.spectrum_alpha,incumbent,-0.5757,-0.7408,-0.3784,-1.1907,-0.6266
+minus incumbent,all,117,game.validation.panel,cards.test.uniformity,incumbent,0.2442,0.0066,0.4364,-0.3556,0.1636
+minus incumbent,all,117,game.validation.panel,cards.test.between_game_share,incumbent,0.4899,0.3158,0.6438,-0.1291,0.4241
+minus incumbent,competitive,33,game.validation.panel,cards.test.retention,incumbent,0.6727,0.3873,0.8577,0.4323,1.2243
+minus incumbent,competitive,33,game.validation.panel,incumbent,incumbent,-0.1999,-0.5437,0.1749,0.0,0.0
+minus incumbent,competitive,33,game.validation.panel,cards.test.cka_frozen,incumbent,0.6692,0.3796,0.8754,0.4455,1.2333
+minus incumbent,competitive,33,game.validation.panel,cards.test.knn_overlap_frozen,incumbent,0.784,0.57,0.9362,0.5779,1.3499
+minus incumbent,competitive,33,game.validation.panel,cards.test.effective_rank,incumbent,0.175,-0.2134,0.4947,-0.2471,0.8995
+minus incumbent,competitive,33,game.validation.panel,cards.test.spectrum_alpha,incumbent,-0.2569,-0.547,0.119,-0.4712,0.373
+minus incumbent,competitive,33,game.validation.panel,cards.test.uniformity,incumbent,0.124,-0.2443,0.4846,-0.2447,0.8728
+minus incumbent,competitive,33,game.validation.panel,cards.test.between_game_share,incumbent,0.3117,0.0195,0.5925,-0.0926,1.1021
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.retention,incumbent,0.6675,0.545,0.7718,0.1832,0.589
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,incumbent,incumbent,0.2897,0.0771,0.4888,0.0,0.0
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,primary,incumbent,0.5864,0.4371,0.708,0.179,0.4343
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.train.retention,incumbent,0.7112,0.5963,0.7999,0.2263,0.6327
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.cka_frozen,incumbent,0.765,0.6447,0.8501,0.3035,0.6567
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.knn_overlap_frozen,incumbent,0.8114,0.7149,0.8767,0.3166,0.7384
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.effective_rank,incumbent,0.5151,0.3217,0.6812,-0.0177,0.4528
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.spectrum_alpha,incumbent,-0.5827,-0.7362,-0.3929,-1.1631,-0.5691
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.uniformity,incumbent,0.1673,-0.0507,0.3627,-0.3881,0.1518
+"Gwent deck-only, minus incumbent",all,117,gwent.validation.deck_panel,cards.test.between_game_share,incumbent,0.4262,0.2506,0.5897,-0.1483,0.4162
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.retention,incumbent,0.5078,0.1312,0.7776,-0.0633,0.9932
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,incumbent,incumbent,-0.0042,-0.3762,0.3773,0.0,0.0
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,primary,incumbent,0.5412,0.2364,0.731,0.2027,0.8208
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.train.retention,incumbent,0.6913,0.3856,0.8866,0.1328,1.1504
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.cka_frozen,incumbent,0.7204,0.4753,0.8454,0.2962,1.0853
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.knn_overlap_frozen,incumbent,0.7342,0.5256,0.8466,0.2819,1.1365
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.effective_rank,incumbent,0.1675,-0.2236,0.5075,-0.4526,0.6948
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.spectrum_alpha,incumbent,-0.2382,-0.5297,0.1854,-0.6117,0.2081
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.uniformity,incumbent,-0.0112,-0.4142,0.3995,-0.6035,0.6103
+"Gwent deck-only, minus incumbent",competitive,33,gwent.validation.deck_panel,cards.test.between_game_share,incumbent,0.1404,-0.2369,0.4439,-0.5395,0.7837
