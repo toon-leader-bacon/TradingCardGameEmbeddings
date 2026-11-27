@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** proposed
+**Status:** running
 **Dates:** 2026-11-27 -
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -444,6 +444,44 @@ characters", and "supported" also needs the encoder's top-5 above the
 trigram baseline's. Not sent back for a third check: the change is the
 critic's own suggested fix, applied as worded. No other blockers; the
 design is treated as approved (non-interactive mode).
+
+### 2026-11-27 · Q5 definitions pinned (before any result)
+
+What: two details the Aim left open, fixed to match `transfer_levers`
+(whose noise floors this experiment borrows):
+- U5 deck AUC is the `all` view on TEST decks (the levers floors were
+  measured on it); the pool's primary metric is the `heldout_anchor`
+  view (anchors are TEST-tier cards, unseen in training).
+- Dominion is left out of the pool's deck macro means, as the parent
+  leaves it out of the deck families (its deck metric is suspect), so
+  the pool metric is a macro over 9 games.
+- The frozen mean (today's X, no head) is scored as a reference row.
+Prototype code: `analysis/granular_units.py` (unit texts, frozen
+stages, tables), `granular_arms.py` (unit stores, SetHead),
+`granular_training.py` (a run), `granular_scoring.py` and
+`score_granular.py` (the parent's TEST pass over per-game embeddings),
+`make_configs.py` (configs; the diff against `games10_d0.yaml` is in
+`data/runs/2026-11-27_card_granularity/config_diff.txt` and is exactly
+the expected one: run directory, self_pairs sources and their positives
+entry, the three masking recipes, the `evaluation:` block, and for
+token8 MTG's and Pokémon's sources).
+
+### 2026-11-27 15:39 · Incident: both background jobs stopped for low memory
+
+What: Claude Code's low-memory guard stopped the two jobs that were
+running at once: `build_units.py` (started 15:26; it had saved the key,
+humanised-key and field tables, 200,162 field vectors in 399 s, and was
+encoding the value table) and a 2,000-step card_mean plumbing pilot
+(started 15:37; it had reached source assembly). The guard killed only
+their shells; the pilot's Python process kept running, so it was ended
+by hand to honour the stop. Free RAM after: 15.4 GB of 31.9 GB.
+Why it matters: nothing is lost but time; the saved tables are reused
+(`unit_table` reloads a table whose texts match). Likely causes, not
+established: two GPU jobs at once, each with its own ModernBERT and
+data in RAM; or the machine preparing to sleep (seen before).
+Next: per the project's rule for memory stops, no retry without the
+human's OK. When retried: one job at a time (encoding first, then the
+pilot), memory checked before each.
 
 ## Results
 

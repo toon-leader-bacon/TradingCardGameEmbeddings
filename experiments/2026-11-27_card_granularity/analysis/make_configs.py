@@ -1,0 +1,70 @@
+"""Q5's launch configs, from transfer_levers' 10-game pool control
+(configs/games10_d0.yaml), into configs/<run>.yaml. NOTEBOOK.md, Method,
+"Q5": every run drops the self_pairs sources, cuts `inputs:` to the
+canonical recipe (V = 1) and has no `evaluation:` block; token8 runs also
+drop MTG's and Pokémon's sources. The arm itself is the training
+script's --arm flag; run names are <arm>[_s<seed>].
+
+Also prints the diff against games10_d0.yaml, for the Log.
+
+    python experiments/2026-11-27_card_granularity/analysis/make_configs.py
+"""
+
+import copy
+import difflib
+from pathlib import Path
+
+import yaml
+
+SOURCE = Path("experiments/2026-11-27_transfer_levers/configs/games10_d0.yaml")
+OUT = Path("experiments/2026-11-27_card_granularity/configs")
+RUNS = Path("data/runs/2026-11-27_card_granularity")
+POOL8_DROPPED = {"mtg", "pokemon"}
+RUN_SEEDS = {
+    "card_mean": (0, 1, 2),
+    "field_meanpool": (0,),
+    "field_tokmeanpool": (0,),
+    "field_attn": (0,),
+    "valuekey_attn": (0,),
+    "sentence_attn": (0,),
+    "hybrid_attn": (0,),
+    "token8_card_mean": (0,),
+    "token8_attn": (0,),
+}
+
+
+def run_name(arm: str, seed: int) -> str:
+    return arm if seed == 0 else f"{arm}_s{seed}"
+
+
+def config_for(base: dict, arm: str, seed: int) -> dict:
+    config = copy.deepcopy(base)
+    config["run_directory"] = str(RUNS / run_name(arm, seed)).replace("\\", "/")
+    config["seed"] = seed
+    sources = [s for s in config["sources"] if s["positives"] != "self_pairs"]
+    if arm.startswith("token8"):
+        sources = [s for s in sources if s["game"] not in POOL8_DROPPED]
+    config["sources"] = sources
+    config["positives"].pop("self_pairs", None)
+    config["inputs"] = {"recipes": [{"name": "canonical", "weight": 1, "steps": []}]}
+    config.pop("evaluation", None)
+    return config
+
+
+def main() -> None:
+    base = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))
+    OUT.mkdir(parents=True, exist_ok=True)
+    for arm, seeds in RUN_SEEDS.items():
+        for seed in seeds:
+            config = config_for(base, arm, seed)
+            path = OUT / f"{run_name(arm, seed)}.yaml"
+            path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    shown = yaml.safe_dump(base, sort_keys=False).splitlines()
+    for arm in ("field_attn", "token8_attn"):
+        new = (OUT / f"{arm}.yaml").read_text(encoding="utf-8").splitlines()
+        print(f"--- diff games10_d0 -> {arm}")
+        print("\n".join(difflib.unified_diff(shown, new, lineterm="", n=0)))
+
+
+if __name__ == "__main__":
+    main()

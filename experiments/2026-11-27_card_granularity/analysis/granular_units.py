@@ -184,13 +184,18 @@ class FrozenStages:
     """The knob-sweeps model's stages before the head (ModernBERT-base,
     token whitening), no feature cache, eval mode, fp16 autocast."""
 
-    def __init__(self, device: str = "cuda") -> None:
-        document = yaml.safe_load(MODEL_CONFIG.read_text(encoding="utf-8"))
-        section = dict(document["model"])
-        section.pop("feature_cache", None)
-        spec = parse_model(ConfigSection(section, "config.model"))
-        model = build_model(spec, seed=0, compute_precision="fp16").to(device).eval()
-        self._pipeline = model.card_pipeline
+    def __init__(self, device: str = "cuda", pipeline=None) -> None:
+        """pipeline: an existing CardEmbeddingPipeline of the same model
+        (its text encoder and whitening are used directly, its cache is
+        not); None builds one from MODEL_CONFIG."""
+        if pipeline is None:
+            document = yaml.safe_load(MODEL_CONFIG.read_text(encoding="utf-8"))
+            section = dict(document["model"])
+            section.pop("feature_cache", None)
+            spec = parse_model(ConfigSection(section, "config.model"))
+            model = build_model(spec, seed=0, compute_precision="fp16").to(device).eval()
+            pipeline = model.card_pipeline
+        self._pipeline = pipeline
         self._device = device
 
     def _encodings(self, texts: Sequence[str]):
@@ -296,6 +301,13 @@ def unit_table(
     UNITS.mkdir(parents=True, exist_ok=True)
     torch.save({"texts": list(distinct), "vectors": vectors}, path)
     return UnitTable(distinct, vectors, {t: i for i, t in enumerate(distinct)})
+
+
+def saved_table(name: str) -> UnitTable:
+    """UNITS/<name>.pt as build_units.py wrote it (checked there)."""
+    saved = torch.load(UNITS / f"{name}.pt", weights_only=False)
+    texts = tuple(saved["texts"])
+    return UnitTable(texts, saved["vectors"], {t: i for i, t in enumerate(texts)})
 
 
 def require_same_card_text(raw: dict) -> None:
