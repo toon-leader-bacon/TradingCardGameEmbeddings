@@ -51,6 +51,9 @@ BLEND_HEADS = {
     "batch2/depth12": SWEEPS / "batch2/depth12",
     "batch4/width1024_depth12": SWEEPS / "batch4/width1024_depth12",
     "games10_d0": RUNS / "games10_d0",
+    # the 3-seed frontier (conclusion review, 2026-11-27)
+    "games10_d0_s1": RUNS / "games10_d0_s1",
+    "games10_d0_s2": RUNS / "games10_d0_s2",
 }
 BLEND_WEIGHTS = (0.1, 0.25, 0.75)
 # the pool control's blends trace the arm-W frontier HA is judged against
@@ -105,7 +108,9 @@ def lever_specs() -> list[LeverSpec]:
     for run, directory in BLEND_HEADS.items():
         if not (directory / "latest" / "encoder.pt").exists():
             continue
-        for weight in FRONTIER_WEIGHTS if run == FRONTIER_HEAD else BLEND_WEIGHTS:
+        for weight in (
+            FRONTIER_WEIGHTS if run.startswith(FRONTIER_HEAD) else BLEND_WEIGHTS
+        ):
             label = f"blend{weight:g}:{run}"
             specs.append(
                 LeverSpec(label, label, LeverKind.BLEND, directory / "latest", weight)

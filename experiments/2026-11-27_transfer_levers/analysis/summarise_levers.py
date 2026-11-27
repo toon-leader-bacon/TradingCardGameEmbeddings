@@ -22,6 +22,7 @@ pool games' completion.
     python experiments/2026-11-27_transfer_levers/analysis/summarise_levers.py
 """
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -117,8 +118,8 @@ def encoder_table(scores: pd.DataFrame) -> pd.DataFrame:
 def noise_table(table: pd.DataFrame) -> pd.DataFrame:
     """Each U5 metric's SD: the larger of the two seed sets'."""
     rows = []
-    for metric in METRICS:
-        column = f"u5.{metric}"
+    columns = [f"u5.{m}" for m in METRICS] + [f"gundam.{m}" for m in METRICS]
+    for column in columns:
         control = table.loc[list(CONTROL), column].std()
         base = table.loc[list(BASE_SEEDS), column].std()
         rows.append(
@@ -132,19 +133,39 @@ def noise_table(table: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("metric")
 
 
-def frontier_value(table: pd.DataFrame, column: str, retained: float) -> float:
-    """The arm-W frontier (the frozen mean, the pool control's blends, the
-    control head) at a retained gain, by linear interpolation."""
-    points = table[
-        table.index.str.endswith(":games10_d0")
-        | (table.index == "frozen_mean")
-        | (table.index == "games10_d0")
-    ][["retained_gain", column]].sort_values("retained_gain")
+FRONTIER_WEIGHTS = (0.05, 0.1, 0.25, 0.4, 0.5, 0.75)
+
+
+def frontier_points(table: pd.DataFrame) -> pd.DataFrame:
+    """The arm-W frontier (conclusion review, 2026-11-27: the 3-seed mean):
+    at each frozen weight a, the mean over the three control seeds' blends
+    of retained gain and every U5 metric; a = 1 is the frozen mean, a = 0
+    the control heads' mean."""
+    columns = ["retained_gain", *[f"u5.{m}" for m in METRICS]]
+    rows = {
+        1.0: table.loc["frozen_mean", columns],
+        0.0: table.loc[list(CONTROL), columns].mean(),
+    }
+    for weight in FRONTIER_WEIGHTS:
+        labels = [f"blend{weight:g}:{seed}" for seed in CONTROL]
+        rows[weight] = table.loc[
+            [x for x in labels if x in table.index], columns
+        ].mean()
+    points = pd.DataFrame(rows).T
+    points.index.name = "frozen_weight"
+    return points.sort_values("retained_gain")
+
+
+def frontier_value(points: pd.DataFrame, column: str, retained: float) -> float:
+    """The frontier at a retained gain, by linear interpolation."""
     return float(np.interp(retained, points.retained_gain, points[column]))
 
 
 def anchor_rows(table: pd.DataFrame, noise: pd.DataFrame) -> pd.DataFrame:
-    """HA's comparisons, one row per anchor arm and metric."""
+    """HA's comparisons, one row per anchor arm and metric. sds_* divide by
+    the Definitions' SD; diff_sds_above_frontier divide by the SD of a
+    one-seed minus three-seed-mean difference, SD * sqrt(1 + 1/3)."""
+    points = frontier_points(table)
     rows = []
     for label in table.index[table.kind == "anchor"]:
         for metric in VERDICT_METRICS:
@@ -154,7 +175,7 @@ def anchor_rows(table: pd.DataFrame, noise: pd.DataFrame) -> pd.DataFrame:
             control = table.loc[list(CONTROL), column].mean()
             frozen = table.loc["frozen_mean", column]
             retained = table.loc[label, "retained_gain"]
-            frontier = frontier_value(table, column, retained)
+            frontier = frontier_value(points, column, retained)
             rows.append(
                 {
                     "encoder": label,
@@ -167,6 +188,8 @@ def anchor_rows(table: pd.DataFrame, noise: pd.DataFrame) -> pd.DataFrame:
                     "retained_gain": retained,
                     "frontier_at_retained": frontier,
                     "sds_above_frontier": (value - frontier) / sd,
+                    "diff_sds_above_frontier": (value - frontier)
+                    / (sd * np.sqrt(4 / 3)),
                 }
             )
     return pd.DataFrame(rows)
@@ -184,7 +207,18 @@ def game_count_rows(table: pd.DataFrame, noise: pd.DataFrame) -> pd.DataFrame:
     runs = table[table.kind == "games"].copy()
     runs["k"] = runs.index.str.extract(r"^games(\d+)_", expand=False).astype(int)
     runs["deck_weight"] = [sum(weights[g] for g in own_games(r)) for r in runs.index]
-    rows = runs[["k", "deck_weight", *[f"u5.{m}" for m in METRICS]]].reset_index()
+    counts = pd.DataFrame([training_counts(r) for r in runs.index], index=runs.index)
+    runs = runs.join(counts)
+    rows = runs[
+        [
+            "k",
+            "deck_weight",
+            "train_decks",
+            "cards",
+            "own.completion",
+            *[f"u5.{m}" for m in METRICS],
+        ]
+    ].reset_index()
     random_k1 = runs[(runs.k == 1) & (runs.index != "games1_mtg")]
     for metric in VERDICT_METRICS:
         column = f"u5.{metric}"
@@ -218,6 +252,49 @@ def game_count_rows(table: pd.DataFrame, noise: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
+def training_counts(run: str) -> dict[str, int]:
+    """TRAIN decks kept and cards (all tiers) over the run's source games,
+    from its run.log's structure and X lines."""
+    log = (RUNS / run / "run.log").read_text(encoding="utf-8")
+    games = set(own_games(run)) | {"dominion"}
+    decks = sum(
+        int(m.group(2))
+        for m in re.finditer(r"(\w+)\.decks train: (\d+) kept", log)
+        if m.group(1) in games
+    )
+    cards = sum(
+        int(m.group(2))
+        for m in re.finditer(r"(\w+) X slot 0 \(canonical\): \d+/(\d+) texts", log)
+        if m.group(1) in games
+    )
+    return {"train_decks": decks, "cards": cards}
+
+
+def per_game_rows(table: pd.DataFrame) -> pd.DataFrame:
+    """Each U5 game's deck AUC and completion, per encoder."""
+    columns = [f"{g}.{m}" for g in U5 for m in VERDICT_METRICS]
+    return table[["kind", *columns]]
+
+
+def anchor_terms() -> pd.DataFrame:
+    """Each anchor run's last logged TRAIN anchor term and teacher KL from
+    uniform (anchor_log.csv)."""
+    rows = []
+    for path in sorted(RUNS.glob("anchor_*/anchor_log.csv")):
+        log = pd.read_csv(path)
+        last = log[log.split == "train"].iloc[-1]
+        rows.append(
+            {
+                "run": path.parent.name,
+                "train_calls": int(last.train_calls),
+                "anchor": last.anchor,
+                "teacher_kl_from_uniform": last.teacher_kl_from_uniform,
+                "source": str(path),
+            }
+        )
+    return pd.DataFrame(rows)
+
+
 def main() -> None:
     scores = pd.read_csv(SCORES)
     scores["value"] = pd.to_numeric(scores["value"], errors="coerce")
@@ -236,6 +313,9 @@ def main() -> None:
         ["retained_gain", "u5.completion", "u5.deck_auc", "gundam.completion"]
     ]
     blends.round(4).to_csv(RESULTS / "levers_blends.csv")
+    frontier_points(table).round(5).to_csv(RESULTS / "levers_frontier_points.csv")
+    per_game_rows(table).round(4).to_csv(RESULTS / "levers_per_game.csv")
+    anchor_terms().round(4).to_csv(RESULTS / "levers_anchor_terms.csv", index=False)
 
 
 if __name__ == "__main__":

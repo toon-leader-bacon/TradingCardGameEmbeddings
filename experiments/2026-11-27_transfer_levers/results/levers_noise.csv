@@ -2,3 +2,6 @@ metric,control_sd_3_seeds,base_sd_5_seeds,sd
 u5.deck_auc,0.00327,0.00354,0.00354
 u5.completion,0.00377,0.00589,0.00589
 u5.intruder,0.01084,0.00574,0.01084
+gundam.deck_auc,0.00608,0.01559,0.01559
+gundam.completion,0.00777,0.02057,0.02057
+gundam.intruder,0.02103,0.02558,0.02558

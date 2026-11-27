@@ -26,8 +26,10 @@ for name in $NAMES; do
       PYTHONPATH=. $PY scripts/run_resident_training.py $E/configs/$name.yaml \
         > $RUNS/$name.console.log 2>&1 ;;
   esac
-  echo "$(date +%H:%M:%S) end $name exit $?" >> $LOG
+  rc=$?
+  echo "$(date +%H:%M:%S) end $name exit $rc" >> $LOG
 done
 echo "$(date +%H:%M:%S) scoring" >> $LOG
 PYTHONPATH=. $PY $E/analysis/score_levers.py > $RUNS/scores.console.log 2>&1
-echo "$(date +%H:%M:%S) scoring exit $?" >> $LOG
+rc=$?
+echo "$(date +%H:%M:%S) scoring exit $rc" >> $LOG

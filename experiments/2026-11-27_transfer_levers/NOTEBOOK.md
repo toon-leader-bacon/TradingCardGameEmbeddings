@@ -1,7 +1,7 @@
 # Levers on unseen-game transfer: anchors, blends, game count
 
 **Status:** awaiting review (runs and analysis done 2026-11-27; conclusions proposed, for the human)
-**Dates:** 2026-11-27 -
+**Dates:** 2026-11-26 - 2026-11-27
 **Parent:** [2026-11-26_transfer_metrics](../2026-11-26_transfer_metrics/NOTEBOOK.md) · **Branch:** `transfer_metrics`
 
 > Deck-contrastive heads beat the frozen mean on every deck task in the
@@ -231,6 +231,10 @@ $PY $E/analysis/make_configs.py                       # configs/ from the base
 PYTHONPATH=. $PY scripts/run_resident_training.py $E/configs/games10_d0.yaml   # control, arm G
 PYTHONPATH=. $PY $E/analysis/anchored_training.py $E/configs/anchor_recon_b1.yaml --anchor recon --beta 1   # arm A
 PYTHONPATH=. $PY $E/analysis/score_levers.py           # every encoder, TEST pass
+# or the whole queue (control, anchors, game count, then scoring):
+sh $E/analysis/run_queue.sh
+$PY $E/analysis/summarise_levers.py                    # results/levers_*.csv
+PYTHONPATH=. $PY $E/analysis/figures.py                # results/levers_frontier.png
 ```
 
 Runs land in `data/runs/2026-11-27_transfer_levers/<name>/`; scores in
@@ -311,14 +315,55 @@ about 1.89 throughout (`anchor_log.csv` per run). **Not run:** the best
 anchor arm's re-seeds. They were there to confirm support, and no arm
 is above the frontier (Results), so they could not change the verdict.
 
+### 2026-11-27 03:50 · Conclusion review (experiment-critic) and changes (PI)
+
+The critic confirmed the pre-registered verdicts (Problem not met, HA
+and HG refuted, W fails) and raised eight concerns on wording and
+record; all adopted:
+1. The HA conclusion inferred information loss from anchors that sit
+   below the frontier, against the Aim's own reading rule: removed;
+   the anchors are described as a training-time blend that does worse
+   than a post-hoc one.
+2. The frontier came from seed 0 alone (the best control seed on U5
+   deck AUC, about +1 SD) and one-seed-vs-one-seed noise was ignored:
+   the blends of control seeds 1 and 2 were scored (12 encoders, no
+   training; `score_levers.py --match ":games10_d0_s"`), the frontier is
+   now the 3-seed mean (`results/levers_frontier_points.csv`), and each
+   gap is also given in SDs of a one-seed minus three-seed-mean
+   difference (SD × √(4/3)).
+3. The per-game breakdown promised in the Aim was missing:
+   `results/levers_per_game.csv` added; it changes the reading (Gundam,
+   below).
+4. The HG mechanism sentence (transfer falls with how far a head is
+   trained from frozen) was unsupported: retained gain for k < 10 runs is
+   measured mostly on games they never trained on. Removed; the
+   game-count runs are taken off the frontier figure.
+5. "More data" rested on diet weight: TRAIN decks and cards per run
+   added to `results/levers_game_count.csv` from each run's log.
+6. Rounding and untraced numbers fixed; Gundam SDs in
+   `results/levers_noise.csv`; anchor terms in
+   `results/levers_anchor_terms.csv`.
+7. `run_queue.sh` logged an exit status that was probably date's, not
+   the run's: fixed (`rc=$?`) for later use. "All 16 runs exit 0" rests
+   on every run having `latest/encoder.pt` and a console log free of
+   tracebacks. The launch configs in `configs/` differ from the recorded
+   ones only in the whitening `stats_path` (each run records its own
+   copy, `data/runs/2026-11-27_transfer_levers/<run>/resident_config.yaml`);
+   left as launched. Recipe, dates, chance levels and environment added.
+8. Promotions wait for the human's adoption of the conclusions.
+
 ## Results
 
 TEST data only; every number from `results/levers_*.csv` (written by
 `analysis/summarise_levers.py` from
-`data/runs/2026-11-27_transfer_levers/scores/scores.csv`). Figure:
-`results/levers_frontier.png`. Noise (`levers_noise.csv`): SD of U5 deck
-AUC 0.0035, U5 completion 0.0059, U5 intruder 0.0108 (the larger of the
-two seed sets for each).
+`data/runs/2026-11-27_transfer_levers/scores/scores.csv`, 49 encoders).
+Figure: `results/levers_frontier.png`. Chance: deck AUC and intruder AUC
+0.5; completion recall@10 about 10 / the game's candidate pool (Gundam
+1,087 cards: about 0.009). Noise (`levers_noise.csv`, the larger of the
+3 control seeds and the 5 base seeds): U5 deck AUC 0.0035, U5 completion
+0.0059, U5 intruder 0.0108; Gundam alone: deck AUC 0.0156, completion
+0.0206. Environment: RX 6800 (ROCm venv, torch 2.10), 16 runs of 5.5-11
+min, VRAM peak 2.3 GiB; scoring peak working set 7.4 GiB.
 
 **The pool control and the references** (`levers_encoders.csv`):
 
@@ -333,88 +378,102 @@ mean (completion 0.382 vs 0.123) and leaves every U5 metric below it.
 Training on a game lifts that game: the 14-game heads score 0.86 U5 deck
 AUC where the pool heads score 0.59.
 
-**HA: anchors against the control and the arm-W frontier**
-(`levers_anchor_tests.csv`):
+**HA: anchors against the control and the 3-seed frontier**
+(`levers_anchor_tests.csv`; "diff SD" = SD × √(4/3)):
 
-| anchor | retained gain | U5 deck AUC | SDs above control | SDs above frontier | U5 completion | SDs above control | SDs above frontier |
+| anchor | retained gain | U5 deck AUC | vs control (SD) | vs frontier (diff SD) | U5 completion | vs control (SD) | vs frontier (diff SD) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| relational β 0.3 | 0.88 | 0.603 | +3.4 | −5.1 | 0.068 | +2.8 | −3.4 |
-| relational β 1 | 0.74 | 0.610 | +5.2 | −6.5 | 0.077 | +4.4 | −4.5 |
-| relational β 3 | 0.52 | 0.617 | +7.4 | −6.6 | 0.085 | +5.7 | −5.7 |
-| recon β 0.3 | 0.97 | 0.593 | +0.6 | −4.2 | 0.049 | −0.5 | −3.9 |
-| recon β 1 | 0.97 | 0.602 | +3.2 | −1.7 | 0.061 | +1.6 | −1.9 |
-| recon β 3 | 0.91 | 0.607 | +4.4 | −3.2 | 0.069 | +3.0 | −2.4 |
+| relational β 0.3 | 0.88 | 0.603 | +3.4 | −3.8 | 0.068 | +2.8 | −3.0 |
+| relational β 1 | 0.74 | 0.609 | +5.2 | −5.1 | 0.077 | +4.4 | −4.0 |
+| relational β 3 | 0.52 | 0.617 | +7.4 | −5.3 | 0.085 | +5.7 | −5.0 |
+| recon β 0.3 | 0.97 | 0.593 | +0.6 | −2.9 | 0.048 | −0.5 | −3.2 |
+| recon β 1 | 0.97 | 0.602 | +3.2 | −0.7 | 0.060 | +1.6 | −1.4 |
+| recon β 3 | 0.91 | 0.606 | +4.4 | −2.1 | 0.069 | +3.0 | −2.0 |
 
-Both anchors raise unseen-game transfer over the control, rising with β
-(relational deck AUC 0.603 → 0.610 → 0.617), and cost in-game gain
-(relational β 3 keeps 52%). None reaches the frozen mean, and **every
-arm is below the frontier**: a post-hoc blend of the control with the
-frozen mean, at the same in-game cost, transfers better (by 1.7-6.6 SD
-on deck AUC). The recon anchor raises unseen retention (0.649 → 0.740
-from β 0.3 to 3, against 0.580 for the control), which is close to its
-objective and not evidence for HA (Known confounds).
+On the U5 macro mean both anchors are above the control, rising with β
+(relational deck AUC 0.603 → 0.609 → 0.617), and cost in-game gain
+(relational β 3 keeps 52%). None reaches the frozen mean, and none is
+above the frontier: the relational arms are clearly below it (3-5 diff
+SDs), recon β 0.3 and β 3 about 2-3 below, recon β 1 no clear
+difference. Anchor terms at the end of training
+(`levers_anchor_terms.csv`): relational 1.56, 0.75, 0.32 (β 0.3, 1, 3;
+the frozen teacher's KL from uniform 1.89); recon 0.59, 0.49, 0.41
+(about 1 − R²). The recon anchor raises unseen retention (0.649 → 0.740
+from β 0.3 to 3, control 0.580), close to its own objective and not
+evidence for HA.
+
+**Per game** (`levers_per_game.csv`). The frozen mean is above every
+anchor and control run on every one of Hearthstone, Flesh and Blood, One
+Piece and Lorcana, on deck AUC and completion. The anchors' U5 gain over
+the control comes from those four games, which were in the whitening
+fit and the teacher build (Known confounds). On **Gundam**, the one U5
+game outside both, the anchors show no consistent gain: deck AUC
+0.554-0.603 (control 0.568-0.580, frozen 0.575; relational 0.586 →
+0.554 → 0.566 with β), completion 0.054-0.116 (control 0.068-0.083,
+frozen 0.144), against a Gundam seed SD of 0.016 and 0.021.
 
 **HG: game count** (`levers_game_count.csv`):
 
-| run | k | deck weight | U5 deck AUC | U5 completion |
-|---|---:|---:|---:|---:|
-| games1_d0 (Battle Spirits Saga) | 1 | 16 | 0.591 | 0.057 |
-| games1_d1 (Dragon Ball Masters) | 1 | 19 | 0.605 | 0.073 |
-| games1_mtg | 1 | 160 | 0.557 | 0.035 |
-| games3_d0 | 3 | 153 | 0.573 | 0.037 |
-| games3_d1 | 3 | 282 | 0.584 | 0.049 |
-| games5_d0 | 5 | 112 | 0.599 | 0.061 |
-| games5_d1 | 5 | 270 | 0.581 | 0.043 |
-| pool control (3 seeds) | 10 | 492 | 0.589-0.595 | 0.047-0.054 |
+| run | k | TRAIN decks | cards | own-game completion | U5 deck AUC | U5 completion |
+|---|---:|---:|---:|---:|---:|---:|
+| games1_d0 (Battle Spirits Saga) | 1 | 567 | 1,100 | 0.548 | 0.591 | 0.057 |
+| games1_d1 (Dragon Ball Masters) | 1 | 287 | 6,480 | 0.514 | 0.605 | 0.073 |
+| games1_mtg | 1 | 5,719,236 | 34,665 | 0.216 | 0.557 | 0.035 |
+| games3_d0 | 3 | 2,955,151 | 21,890 | 0.406 | 0.573 | 0.037 |
+| games3_d1 | 3 | 5,869,981 | 50,188 | 0.331 | 0.584 | 0.049 |
+| games5_d0 | 5 | 3,027,404 | 14,143 | 0.525 | 0.599 | 0.061 |
+| games5_d1 | 5 | 8,319,845 | 47,208 | 0.402 | 0.581 | 0.043 |
+| pool control (3 seeds) | 10 | 9,254,234 | 83,458 | 0.381-0.384 | 0.589-0.595 | 0.047-0.054 |
 
-ρ(k, U5 deck AUC) = +0.12, ρ(k, U5 completion) = −0.03; ρ(deck weight,
-·) = −0.23 and −0.35. The k = 10 mean is **below** the two random k = 1
-draws by 1.8 SD (deck AUC) and 2.3 SD (completion). MTG alone, the most
-data of any single game, transfers worst (9.5 SD below k = 10 on deck
-AUC). Within 1-10 games and 100k steps, more games or more data does not
-raise zero-shot transfer; runs that train less (the two tiny games: their
-retained gain is about 0) stay closer to the frozen mean.
+ρ(k, U5 deck AUC) = +0.12, ρ(k, U5 completion) = −0.03; ρ with diet
+weight −0.23 and −0.35. The k = 10 mean is below the two random k = 1
+draws by 1.8 SD (deck AUC) and 2.3 SD (completion). MTG alone transfers
+worst (9.5 SD below k = 10 on deck AUC). The two random k = 1 draws are
+the two smallest games (287 and 567 TRAIN decks, trained for 100k steps
+like every run): k = 1 vs k = 10 here also contrasts tiny with large
+data, so "more games" and "more data" are not separated, and neither
+helps.
 
-**Spur W: blends** (`levers_blends.csv`, the frontier in
-`levers_frontier.png`). On the pool control: a = 0.1 keeps 99% of the
-gain at U5 completion 0.067; a = 0.25, 92% at 0.083; a = 0.4, 80% at
-0.098; a = 0.5, 71% at 0.108; a = 0.75, 44% at 0.123 (the frozen mean
-0.123; U5 deck AUC 0.643 vs 0.641, intruder 0.800 vs 0.795). No weight
-gives retained gain ≥ 0.8 **and** U5 completion ≥ the frozen mean's, so
-W as written fails; the frontier is concave, so a = 0.5-0.75 keeps about
-half to two thirds of the in-game gain for most of the frozen mean's
-transfer. On the 14-game heads, judged on Gundam only (its completion
-seed SD 0.021 over the base seeds): a = 0.75 gives Gundam completion
-0.145-0.152 vs the frozen 0.145, within noise.
+**Spur W: blends** (`levers_frontier_points.csv`, 3-seed means;
+`levers_frontier.png`): a = 0.1 keeps 99% of the gain at U5 completion
+0.064; a = 0.25, 92% at 0.082; a = 0.4, 80% at 0.099; a = 0.5, 71% at
+0.108; a = 0.75, 44% at 0.123 (the frozen mean 0.123; U5 deck AUC 0.641
+vs 0.641, intruder 0.797 vs 0.795). No weight gives retained gain ≥ 0.8
+**and** U5 completion ≥ the frozen mean's, so W as written fails; the
+frontier is concave, so a = 0.5-0.75 keeps about half to two thirds of
+the in-game gain for most of the frozen mean's transfer. On the 14-game
+heads, judged on Gundam only: a = 0.75 gives Gundam completion
+0.145-0.152 vs the frozen 0.145, within noise (`levers_blends.csv`).
 
 ## Proposed conclusions (for the human; not yet adopted)
 
 - **Problem: not met.** No encoder trained on the pool is above the
   frozen mean on U5 completion; the closest, the a = 0.75 blend, equals
   it while keeping 44% of the in-game gain.
-- **HA (information loss): refuted as framed.** Anchoring to the frozen
-  features does raise transfer over plain training (up to +7.4 SD on U5
-  deck AUC, rising with β), so the head does discard transferable
-  information, but no anchor beats blending the trained head with the
-  frozen mean afterwards at the same in-game cost. On this evidence a
-  training-time anchor (and, by extension, metric dojos used only to
-  keep frozen information) is a worse way to buy zero-shot transfer than
-  an output-space blend. One seed per anchor; the frontier gaps (1.7-6.6
-  SD) are large against that noise.
-- **HG (game-specific skill): refuted for 1-10 games.** Transfer does
-  not grow with the number of training games or with data volume; it
-  falls with how much the head is trained away from the frozen mean.
-  What co-occurrence training learns is game-specific: it lifts the
-  games it trains on (U5 deck AUC 0.59 → 0.86 when those games are in
-  training) and none it does not. Whether that changes at many more
-  games is untested (the pool has 10).
+- **HA: refuted as framed.** No anchor arm is above the blend frontier:
+  a training-time anchor toward frozen X behaves like a blend that is at
+  best as good as (recon β 1) and mostly worse than blending the trained
+  head with the frozen mean afterwards, at the same in-game cost. The
+  anchors' gain over plain training on the U5 mean comes from the four
+  games in the whitening fit and teacher build; on Gundam there is no
+  consistent gain. One seed per anchor.
+- **HG: refuted for 1-10 games.** Transfer to the held-out games does
+  not grow with the number of training games, the diet weight or the
+  TRAIN-deck count. What co-occurrence training learns lifts the games it
+  trains on (U5 deck AUC 0.59 → 0.86 when four of the five are in
+  training) and not the ones it does not. More games beyond 10 are
+  untested.
 - **Reading together (pre-registered): neither lever moves zero-shot
   transfer** at this head size and 100k steps. For new games the frozen
-  text features are the transferable part; a blend (or the E1/E4
-  frontier of the parent) is the practical dial between the goals.
+  text features are the transferable part, and an output-space blend is
+  the practical dial between the two goals.
 - **Next measure to build:** few-shot adaptation to a new game (a few
   hundred of its decks), the BERT-style use, against frozen and
   from-scratch baselines.
+- Promotions (on adoption): `experiments/TODO.md` item A (the frontier
+  result; anchors below it; few-shot as the next measure); the README
+  verdict; the architect session (an embedding with a blend weight, and
+  what metric dojos are for if not for zero-shot transfer).
 
 ## Open questions
 
@@ -425,3 +484,5 @@ seed SD 0.021 over the base seeds): a = 0.75 gives Gundam completion
   objective (masked-field prediction across games, cross-game pairs)?
 - Do real metric dojos (field prediction, not reconstruction of X) sit
   above the blend frontier on anything other than retention?
+- How far is each head from frozen X (CKA or neighbourhood overlap), and
+  does that distance, rather than game count, track transfer?

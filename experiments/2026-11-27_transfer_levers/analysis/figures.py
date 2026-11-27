@@ -1,8 +1,11 @@
 """The transfer frontier (results/levers_frontier.png), from
-results/levers_encoders.csv: retained in-game gain (x) against U5 deck AUC
-and U5 completion (two panels, one y-scale each). The pool control's
-blends are a line from the frozen mean (0) to the control head (1);
-anchor arms and game-count runs are points; the frozen mean is labelled.
+results/levers_encoders.csv and levers_frontier_points.csv: retained
+in-game gain (x) against U5 deck AUC and U5 completion (two panels, one
+y-scale each). The pool control's blends (mean of 3 seeds) are a line
+from the frozen mean (0) to the control heads (1); anchor arms and the
+control seeds are points; the frozen mean is labelled. Game-count runs
+are left out: their retained gain is measured mostly on games they did
+not train on, so this axis does not apply to them.
 
     PYTHONPATH=. python experiments/2026-11-27_transfer_levers/analysis/figures.py
 """
@@ -24,17 +27,12 @@ PANELS = (("u5.deck_auc", "U5 deck AUC"), ("u5.completion", "U5 completion recal
 
 def main() -> None:
     table = pd.read_csv(RESULTS / "levers_encoders.csv", index_col=0)
-    frontier = table[
-        table.index.str.endswith(":games10_d0")
-        | table.index.isin(["frozen_mean", "games10_d0"])
-    ].sort_values("retained_gain")
+    frontier = pd.read_csv(RESULTS / "levers_frontier_points.csv").sort_values(
+        "retained_gain"
+    )
     groups = (
         ("relational anchor (β 0.3, 1, 3)", table.index.str.startswith("anchor_rel")),
         ("recon anchor (β 0.3, 1, 3)", table.index.str.startswith("anchor_recon")),
-        (
-            "game count (k = 1, 3, 5)",
-            (table.kind == "games") & ~table.index.str.startswith("games10"),
-        ),
         ("pool control (3 seeds)", table.index.str.startswith("games10_d0")),
     )
     figure, axes = plt.subplots(1, 2, figsize=(10, 4.2), dpi=THEME.dpi)
@@ -47,7 +45,7 @@ def main() -> None:
             color=THEME.text_secondary,
             linewidth=2,
             zorder=2,
-            label="blend of frozen and control (arm W)",
+            label="blend of frozen and control, 3-seed mean (arm W)",
         )
         for slot, (label, mask) in enumerate(groups):
             part = table[mask]
