@@ -95,9 +95,26 @@ class GameUnits:
     weight: torch.Tensor
 
     def packed(self, rows: torch.Tensor) -> torch.Tensor:
+        """Padded: [B, U, 769] (unit vectors, then the weight; 0 = padding)."""
         index = self.index[rows]
         x = self.values[index.clamp(min=0)]
         return torch.cat([x, self.weight[rows].unsqueeze(-1)], dim=-1)
+
+    def ragged(self, rows: torch.Tensor) -> torch.Tensor:
+        """Only the real units: float32 [N + 1, 770], one row per unit
+        (vector, weight, the batch row it belongs to), then a header row
+        whose weight column holds B. SetHead pools it by segment, which is
+        the padded pooling's arithmetic without the padding (checked in
+        smoke_units.py). One host sync (the real-unit count)."""
+        index = self.index[rows]
+        real = index >= 0
+        owner = torch.arange(rows.shape[0], device=index.device).unsqueeze(1).expand_as(index)[real]
+        x = self.values[index[real]].float()
+        weight = self.weight[rows][real].float()
+        header = torch.zeros((1, WIDTH + 2), device=x.device)
+        header[0, WIDTH] = rows.shape[0]
+        body = torch.cat([x, weight.unsqueeze(1), owner.unsqueeze(1).float()], dim=1)
+        return torch.cat([body, header])
 
     @property
     def max_units(self) -> int:
@@ -317,6 +334,8 @@ class SetHead(torch.nn.Module):
         self.output_dim = mlp.output_dim
 
     def forward(self, packed: torch.Tensor) -> torch.Tensor:
+        if packed.dim() == 2:
+            return self.mlp(self._pool_ragged(packed))
         x, weight = packed[..., :WIDTH], packed[..., WIDTH]
         if self.pool == Pool.ATTENTION:
             pooled = self.attention(TokenEncoding(x, (weight > 0).to(x.dtype)))
@@ -324,3 +343,24 @@ class SetHead(torch.nn.Module):
             total = weight.sum(1, keepdim=True).clamp(min=1e-6)
             pooled = (x * weight.unsqueeze(-1)).sum(1) / total
         return self.mlp(pooled)
+
+    def _pool_ragged(self, packed: torch.Tensor) -> torch.Tensor:
+        """GameUnits.ragged's layout -> [B, 768]: the same pooling as the
+        padded path (AttentionPooling's scores and softmax; the weighted
+        mean), per segment."""
+        batch = int(packed[-1, WIDTH].item())
+        body = packed[:-1]
+        x, weight, owner = body[:, :WIDTH], body[:, WIDTH], body[:, WIDTH + 1].long()
+        if self.pool == Pool.ATTENTION:
+            attention = self.attention
+            scores = (x @ attention.queries.to(x.dtype).T).squeeze(1) / attention.input_dim ** 0.5
+            top = torch.full((batch,), -torch.inf, device=x.device).scatter_reduce(
+                0, owner, scores, reduce="amax", include_self=True)
+            e = torch.exp(scores - top[owner])
+            total = torch.zeros(batch, device=x.device).index_add(0, owner, e)
+            share = e / total[owner]
+        else:
+            total = torch.zeros(batch, device=x.device).index_add(0, owner, weight)
+            share = weight / total[owner].clamp(min=1e-6)
+        return torch.zeros((batch, WIDTH), device=x.device, dtype=x.dtype).index_add(
+            0, owner, share.unsqueeze(1) * x)

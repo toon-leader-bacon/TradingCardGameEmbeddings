@@ -54,6 +54,9 @@ from src.training.resident_training.resident_trainer import ResidentTrainer
 
 _logger = logging.getLogger("granular_training")
 working_set_gib = scorer.working_set_gib
+# Units whose padded batches are mostly padding: gathered ragged (pilots:
+# hybrid 3.1x faster ragged; field 1.4x and token 1.8x faster padded)
+RAGGED_UNITS = frozenset({Units.HYBRID})
 # The attention query's init stream, apart from the head's
 QUERY_SEED_OFFSET = 1000
 TABLES_FOR = {
@@ -70,9 +73,10 @@ class UnitSource:
     """Satisfies BatchSource: the inner GroupSource with its gather
     swapped for its game's unit gather."""
 
-    def __init__(self, inner, units) -> None:
+    def __init__(self, inner, units, ragged: bool) -> None:
         self._inner = inner
         self._units = units
+        self._ragged = ragged
 
     @property
     def name(self) -> str:
@@ -86,6 +90,10 @@ class UnitSource:
         return self._inner.draw(split, generator)
 
     def features_of(self, batch) -> torch.Tensor:
+        # Both gathers pool identically (smoke_units.py); the faster one per
+        # arm: ragged only where padding dominates (Log, pilots)
+        if self._ragged:
+            return self._units.ragged(batch.rows)
         return self._units.packed(batch.rows)
 
     def loss(self, embeddings, batch):
@@ -116,7 +124,9 @@ def unit_sources(sources, inputs_by_game, builder: UnitBuilder, shelf) -> tuple[
     values = next(iter(stores.values())).values
     stats["values_rows"] = int(values.shape[0])
     stats["values_gib"] = values.numel() * 2 / 2**30
-    wrapped = [UnitSource(s, stores[_game_of(s, inputs_by_game)]) for s in sources]
+    ragged = builder.arm.units in RAGGED_UNITS
+    stats["gather"] = "ragged" if ragged else "padded"
+    wrapped = [UnitSource(s, stores[_game_of(s, inputs_by_game)], ragged) for s in sources]
     return wrapped, stats
 
 

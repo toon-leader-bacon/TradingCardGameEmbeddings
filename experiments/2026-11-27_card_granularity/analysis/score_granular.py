@@ -71,11 +71,8 @@ class ArmEmbedder:
             part = raws[start : start + block]
             builder = self._new_builder() if token_arm else self._builder
             units = builder.build_many([part])[0]
-            packed = units.packed(torch.arange(len(part), device=DEVICE)).float()
-            if self._arm.units == Units.CARD:
-                result = self._head(packed[:, 0, :768])
-            else:
-                result = self._head(packed)
+            packed = units.ragged(torch.arange(len(part), device=DEVICE))
+            result = self._head(packed)
             empty = torch.tensor([r is None for r in part], device=DEVICE)
             result[empty] = 0
             if out is None:
@@ -85,6 +82,15 @@ class ArmEmbedder:
                 del builder, units, packed
                 torch.cuda.empty_cache()
         return out
+
+
+@torch.no_grad()
+def _card_embeddings(head, plan) -> torch.Tensor:
+    """A card arm's head over the plan's X (the project's rows), in blocks;
+    zero at the sentinel."""
+    out = torch.cat([head(plan.x[i : i + TABLE_BLOCK].float()) for i in range(0, plan.x.shape[0], TABLE_BLOCK)])
+    out[plan.rows.unknown_row] = 0
+    return out
 
 
 def runs_to_score(done: set[str], match: str | None) -> list:
@@ -110,19 +116,9 @@ def main() -> int:
         if FROZEN in done:
             return 0
         plans = gs.build_plans()
-        shelf = CardShelf()
-        card = saved_table("card")
-        from granular_units import card_text
-
-        def frozen(plan):
-            raws = gs.raw_by_row(plan.rows, shelf)
-            out = torch.zeros((len(raws), 768), device=DEVICE)
-            rows = [i for i, r in enumerate(raws) if r is not None]
-            out[torch.tensor(rows, device=DEVICE)] = card.vectors_of(
-                [card_text(raws[i]) for i in rows]).float().to(DEVICE)
-            return out
-
-        gs.append(OUTPUT / "scores.csv", FROZEN, FROZEN, "frozen", gs.score_embeddings(frozen, plans))
+        # today's X itself (the cache's rows; zeros at the sentinel)
+        gs.append(OUTPUT / "scores.csv", FROZEN, FROZEN, "frozen",
+                  gs.score_embeddings(lambda plan: plan.x.float(), plans))
         return 0
     runs = runs_to_score(done, args.match)[: args.limit]
     _logger.info("%d heads to score: %s", len(runs), [r.name for r in runs])
@@ -139,7 +135,11 @@ def main() -> int:
         if arm.units in (Units.TOKEN, Units.HYBRID) and stages is None:
             stages = FrozenStages()
         embedder = ArmEmbedder(arm, head, stages, counter)
-        embeddings = {plan.game: embedder.embed(raws[plan.game]) for plan in plans}
+        if arm.units == Units.CARD:
+            # card arms trained on the project's X (the cache's rows): score on it too
+            embeddings = {plan.game: _card_embeddings(head, plan) for plan in plans}
+        else:
+            embeddings = {plan.game: embedder.embed(raws[plan.game]) for plan in plans}
         rows = gs.score_embeddings(lambda plan: embeddings[plan.game], plans)
         gs.append(OUTPUT / "scores.csv", run.name, arm.name, "granular", rows)
         del embedder, embeddings, head

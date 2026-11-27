@@ -556,6 +556,29 @@ Rule from here: one GPU job at a time; free memory checked before each.
   of GPU) overlapped the start of Q4, against the one-job rule; memory
   stayed clear (Q4 was still building its plans).
 
+### 2026-11-27 16:45 · Q4's parity gate failed; the control now uses the project's X
+
+What: Q4 stopped at its parity check (`results/probe_parity.csv`): this
+experiment's whole-card table against the feature cache's X has mean
+cosine 0.99993-0.99998 per game, but 412 of 105,073 rows (0.4%) fall
+below the pre-registered 0.999 per row, the lowest 0.949 (one Yu-Gi-Oh
+card). Diagnosis: fp16 encodings depend on batch composition (the smoke
+test measured up to 0.25 absolute difference per token for one text
+alone against in a batch, at cosine ≥ 0.9998); the table was encoded in
+length-sorted batches, the cache's rows in whatever batches first wrote
+them. Not a units bug. Truncation: 60 cards exceed 384 tokens (50 MTG,
+7 Dragon Ball Masters, 2 Digimon, 1 Dominion; `results/truncation.csv`).
+Response (before any arm was scored): every card-level input is the
+project's own X (`plan.x`, the cache's rows): Q4's card_mean control, Q5's
+card arms at scoring (they train on exactly those rows), and the frozen
+mean reference. card_mmm and the field arms use this experiment's
+tables, which carry the same order of batch noise as any re-encode. The
+parity numbers are kept as a record; the check no longer stops the run.
+
+- 2026-11-27 17:05 · pilots (padded) done, all exit 0; hybrid ~3 h at 100k steps → ragged gather → [bench note](bench_notes/2026-11-27_1705_pilots_padded.md)
+
+- 2026-11-27 17:20 · pilots (ragged) done, all exit 0; gather chosen per arm (ragged for hybrid only); main queue ~4 h → [bench note](bench_notes/2026-11-27_1720_pilots_ragged.md)
+
 ## Results
 
 ### Q1 · Field density
@@ -653,6 +676,40 @@ candidate set):
   ((b): 0.81 against 0.47-0.60): the encoder adds nothing over
   string overlap there.
 
+
+### Q4 · Linear information by granularity (probe C)
+
+`results/probe_by_granularity_summary.csv`, `results/probe_by_granularity.csv`,
+`results/probe_by_granularity.png`; raw scores
+`data/runs/2026-11-27_card_granularity/q4/scores.csv`. Ridge from X to the
+TRAIN teacher, predictions out of sample for every card, scored on the
+TEST decks (512 per game); 0.5 = chance. Held-out-anchor deck AUC (anchors
+are TEST-tier cards), macro over the 14 teacher games:
+
+| arm | width | held-out-anchor AUC | − card_mean | games above card_mean | deck AUC (all) | completion | R² (covered rows, out of fold) |
+|---|---|---|---|---|---|---|---|
+| card_mean (today's X) | 768 | 0.8005 | 0 | - | 0.804 | 0.151 | 0.165 |
+| card_mmm (mean ⊕ max ⊕ min) | 2,304 | 0.8014 | +0.001 | 7 | 0.801 | 0.147 | 0.175 |
+| field_tokmean | 768 | 0.8149 | +0.014 | 10 | 0.812 | 0.157 | 0.165 |
+| field_mean | 768 | 0.8357 | +0.035 | 12 | 0.837 | 0.169 | 0.201 |
+| value_concat | 768 × keys | 0.8393 | +0.039 | 12 | 0.846 | 0.178 | 0.254 |
+| field_concat | 768 × keys (mean 10,862) | **0.8452** | **+0.045** | **14** | 0.851 | 0.179 | 0.256 |
+
+- field_concat against card_mmm (the wider whole-card control): +0.044.
+- Without Dominion (whose deck metric the parent calls suspect; it
+  swings 0.45-0.67 across arms): card_mean 0.827, field_mean 0.849,
+  field_concat 0.864, value_concat 0.864.
+- Per game (`probe_by_granularity.csv`): field_concat gains most in
+  Lorcana (+0.095), Star Wars Unlimited (+0.075), Battle Spirits Saga
+  (+0.065), One Piece (+0.039) and Hearthstone (+0.034), and nothing in
+  the two largest rules-text games, MTG (0.853 → 0.854) and Yu-Gi-Oh
+  (0.755 → 0.757). Pokémon gains with values alone (0.854 → 0.894).
+- Reading the equal-width arms: field_tokmean weights tokens as card_mean
+  does but encodes each field without the others, and is **+0.014
+  above** it, so losing the context between fields costs nothing a
+  linear map can see. Giving each field equal weight (field_mean) adds a
+  further +0.021, and keeping fields apart (concatenation) a further
+  +0.010.
 
 ## Conclusions
 

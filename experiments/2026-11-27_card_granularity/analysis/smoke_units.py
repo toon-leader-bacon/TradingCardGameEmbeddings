@@ -79,8 +79,15 @@ def main() -> None:
                             name, float(aligned), float(cosine.mean()))
         mlp = ResidualMlpEmbeddingHead(768, 256, hidden_dim=512, num_blocks=3).to(DEVICE)
         head = SetHead(arm.pool, mlp).to(DEVICE)
-        out = head(stores[0].packed(torch.arange(1, len(games[0]), device=DEVICE)).float())
-        assert out.shape == (len(games[0]) - 1, 256) and torch.isfinite(out).all(), name
+        if arm.units != Units.CARD:
+            torch.nn.init.normal_(head.attention.queries, std=3.0) if hasattr(head, "attention") else None
+        for store, raws in zip(stores, games):
+            rows = torch.arange(1, len(raws), device=DEVICE)
+            padded = head(store.packed(rows).float())
+            ragged = head(store.ragged(rows))
+            assert padded.shape == (len(raws) - 1, 256) and torch.isfinite(padded).all(), name
+            gap = float((padded - ragged).abs().max())
+            assert gap < 1e-4, (name, "ragged differs from padded", gap)
         print(f"{name}: ok; max units {[s.max_units for s in stores]}, values rows {stores[0].values.shape[0]}")
 
 
