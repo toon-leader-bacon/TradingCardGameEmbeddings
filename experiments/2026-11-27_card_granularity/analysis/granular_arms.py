@@ -37,6 +37,7 @@ from src.encoder_model.pooling.attention_pooling import AttentionPooling
 from src.encoder_model.text_encoder import TokenEncoding
 
 ENCODER_MAX_TOKENS = 384
+TOKEN_ENCODE_BLOCK = 4096
 
 
 class Units(StrEnum):
@@ -119,8 +120,9 @@ class UnitBuilder:
     sentinel: no units) for one arm. Every game built by one build_many
     call shares one values tensor: the arm's distinct unit vectors (a
     deduplicated table) followed by any token states (token and hybrid
-    arms). Token states are encoded to the CPU and copied once into the
-    final device tensor, so VRAM never holds two copies."""
+    arms). Token rows are planned from the tokenizer's counts first; the
+    one device tensor is then allocated and the states encoded straight
+    into it, so neither RAM nor VRAM ever holds a second copy."""
 
     def __init__(self, arm: Arm, tables: dict[str, UnitTable], stages: FrozenStages | None,
                  counter: TokenCounter, device: torch.device) -> None:
@@ -132,7 +134,7 @@ class UnitBuilder:
         self._rows_of: dict[str, int] = {}
         self._table_chunks: list[torch.Tensor] = []
         self._table_size = 0
-        self._token_chunks: list[torch.Tensor] = []
+        self._pending_tokens: list[str] = []  # planned, not yet encoded
         self._token_size = 0
         self._tokens_of: dict[str, tuple[int, int]] = {}  # long text -> (start, count)
         self._pairs: dict[str, tuple[str, str]] = {}  # field text -> (value text, key text)
@@ -154,10 +156,33 @@ class UnitBuilder:
         total = self._table_size + self._token_size
         values = torch.empty((max(total, 1), WIDTH), dtype=torch.float16, device=self._device)
         offset = 0
-        for chunk in self._table_chunks + self._token_chunks:
+        for chunk in self._table_chunks:
             values[offset : offset + chunk.shape[0]] = chunk.to(self._device)
             offset += chunk.shape[0]
+        self._encode_pending(values)
         return values
+
+    def _encode_pending(self, values: torch.Tensor) -> None:
+        """Encode the planned token texts into their rows of values (after
+        the table), in length order, a block at a time."""
+        if not self._pending_tokens:
+            return
+        if self._stages is None:
+            raise ValueError(f"{self.arm.name} needs the frozen stages to encode tokens")
+        pending = sorted(self._pending_tokens, key=len)
+        self._pending_tokens = []
+        for start in range(0, len(pending), TOKEN_ENCODE_BLOCK):
+            block = pending[start : start + TOKEN_ENCODE_BLOCK]
+            states, lengths = self._stages.token_states(block, device=str(self._device))
+            cursor = 0
+            for text, count in zip(block, lengths.tolist()):
+                row, planned = self._tokens_of[text]
+                if count != planned:
+                    raise AssertionError(f"planned {planned} tokens, encoded {count}: {text[:80]!r}")
+                at = self._table_size + row
+                values[at : at + count] = states[cursor : cursor + count]
+                cursor += count
+            del states
 
     def _row_entries(self, raws: Sequence[dict | None]):
         per_row: list[list[int]] = []
@@ -248,20 +273,14 @@ class UnitBuilder:
         return [1.0] * len(texts)
 
     def _encode_tokens(self, texts: Sequence[str]) -> None:
-        """Encode the texts not yet held; record each one's token rows."""
+        """Plan token rows for the texts not yet planned: the tokenizer's
+        count plus CLS and SEP, capped at the encoder's truncation."""
         missing = [t for t in dict.fromkeys(texts) if t not in self._tokens_of]
-        if not missing:
-            return
-        if self._stages is None:
-            raise ValueError(f"{self.arm.name} needs the frozen stages to encode tokens")
-        order = sorted(missing, key=len)
-        values, lengths = self._stages.token_states(order)  # CPU
-        start = 0
-        for text, count in zip(order, lengths.tolist()):
-            self._tokens_of[text] = (self._token_size + start, count)
-            start += count
-        self._token_chunks.append(values)
-        self._token_size += values.shape[0]
+        for text, n in zip(missing, self._counter.many(missing)):
+            count = min(n + 2, ENCODER_MAX_TOKENS)
+            self._tokens_of[text] = (self._token_size, count)
+            self._token_size += count
+            self._pending_tokens.append(text)
 
 
 def long_field_token_total(raws: Sequence[dict], counter: TokenCounter) -> int:

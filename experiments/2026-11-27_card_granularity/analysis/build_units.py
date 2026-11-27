@@ -80,6 +80,7 @@ def main() -> None:
         writer.writerows(rows)
     _logger.info("distinct texts: %s", {n: len(t) for n, t in texts.items()})
 
+    del cards, counter  # only the texts are needed from here
     stages = FrozenStages()
     for name in ("key", "key_human", "field", "value", "sentence", "card"):
         began = time.perf_counter()

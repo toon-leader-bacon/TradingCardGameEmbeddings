@@ -26,7 +26,7 @@ from math import comb
 
 import torch
 
-from granular_units import EXPERIMENT, binder_cards, humanised_key, key_text, unit_table
+from granular_units import EXPERIMENT, binder_cards, humanised_key, key_text, saved_table
 
 RESULTS = EXPERIMENT / "results"
 MIN_SHARE = 0.01
@@ -113,6 +113,12 @@ def shares_substring(a: str, b: str) -> bool:
     humanised names, spaces removed (`colors`/`color`, `type`/`types`)."""
     x = humanised_key(a).replace(" ", "")
     y = humanised_key(b).replace(" ", "")
+    # Correction (Log, Q3 results): a name shorter than SUBSTRING has no
+    # 4-character piece, so `hp`/`hp` slipped through; such a name counts as
+    # shared when it appears whole in the other
+    shorter, longer = sorted((x, y), key=len)
+    if len(shorter) < SUBSTRING:
+        return shorter in longer
     return any(x[i : i + SUBSTRING] in y for i in range(len(x) - SUBSTRING + 1))
 
 
@@ -181,7 +187,7 @@ def main() -> None:
     scorers = []
     for form, render, table_name in (("as_written", key_text, "key"),
                                       ("humanised", humanised_key, "key_human")):
-        table = unit_table(table_name, {render(n) for n in names}, None)
+        table = saved_table(table_name)
         vectors = torch.nn.functional.normalize(table.vectors_of([render(n) for n in names]).float(), dim=1)
         scorers.append(({"form": form, "scorer": "encoder"}, vectors @ vectors.T))
     scorers.append(({"form": "humanised", "scorer": "trigram"}, trigram_similarity(names)))

@@ -38,7 +38,7 @@ from granular_units import (  # noqa: E402
     card_text,
     compact,
     field_text,
-    unit_table,
+    saved_table,
 )
 
 RESULTS = EXPERIMENT / "results"
@@ -195,17 +195,22 @@ def plot(rows: list[dict]) -> None:
 
 
 def resolution_rows(cards, fields, values, no_specials: NoSpecials) -> list[dict]:
+    """Q2. Three centrings, for both specials settings: none; background
+    (the mean of BACKGROUND sampled distinct field texts, encoded the same
+    way); key (the key's own mean vector: per-field centring)."""
     rng = random.Random(SEED)
-    background = fields.vectors_of(rng.sample(list(fields.texts), BACKGROUND)).float()
-    centre = background.mean(0)
+    sample = rng.sample(list(fields.texts), BACKGROUND)
+    centres = {True: fields.vectors_of(sample).float().mean(0),
+               False: no_specials.vectors_of(sample).float().mean(0)}
     rows = []
-    a, b = background[:2000], background[2000:4000]
-    for centred in (False, True):
-        ca, cb = (a - centre, b - centre) if centred else (a, b)
-        value = (torch.nn.functional.normalize(ca, dim=1) * torch.nn.functional.normalize(cb, dim=1)).sum(1).mean()
-        rows.append({"game": "-", "key": "random pairs of field texts", "form": "field",
-                     "kind": "baseline", "specials": True, "centred": centred, "values": 2000,
-                     "adjacent": float(value)})
+    for specials, table in ((True, fields), (False, no_specials)):
+        x = table.vectors_of(sample[:4000]).float()
+        for centring in ("none", "background"):
+            z = x - centres[specials] if centring == "background" else x
+            z = torch.nn.functional.normalize(z, dim=1)
+            rows.append({"game": "-", "key": "random pairs of field texts", "form": "field",
+                         "kind": "baseline", "specials": specials, "centring": centring,
+                         "values": 2000, "adjacent": float((z[:2000] * z[2000:]).sum(1).mean())})
     for kind, keys in (("numeric", NUMERIC), ("categorical", CATEGORICAL)):
         for game, key in keys:
             distinct = {}
@@ -226,19 +231,26 @@ def resolution_rows(cards, fields, values, no_specials: NoSpecials) -> list[dict
                 for specials in (True, False):
                     table = (fields if form == "field" else values) if specials else no_specials
                     x = table.vectors_of(texts).float()
-                    for centred in (False, True):
-                        z = x - centre if centred and specials else x
-                        if centred and not specials:
-                            z = x - x.mean(0)  # no no-specials background: centre on the key
+                    for centring in ("none", "background", "key"):
+                        if centring == "background":
+                            z = x - centres[specials]
+                        elif centring == "key":
+                            z = x - x.mean(0)
+                        else:
+                            z = x
                         z = torch.nn.functional.normalize(z, dim=1)
                         c = z @ z.T
                         upper = torch.triu(torch.ones_like(c, dtype=torch.bool), 1)
                         row = {"game": game, "key": key, "form": form, "kind": kind,
-                               "specials": specials, "centred": centred, "values": len(items),
+                               "specials": specials, "centring": centring, "values": len(items),
                                "mean_pair": float(c[upper].mean())}
                         if kind == "numeric":
                             numbers = torch.tensor([i[2] for i in items])
-                            step = 1000.0 if numbers.max() >= 1000 else 10.0 if numbers.max() > 100 else 1.0
+                            # the most common gap between consecutive values (1 for cmc,
+                            # 10 for hp, 1,000 for One Piece power); robust to outliers
+                            # such as MTG's Gleemax (cmc 1,000,000)
+                            gaps = (numbers[1:] - numbers[:-1]).tolist()
+                            step = max(set(gaps), key=gaps.count)
                             gap = (numbers[:, None] - numbers[None, :]).abs()
                             adjacent, distant = upper & (gap == step), upper & (gap >= 5 * step)
                             row.update(step=step,
@@ -258,11 +270,17 @@ def write(path, rows: list[dict]) -> None:
 
 
 def main() -> None:
+    import sys
+
+    q2_only = "--q2-only" in sys.argv
     cards = binder_cards()
-    fields = unit_table("field", {field_text(k, v) for rs in cards.values() for r in rs for k, v in r.items()}, None)
-    values = unit_table("value", {compact(v) for rs in cards.values() for r in rs for v in r.values()}, None)
-    card_table = unit_table("card", {card_text(r) for rs in cards.values() for r in rs}, None)
+    fields = saved_table("field")
+    values = saved_table("value")
+    card_table = saved_table("card")
     no_specials = NoSpecials(FrozenStages())
+    if q2_only:
+        write(RESULTS / "short_field_resolution.csv", resolution_rows(cards, fields, values, no_specials))
+        return
     keys = sampled_keys(cards)
     rows = density_rows(keys, fields, no_specials, cards, card_table)
     write(RESULTS / "field_density.csv", rows)

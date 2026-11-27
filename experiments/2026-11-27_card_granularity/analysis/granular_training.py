@@ -22,7 +22,7 @@ from pathlib import Path
 import torch
 
 from granular_arms import ARMS, SetHead, UnitBuilder, Units
-from granular_scoring import raw_by_row
+from granular_scoring import raw_by_row, scorer
 from granular_units import FrozenStages, TokenCounter, saved_table
 from scripts.run_resident_training import create_run_directory, log_structure_counts
 from src.run_logging import (
@@ -53,6 +53,7 @@ from src.training.resident_training.resident_config import parse_resident_config
 from src.training.resident_training.resident_trainer import ResidentTrainer
 
 _logger = logging.getLogger("granular_training")
+working_set_gib = scorer.working_set_gib
 # The attention query's init stream, apart from the head's
 QUERY_SEED_OFFSET = 1000
 TABLES_FOR = {
@@ -175,8 +176,12 @@ def main() -> int:
         torch.cuda.reset_peak_memory_stats()
         trainer.train()
         peak = torch.cuda.max_memory_allocated() / 2**30
-        _logger.info("peak VRAM allocated during training: %.2f GiB", peak)
-        (config.run_directory / "peak_vram.json").write_text(json.dumps({"peak_allocated_gib": peak}))
+        _, peak_ram = working_set_gib()
+        _logger.info("peak VRAM allocated during training: %.2f GiB; process peak working set %.2f GiB",
+                     peak, peak_ram)
+        (config.run_directory / "peak_vram.json").write_text(json.dumps(
+            {"peak_allocated_gib": peak, "peak_working_set_gib": peak_ram,
+             "train_seconds": time.perf_counter() - started}))
     return 0
 
 

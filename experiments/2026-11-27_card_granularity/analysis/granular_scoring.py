@@ -35,14 +35,15 @@ U5 = (GameId.GUNDAM, GameId.HEARTHSTONE, GameId.FLESH_AND_BLOOD, GameId.ONE_PIEC
 
 
 def build_plans(games: set[GameId] | None = None) -> list:
-    """The parent's TEST-pass plans (every game it scores, or `games`),
-    built through the reference checkpoint's feature cache. Holdout: the
-    reference's (seed 0, 8:1:1; Gundam TEST, Gwent VALIDATION)."""
+    """The parent's TEST-pass plans (every game it scores, or `games`).
+    X comes from the games10_d0 model's frozen stages (the same whitening
+    as the reference checkpoint; Q4's parity check confirms it), through
+    its feature cache's disk tier only: no pinned 4 GiB RAM tier. Holdout:
+    the reference's (seed 0, 8:1:1; Gundam TEST, Gwent VALIDATION)."""
     started = time.perf_counter()
-    device = torch.device("cuda")
     holdout = scorer.load_checkpoint_holdout(scorer.REFERENCE)
     shelf = scorer.CardShelf()
-    x_model = scorer.load_checkpoint_model(scorer.REFERENCE, device, "fp16", keep_feature_cache=True)
+    x_model = x_model_without_ram_tier()
     with scorer.closing_feature_cache(x_model):
         plans = [
             scorer.build_plan(game, role, TEST, x_model, shelf, holdout)
@@ -53,6 +54,23 @@ def build_plans(games: set[GameId] | None = None) -> list:
     torch.cuda.empty_cache()
     _logger.info("%d games built in %.0f s", len(plans), time.perf_counter() - started)
     return plans
+
+
+def x_model_without_ram_tier():
+    """The games10_d0 model (frozen stages for X; its head is never used)
+    with its feature cache's RAM tier removed, on the GPU."""
+    import yaml
+
+    from granular_units import MODEL_CONFIG
+    from src.training.common.config_parsing.config_section import ConfigSection
+    from src.training.common.config_parsing.model_parsing import parse_model
+    from src.training.common.model_building import build_model
+
+    document = yaml.safe_load(MODEL_CONFIG.read_text(encoding="utf-8"))
+    section = dict(document["model"])
+    section["feature_cache"] = {k: v for k, v in section["feature_cache"].items() if k != "ram"}
+    spec = parse_model(ConfigSection(section, "config.model"))
+    return build_model(spec, seed=0, compute_precision="fp16").to("cuda")
 
 
 def holdout():

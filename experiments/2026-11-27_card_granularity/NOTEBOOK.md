@@ -483,7 +483,176 @@ Next: per the project's rule for memory stops, no retry without the
 human's OK. When retried: one job at a time (encoding first, then the
 pilot), memory checked before each.
 
+### 2026-11-27 · Environment check and memory cuts (human: "check the environment ... then you have go")
+
+What: the human asked what else holds memory and for a smaller footprint
+before the retry, then gave the go.
+Seen (no job running): commit 25.2 of 38.4 GB, 15.5 GB physical free.
+Firefox 9.6 GB private over 20 processes (kept open on purpose: it keeps
+the machine awake, so pre-sleep is an unlikely cause of the stop),
+Cursor 3.7 GB, Claude Code 1.7 GB, Steam's web helper 1.3 GB. Also 67
+stale `tail -F | grep` log watchers from monitors of earlier sessions
+(14 Oct - 27 Nov, all on finished runs' logs, orphaned): stopped. Headroom
+for jobs: about 13 GB of commit.
+The likely trigger, found in the code: the run config's feature cache has
+a pinned RAM tier of 4 GiB, preallocated (non-pageable) on its first put,
+and building X promotes disk hits into it; the scorer's reference model
+carried the same tier. Changes (memory only; no number changes, since a
+cached row is rounded the same whatever tier serves it, and nothing had
+run yet):
+1. Q5 configs drop `model.feature_cache.ram` (the regenerated diff
+   against `games10_d0.yaml` adds exactly that removal).
+2. The scorer's and Q4's X comes from the games10_d0 frozen stages with
+   the disk tier only (Q4's parity check covers it).
+3. Token states (token8, hybrid) are planned from tokenizer counts, then
+   encoded straight into one preallocated GPU tensor; before, they were
+   staged on the CPU (about 6 GiB for token8) and copied. Every encoded
+   length is checked against the plan.
+4. Q4 builds its ridge inputs on the GPU, not as float32 copies in RAM
+   (up to ~2 GB for MTG's concatenation).
+5. `build_units.py` frees the parsed binder before encoding.
+Rule from here: one GPU job at a time; free memory checked before each.
+
+### 2026-11-27 16:00-16:25 · Units encoded, smoke test, Q3 run (and a rule correction)
+
+- `build_units.py` re-run alone (`data/runs/2026-11-27_card_granularity/build_units_2.log`):
+  done in 1,561 s, no memory trouble. Distinct texts: 200,162 field,
+  197,831 value, 148 key, 136,717 sentence parts, 105,073 whole cards
+  (`results/unit_counts.csv`). The field table saved before the stop was
+  reused (1 s).
+- `analysis/smoke_units.py` (`data/runs/.../smoke_units.txt`): every arm
+  passes on 12 cards each of MTG, Pokémon and Dominion. Token rows are
+  checked against a direct encode by argmax alignment (≥ 0.98) and mean
+  cosine (≥ 0.995), not by absolute values: the same text encoded alone
+  or in a batch already differs by up to 0.25 in fp16 (measured), while
+  alignment was 100% and mean cosine ≥ 0.9998.
+- Readers now load tables as built (`saved_table`); `unit_table`'s
+  exact-text check refused subsets (Q3's keys, Q4's 14 games).
+- **Q3 ran, then a correction.** With the rule as written, set (c)
+  ("no shared substring of 4 or more characters") let identical short
+  names through: `hp` has no 4-character piece, so `hp`/`hp` passed and
+  matched at cosine 1.000, against the set's purpose (no shared
+  spelling). Seen in the first output (`hp`'s nearest was `pokemon.hp`).
+  Corrected: a name shorter than 4 characters counts as shared when it
+  appears whole in the other (`hp`/`hp_loss`, `def`/`defense`). Both
+  outputs are kept: `results/key_alignment_summary_literal_rule.csv`
+  (first) and `results/key_alignment_summary.csv` (corrected). Under
+  either, H2 is not supported (Results).
+
+### 2026-11-27 16:25-16:40 · Q1 and Q2 run; Q2 re-cut
+
+- `field_density.py` ran (`data/runs/.../field_density.log`).
+- Q2's first cut changed two things at once: the no-specials rows were
+  centred on each key's own mean, the with-specials rows on the corpus
+  background. Re-cut (`--q2-only`, the same encodings): all three
+  centrings (none; background; per key) for both specials settings.
+  Per-key centring is kept as its own column because it is the
+  "per-field whitening" option the human raised.
+- Q4 launched alone after this (free RAM 17.4 GB, commit 24.9 of 38.4 GB).
+- Q2 re-run once more: the adjacent-step rule keyed on the maximum value
+  picked 1,000 for MTG cmc because of Gleemax (cmc 1,000,000), leaving
+  cmc without adjacent pairs; the step is now the commonest gap between
+  consecutive values. Only cmc's row changed. This re-run (about 2 min
+  of GPU) overlapped the start of Q4, against the one-job rule; memory
+  stayed clear (Q4 was still building its plans).
+
 ## Results
+
+### Q1 · Field density
+
+`results/field_density.csv`, `results/field_density_correlations.csv`,
+`results/field_density.png`. PR = participation ratio of a key's sampled
+distinct field vectors (frozen whitened mean; at most n − 1).
+
+- **58 keys** have ≥ 200 distinct values, from 5 to 536 characters of
+  mean value length. PR at 200 samples runs from 7.3 (MTG `legalities`)
+  to 49.9 (MTG `oracle_text`): **largest / smallest = 6.8** (bar 3).
+- Spearman ρ of PR with mean value length = **0.678** (bar 0.6;
+  p < 0.001). But the number of distinct values predicts PR as well
+  (ρ 0.679), and so does the SD of value length (0.682): length,
+  spread and cardinality move together, and this design cannot say
+  which one drives PR.
+- Secondary, 112 keys with ≥ 20 distinct values at 20 samples (this
+  includes short keys such as Pokémon `hp`, MTG `power`, `colors`): ρ
+  0.617 with length, 0.691 with the number of distinct values; ratio
+  7.1. Short numeric and categorical keys sit at PR 2.7-4.6 of a possible
+  19 (Pokémon `hp` 2.7, MTG `colors` 3.9, MTG `power` 4.6).
+- Without CLS and SEP in the mean: ρ 0.608 (200 samples), PR nearly
+  unchanged key by key; the specials are not what makes short fields
+  low-dimensional.
+- **Exceptions that matter for a length rule:** Hearthstone `text` is
+  short (63 characters) but among the densest (PR 48.4, rules text
+  only); MTG `legalities` is long (145 characters) and the least dense
+  (PR 7.3: lists from a small vocabulary of format names); MTG `set`
+  (5 characters) is at PR 10.1 but needs 55 components for 90% of its
+  variance, a long tail.
+- **Scale:** whole-card vectors have PR 35-64 per game (200 samples),
+  the same range as the rules-text fields alone (40-50): the whole-card
+  mean is about as varied as its rules text.
+
+### Q2 · Short-field resolution
+
+`results/short_field_resolution.csv`. Cosines between distinct values of
+one key; "adjacent" = values one step apart (1; 10 for Pokémon `hp`;
+1,000 for One Piece `power`). Random pairs of distinct field texts:
+0.225 raw, 0.003 background-centred.
+
+| key | background-centred, `"key":v` | background-centred, value only | per-key-centred, `"key":v` | ρ(gap, cos), `"key":v` |
+|---|---|---|---|---|
+| MTG cmc | 0.95 | 0.86 | 0.36 | −0.70 |
+| Hearthstone cost | 0.94 | 0.85 | 0.38 | −0.64 |
+| Hearthstone health | 0.95 | 0.86 | 0.44 | −0.65 |
+| Lorcana cost | 0.95 | 0.86 | 0.24 | −0.86 |
+| FaB defense | 0.91 | 0.89 | 0.44 | −0.49 |
+| MTG power (strings) | 0.77 | 0.72 | 0.25 | 0.02 |
+| Pokémon hp (strings, step 10) | 0.74 | 0.89 | −0.08 | −0.09 |
+| One Piece power (step 1,000) | 0.83 | 0.70 | 0.04 | −0.42 |
+
+(With CLS and SEP in the mean; without them every number moves by
+≤ 0.01. The step is the commonest gap between consecutive values; a
+first cut keyed it on the maximum, which MTG's Gleemax (cmc 1,000,000)
+broke for cmc; re-run, Log.)
+
+- Against the corpus background, adjacent values of a short key are
+  nearly the same vector (0.91-0.95 for small integers with the key in
+  the text). Writing the value alone separates them somewhat (0.85-0.89).
+- **Centring each key on its own mean separates them far more**
+  (0.24-0.44 for small integers): the values do differ, along
+  directions that are small next to the key's shared direction.
+- Small integers carry a rough number line (ρ −0.49 to −0.86);
+  multi-digit and string-valued numbers do not (Pokémon `hp`, MTG
+  `power`: ρ near 0).
+- Categorical keys (mean pairwise, background-centred, `"key":v`):
+  Lorcana `ink` 0.46, Pokémon `types` 0.55, Hearthstone `cardClass`
+  0.62, MTG `rarity` 0.71, MTG `colors` 0.74.
+
+### Q3 · Key alignment across games
+
+`results/key_classes.csv` (pre-registration, 234 keys),
+`results/key_alignment_summary.csv` (corrected set (c)),
+`results/key_alignment_summary_literal_rule.csv` (first run),
+`results/key_alignment.csv` (per key: the 5 nearest).
+
+Top-5 hit rate, all classes (keys in a class with a member in the
+candidate set):
+
+| candidates | keys | encoder, humanised | encoder, as written | trigram | chance |
+|---|---|---|---|---|---|
+| (a) all other-game keys | 173 | 0.844 | 0.850 | 0.896 | 0.322 |
+| (b) different name | 127 | 0.465 | 0.598 | 0.811 | 0.269 |
+| (c) no shared spelling (corrected) | 104 | **0.13** | 0.30 | 0.10 | 0.17 |
+| (c) as first written | 117 | 0.282 | 0.402 | 0.248 | 0.179 |
+
+- On the judged set the humanised encoder is **below chance** (0.13
+  against 0.17). As written (with JSON quotes) it reaches 0.30, carried
+  by the text class (0.67: `"oracle_text"`, `"description"`,
+  `"textbox"` find each other) and level/rank (4 keys). Cost keys never
+  find a differently spelt cost key (`cmc` against `play_cost`: 0 of
+  23), nor do tribe keys (0 of 8).
+- Where names share spelling, the trigram baseline beats the encoder
+  ((b): 0.81 against 0.47-0.60): the encoder adds nothing over
+  string overlap there.
+
 
 ## Conclusions
 

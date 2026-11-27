@@ -1,8 +1,9 @@
 """Q5's launch configs, from transfer_levers' 10-game pool control
 (configs/games10_d0.yaml), into configs/<run>.yaml. NOTEBOOK.md, Method,
 "Q5": every run drops the self_pairs sources, cuts `inputs:` to the
-canonical recipe (V = 1) and has no `evaluation:` block; token8 runs also
-drop MTG's and Pokémon's sources. The arm itself is the training
+canonical recipe (V = 1), has no `evaluation:` block and no pinned RAM
+cache tier (memory; numbers unchanged); token8 runs also drop MTG's and
+Pokémon's sources. The arm itself is the training
 script's --arm flag; run names are <arm>[_s<seed>].
 
 Also prints the diff against games10_d0.yaml, for the Log.
@@ -48,6 +49,9 @@ def config_for(base: dict, arm: str, seed: int) -> dict:
     config["positives"].pop("self_pairs", None)
     config["inputs"] = {"recipes": [{"name": "canonical", "weight": 1, "steps": []}]}
     config.pop("evaluation", None)
+    # No pinned RAM tier: it preallocates 4 GiB of non-pageable host memory
+    # on its first put and only speeds lookups (rows round the same either way)
+    config["model"]["feature_cache"].pop("ram", None)
     return config
 
 

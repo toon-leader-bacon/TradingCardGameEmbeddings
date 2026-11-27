@@ -33,7 +33,7 @@ from granular_units import (
     card_text,
     compact,
     field_text,
-    unit_table,
+    saved_table,
 )
 from src.schema.splits import Split
 from src.training.common.card_shelf import CardShelf
@@ -71,24 +71,24 @@ class ArmInputs:
 
     def x(self, arm: str) -> torch.Tensor:
         width = 768 * (3 if arm == "card_mmm" else len(self.slot_keys) if arm.endswith("_concat") else 1)
-        out = torch.zeros((len(self._raws), width), dtype=torch.float32)
+        out = torch.zeros((len(self._raws), width), dtype=torch.float32, device=DEVICE)
         rows = [i for i, r in enumerate(self._raws) if r is not None]
         raws = [self._raws[i] for i in rows]
-        index = torch.tensor(rows)
+        index = torch.tensor(rows, device=DEVICE)
         if arm in ("card_mean", "card_mmm"):
             table = self._tables["card" if arm == "card_mean" else "card_mmm"]
-            out[index] = table.vectors_of([card_text(r) for r in raws]).float()
+            out[index] = table.vectors_of([card_text(r) for r in raws]).float().to(DEVICE)
         elif arm in ("field_mean", "field_tokmean"):
             table = self._tables["field"]
             for i, raw in zip(rows, raws):
                 texts = [field_text(k, v) for k, v in raw.items()]
                 vectors = table.vectors_of(texts).float()
                 if arm == "field_mean":
-                    out[i] = vectors.mean(0)
+                    out[i] = vectors.mean(0).to(DEVICE)
                 else:
                     # tokens pooled into each field vector: its text's plus CLS and SEP
                     weights = torch.tensor([n + 2 for n in self._counter.many(texts)], dtype=torch.float32)
-                    out[i] = (vectors * weights[:, None]).sum(0) / weights.sum()
+                    out[i] = ((vectors * weights[:, None]).sum(0) / weights.sum()).to(DEVICE)
         else:
             table = self._tables["field" if arm == "field_concat" else "value"]
             for slot, key in enumerate(self.slot_keys):
@@ -96,8 +96,8 @@ class ArmInputs:
                 if not holders:
                     continue
                 texts = [field_text(key, v) if arm == "field_concat" else compact(v) for _, v in holders]
-                out[torch.tensor([i for i, _ in holders]), slot * 768 : (slot + 1) * 768] = (
-                    table.vectors_of(texts).float()
+                out[torch.tensor([i for i, _ in holders], device=DEVICE), slot * 768 : (slot + 1) * 768] = (
+                    table.vectors_of(texts).float().to(DEVICE)
                 )
         return out
 
@@ -182,12 +182,11 @@ def main() -> None:
     shelf = CardShelf()
     counter = TokenCounter()
     raws_by_game = {plan.game: gs.raw_by_row(plan.rows, shelf) for plan in plans}
-    every = [r for raws in raws_by_game.values() for r in raws if r is not None]
     tables = {
-        "card": unit_table("card", {card_text(r) for r in every}, None),
-        "card_mmm": unit_table("card_mmm", {card_text(r) for r in every}, None, kind="mean_max_min"),
-        "field": unit_table("field", {field_text(k, v) for r in every for k, v in r.items()}, None),
-        "value": unit_table("value", {compact(v) for r in every for v in r.values()}, None),
+        "card": saved_table("card"),
+        "card_mmm": saved_table("card_mmm"),
+        "field": saved_table("field"),
+        "value": saved_table("value"),
     }
 
     # Parity and truncation, before any arm

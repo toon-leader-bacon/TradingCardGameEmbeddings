@@ -26,10 +26,6 @@ model:
     stats_path: data/whitening/2026-11-22_resident_knob_sweeps.pt
   feature_cache:
     storage_dtype: fp16
-    ram:
-      capacity_mib: 4096
-      policy: lru
-      admission: first_offer
     disk:
       path: data/feature_cache/2026-11-22_resident_knob_sweeps.sqlite
       capacity_mib: 40960
