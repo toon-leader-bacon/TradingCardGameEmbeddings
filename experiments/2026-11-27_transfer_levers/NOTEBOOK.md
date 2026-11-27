@@ -1,6 +1,6 @@
 # Levers on unseen-game transfer: anchors, blends, game count
 
-**Status:** proposed
+**Status:** running (queue launched 2026-11-27 00:36)
 **Dates:** 2026-11-27 -
 **Parent:** [2026-11-26_transfer_metrics](../2026-11-26_transfer_metrics/NOTEBOOK.md) · **Branch:** `transfer_metrics`
 
@@ -278,3 +278,24 @@ scorer hook checked) and raised seven concerns; all adopted:
 7. Anchor flags only on the command line: the driver refuses a
    run_directory that does not name them (`anchor_<kind>_b<beta>`) unless
    `--pilot`; everything is committed before the first launch.
+
+### 2026-11-27 00:36 · Pilots, then the queue launched (PI, inline)
+
+What: two pilots of 1 round × 2,000 steps in
+`data/runs/2026-11-27_transfer_levers_pilot/` (outside the scored tree).
+- `relational_b1`: the first attempt crashed after setup
+  (`mirror_log_into` needs the project's logging configuration; the
+  driver had used `basicConfig`); fixed (commit fc39b33) and re-run.
+  Anchor term 0.88 against a teacher KL from uniform of 1.90, so frozen
+  X is far from flat at τ 0.07 and the term copies structure; InfoNCE
+  near 7.5, so β = 1 adds about 12% to the loss and the 0.3-3 survey
+  is on scale. 2,000 steps in 12.1 s (about 6 ms per step, base 1.7 ms).
+  VRAM peak 2.3 GiB. The checkpoint loads in `score_levers.py` (decoder
+  absent, as expected for relational).
+- `recon_b1`: anchor term 1.04 at the start (about 1 − R², slightly above
+  1 before the decoder learns); 2,000 steps in 9.9 s; no errors.
+Then `analysis/run_queue.sh` (16 runs in the order control, relational,
+recon, game count; then scoring), commit 9af773c onward, log
+`data/runs/2026-11-27_transfer_levers/queue.log`. Estimated about 3 h of
+training plus about 30 min of scoring. The best anchor arm's re-seeds
+(seeds 1, 2) follow once it is known.
