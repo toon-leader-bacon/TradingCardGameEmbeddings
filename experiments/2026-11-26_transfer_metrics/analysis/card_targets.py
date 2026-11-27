@@ -225,9 +225,7 @@ def _statistic(
         if count_column is not None:
             frame = frame[frame[count_column] >= minimum]
         frame = frame[np.isfinite(frame[column].astype(float))]
-        return {
-            UUID(str(u)): float(v) for u, v in zip(frame.nocab_uuid, frame[column])
-        }
+        return {UUID(str(u)): float(v) for u, v in zip(frame.nocab_uuid, frame[column])}
 
     return read
 
@@ -302,9 +300,7 @@ def _masks(game: GameId, folder: str, names: Iterable[str]) -> list[TargetSource
     ]
 
 
-def _regressions(
-    game: GameId, folder: str, names: Iterable[str]
-) -> list[TargetSource]:
+def _regressions(game: GameId, folder: str, names: Iterable[str]) -> list[TargetSource]:
     """Retention number targets from <folder>/<name>_regression.parquet."""
     return [
         TargetSource(
@@ -321,7 +317,9 @@ def _regressions(
 def _binder(game: GameId, fields: Mapping[str, TargetKind]) -> list[TargetSource]:
     """Retention targets read from binder fields."""
     return [
-        TargetSource(game, field, TargetFamily.RETENTION, kind, _binder_field(game, field, kind))
+        TargetSource(
+            game, field, TargetFamily.RETENTION, kind, _binder_field(game, field, kind)
+        )
         for field, kind in fields.items()
     ]
 
@@ -330,7 +328,11 @@ def _rarity_tiers(games: Iterable[GameId]) -> list[TargetSource]:
     """The cross-game rarity tier, one retention target per game."""
     return [
         TargetSource(
-            game, "rarity_tier", TargetFamily.RETENTION, TargetKind.CLASSES, _rarity_tier(game)
+            game,
+            "rarity_tier",
+            TargetFamily.RETENTION,
+            TargetKind.CLASSES,
+            _rarity_tier(game),
         )
         for game in games
     ]
@@ -368,7 +370,9 @@ TARGET_SOURCES: tuple[TargetSource, ...] = (
     *_regressions(GameId.HEARTHSTONE, "hearthstonejson", ("attack", "cost", "health")),
     *_masks(GameId.POKEMON, "pokemon_tcg", ("stage", "types", "weakness")),
     *_regressions(GameId.POKEMON, "pokemon_tcg", ("hp", "retreat_cost")),
-    *_masks(GameId.FLESH_AND_BLOOD, "cardvault_fabtcg", ("card_type", "class", "pitch")),
+    *_masks(
+        GameId.FLESH_AND_BLOOD, "cardvault_fabtcg", ("card_type", "class", "pitch")
+    ),
     *_regressions(
         GameId.FLESH_AND_BLOOD, "cardvault_fabtcg", ("cost", "defense", "power")
     ),
@@ -379,7 +383,9 @@ TARGET_SOURCES: tuple[TargetSource, ...] = (
         "inclusion_rate",
         None,
     ),
-    *_masks(GameId.SLAY_THE_SPIRE_2, "spire_codex", ("card_type", "color", "cost", "rarity")),
+    *_masks(
+        GameId.SLAY_THE_SPIRE_2, "spire_codex", ("card_type", "color", "cost", "rarity")
+    ),
     _inference(
         GameId.SLAY_THE_SPIRE_2,
         "win_rate",

@@ -47,7 +47,9 @@ class DeckTaskScores:
         }
 
 
-def intruder_rows(decks: ScoringDecks, pool_mask: torch.Tensor, seed: int) -> torch.Tensor:
+def intruder_rows(
+    decks: ScoringDecks, pool_mask: torch.Tensor, seed: int
+) -> torch.Tensor:
     """One pool row per deck that is not one of its members, seeded, so
     every encoder is scored on the same intruders.
 
@@ -99,7 +101,9 @@ def deck_task_scores(
 def _deck_sums(unit: torch.Tensor, decks: ScoringDecks) -> torch.Tensor:
     """Private helper - consumers are _completion and _deck_mate_cosine.
     Each deck's sum of member vectors, float [g, D]."""
-    sums = torch.zeros(decks.deck_count, unit.shape[1], device=unit.device, dtype=unit.dtype)
+    sums = torch.zeros(
+        decks.deck_count, unit.shape[1], device=unit.device, dtype=unit.dtype
+    )
     return sums.index_add_(0, decks.member_decks, unit[decks.members])
 
 
@@ -119,11 +123,17 @@ def _completion(
     reciprocal = torch.empty_like(hits)
     for start in range(0, decks.member_count, _QUERY_CHUNK):
         stop = min(start + _QUERY_CHUNK, decks.member_count)
-        rank = _member_ranks(queries[start:stop], pool_unit, pool_mask, decks, start, stop)
+        rank = _member_ranks(
+            queries[start:stop], pool_unit, pool_mask, decks, start, stop
+        )
         hits[start:stop] = (rank < RECALL_K).to(unit.dtype)
         reciprocal[start:stop] = 1.0 / (rank.to(unit.dtype) + 1.0)
-    per_deck_hits = torch.zeros_like(sizes).index_add_(0, decks.member_decks, hits) / sizes
-    per_deck_rr = torch.zeros_like(sizes).index_add_(0, decks.member_decks, reciprocal) / sizes
+    per_deck_hits = (
+        torch.zeros_like(sizes).index_add_(0, decks.member_decks, hits) / sizes
+    )
+    per_deck_rr = (
+        torch.zeros_like(sizes).index_add_(0, decks.member_decks, reciprocal) / sizes
+    )
     return float(per_deck_hits.mean()), float(per_deck_rr.mean())
 
 
@@ -145,8 +155,12 @@ def _member_ranks(
     deck_of = decks.member_decks[entries]
     others = decks.padded[deck_of]
     valid = others >= 0
-    local = torch.arange(stop - start, device=queries.device).unsqueeze(1).expand_as(others)
-    target_score = scores[torch.arange(stop - start, device=queries.device), own].clone()
+    local = (
+        torch.arange(stop - start, device=queries.device).unsqueeze(1).expand_as(others)
+    )
+    target_score = scores[
+        torch.arange(stop - start, device=queries.device), own
+    ].clone()
     scores[local[valid], others[valid]] = -torch.inf
     return (scores > target_score.unsqueeze(1)).sum(dim=1)
 
@@ -169,7 +183,9 @@ def _intruder(
     wins = (member_typicality > intruder_typicality).to(unit.dtype)
     ties = (member_typicality == intruder_typicality).to(unit.dtype)
     auc = ((wins + 0.5 * ties) * valid).sum(dim=1) / counts
-    top1 = ((member_typicality > intruder_typicality) | ~valid).all(dim=1).to(unit.dtype)
+    top1 = (
+        ((member_typicality > intruder_typicality) | ~valid).all(dim=1).to(unit.dtype)
+    )
     return float(auc.mean()), float(top1.mean())
 
 

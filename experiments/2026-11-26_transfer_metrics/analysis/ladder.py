@@ -58,8 +58,18 @@ def summary_table(scores: pd.DataFrame) -> pd.DataFrame:
     # each unseen game on its own (the TEST cell is mostly Gundam)
     for game in sorted(unseen.game.unique()):
         alone = unseen[unseen.game == game]
-        parts.update({f"{game}.{k.split('.', 1)[1]}": v for k, v in _deck_columns(alone, "game", set()).items()})
-        parts.update({f"{game}.{k.split('.', 1)[1]}": v for k, v in _probe_columns(alone, "game").items()})
+        parts.update(
+            {
+                f"{game}.{k.split('.', 1)[1]}": v
+                for k, v in _deck_columns(alone, "game", set()).items()
+            }
+        )
+        parts.update(
+            {
+                f"{game}.{k.split('.', 1)[1]}": v
+                for k, v in _probe_columns(alone, "game").items()
+            }
+        )
     table = pd.DataFrame(parts)
     meta = scores.groupby("encoder")[["config", "kind"]].first()
     table = meta.join(table)
@@ -80,9 +90,15 @@ def with_panels(table: pd.DataFrame) -> pd.DataFrame:
     table = table.copy()
     for prefix in PANEL_PREFIXES:
         for tier in ("train", "test", "validation"):
-            columns = [f"{prefix}.{tier}.{f}" for f in FAMILIES if f"{prefix}.{tier}.{f}" in table]
+            columns = [
+                f"{prefix}.{tier}.{f}"
+                for f in FAMILIES
+                if f"{prefix}.{tier}.{f}" in table
+            ]
             if len(columns) >= 2:
-                table[f"{prefix}.{tier}.panel"] = table[columns].rank(ascending=True).mean(axis=1)
+                table[f"{prefix}.{tier}.panel"] = (
+                    table[columns].rank(ascending=True).mean(axis=1)
+                )
     return table
 
 
@@ -92,7 +108,9 @@ def _macro(frame: pd.DataFrame, by: list[str]) -> pd.Series:
     return per_game.groupby(["encoder", *by]).mean()
 
 
-def _deck_columns(frame: pd.DataFrame, goal: str, excluded: set[str]) -> dict[str, pd.Series]:
+def _deck_columns(
+    frame: pd.DataFrame, goal: str, excluded: set[str]
+) -> dict[str, pd.Series]:
     """Deck families: deck AUC (all, cold start), completion recall@10 and
     MRR, intruder AUC, deck-mate cosine."""
     frame = frame[~frame.game.isin(excluded)]
@@ -160,7 +178,10 @@ def spearman(a: np.ndarray, b: np.ndarray) -> float:
 
 
 def bootstrap_rhos(
-    population: pd.DataFrame, measures: list[str], outcome: str, rng: np.random.Generator
+    population: pd.DataFrame,
+    measures: list[str],
+    outcome: str,
+    rng: np.random.Generator,
 ) -> np.ndarray:
     """Bootstrap draws of every measure's Spearman rho with outcome,
     resampling configs with replacement: float [DRAWS, len(measures)].
@@ -201,7 +222,9 @@ def reliability(table: pd.DataFrame, column: str) -> float:
     seeded = seeded[seeded["count"] >= 2]
     if seeded.empty or not total or np.isnan(total):
         return float("nan")
-    within = float((seeded["var"] * (seeded["count"] - 1)).sum() / (seeded["count"] - 1).sum())
+    within = float(
+        (seeded["var"] * (seeded["count"] - 1)).sum() / (seeded["count"] - 1).sum()
+    )
     return max(0.0, 1.0 - within / total)
 
 
@@ -216,12 +239,16 @@ def populations(table: pd.DataFrame) -> dict[str, pd.DataFrame]:
         "all": checkpoints,
         "competitive": competitive,
         "all_no_outdim": checkpoints[no_out],
-        "competitive_no_outdim": competitive[~competitive.index.str.match(OUT_DIM_PROBE)],
+        "competitive_no_outdim": competitive[
+            ~competitive.index.str.match(OUT_DIM_PROBE)
+        ],
     }
     return {name: with_panels(frame) for name, frame in chosen.items()}
 
 
-def ladder_rows(table: pd.DataFrame, measures: list[str], outcomes: list[str]) -> pd.DataFrame:
+def ladder_rows(
+    table: pd.DataFrame, measures: list[str], outcomes: list[str]
+) -> pd.DataFrame:
     """Every (population, measure, outcome) row of the ladder. Measures
     with a missing value in a population are left out of it."""
     rng = np.random.default_rng(SEED)
@@ -235,7 +262,8 @@ def ladder_rows(table: pd.DataFrame, measures: list[str], outcomes: list[str]) -
             draws = bootstrap_rhos(frame, usable, outcome, rng)
             incumbent_draws = draws[:, usable.index(INCUMBENT)]
             observed = _column_correlations(
-                rankdata(frame[usable].to_numpy(float), axis=0), rankdata(frame[outcome].to_numpy(float))
+                rankdata(frame[usable].to_numpy(float), axis=0),
+                rankdata(frame[outcome].to_numpy(float)),
             )
             base = observed[usable.index(INCUMBENT)]
             ceiling_outcome = reliability(frame, outcome)
@@ -266,18 +294,26 @@ def rung_columns(table: pd.DataFrame) -> dict[str, tuple[list[str], list[str]]]:
     """Each rung's (measures, outcomes) present in table. A measure is
     never scored against an outcome built from its own tier and goal."""
     columns = [c for c in table.columns if c not in ("config", "kind")]
-    train = [c for c in columns if c.startswith("cards.train.") and not c.endswith(".panel")]
+    train = [
+        c for c in columns if c.startswith("cards.train.") and not c.endswith(".panel")
+    ]
     test_trained = [INCUMBENT] + [
         c for c in columns if c.startswith("cards.test.") and not c.endswith(".panel")
     ]
-    test_unseen = [c for c in columns if c.startswith(("game.test.", "gundam.test.", "riftbound.test.", "union_arena.test."))]
-    unseen_outcomes = [
+    test_unseen = [
         c
-        for c in test_unseen
-        if c.endswith(".panel") or c.split(".")[-1] in FAMILIES
+        for c in columns
+        if c.startswith(
+            ("game.test.", "gundam.test.", "riftbound.test.", "union_arena.test.")
+        )
+    ]
+    unseen_outcomes = [
+        c for c in test_unseen if c.endswith(".panel") or c.split(".")[-1] in FAMILIES
     ]
     validation = [c for c in columns if ".validation." in c]
-    validation_outcomes = [c for c in validation if c.endswith(".panel") or c.split(".")[-1] in FAMILIES]
+    validation_outcomes = [
+        c for c in validation if c.endswith(".panel") or c.split(".")[-1] in FAMILIES
+    ]
     rungs = {
         "train->test": ([INCUMBENT] + train, ["cards.test.panel", *unseen_outcomes]),
         "test(trained)->test(unseen)": (test_trained, unseen_outcomes),
@@ -311,7 +347,9 @@ def main() -> None:
         parts.append(part)
     ladder = pd.concat(parts, ignore_index=True)
     ladder.to_csv(RESULTS / f"ladder_{tag}.csv", index=False)
-    focus = ladder[(ladder.population == "competitive") & ladder.outcome.str.endswith(".panel")]
+    focus = ladder[
+        (ladder.population == "competitive") & ladder.outcome.str.endswith(".panel")
+    ]
     print(focus.sort_values("rho", ascending=False).head(40).to_string())
 
 

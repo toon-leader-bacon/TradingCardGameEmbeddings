@@ -42,7 +42,12 @@ import torch
 ANALYSIS = Path(__file__).resolve().parent
 sys.path.insert(0, str(ANALYSIS))
 
-from card_targets import CardTarget, TargetFamily, deck_count_target, targets_for_game  # noqa: E402
+from card_targets import (
+    CardTarget,
+    TargetFamily,
+    deck_count_target,
+    targets_for_game,
+)  # noqa: E402
 from deck_tasks import deck_task_scores, intruder_rows  # noqa: E402
 from encoder_population import (  # noqa: E402
     SWEEPS,
@@ -52,7 +57,11 @@ from encoder_population import (  # noqa: E402
     load_encoder,
     population_specs,
 )
-from geometry_measures import between_game_share, label_free_scores, sampled_rows  # noqa: E402
+from geometry_measures import (
+    between_game_share,
+    label_free_scores,
+    sampled_rows,
+)  # noqa: E402
 from ridge_probes import (  # noqa: E402
     ProbeSplit,
     class_probe_score,
@@ -75,7 +84,10 @@ from src.training.common.recording.encoder_files import (  # noqa: E402
     load_checkpoint_model,
 )
 from src.training.resident_training.card_inputs import build_card_inputs  # noqa: E402
-from src.training.resident_training.card_rows import CardRows, card_rows_of  # noqa: E402
+from src.training.resident_training.card_rows import (
+    CardRows,
+    card_rows_of,
+)  # noqa: E402
 from src.training.resident_training.game_scoring import scoring_set_of  # noqa: E402
 from src.training.resident_training.variants.variant_factory import (  # noqa: E402
     TEST_SLOT,
@@ -107,7 +119,18 @@ SPECIALISATION_ROWS = 1024
 FOLDS = 5
 SHOTS, SHOT_DRAWS = 100, 3
 SEED = 0
-HEADER = ("encoder", "config", "kind", "pass", "tier", "game", "family", "task", "scalar", "value")
+HEADER = (
+    "encoder",
+    "config",
+    "kind",
+    "pass",
+    "tier",
+    "game",
+    "family",
+    "task",
+    "scalar",
+    "value",
+)
 
 
 class ScoringPass(StrEnum):
@@ -166,12 +189,19 @@ def game_roles(scoring_pass: ScoringPass) -> dict[GameId, GameRole]:
 
 
 def build_plan(
-    game: GameId, role: GameRole, scoring_pass: ScoringPass, x_model, shelf: CardShelf, holdout
+    game: GameId,
+    role: GameRole,
+    scoring_pass: ScoringPass,
+    x_model,
+    shelf: CardShelf,
+    holdout,
 ) -> GamePlan:
     """One game's X, decks, targets, probe splits and sampled rows."""
     device = torch.device("cuda")
     rows = card_rows_of(shelf.card_snapshot(game), holdout)
-    inputs = build_card_inputs(rows, shelf.card_lookup([game]), VariantSpec(), x_model, "fp16")
+    inputs = build_card_inputs(
+        rows, shelf.card_lookup([game]), VariantSpec(), x_model, "fp16"
+    )
     x = inputs.features[:, TEST_SLOT].float()
     split = Split.TEST if scoring_pass == ScoringPass.TEST else Split.VALIDATION
     scoring_set, intruders, deck_tier = None, None, None
@@ -180,7 +210,9 @@ def build_plan(
             rows, shelf, split, DeckBox.default_output_path(game), (), DECKS
         ).moved_to(device)
         if scoring_set.decks is not None:
-            intruders = intruder_rows(scoring_set.decks, scoring_set.rows.negative_pool, SEED)
+            intruders = intruder_rows(
+                scoring_set.decks, scoring_set.rows.negative_pool, SEED
+            )
             deck_tier = split.value
     plan = GamePlan(game, role, rows, x, scoring_set, deck_tier, intruders)
     _add_probes(plan, split, device)
@@ -200,28 +232,55 @@ def _all_cards(rows: CardRows, device: torch.device) -> torch.Tensor:
 
 def _add_probes(plan: GamePlan, split: Split, device: torch.device) -> None:
     targets = [t for t in targets_for_game(plan.game, plan.rows)]
-    if plan.game == GameId.GUNDAM and plan.scoring_set is not None and plan.scoring_set.decks:
-        counts = torch.bincount(plan.scoring_set.decks.members.cpu(), minlength=plan.rows.count)
+    if (
+        plan.game == GameId.GUNDAM
+        and plan.scoring_set is not None
+        and plan.scoring_set.decks
+    ):
+        counts = torch.bincount(
+            plan.scoring_set.decks.members.cpu(), minlength=plan.rows.count
+        )
         targets.append(deck_count_target(plan.game, counts.numpy()))
     for target in targets:
         moved = CardTarget(
-            target.game, target.name, target.family, target.kind,
-            target.values.to(device), target.class_count, target.class_names,
+            target.game,
+            target.name,
+            target.family,
+            target.kind,
+            target.values.to(device),
+            target.class_count,
+            target.class_names,
         )
         for tier, full in _probe_splits(plan, moved, split, device):
             plan.probes.append(
-                ProbeSet(tier, moved, full, few_shot_splits(full, SHOTS, SHOT_DRAWS, SEED))
+                ProbeSet(
+                    tier, moved, full, few_shot_splits(full, SHOTS, SHOT_DRAWS, SEED)
+                )
             )
 
 
-def _probe_splits(plan: GamePlan, target: CardTarget, split: Split, device: torch.device):
+def _probe_splits(
+    plan: GamePlan, target: CardTarget, split: Split, device: torch.device
+):
     """(tier, splits) pairs for one target: trained games get a TRAIN-tier
     cross-validation (TEST pass only) and TRAIN -> split tier; unseen and
     label-only games get a cross-validation over all their cards."""
     if plan.role != GameRole.TRAINED:
-        return [(split.value, cross_validated_splits(target, _all_cards(plan.rows, device), FOLDS, SEED))]
+        return [
+            (
+                split.value,
+                cross_validated_splits(
+                    target, _all_cards(plan.rows, device), FOLDS, SEED
+                ),
+            )
+        ]
     train = _tier_mask(plan.rows, Split.TRAIN, device)
-    result = [(split.value, tiered_splits(target, train, _tier_mask(plan.rows, split, device)))]
+    result = [
+        (
+            split.value,
+            tiered_splits(target, train, _tier_mask(plan.rows, split, device)),
+        )
+    ]
     if split == Split.TEST:
         result.append(("train", cross_validated_splits(target, train, FOLDS, SEED)))
     return result
@@ -229,11 +288,17 @@ def _probe_splits(plan: GamePlan, target: CardTarget, split: Split, device: torc
 
 def _add_geometry_rows(plan: GamePlan, split: Split, device: torch.device) -> None:
     if plan.role != GameRole.TRAINED:
-        plan.geometry[split.value] = sampled_rows(_all_cards(plan.rows, device), GEOMETRY_ROWS, SEED)
+        plan.geometry[split.value] = sampled_rows(
+            _all_cards(plan.rows, device), GEOMETRY_ROWS, SEED
+        )
         return
-    plan.geometry[split.value] = sampled_rows(_tier_mask(plan.rows, split, device), GEOMETRY_ROWS, SEED)
+    plan.geometry[split.value] = sampled_rows(
+        _tier_mask(plan.rows, split, device), GEOMETRY_ROWS, SEED
+    )
     if split == Split.TEST:
-        plan.geometry["train"] = sampled_rows(_tier_mask(plan.rows, Split.TRAIN, device), GEOMETRY_ROWS, SEED)
+        plan.geometry["train"] = sampled_rows(
+            _tier_mask(plan.rows, Split.TRAIN, device), GEOMETRY_ROWS, SEED
+        )
 
 
 # ----- scoring one encoder -----
@@ -263,18 +328,47 @@ def score_encoder(encoder, plans: list[GamePlan]) -> list[Row]:
         rows += _probe_rows(plan, embeddings)
         for tier, sample in plan.geometry.items():
             for name, value in label_free_scores(embeddings, plan.x, sample).items():
-                rows.append(Row(tier, plan.game.value, "geometry", name, "value", value))
+                rows.append(
+                    Row(tier, plan.game.value, "geometry", name, "value", value)
+                )
             if plan.role == GameRole.TRAINED:
                 pick = sample[:SPECIALISATION_ROWS]
                 by_tier_units.setdefault(tier, []).append(unit[pick])
                 specialisation.setdefault(tier, []).append((embeddings[pick], code))
     cross = _cross_game_rarity(plans, encoder)
     if cross == cross:
-        rows.append(Row("test", "trained", "cross_game", "rarity_tier_neighbour", "agreement_lift", cross))
+        rows.append(
+            Row(
+                "test",
+                "trained",
+                "cross_game",
+                "rarity_tier_neighbour",
+                "agreement_lift",
+                cross,
+            )
+        )
     for tier, units in by_tier_units.items():
-        rows.append(Row(tier, "trained", "geometry", "between_game_share", "value", between_game_share(units)))
+        rows.append(
+            Row(
+                tier,
+                "trained",
+                "geometry",
+                "between_game_share",
+                "value",
+                between_game_share(units),
+            )
+        )
     if "train" in specialisation and "test" in specialisation:
-        rows.append(Row("test", "trained", "geometry", "game_id_probe", "lift", _game_id_probe(specialisation)))
+        rows.append(
+            Row(
+                "test",
+                "trained",
+                "geometry",
+                "game_id_probe",
+                "lift",
+                _game_id_probe(specialisation),
+            )
+        )
     return rows
 
 
@@ -287,12 +381,16 @@ def _cross_game_rarity(plans: list[GamePlan], encoder) -> float:
     for code, plan in enumerate(plans):
         if plan.role != GameRole.TRAINED or "test" not in plan.geometry:
             continue
-        target = next((p.target for p in plan.probes if p.target.name == "rarity_tier"), None)
+        target = next(
+            (p.target for p in plan.probes if p.target.name == "rarity_tier"), None
+        )
         if target is None:
             continue
         sample = plan.geometry["test"]
         sample = sample[target.values[sample] >= 0]
-        unit = torch.nn.functional.normalize(embed(encoder, plan.x[sample]).float(), dim=1)
+        unit = torch.nn.functional.normalize(
+            embed(encoder, plan.x[sample]).float(), dim=1
+        )
         units.append(unit)
         names += [target.class_names[int(c)] for c in target.values[sample].tolist()]
         games.append(torch.full((sample.numel(),), code, device=unit.device))
@@ -310,20 +408,42 @@ def _cross_game_rarity(plans: list[GamePlan], encoder) -> float:
     return float(hit - expected)
 
 
-def _deck_rows(plan: GamePlan, embeddings: torch.Tensor, unit: torch.Tensor) -> list[Row]:
-    if plan.scoring_set is None or plan.scoring_set.decks is None or plan.deck_tier is None:
+def _deck_rows(
+    plan: GamePlan, embeddings: torch.Tensor, unit: torch.Tensor
+) -> list[Row]:
+    if (
+        plan.scoring_set is None
+        or plan.scoring_set.decks is None
+        or plan.deck_tier is None
+    ):
         return []
     result: list[Row] = []
     scalars = score_game(embeddings, plan.scoring_set).host_scalars()
     for view in ("all", "heldout_anchor"):
         name = f"deck_auc.{view}"
         if name in scalars:
-            result.append(Row(plan.deck_tier, plan.game.value, "deck_auc", view, "auc", scalars[name]))
+            result.append(
+                Row(
+                    plan.deck_tier,
+                    plan.game.value,
+                    "deck_auc",
+                    view,
+                    "auc",
+                    scalars[name],
+                )
+            )
     assert plan.intruders is not None
-    tasks = deck_task_scores(unit, plan.scoring_set.decks, plan.scoring_set.rows.negative_pool, plan.intruders)
+    tasks = deck_task_scores(
+        unit,
+        plan.scoring_set.decks,
+        plan.scoring_set.rows.negative_pool,
+        plan.intruders,
+    )
     for name, value in tasks.as_dict().items():
         family, scalar = name.split(".", 1)
-        result.append(Row(plan.deck_tier, plan.game.value, family, family, scalar, value))
+        result.append(
+            Row(plan.deck_tier, plan.game.value, family, family, scalar, value)
+        )
     return result
 
 
@@ -333,7 +453,16 @@ def _probe_rows(plan: GamePlan, embeddings: torch.Tensor) -> list[Row]:
         family = probe.target.family.value
         for scalar, splits in (("full", probe.full), ("few_shot", probe.few_shot)):
             value = probe_score(embeddings, probe.target, splits)
-            result.append(Row(probe.tier, plan.game.value, family, probe.target.name, scalar, value))
+            result.append(
+                Row(
+                    probe.tier,
+                    plan.game.value,
+                    family,
+                    probe.target.name,
+                    scalar,
+                    value,
+                )
+            )
     return result
 
 
@@ -348,7 +477,8 @@ def _game_id_probe(specialisation: dict[str, list[tuple[torch.Tensor, int]]]) ->
     ).to(x.device)
     n_fit = sum(e.shape[0] for e, _ in fit)
     split = ProbeSplit(
-        torch.arange(n_fit, device=x.device), torch.arange(n_fit, x.shape[0], device=x.device)
+        torch.arange(n_fit, device=x.device),
+        torch.arange(n_fit, x.shape[0], device=x.device),
     )
     return class_probe_score(x, codes, int(codes.max()) + 1, split)
 
@@ -378,8 +508,14 @@ def working_set_gib() -> tuple[float, float]:
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
     psapi = ctypes.windll.psapi  # type: ignore[attr-defined]
     kernel32.GetCurrentProcess.restype = ctypes.c_void_p
-    psapi.GetProcessMemoryInfo.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong]
-    psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb)
+    psapi.GetProcessMemoryInfo.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_ulong,
+    ]
+    psapi.GetProcessMemoryInfo(
+        kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+    )
     return counters.WorkingSetSize / 2**30, counters.PeakWorkingSetSize / 2**30
 
 
@@ -399,7 +535,9 @@ def append_rows(path: Path, header: tuple[str, ...], rows: list[tuple]) -> None:
         writer.writerows(rows)
 
 
-def selected_specs(only: str | None, pattern: str | None, limit: int | None) -> list[EncoderSpec]:
+def selected_specs(
+    only: str | None, pattern: str | None, limit: int | None
+) -> list[EncoderSpec]:
     specs = population_specs()
     if only:
         wanted = only.split(",")
@@ -415,14 +553,21 @@ def selected_specs(only: str | None, pattern: str | None, limit: int | None) -> 
 def _write_run_info(output: Path, args: argparse.Namespace) -> None:
     """Append this invocation's provenance to run_info.jsonl: commit (and
     whether the tree was dirty), versions, hardware, argv, start time."""
+
     def git(*command: str) -> str:
-        return subprocess.run(["git", *command], capture_output=True, text=True).stdout.strip()
+        return subprocess.run(
+            ["git", *command], capture_output=True, text=True
+        ).stdout.strip()
 
     info = {
         "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "argv": sys.argv,
         "commit": git("rev-parse", "HEAD"),
-        "dirty_files": [line for line in git("status", "--porcelain").splitlines() if "transfer_metrics" in line],
+        "dirty_files": [
+            line
+            for line in git("status", "--porcelain").splitlines()
+            if "transfer_metrics" in line
+        ],
         "python": platform.python_version(),
         "torch": torch.__version__,
         "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
@@ -434,25 +579,43 @@ def _write_run_info(output: Path, args: argparse.Namespace) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pass", dest="scoring_pass", choices=[p.value for p in ScoringPass], required=True)
-    parser.add_argument("--name", required=True, help="output folder under data/runs/2026-11-26_transfer_metrics/")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--pass",
+        dest="scoring_pass",
+        choices=[p.value for p in ScoringPass],
+        required=True,
+    )
+    parser.add_argument(
+        "--name",
+        required=True,
+        help="output folder under data/runs/2026-11-26_transfer_metrics/",
+    )
     parser.add_argument("--only", help="comma-separated encoder labels")
     parser.add_argument("--match", help="regex on encoder labels")
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--games", help="debug only: comma-separated games to build (smoke runs)")
+    parser.add_argument(
+        "--games", help="debug only: comma-separated games to build (smoke runs)"
+    )
     parser.add_argument("--this-is-the-validation-pass", action="store_true")
     args = parser.parse_args()
     scoring_pass = ScoringPass(args.scoring_pass)
     if scoring_pass == ScoringPass.VALIDATION and not args.this_is_the_validation_pass:
-        raise SystemExit("the VALIDATION pass is run once (NOTEBOOK.md, Phase 3): add --this-is-the-validation-pass")
+        raise SystemExit(
+            "the VALIDATION pass is run once (NOTEBOOK.md, Phase 3): add --this-is-the-validation-pass"
+        )
 
     output = OUTPUT_ROOT / args.name
     output.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
-        handlers=[logging.StreamHandler(), logging.FileHandler(output / "run.log", encoding="utf-8")],
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(output / "run.log", encoding="utf-8"),
+        ],
     )
     _write_run_info(output, args)
     specs = selected_specs(args.only, args.match, None)
@@ -460,7 +623,12 @@ def main() -> int:
     specs = [s for s in specs if s.label not in done]
     if args.limit:
         specs = specs[: args.limit]  # after the skip, so chunked runs resume
-    _logger.info("pass %s: %d encoders to score (%d already done)", scoring_pass.value, len(specs), len(done))
+    _logger.info(
+        "pass %s: %d encoders to score (%d already done)",
+        scoring_pass.value,
+        len(specs),
+        len(done),
+    )
     if not specs:
         return 0
 
@@ -477,8 +645,19 @@ def main() -> int:
             roles = {g: r for g, r in roles.items() if g.value in args.games.split(",")}
         for game, role in roles.items():
             plan = build_plan(game, role, scoring_pass, x_model, shelf, holdout)
-            decks = plan.scoring_set.decks.deck_count if plan.scoring_set and plan.scoring_set.decks else 0
-            _logger.info("%s (%s): %d rows, %d decks, %d probe sets", game.value, role.value, plan.rows.count, decks, len(plan.probes))
+            decks = (
+                plan.scoring_set.decks.deck_count
+                if plan.scoring_set and plan.scoring_set.decks
+                else 0
+            )
+            _logger.info(
+                "%s (%s): %d rows, %d decks, %d probe sets",
+                game.value,
+                role.value,
+                plan.rows.count,
+                decks,
+                len(plan.probes),
+            )
             plans.append(plan)
     del x_model
     torch.cuda.empty_cache()
@@ -497,17 +676,52 @@ def main() -> int:
         append_rows(
             output / "scores.csv",
             HEADER,
-            [(spec.label, spec.config, spec.kind.value, scoring_pass.value, r.tier, r.game, r.family, r.task, r.scalar, r.value) for r in rows],
+            [
+                (
+                    spec.label,
+                    spec.config,
+                    spec.kind.value,
+                    scoring_pass.value,
+                    r.tier,
+                    r.game,
+                    r.family,
+                    r.task,
+                    r.scalar,
+                    r.value,
+                )
+                for r in rows
+            ],
         )
         seconds = time.perf_counter() - began
         current, peak = working_set_gib()
         vram = torch.cuda.max_memory_allocated() / 2**30
         append_rows(
             output / "timing.csv",
-            ("encoder", "seconds", "peak_vram_gib", "working_set_gib", "peak_working_set_gib"),
-            [(spec.label, round(seconds, 2), round(vram, 3), round(current, 3), round(peak, 3))],
+            (
+                "encoder",
+                "seconds",
+                "peak_vram_gib",
+                "working_set_gib",
+                "peak_working_set_gib",
+            ),
+            [
+                (
+                    spec.label,
+                    round(seconds, 2),
+                    round(vram, 3),
+                    round(current, 3),
+                    round(peak, 3),
+                )
+            ],
         )
-        _logger.info("%s: %d rows in %.1f s (VRAM peak %.2f GiB, RAM %.2f GiB)", spec.label, len(rows), seconds, vram, current)
+        _logger.info(
+            "%s: %d rows in %.1f s (VRAM peak %.2f GiB, RAM %.2f GiB)",
+            spec.label,
+            len(rows),
+            seconds,
+            vram,
+            current,
+        )
     return 0
 
 

@@ -51,7 +51,12 @@ E4_RUNS = (
     "batch4/width2048_depth6",
     "batch2/width4096",
 )
-E1_RUNS = ("batch2/depth6", "batch2/depth12", "batch3/depth24", "batch4/width1024_depth12")
+E1_RUNS = (
+    "batch2/depth6",
+    "batch2/depth12",
+    "batch3/depth24",
+    "batch4/width1024_depth12",
+)
 E1_EVERY = 3
 
 
@@ -109,16 +114,25 @@ def population_specs() -> list[EncoderSpec]:
     ]
     for run in sweep_runs():
         probe = run.split("/")[1]
-        specs.append(EncoderSpec(run, _SEED_SUFFIX.sub("", probe), EncoderKind.CHECKPOINT, run))
+        specs.append(
+            EncoderSpec(run, _SEED_SUFFIX.sub("", probe), EncoderKind.CHECKPOINT, run)
+        )
     specs += [
-        EncoderSpec(f"e4:{run}", f"e4:{_SEED_SUFFIX.sub('', run.split('/')[1])}", EncoderKind.CONCAT, run)
+        EncoderSpec(
+            f"e4:{run}",
+            f"e4:{_SEED_SUFFIX.sub('', run.split('/')[1])}",
+            EncoderKind.CONCAT,
+            run,
+        )
         for run in E4_RUNS
     ]
     for run in E1_RUNS:
         blocks = _block_count(SWEEPS / run / "latest")
         for tap in range(0, blocks, E1_EVERY):
             label = f"e1:{run}@{tap}"
-            specs.append(EncoderSpec(label, label, EncoderKind.TAP, run, tap_blocks=tap))
+            specs.append(
+                EncoderSpec(label, label, EncoderKind.TAP, run, tap_blocks=tap)
+            )
     return specs
 
 
@@ -165,7 +179,10 @@ def load_encoder(
         del model
         return LoadedEncoder(spec, head.to(device).eval())  # type: ignore[arg-type]
     assert spec.run is not None
-    return LoadedEncoder(spec, _checkpoint_head(SWEEPS / spec.run / "latest", reference_enrichment, device))
+    return LoadedEncoder(
+        spec,
+        _checkpoint_head(SWEEPS / spec.run / "latest", reference_enrichment, device),
+    )
 
 
 def enrichment_digest(checkpoint: Path) -> str:
@@ -240,7 +257,9 @@ def _checkpoint_head(
     from model_spec.yaml with the head's weights from encoder.pt."""
     model = yaml.safe_load((checkpoint / "model_spec.yaml").read_text())["model"]
     if model["embedding_head"] != "residual_mlp":
-        raise ValueError(f"{checkpoint}: head {model['embedding_head']!r} is not residual_mlp")
+        raise ValueError(
+            f"{checkpoint}: head {model['embedding_head']!r} is not residual_mlp"
+        )
     state = torch.load(checkpoint / "encoder.pt", map_location="cpu", weights_only=True)
     if _digest_of(state) != reference_enrichment:
         raise ValueError(f"{checkpoint}: enrichment differs from the reference X's")

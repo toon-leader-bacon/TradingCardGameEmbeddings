@@ -1,6 +1,6 @@
 # Which measures predict transfer, tier by tier
 
-**Status:** proposed
+**Status:** running (Phase 1 done; Phase 2 freeze awaits the human)
 **Dates:** 2026-11-26 -
 **Parent:** [2026-11-22_resident_knob_sweeps](../2026-11-22_resident_knob_sweeps/NOTEBOOK.md) · **Branch:** `transfer_metrics`
 

@@ -31,7 +31,12 @@ from ladder import INCUMBENT, bootstrap_rhos, populations  # noqa: E402
 
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 SUMMARY = RESULTS / "encoder_summary_test_pass.csv"
-DECK_ONLY = ("gundam.test.completion", "gundam.test.intruder", "gundam.test.deck_auc", "gundam.test.inference")
+DECK_ONLY = (
+    "gundam.test.completion",
+    "gundam.test.intruder",
+    "gundam.test.deck_auc",
+    "gundam.test.inference",
+)
 CANDIDATES = (
     INCUMBENT,
     "cards.train.retention",
@@ -105,7 +110,14 @@ def spread_rows(table: pd.DataFrame) -> pd.DataFrame:
     for column in FAMILY_COLUMNS:
         sd = seeds[column].std()
         spread = competitive[column].max() - competitive[column].min()
-        rows.append({"family": column, "competitive_spread": spread, "base_seed_sd": sd, "spread_over_sd": spread / sd})
+        rows.append(
+            {
+                "family": column,
+                "competitive_spread": spread,
+                "base_seed_sd": sd,
+                "spread_over_sd": spread / sd,
+            }
+        )
     return pd.DataFrame(rows).round(4)
 
 
@@ -115,12 +127,18 @@ def frozen_vs_trained_rows(table: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for column in FAMILY_COLUMNS + (INCUMBENT,):
         row = {"family": column, "frozen_mean": table.loc["frozen_mean", column]}
-        for label in ("untrained_base", "untrained_depth12", "untrained_width1024_depth12"):
+        for label in (
+            "untrained_base",
+            "untrained_depth12",
+            "untrained_width1024_depth12",
+        ):
             row[label] = table.loc[label, column]
         row["checkpoint_median"] = checkpoints[column].median()
         row["checkpoint_max"] = checkpoints[column].max()
         row["checkpoint_argmax"] = checkpoints[column].idxmax()
-        row["checkpoints_above_frozen"] = int((checkpoints[column] > row["frozen_mean"]).sum())
+        row["checkpoints_above_frozen"] = int(
+            (checkpoints[column] > row["frozen_mean"]).sum()
+        )
         rows.append(row)
     return pd.DataFrame(rows).round(4)
 
@@ -128,10 +146,22 @@ def frozen_vs_trained_rows(table: pd.DataFrame) -> pd.DataFrame:
 COMBINATIONS = {
     "incumbent + train.retention": (INCUMBENT, "cards.train.retention"),
     "incumbent + test.retention": (INCUMBENT, "cards.test.retention"),
-    "incumbent + train.retention + test.cka_frozen": (INCUMBENT, "cards.train.retention", "cards.test.cka_frozen"),
-    "train.retention + test.cka_frozen": ("cards.train.retention", "cards.test.cka_frozen"),
+    "incumbent + train.retention + test.cka_frozen": (
+        INCUMBENT,
+        "cards.train.retention",
+        "cards.test.cka_frozen",
+    ),
+    "train.retention + test.cka_frozen": (
+        "cards.train.retention",
+        "cards.test.cka_frozen",
+    ),
 }
-COMBINATION_OUTCOMES = ("cards.test.panel", "game.test.panel", "gundam.test.deck_panel", "game.test.retention")
+COMBINATION_OUTCOMES = (
+    "cards.test.panel",
+    "game.test.panel",
+    "gundam.test.deck_panel",
+    "game.test.retention",
+)
 
 
 def combination_rows(table: pd.DataFrame) -> pd.DataFrame:
@@ -142,20 +172,38 @@ def combination_rows(table: pd.DataFrame) -> pd.DataFrame:
             continue
         frame = population.copy()
         frame["gundam.test.deck_panel"] = frame[list(DECK_ONLY)].rank().mean(axis=1)
-        candidates = {m: frame[m].rank() for m in (INCUMBENT, "cards.train.retention", "cards.test.retention", "cards.test.cka_frozen")}
+        candidates = {
+            m: frame[m].rank()
+            for m in (
+                INCUMBENT,
+                "cards.train.retention",
+                "cards.test.retention",
+                "cards.test.cka_frozen",
+            )
+        }
         for label, parts in COMBINATIONS.items():
             candidates[label] = frame[list(parts)].rank().mean(axis=1)
         for label, score in candidates.items():
             row = {"population": name, "n": len(frame), "candidate": label}
             for outcome in COMBINATION_OUTCOMES:
-                row[outcome] = float(np.corrcoef(rankdata(score), rankdata(frame[outcome]))[0, 1])
+                row[outcome] = float(
+                    np.corrcoef(rankdata(score), rankdata(frame[outcome]))[0, 1]
+                )
             rows.append(row)
     return pd.DataFrame(rows).round(4)
 
 
 def spur_rows(table: pd.DataFrame) -> pd.DataFrame:
     """E1 taps and E4 concatenations against their heads and the frozen mean."""
-    columns = (INCUMBENT, "cards.test.retention", "game.test.retention", "game.test.deck_auc", "game.test.completion", "game.test.inference", "cards.test.inference")
+    columns = (
+        INCUMBENT,
+        "cards.test.retention",
+        "game.test.retention",
+        "game.test.deck_auc",
+        "game.test.completion",
+        "game.test.inference",
+        "cards.test.inference",
+    )
     rows = []
     for label in table.index[table.kind.isin(["e1_tap", "e4_concat"])]:
         run = label.split(":", 1)[1].split("@")[0]
@@ -163,7 +211,9 @@ def spur_rows(table: pd.DataFrame) -> pd.DataFrame:
         for column in columns:
             row[column] = table.loc[label, column]
             row[f"{column} - head"] = table.loc[label, column] - table.loc[run, column]
-            row[f"{column} - frozen"] = table.loc[label, column] - table.loc["frozen_mean", column]
+            row[f"{column} - frozen"] = (
+                table.loc[label, column] - table.loc["frozen_mean", column]
+            )
         rows.append(row)
     return pd.DataFrame(rows).round(4)
 
@@ -172,7 +222,9 @@ def main() -> None:
     table = pd.read_csv(SUMMARY, index_col=0)
     deck_only_rows(table).to_csv(RESULTS / "phase1_deck_only.csv", index=False)
     spread_rows(table).to_csv(RESULTS / "phase1_spread.csv", index=False)
-    frozen_vs_trained_rows(table).to_csv(RESULTS / "phase1_frozen_vs_trained.csv", index=False)
+    frozen_vs_trained_rows(table).to_csv(
+        RESULTS / "phase1_frozen_vs_trained.csv", index=False
+    )
     spur_rows(table).to_csv(RESULTS / "phase1_spurs.csv", index=False)
     combination_rows(table).to_csv(RESULTS / "phase1_combinations.csv", index=False)
 

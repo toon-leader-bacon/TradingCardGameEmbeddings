@@ -105,7 +105,11 @@ def few_shot_splits(
                 result.append(split)
                 continue
             pick = torch.randperm(split.fit_rows.numel(), generator=generator)[:shots]
-            result.append(ProbeSplit(split.fit_rows[pick.to(split.fit_rows.device)], split.eval_rows))
+            result.append(
+                ProbeSplit(
+                    split.fit_rows[pick.to(split.fit_rows.device)], split.eval_rows
+                )
+            )
     return result
 
 
@@ -150,12 +154,19 @@ def class_probe_score(
     fit_x, eval_x = x[split.fit_rows], x[split.eval_rows]
     centre = fit_x.mean(dim=0)
     return _class_score(
-        fit_x - centre, eval_x - centre, codes[split.fit_rows], codes[split.eval_rows], class_count
+        fit_x - centre,
+        eval_x - centre,
+        codes[split.fit_rows],
+        codes[split.eval_rows],
+        class_count,
     )
 
 
 def _split_score(
-    embeddings: torch.Tensor, values: torch.Tensor, target: CardTarget, split: ProbeSplit
+    embeddings: torch.Tensor,
+    values: torch.Tensor,
+    target: CardTarget,
+    split: ProbeSplit,
 ) -> float:
     """Private helper - single consumer is probe_score. Fit on the split's
     fit rows, score its eval rows.
@@ -165,8 +176,16 @@ def _split_score(
     centre = fit_x.mean(dim=0)
     fit_x, eval_x = fit_x - centre, eval_x - centre
     if target.kind == TargetKind.CLASSES:
-        return _class_score(fit_x, eval_x, values[split.fit_rows], values[split.eval_rows], target.class_count)
-    return _number_score(fit_x, eval_x, values[split.fit_rows].double(), values[split.eval_rows].double())
+        return _class_score(
+            fit_x,
+            eval_x,
+            values[split.fit_rows],
+            values[split.eval_rows],
+            target.class_count,
+        )
+    return _number_score(
+        fit_x, eval_x, values[split.fit_rows].double(), values[split.eval_rows].double()
+    )
 
 
 def _class_score(
