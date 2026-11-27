@@ -1,6 +1,6 @@
 # Which measures predict transfer, tier by tier
 
-**Status:** running (Phase 1 done; Phase 2 freeze awaits the human)
+**Status:** running (Phase 2 frozen 2026-11-26; Phase 3, the one VALIDATION pass, next)
 **Dates:** 2026-11-26 -
 **Parent:** [2026-11-22_resident_knob_sweeps](../2026-11-22_resident_knob_sweeps/NOTEBOOK.md) · **Branch:** `transfer_metrics`
 
@@ -552,6 +552,55 @@ Seen, beyond the predictions:
 - **The frozen mean beats every checkpoint on Gundam completion**
   (recall@10 0.145, checkpoint best 0.131), and on every inference
   target.
+
+### 2026-11-26 23:35 · Phase 2: the freeze (PI, with the human)
+
+What: the human approved the proposed freeze ("Ok, I like this plan",
+after the proposal to adopt the primary, drop the noise-ceiling
+fallback and run the Gwent pass). Written before any VALIDATION number
+is read.
+- **Primary measure** (the bar is judged on it alone):
+  `primary` = the mean, within the population being ranked, of the
+  incumbent's rank and TRAIN-tier T4 retention's rank
+  (`cards.train.retention`). Computable during training from TEST decks
+  and TRAIN-tier cards only. Every other measure is secondary.
+- **The bar** stays as written (competitive ρ ≥ 0.6 with the Gwent
+  panel, paired interval of ρ(primary) − ρ(incumbent) above 0). **The
+  noise-ceiling fallback is dropped**: the reliability estimate comes
+  from about nine seeded configs near the base and gave a competitive
+  ceiling (about 0.42) below a ρ actually observed at TEST (0.62), so it
+  does not bound anything here. Reliabilities stay in the ladder as
+  descriptive columns only.
+- **P5's measure, defined now:** the mean rank of the three-game
+  retention panel (`game.test.retention`) and the Gundam panel
+  (`gundam.test.panel`), against Gundam deck AUC alone.
+- **H1** as written: TEST-tier T4 retention (`cards.test.retention`) vs
+  the incumbent and vs each label-free measure (CKA, 10-NN overlap,
+  effective rank, α, uniformity, between-game share), paired intervals,
+  on the Gwent panel; also on Gwent's deck-only panel (completion,
+  intruder, deck AUC).
+- Riftbound decks: not crawled (the human: more game data is wanted;
+  a crawl is a separate decision). Not needed for Phase 3.
+
+**Predictions for the Gwent panel** (competitive ρ; TEST-pass values in
+brackets). Gwent is one game, and at TEST the unseen-game panel was
+mostly Gundam; the parent found Gundam did not predict Gwent (ρ −0.46,
+8 encoders). So the TEST values are expected to shrink:
+
+| measure | predicted competitive ρ, Gwent panel | [TEST, unseen-game panel] |
+|---|---:|---:|
+| primary | 0.40 (the bar, 0.6, probably not met) | [0.53] |
+| TRAIN-tier T4 retention | 0.45 | [0.62] |
+| TEST-tier T4 retention (H1) | 0.40 | [0.46] |
+| CKA with frozen X, TEST | 0.30 | [0.38] |
+| effective rank, TEST | 0.0 | [−0.03] |
+| incumbent | 0.10 | [0.14] |
+
+And on the trained games' VALIDATION panel (unseen cards): incumbent
+≥ 0.7 (P1), primary ≥ 0.6, TRAIN-tier T4 retention about 0.2.
+Over all 117 checkpoints, every ρ with the Gwent panel is expected
+higher (the frozen-to-head frontier spans more range); the ordering
+TRAIN T4 > CKA > incumbent is expected to hold there too.
 
 ## Results
 

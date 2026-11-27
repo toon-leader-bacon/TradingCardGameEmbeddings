@@ -73,13 +73,20 @@ def summary_table(scores: pd.DataFrame) -> pd.DataFrame:
     table = pd.DataFrame(parts)
     meta = scores.groupby("encoder")[["config", "kind"]].first()
     table = meta.join(table)
-    table = with_panels(table)
     if "cards.test.deck_auc_cold" in table:
         table[INCUMBENT] = table["cards.test.deck_auc_cold"]
-    return table
+    return with_panels(table)
 
 
 PANEL_PREFIXES = ("cards", "game", "gundam", "gwent")
+# the Phase 2 freeze (NOTEBOOK.md Log, 2026-11-26 23:35): mean ranks,
+# recomputed per population like the panels
+PRIMARY = "primary"
+P5_MEASURE = "p5.test.retention_and_gundam_panel"
+FROZEN_COMBINATIONS = {
+    PRIMARY: (INCUMBENT, "cards.train.retention"),
+    P5_MEASURE: ("game.test.retention", "gundam.test.panel"),
+}
 
 
 def with_panels(table: pd.DataFrame) -> pd.DataFrame:
@@ -99,6 +106,9 @@ def with_panels(table: pd.DataFrame) -> pd.DataFrame:
                 table[f"{prefix}.{tier}.panel"] = (
                     table[columns].rank(ascending=True).mean(axis=1)
                 )
+    for name, parts in FROZEN_COMBINATIONS.items():
+        if all(p in table for p in parts):
+            table[name] = table[list(parts)].rank(ascending=True).mean(axis=1)
     return table
 
 
@@ -297,7 +307,7 @@ def rung_columns(table: pd.DataFrame) -> dict[str, tuple[list[str], list[str]]]:
     train = [
         c for c in columns if c.startswith("cards.train.") and not c.endswith(".panel")
     ]
-    test_trained = [INCUMBENT] + [
+    test_trained = [INCUMBENT, PRIMARY] + [
         c for c in columns if c.startswith("cards.test.") and not c.endswith(".panel")
     ]
     test_unseen = [
@@ -306,7 +316,7 @@ def rung_columns(table: pd.DataFrame) -> dict[str, tuple[list[str], list[str]]]:
         if c.startswith(
             ("game.test.", "gundam.test.", "riftbound.test.", "union_arena.test.")
         )
-    ]
+    ] + [P5_MEASURE]
     unseen_outcomes = [
         c for c in test_unseen if c.endswith(".panel") or c.split(".")[-1] in FAMILIES
     ]
