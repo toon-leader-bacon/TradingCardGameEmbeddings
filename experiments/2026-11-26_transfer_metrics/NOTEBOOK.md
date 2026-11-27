@@ -592,6 +592,43 @@ candidate: 0.62 [0.46, 0.74] all, paired diff vs incumbent [+0.03, +0.39];
 0.46 [0.12, 0.72] competitive, paired diff [−0.29, +0.62]. TEST-tier T4
 0.58 all and 0.30 competitive; the incumbent 0.41 and 0.28.
 
+**The frozen mean against the trained heads, by goal**
+(`results/phase1_frozen_vs_trained.csv`; TEST tier; 117 checkpoints):
+
+| task | frozen mean | median head | best head | heads above frozen |
+|---|---:|---:|---:|---:|
+| *Trained games, unseen cards* | | | | |
+| deck AUC | 0.666 | 0.923 | 0.947 | 117 / 117 |
+| completion recall@10 | 0.121 | 0.379 | 0.497 | 117 / 117 |
+| intruder AUC | 0.823 | 0.975 | 0.983 | 117 / 117 |
+| retention (label recovery) | 0.812 | 0.600 | 0.670 | 0 / 117 |
+| inference (card statistics) | 0.336 | 0.195 | 0.277 | 0 / 117 |
+| *Unseen games* | | | | |
+| deck AUC (Gundam) | 0.575 | 0.582 | 0.635 | 79 / 117 |
+| completion recall@10 (Gundam) | 0.145 | 0.067 | 0.131 | 0 / 117 |
+| intruder AUC (Gundam) | 0.689 | 0.663 | 0.741 | 20 / 117 |
+| retention (Gundam, Riftbound, Union Arena) | 0.880 | 0.644 | 0.702 | 0 / 117 |
+| inference (Gundam log deck count) | 0.345 | 0.187 | 0.244 | 0 / 117 |
+
+Read with it:
+- Training works on the trained games, unseen cards included: every head
+  roughly triples completion over the frozen mean there. What does not
+  carry to a new game is the deck structure (Gundam: deck AUC slightly
+  up, completion never above frozen). Unseen-game deck results rest on
+  Gundam alone; Riftbound and Union Arena have no decks.
+- Retention against the frozen mean is close to a ceiling comparison by
+  construction: the head's input is the frozen mean and it can only
+  discard or re-shape information (a 256-wide output against 768-wide
+  X, for most heads). The interesting number is how much each head
+  loses, not that frozen wins.
+- Inference is the informative row (P7): deck co-occurrence did not make
+  card strength more linearly readable than the text already makes it.
+- The mechanism the literature names for this pattern is task
+  specialisation of the last layers and feature distortion under a
+  narrow objective (Kumar et al. 2202.10054; SimCLR's projection head
+  2002.05709; Guillotine regularization 2206.13378). The E1 spur below
+  is consistent with it.
+
 **Candidate combinations** (mean rank; fitted on TEST outcomes only,
 `results/phase1_combinations.csv`), competitive / all:
 
