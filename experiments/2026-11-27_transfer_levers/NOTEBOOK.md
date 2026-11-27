@@ -239,7 +239,7 @@ long format); summaries in `results/`.
 
 ## Log
 
-### 2026-11-27 00:00 · Design (PI; the human approved running follow-ups tonight)
+### 2026-11-26 23:38 · Design (PI; the human approved running follow-ups tonight)
 
 What: designed from the parent's Phase 1 findings and the discussion of
 2026-11-26 (the human: "Go for any more experiments or confirmations
@@ -251,7 +251,7 @@ is the lever; both bear on that session. First version held only Gundam
 out; changed before any run to the 10-game pool so that U5 gives five
 unseen deck games instead of one.
 
-### 2026-11-27 00:25 · Design review (experiment-critic) and changes (PI)
+### 2026-11-26 23:46 · Design review (experiment-critic) and changes (PI)
 
 The critic found no blocking code bugs (decoder trained via the head's
 optimizer, canonical slot, KL arithmetic, blend arithmetic and the
