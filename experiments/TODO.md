@@ -516,6 +516,17 @@ vocabulary, more rows stop adding information and may start to harm.
   so it can screen encoder and X designs before any run. Per-token X
   may carry the same template structure.
 
+- **Numbers as numbers** (code, small; human, 2026-11-28). Numeric fields
+  reach the head only as frozen text-encoder vectors of short strings
+  like "cost: 3". Text encoders keep number magnitude only roughly
+  (Wallace et al., "Do NLP Models Know Numbers?", arXiv:1909.07940). With
+  per-field units, a numeric field can also carry its value as an
+  explicit channel: the value scaled within its game, or a
+  sinusoidal or learned bucket encoding, appended to the field's unit.
+  Probe first, no training: how well do the frozen field vectors
+  recover the value (R^2 per key) next to the raw value itself? Then a
+  field_attn arm with value channels against field_attn.
+
 ### Explainability: which fields a card's embedding relies on
 
 Human, 2026-11-28 (prior Grad-CAM work), after the attention readout in
@@ -525,7 +536,8 @@ can be removed, masked or scaled on the GPU without re-encoding. Question:
 which fields (and key classes) does a trained head rely on for a card's
 deck behaviour, per game; is the ranking shared across games (cost-like
 and colour-like keys everywhere?), and does it differ between trained
-and unseen games? Doubles as a transfer diagnostic: an unseen game's
+and unseen games, and between training objectives (deck-only against a
+mixed diet; see "Mixed diet on the resident trainer")? Doubles as a transfer diagnostic: an unseen game's
 heads should lean on the classes that carry over.
 
 Methods, cheapest first, each on the field set heads (field_attn,
@@ -931,6 +943,22 @@ resident implementation (targets as device tensors, a loss per kind):
 an `architect` session first. The question: do metric targets keep the
 card information that contrastive-only training loses (knob sweeps,
 finding 1)? Compare on the selection statistic above.
+
+More motivation (human, 2026-11-28, after the attention readout in
+[2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md)):
+deck-only heads weight set, colour and MTG `legalities` up and cost, power
+and health down to 0.2-0.3x an equal share. Much of the MTG deck data is
+limited (draft and sealed), where a deck is one set, so the objective
+rewards set identity. Set names don't carry over to a new game, while
+cost, stats and rules text are what players judge a card on and may
+transfer best. Deck co-occurrence also gives cost little to reward:
+a deck spreads over the mana curve, so similar cost doesn't predict
+co-membership. Candidate targets that do reward it: card stats (cost,
+power, health) as regression dojos, and card-strength signals where the
+data exists (draft pick order, win rate when drawn, play rate). Read-out:
+re-run `analysis/attention_readout.py` (or occlusion, see Explainability)
+on a mixed-diet head. Prediction: the numeric and text classes gain weight,
+and set loses it, with unseen-game transfer as the judge.
 
 ### Measuring training
 

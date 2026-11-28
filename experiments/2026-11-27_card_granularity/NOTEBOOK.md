@@ -750,6 +750,9 @@ Incident (no data lost): `make_configs.py` rewrote every config, over
 the recorded `resident_config.yaml` copies; restored from git at once.
 It now writes only the runs it is given.
 
+- 2026-11-28 12:40 · Q6 pilots (field_mq8, field_xf2, field_slots_dense) exit 0; estimates 12-36 min; Q6 queue (6 runs) launched → [bench note](bench_notes/2026-11-28_1240_q6_pilots.md)
+- 2026-11-28 14:55 · Q6 main queue done, exit 0 for all 6; all six pass the one-seed test on U5 (none falls), so all six are re-run at seeds 1 and 2 (12 runs queued) → [bench note](bench_notes/2026-11-28_1455_q6_main_queue.md)
+
 ## Results
 
 ### Q1 · Field density

@@ -36,12 +36,12 @@ RUN_SEEDS = {
     "token8_card_mean": (0,),
     "token8_attn": (0,),
     # Q6
-    "field_mq4": (0,),
-    "field_mq8": (0,),
-    "field_mq4_tied": (0,),
-    "field_xf2": (0,),
-    "field_slots_dense": (0,),
-    "field_slots_flat": (0,),
+    "field_mq4": (0, 1, 2),  # re-seeded: passed its one-seed test
+    "field_mq8": (0, 1, 2),  # re-seeded: passed its one-seed test
+    "field_mq4_tied": (0, 1, 2),  # re-seeded: passed its one-seed test
+    "field_xf2": (0, 1, 2),  # re-seeded: passed its one-seed test
+    "field_slots_dense": (0, 1, 2),  # re-seeded: passed its one-seed test
+    "field_slots_flat": (0, 1, 2),  # re-seeded: passed its one-seed test
 }
 
 
