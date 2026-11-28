@@ -752,6 +752,12 @@ It now writes only the runs it is given.
 
 - 2026-11-28 12:40 · Q6 pilots (field_mq8, field_xf2, field_slots_dense) exit 0; estimates 12-36 min; Q6 queue (6 runs) launched → [bench note](bench_notes/2026-11-28_1240_q6_pilots.md)
 - 2026-11-28 14:55 · Q6 main queue done, exit 0 for all 6; all six pass the one-seed test on U5 (none falls), so all six are re-run at seeds 1 and 2 (12 runs queued) → [bench note](bench_notes/2026-11-28_1455_q6_main_queue.md)
+- 2026-11-28 15:20 · **Observation: field_xf2's Gundam deck AUC (0.714, seed 0) is the highest recorded in the project.** Human asked for it to be written down. Context, all from `q5/scores.csv` (TEST tier, Gundam) unless cited:
+  - Earlier best: 0.635 over 117 checkpoints ([2026-11-26_transfer_metrics](../2026-11-26_transfer_metrics/NOTEBOOK.md), "frozen mean against the trained heads"); knob-sweep heads 0.52-0.61; this spike's best 3-seed means 0.660 (field_attn, sentence_attn); the frozen mean 0.575. The next-best single runs are field_mq4, field_mq8 and field_slots_dense at 0.687-0.688.
+  - It is one seed, on a metric Q6 reads separately (not one of the two primary metrics), on one game. Gundam's seed spread is wide: field_attn 0.639 / 0.667 / 0.672 (SD 0.018), against 0.004 on U5. Seeds 1 and 2 are queued (14:55 bench note).
+  - It comes with no pool gain (0.8671, −0.001 against field_meanpool) and falls in Hearthstone (0.541) and Dominion (0.576).
+  - Same head, other Gundam panels: intruder AUC 0.694 (earlier best 0.741, transfer_metrics), completion 0.073 (frozen 0.108). It also has the lowest effective rank (24.8; field heads 31-39, frozen 125) and the lowest CKA to the frozen space (0.16), and recovers the least card information: type 0.34, cost 0.15, rarity 0.08 (frozen 0.96, 0.58, 0.67; field_meanpool 0.66, 0.47, 0.43). So it is the strongest deck-structure transfer so far, and also the strongest trade of card fields for deck structure. That's the same trade-off the knob sweeps found and the human flagged after the attention readout (TODO, "Mixed diet on the resident trainer").
+  - What would make it a finding: the 3-seed mean staying clearly above field_meanpool's Gundam 0.630 and the other Q6 arms, and the gain holding on a second clean unseen game. The only clean game is Gundam. One Piece and Lorcana are in the whitening fit and teacher build, and Gwent is reserved for the final check.
 
 ## Results
 
