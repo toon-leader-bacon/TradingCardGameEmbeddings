@@ -46,7 +46,7 @@ session, without `lab_technician`.
 | [2026-11-22_resident_knob_sweeps](2026-11-22_resident_knob_sweeps/NOTEBOOK.md) | 11-22 - 11-26 | Problem: what each resident-trainer knob does to quality, time and VRAM, swept one at a time around a base point; pick ~4 starting configurations | concluded | part 1 met (every knob bracketed, flat or flagged); part 2 not met: capacity lifts trained-game deck AUC 0.871 → 0.901 (width 1024 × depth 12) and holds on their VALIDATION decks, but every trained head is below the frozen mean on Gwent (0.578-0.600 vs 0.632) and loses label information; trained-game AUC does not predict transfer; mostly one seed | teacher_vs_real_pairs |
 | [2026-11-26_transfer_metrics](2026-11-26_transfer_metrics/NOTEBOOK.md) | 11-26 - 11-27 | Problem + hypothesis: find measures at each tier (TRAIN, TEST) that predict a use-case panel at the tiers above, for unseen cards and unseen games; label recovery (ridge probes) predicts unseen-game transfer best | awaiting review | - | resident_knob_sweeps |
 | [2026-11-27_transfer_levers](2026-11-27_transfer_levers/NOTEBOOK.md) | 11-27 - | Problem + hypotheses: heads lose to the frozen mean on unseen games; is it lost information (an anchor to frozen X fixes it) or game-specific skill (more training games fix it)? Plus frozen/head blends | awaiting review | - | transfer_metrics |
-| [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md) | 11-27 - | Spike (understanding): how dense are card fields, do same-meaning keys align across games, and do field / sentence / token inputs beat the whole-card mean, linearly and in trained heads? | running | - | transfer_levers |
+| [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md) | 11-27 - 11-28 | Spike (understanding): how dense are card fields, do same-meaning keys align across games, and do field / sentence / token inputs beat the whole-card mean, linearly and in trained heads? | awaiting review | - | transfer_levers |
 
 ### Migrated experiments
 
@@ -117,6 +117,13 @@ measured run times.
   - V = 8 adds about 30 min of X build; a new teacher dimension about
     40 min of teacher builds (cached afterwards);
   - peak VRAM 2.0-4.7 GiB;
+  - set heads over frozen unit vectors (V = 1, no self pairs; measured
+    2026-11-27 in `2026-11-27_card_granularity`): card mean about 7 min;
+    fields, mean pooling about 8 min; fields or value+key, attention
+    about 12 min; sentences about 13 min (all under 2.2 GiB VRAM, plus
+    ~80 s of unit building); long-field tokens (ragged) about 58 min,
+    10.2 GiB; whole-card tokens (8 games) about 72 min, 9.5 GiB; that
+    experiment's scorer 5-8 min per set head;
   - `scripts/score_encoders.py`: about 6.5 GB of RAM for a run of 3-4
     encoders, about 3 min; more encoders per run tripped the memory
     check (`src/evaluation/TODO.md`).

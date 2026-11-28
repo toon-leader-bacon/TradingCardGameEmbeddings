@@ -1,7 +1,7 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** running
-**Dates:** 2026-11-27 -
+**Status:** awaiting review
+**Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
 > Before the GPU tensor (X) refactor is designed, map how much a card's
@@ -592,6 +592,8 @@ parity numbers are kept as a record; the check no longer stops the run.
   exception to the one-job rule (free RAM ~17 GB; the runs use 3-4 GB).
 
 - 2026-11-27 21:37 · main queue done (11 runs, all exit 0) and scored; field_meanpool, field_attn, valuekey_attn, sentence_attn pass the one-seed test on both metrics, hybrid_attn falls; re-seeds (8 runs) queued per the pre-registered rule → [bench note](bench_notes/2026-11-27_2137_main_queue.md)
+- 2026-11-27 23:55 · re-seeds done (8 runs, all exit 0) and scored; all four arms pass on 3-seed means, both metrics → [bench note](bench_notes/2026-11-27_2355_reseeds.md)
+- 2026-11-28 00:05 · wrap-up: queue complete, Q5 Results written, status awaiting review → [bench note](bench_notes/2026-11-28_0005_wrap_up.md)
 
 ## Results
 
@@ -724,6 +726,82 @@ are TEST-tier cards), macro over the 14 teacher games:
   linear map can see. Giving each field equal weight (field_mean) adds a
   further +0.021, and keeping fields apart (concatenation) a further
   +0.010.
+
+### Q5 · Trained heads by granularity
+
+`results/q5_arms.csv` (every head), `results/q5_tests.csv` (the
+pre-registered tests), `results/q5_per_game.csv`, `results/q5_arms.png`;
+raw scores `data/runs/2026-11-27_card_granularity/q5/scores.csv`; runs in
+the [main queue](bench_notes/2026-11-27_2137_main_queue.md) and
+[re-seed](bench_notes/2026-11-27_2355_reseeds.md) bench notes. Pool =
+held-out-anchor deck AUC, macro over the 9 pool games other than
+Dominion; U5 = deck AUC (all view), macro over 5 unseen games; 0.5 =
+chance. SD = the larger of the control's 3-seed SD and the 0.00354 floor:
+pool 0.00354 (control SD 0.0035), U5 0.0116. Thresholds: one seed 0.0082
+pool / 0.0268 U5; 3-seed mean 0.0058 / 0.0190.
+
+| arm | seeds | pool | − control | U5 deck | − control | Gundam deck | U5 completion | pre-registered test |
+|---|---|---|---|---|---|---|---|---|
+| card_mean (control) | 3 | 0.8547 ± 0.0035 | 0 | 0.578 ± 0.012 | 0 | 0.558 ± 0.012 | 0.021 | - |
+| field_tokmeanpool | 1 | 0.8545 | −0.000 | 0.594 | +0.016 | 0.613 | 0.033 | no pass |
+| field_meanpool | 3 | 0.8681 ± 0.0003 | +0.013 | 0.624 ± 0.004 | +0.046 | 0.630 ± 0.009 | 0.050 | **passes, both (3-seed)** |
+| field_attn | 3 | 0.8697 ± 0.0019 | +0.015 | 0.633 ± 0.004 | +0.055 | 0.660 ± 0.018 | 0.047 | **passes, both (3-seed)** |
+| valuekey_attn | 3 | **0.8760** ± 0.0016 | **+0.021** | **0.638** ± 0.003 | **+0.060** | 0.594 ± 0.006 | 0.050 | **passes, both (3-seed)** |
+| sentence_attn | 3 | 0.8719 ± 0.0054 | +0.017 | 0.633 ± 0.008 | +0.055 | 0.660 ± 0.018 | 0.048 | **passes, both (3-seed)** |
+| hybrid_attn | 1 | 0.8051 | −0.050 | 0.550 | −0.028 | 0.549 | 0.019 | **falls, both** |
+| token8_card_mean (8-game control) | 1 | 0.8305 (7 games) | | 0.607 | | 0.586 | 0.038 | - |
+| token8_attn | 1 | 0.8345 (7 games) | +0.004 | 0.603 | −0.004 | 0.589 | 0.048 | no pass |
+| frozen mean (no head) | - | - | | 0.641 | | 0.575 | 0.123 | reference |
+
+(± = SD over seeds. Gaps for 3-seed arms are of the 3-seed mean; the
+3-seed means pass by 2.3-3.7 thresholds; every single seed of the four
+arms also passes on its own.)
+
+- **The pre-registered "supported" rule is met for fields, value+key and
+  sentences:** each of these re-seeded arms beats the whole-card control
+  on both primary metrics. It is not met for whole-card tokens
+  (token8_attn, within noise of its own control) and the hybrid falls
+  below the control on both.
+- **Ladder of the field arms** (as Q4's equal-width arms read it):
+  fields encoded apart but token-weighted (field_tokmeanpool) = the
+  control on the pool; equal weight per field (field_meanpool) is where
+  the gain appears (+0.013 pool, +0.046 U5); attention over fields adds
+  +0.002 pool, +0.009 U5, under one 3-seed threshold (0.0058 / 0.0190;
+  not a pre-registered comparison). Prediction (a), "the gain grows from
+  field_meanpool to field_attn", is not shown at this resolution.
+- **Prediction (b) is not borne out:** sentence_attn is level with
+  field_attn on the pool (+0.002) and on U5 (+0.000), and per game the
+  rules-text games do not move (held-out anchor, sentence − field_attn,
+  3-seed means: MTG +0.001, Yu-Gi-Oh −0.005, Pokémon −0.000, Digimon
+  +0.003). The hybrid, the finest unit for long fields, is the worst arm.
+- **Where the gains are** (held-out anchor, 3-seed means minus the
+  control's, `q5_per_game.csv`): One Piece +0.11 to +0.16, Gundam +0.04
+  to +0.10, Battle Spirits Saga +0.04, Lorcana +0.02 to +0.08, Digimon
+  +0.02 to +0.03; nothing in MTG (≤ +0.009), Pokémon (≤ +0.004) or
+  Yu-Gi-Oh (−0.015 to +0.004), whose controls are already 0.83-0.95. The
+  same games gain and do not gain as in Q4's probe.
+- **valuekey_attn** (value and key as separate vectors, summed) is the
+  highest arm on both primary metrics, +0.006 to +0.008 above field_attn
+  and field_meanpool on the pool, which is beyond the 3-seed threshold
+  (exploratory: arms against arms were not pre-registered). On Gundam,
+  the one clean unseen game, it is the *lowest* of the four (0.594
+  against 0.660 for field_attn and sentence_attn); its U5 lead comes from
+  One Piece (+0.156) and Lorcana (+0.081), games that are in the
+  whitening fit and the teacher build (the leak note in Method).
+- **The frozen mean, with no head, is level with the best U5 arm**
+  (0.641 deck AUC; completion 0.123 against ≤ 0.050 for every trained
+  head), as in `transfer_levers`: training the head on the pool costs
+  transfer to unseen games, and the field heads lose less of it than the
+  card head does. On Gundam the order is reversed: frozen 0.575, card
+  head 0.558, field and sentence heads 0.63-0.66.
+- **Cost of the units** (train seconds, 100k steps; peak VRAM allocated):
+  card 355-402 s, 1.64 GiB; field mean 415 s, 1.96 GiB; field / value+key
+  attention 657-677 s, 1.98 GiB; sentences 741-743 s, 2.12 GiB; hybrid
+  3,466 s, 10.2 GiB; whole-card tokens (8 games) 4,309 s, 9.5 GiB. Units
+  per card, per game (`arm.json`): fields 4.0-14.3 mean (max 20), in a
+  shared, deduplicated table of 164k rows (0.23 GiB fp16) for the 10-game
+  pool; hybrid 10-108 mean (84-95 in MTG, Yu-Gi-Oh, Pokémon, Digimon; max
+  393) over 5.0M rows (7.2 GiB).
 
 ## Conclusions
 
