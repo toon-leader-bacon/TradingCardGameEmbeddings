@@ -23,13 +23,15 @@ model:
     kind: mean
   enrichment:
     kind: whitening
-    stats_path: data/whitening/2026-11-22_resident_knob_sweeps.pt
+    stats_path: data/runs/2026-11-27_card_granularity/field_tokmeanpool/whitening_stats.pt
   feature_cache:
+    cut: pooled
     storage_dtype: fp16
     disk:
       path: data/feature_cache/2026-11-22_resident_knob_sweeps.sqlite
       capacity_mib: 40960
       write: warm_only
+  trainable_text_layers: 0
 teacher:
   games:
   - mtg

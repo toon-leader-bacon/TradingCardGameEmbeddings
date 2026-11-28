@@ -23,11 +23,11 @@ RUNS = Path("data/runs/2026-11-27_card_granularity")
 POOL8_DROPPED = {"mtg", "pokemon"}
 RUN_SEEDS = {
     "card_mean": (0, 1, 2),
-    "field_meanpool": (0,),
+    "field_meanpool": (0, 1, 2),  # re-seeded: passed its one-seed test
     "field_tokmeanpool": (0,),
-    "field_attn": (0,),
-    "valuekey_attn": (0,),
-    "sentence_attn": (0,),
+    "field_attn": (0, 1, 2),  # re-seeded
+    "valuekey_attn": (0, 1, 2),  # re-seeded
+    "sentence_attn": (0, 1, 2),  # re-seeded
     "hybrid_attn": (0,),
     "token8_card_mean": (0,),
     "token8_attn": (0,),

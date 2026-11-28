@@ -579,6 +579,20 @@ parity numbers are kept as a record; the check no longer stops the run.
 
 - 2026-11-27 17:20 · pilots (ragged) done, all exit 0; gather chosen per arm (ragged for hybrid only); main queue ~4 h → [bench note](bench_notes/2026-11-27_1720_pilots_ragged.md)
 
+### 2026-11-27 17:20 · Main queue launched; scorer tested on pilot heads
+
+- Main queue (11 runs, `data/runs/2026-11-27_card_granularity/queue.csv`)
+  started 17:20, followed by four scoring passes (≤ 3 heads each) and the
+  frozen-mean reference, in one background job.
+- The scorer had not run end to end, and runs only after ~4 h of
+  training, so it was tested at once on the field_attn, hybrid_attn and
+  card_mean pilot heads over Lorcana and Gundam (a scratch script; 49
+  score rows each, every path: table units, token states, project X).
+  This overlapped the first card_mean run for a few minutes, a deliberate
+  exception to the one-job rule (free RAM ~17 GB; the runs use 3-4 GB).
+
+- 2026-11-27 21:37 · main queue done (11 runs, all exit 0) and scored; field_meanpool, field_attn, valuekey_attn, sentence_attn pass the one-seed test on both metrics, hybrid_attn falls; re-seeds (8 runs) queued per the pre-registered rule → [bench note](bench_notes/2026-11-27_2137_main_queue.md)
+
 ## Results
 
 ### Q1 · Field density
