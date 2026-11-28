@@ -8,11 +8,15 @@ script's --arm flag; run names are <arm>[_s<seed>].
 
 Also prints the diff against games10_d0.yaml, for the Log.
 
-    python experiments/2026-11-27_card_granularity/analysis/make_configs.py
+    python experiments/2026-11-27_card_granularity/analysis/make_configs.py [run ...]
+
+With run names, writes only those (a finished run's config is replaced by
+its recorded resident_config.yaml and must not be overwritten).
 """
 
 import copy
 import difflib
+import sys
 from pathlib import Path
 
 import yaml
@@ -31,6 +35,13 @@ RUN_SEEDS = {
     "hybrid_attn": (0,),
     "token8_card_mean": (0,),
     "token8_attn": (0,),
+    # Q6
+    "field_mq4": (0,),
+    "field_mq8": (0,),
+    "field_mq4_tied": (0,),
+    "field_xf2": (0,),
+    "field_slots_dense": (0,),
+    "field_slots_flat": (0,),
 }
 
 
@@ -58,8 +69,11 @@ def config_for(base: dict, arm: str, seed: int) -> dict:
 def main() -> None:
     base = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))
     OUT.mkdir(parents=True, exist_ok=True)
+    wanted = set(sys.argv[1:])
     for arm, seeds in RUN_SEEDS.items():
         for seed in seeds:
+            if wanted and run_name(arm, seed) not in wanted:
+                continue
             config = config_for(base, arm, seed)
             path = OUT / f"{run_name(arm, seed)}.yaml"
             path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")

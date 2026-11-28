@@ -4,14 +4,15 @@ fields, token rows against a direct encode, value+key sums, and a finite
 SetHead output. Prints one line per arm; raises on the first failure.
 
     PYTHONPATH=".;experiments/2026-11-27_card_granularity/analysis" \
-        python experiments/2026-11-27_card_granularity/analysis/smoke_units.py
+        python experiments/2026-11-27_card_granularity/analysis/smoke_units.py [arm ...]
 """
 
 import random
+import sys
 
 import torch
 
-from granular_arms import ARMS, SetHead, UnitBuilder, Units
+from granular_arms import ARMS, UnitBuilder, Units, set_head
 from granular_training import TABLES_FOR
 from granular_units import (
     FrozenStages,
@@ -34,11 +35,14 @@ def main() -> None:
     cards = binder_cards(["mtg", "pokemon", "dominion"])
     games = [[None] + rng.sample(raws, 12) for raws in cards.values()]
     counter = TokenCounter()
+    wanted = set(sys.argv[1:])  # arm names; none = every arm
     stages = FrozenStages()
     for name, arm in ARMS.items():
+        if wanted and name not in wanted:
+            continue
         tables = {t: saved_table(t) for t in TABLES_FOR[arm.units]}
         builder = UnitBuilder(arm, tables, stages, counter, DEVICE)
-        stores = builder.build_many(games)
+        stores = builder.build_many(games, games=list(cards))
         assert all(s.values is stores[0].values for s in stores), "games must share values"
         for raws, store in zip(games, stores):
             packed = store.packed(torch.arange(len(raws), device=DEVICE))
@@ -78,16 +82,27 @@ def main() -> None:
                         assert float(aligned) >= 0.98 and float(cosine.mean()) >= 0.995, (
                             name, float(aligned), float(cosine.mean()))
         mlp = ResidualMlpEmbeddingHead(768, 256, hidden_dim=512, num_blocks=3).to(DEVICE)
-        head = SetHead(arm.pool, mlp).to(DEVICE)
-        if arm.units != Units.CARD:
-            torch.nn.init.normal_(head.attention.queries, std=3.0) if hasattr(head, "attention") else None
-        for store, raws in zip(stores, games):
+        head = set_head(arm, mlp).to(DEVICE)
+        if hasattr(head, "attention"):
+            torch.nn.init.normal_(head.attention.queries, std=3.0)
+        for store, raws, game in zip(stores, games, cards):
             rows = torch.arange(1, len(raws), device=DEVICE)
             padded = head(store.packed(rows).float())
-            ragged = head(store.ragged(rows))
             assert padded.shape == (len(raws) - 1, 256) and torch.isfinite(padded).all(), name
-            gap = float((padded - ragged).abs().max())
-            assert gap < 1e-4, (name, "ragged differs from padded", gap)
+            sentinel = head(store.packed(torch.arange(1, device=DEVICE)).float())
+            assert torch.isfinite(sentinel).all(), (name, "sentinel row")
+            # extra padding units change nothing
+            wider = torch.nn.functional.pad(store.packed(rows).float(), (0, 0, 0, 3))
+            assert float((head(wider) - padded).abs().max()) < 1e-4, (name, "padding changes the output")
+            if arm.slots:
+                layout = builder._layout
+                for i, raw in enumerate(raws[1:], start=1):
+                    got = store.packed(torch.tensor([i], device=DEVICE))[0, : len(raw), 768].tolist()
+                    want = [layout.slot_of(game, k) + 1 for k in raw]
+                    assert got == want, (name, game, got, want)
+            if head.supports_ragged:
+                gap = float((padded - head(store.ragged(rows))).abs().max())
+                assert gap < 1e-4, (name, "ragged differs from padded", gap)
         print(f"{name}: ok; max units {[s.max_units for s in stores]}, values rows {stores[0].values.shape[0]}")
 
 

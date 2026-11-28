@@ -516,6 +516,46 @@ vocabulary, more rows stop adding information and may start to harm.
   so it can screen encoder and X designs before any run. Per-token X
   may carry the same template structure.
 
+### Explainability: which fields a card's embedding relies on
+
+Human, 2026-11-28 (prior Grad-CAM work), after the attention readout in
+[2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md)
+(Q5 follow-up). Per-field X makes field-level explanations cheap: a field
+can be removed, masked or scaled on the GPU without re-encoding. Question:
+which fields (and key classes) does a trained head rely on for a card's
+deck behaviour, per game; is the ranking shared across games (cost-like
+and colour-like keys everywhere?), and does it differ between trained
+and unseen games? Doubles as a transfer diagnostic: an unseen game's
+heads should lean on the classes that carry over.
+
+Methods, cheapest first, each on the field set heads (field_attn,
+valuekey_attn and any Q6 head):
+- **Attention weights** (done once for Q5's heads: `results/attention_by_key.csv`).
+  Known to be a weak explanation on its own: attention can be changed
+  without changing the output (Jain & Wallace, "Attention is not
+  Explanation", arXiv:1902.10186; Wiegreffe & Pinter, arXiv:1908.04626).
+- **Occlusion, leave one field out** (Zeiler & Fergus, arXiv:1311.2901):
+  drop each field and measure the change in the card's embedding and in
+  deck tasks (pair similarity to deck partners, deck AUC). No gradients;
+  one forward pass per field.
+- **Gradient methods on the unit vectors:** gradient × input and
+  Integrated Gradients (Sundararajan et al., arXiv:1703.01365) of a
+  target (cosine to a deck partner, or the contrastive logit) with
+  respect to each unit, summed over channels. The field-level analogue
+  of Grad-CAM (Selvaraju et al., arXiv:1610.02391): units are the
+  positions, the pooled vector the layer.
+- **Shapley values over fields** (SHAP, Lundberg & Lee, arXiv:1705.07874):
+  ~5-20 fields a card, so exact or sampled coalitions are affordable;
+  field masking is the natural "absent" value.
+- For token-level heads: attention rollout (Abnar & Zuidema,
+  arXiv:2005.00928).
+
+Faithfulness check, so methods can be compared: deletion and insertion
+curves (Petsiuk et al., RISE, arXiv:1806.07421): remove fields in each
+method's order and track the deck metric; better attributions fall
+faster than random order and than equal-weight order. Cost: no training,
+minutes to an hour per head on cached unit vectors.
+
 ### Selection statistic beyond trained-game deck AUC
 
 The most important follow-up of the knob sweeps (human, 2026-11-26).

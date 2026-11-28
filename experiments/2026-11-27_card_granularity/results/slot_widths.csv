@@ -1,0 +1,14 @@
+class,dense,flat
+attack,32,73
+colour,32,73
+cost,32,73
+health,32,73
+level,16,73
+name,128,73
+other,128,73
+rarity,32,73
+set,64,73
+text,256,73
+tribe,64,73
+type,64,73
+total,880,876

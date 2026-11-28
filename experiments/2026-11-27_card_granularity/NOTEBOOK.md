@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** awaiting review
+**Status:** running (Q6)
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -96,6 +96,48 @@ with its own verdict:
     **Refuted** if no finer arm passes even its one-seed pilot.
   - token8_card_mean (one seed) borrows the 10-game control's SD; said
     wherever the token arms are compared.
+- **Q6 Fields kept apart past the pool (hypotheses H5, H6; added
+  2026-11-28 at the human's request, in this notebook; Log).** Every Q5
+  head averaged a card's units into one 768-wide vector before the MLP,
+  so Q5 tested finer *inputs* through a single-vector bottleneck.
+  - **H5 (the bottleneck):** heads that keep several views of a card's
+    fields past the pool beat the matched single-vector head. Two
+    designs: several learned attention queries, concatenated (field_mq4,
+    field_mq8), judged against **field_attn** (one query, Q5's 3 seeds),
+    since one-query attention already clears this rule against
+    field_meanpool (U5 +0.009 against a 3-seed bar of 0.006); and one
+    projected slot per key class (field_slots_dense, field_slots_flat),
+    judged against **field_meanpool** (class means without attention).
+    Capacity control: **field_mq4_tied** (one query, its output repeated
+    4 times: the same 3,072-wide MLP input and parameter count as
+    field_mq4, one view). A multi-query arm supports H5 only if its
+    3-seed mean also beats field_mq4_tied's on the same metric; a gain
+    over field_attn without that is read as capacity.
+  - **H6 (interaction among fields, a separate question):** 2
+    self-attention blocks among a card's fields before an equal-weight
+    mean (field_xf2) beat field_meanpool. This still pools to one vector,
+    and a narrower one (256), so it says nothing about the bottleneck.
+  - **Rule** (as Q5, per arm against its control's 3 seeds): SD =
+    max(control 3-seed SD, the 0.00354 floor); one seed passes at a gap
+    over 2 × SD × √(4/3); an arm that passes either primary metric
+    without falling past the threshold on the other is re-run at seeds 1
+    and 2 and judged on its 3-seed mean (gap over 2 × SD × √(2/3)).
+    field_mq4_tied is re-seeded whenever field_mq4 or field_mq8 is.
+    **Supported** for a design if a re-seeded arm passes (and, for the
+    multi-query arms, beats the tied control); **refuted** if no arm of
+    the design passes its one-seed test.
+  - **Density widths (the human's question):** if either slot arm passes
+    its one-seed test, both are re-seeded. Dense widths **help** if
+    field_slots_dense's 3-seed mean is above field_slots_flat's by over
+    2 × SD × √(2/3) on either primary metric without being below it past
+    that on the other; **do not help** if it is not above by that much on
+    either; **hurt** if flat is above dense by that much. If neither
+    slot arm passes, the density question is **not tested** here.
+  - Control SDs: field_meanpool pool 0.0003 → floor 0.00354, U5 0.0036;
+    field_attn pool 0.0019 → 0.00354, U5 0.0040. Both U5 bars are about
+    3× tighter than Q5's (card_mean's U5 SD 0.0116), so chance one-seed
+    passes are likelier; only re-seeded passes count. Gundam, the clean
+    unseen game, is reported per arm and read as in Q5.
 
 ## Background
 
@@ -374,6 +416,70 @@ nearest neighbours by character-trigram Jaccard of the humanised names.
   (`score_encoders.py` tripped the memory check with more). Under the
   ~24 h gate.
 
+### Q6: fields kept apart past the pool (`analysis/granular_arms.py`, Q6 arms)
+
+- **Recipe:** Q5's exactly (10-game pool, V = 1, no self pairs, head
+  512 × 3, output 256, 100k steps, seed 0 first), field units (one
+  frozen vector per `"key":value`), padded gather. Only the pool and the
+  MLP's input width change.
+
+  | arm | pool | width into the MLP | parameters (head 1.32M unless said) | control |
+  |---|---|---|---|---|
+  | field_meanpool (Q5, 3 seeds) | equal-weight mean | 768 | 1.32M | - |
+  | field_attn (Q5, 3 seeds) | attention, 1 query | 768 | +768 | - |
+  | field_mq4 | attention, 4 learned queries, concatenated | 3,072 | +1.18M (MLP input) + 3k | field_attn; field_mq4_tied |
+  | field_mq8 | attention, 8 learned queries | 6,144 | +2.75M + 6k | field_attn; field_mq4_tied |
+  | field_mq4_tied | attention, 1 query, its output repeated 4 times | 3,072 | +1.18M + 768 | (capacity control) |
+  | field_slots_dense | one slot per key class (12, Q3's pre-registered classes; unclassed keys in "other"): mean of the card's fields in that class, projected to the class's width; slots concatenated with 12 presence flags | 892 | +0.68M projections, +0.06M MLP input | field_meanpool |
+  | field_slots_flat | the same, every slot 73 wide | 888 | about the same | field_meanpool |
+  | field_xf2 (H6) | 768 → 256 projection, 2 pre-norm self-attention blocks over the card's fields (4 heads, FF 512, no dropout), then the mean | 256 | +1.25M transformer, −0.26M MLP input | field_meanpool |
+
+  - Slot widths (`analysis/field_slots.py`, `results/slot_widths.csv`,
+    written before any Q6 run): 4 × the class's median participation
+    ratio from Q1 (PR runs 2-4× below k90 where both were measured),
+    rounded up to a power of two, clamped to [16, 256]: text 256, name
+    128, other 128, set / tribe / type 64, attack / colour / cost /
+    health / rarity 32, level 16 (880 in all). Flat: 880 / 12 ≈ 73 each.
+  - The slot layout is the same in every game, so unseen games (U5) fill
+    the same slots through their own keys' classes; a key the class
+    rules do not cover lands in "other".
+- **Predictions, written now.** (a) If the single pooled vector is the
+  bottleneck, field_mq4 and field_mq8 beat field_attn and field_mq4_tied
+  on the pool's unseen cards. (b) Slots could help unseen games through a
+  shared layout, or hurt where the class rules miss a game's keys
+  (fields in "other": `results/slot_other_share.csv`, 0-34% per game;
+  Gundam 9%, Hearthstone 2%, One Piece 14%, Lorcana 16%, Flesh and Blood
+  12%); uncertain. (c) mq8 ≥ mq4 if more pooled views help. (d) dense >
+  flat if a slot's width should follow its density. (e) H6: uncertain;
+  Q4 found the context between fields worth nothing linearly. If no H5
+  arm passes, the single-vector pool is not what limits these heads at
+  this data and head size.
+- **Confounds.** Parameter counts differ (table): the knob sweeps found
+  that capacity lifts trained-game deck AUC and lowers transfer, so a
+  pool-metric gain from mq8 may be capacity, and a U5 loss may be too.
+  Step time differs (equal steps, not equal time). The MLP of every Q6
+  arm but none of Q5's is built fresh at the new input width (Q5's
+  arms share the control's initial MLP). The class rules are hand-made
+  (Q3's pre-registration), and Q3 found the encoder cannot align keys
+  across games by itself. The dense widths mix PR at 200 samples (long
+  keys) with PR at 20 (short keys, capped at 19), and Q1 found PR tracks
+  a key's number of distinct values as closely as its length, so the
+  short classes' 16-32 widths partly reflect sample size and
+  cardinality. The Q1 PRs include the U5 games' keys (Gundam among
+  them): TEST games' unlabelled card text, used once, in a width rule.
+  field_xf2 squeezes to 256 before the MLP (the others 768 or wider).
+- **Checks before launch:** `analysis/smoke_units.py` on the new arms
+  (finite outputs incl. the sentinel row, extra padding changes nothing,
+  slot ids as the layout gives them) and on Q5's arms again (their
+  ragged and padded paths still agree); 2,000-step pilots of field_mq8,
+  field_xf2 and field_slots_dense for step time and VRAM.
+- **Cost:** 6 runs at ~8-15 min (pilots decide) plus ~6 min of scoring
+  each, then up to 12 re-seeds: about 2-5 h, each run under 1 h.
+- **Design check:** experiment-critic, design mode, 2026-11-28 (Log).
+- **Experiment 4 (not queued):** the same pools over hybrid units
+  (short fields plus long-field tokens), only if Q6 finds a design that
+  beats the single pool.
+
 ## Recipe
 
 (Filled in as the scripts are written.)
@@ -595,6 +701,55 @@ parity numbers are kept as a record; the check no longer stops the run.
 - 2026-11-27 23:55 · re-seeds done (8 runs, all exit 0) and scored; all four arms pass on 3-seed means, both metrics → [bench note](bench_notes/2026-11-27_2355_reseeds.md)
 - 2026-11-28 00:05 · wrap-up: queue complete, Q5 Results written, status awaiting review → [bench note](bench_notes/2026-11-28_0005_wrap_up.md)
 
+### 2026-11-28 12:20 · Attention readout (Q5 follow-up)
+
+What: the human asked which fields the attention heads attend to (and
+for an explainability entry in `experiments/TODO.md`, added). New script
+`analysis/attention_readout.py` (no training, 6 min); results in
+Results, "Q5 follow-up".
+
+### 2026-11-28 12:40 · Q6 added (fields kept apart past the pool); design check
+
+Why: the human pointed out that every trained arm collapses a card's
+fields into one vector before the MLP (concatenation was only in Q4's
+linear probe), and asked for three designs that keep them apart:
+several attention queries, self-attention among fields, and per-class
+slots with widths set by density; same notebook (the human's call,
+2026-11-28). Q6 is an extension after Q5's results were seen; its
+rules are written before any Q6 run.
+
+Prototype code: `Pool.TRANSFORMER` / `Pool.SLOTS`, `FieldTransformer`,
+`SlotConcat`, `set_head` in `analysis/granular_arms.py`;
+`analysis/field_slots.py` (widths; `results/slot_widths.csv`, and the
+share of fields in "other", `results/slot_other_share.csv`). Q5's arms
+are unchanged except that a row with no units (the sentinel, never
+trained on, zeroed by the scorer) now attends to its zero padding
+instead of giving NaN. The scorer uses Q5's ragged path for Q5's heads
+as before, the padded one for Q6's.
+
+experiment-critic (design mode) raised four blockers; all adopted:
+1. *The control did not isolate the bottleneck:* one-query attention
+   (field_attn, one vector) already passes the rule against
+   field_meanpool on U5 (+0.009 against a 3-seed bar of 0.006). Changed:
+   the multi-query arms are judged against field_attn; slots stay
+   against field_meanpool.
+2. *field_xf2 pools to one 256-wide vector:* it now answers a separate
+   question (H6, interaction among fields), with the 256 squeeze named.
+3. *Capacity was named, not controlled:* added field_mq4_tied (one
+   query repeated 4 times: field_mq4's input width and parameters, one
+   view); a multi-query arm supports H5 only if it also beats it.
+4. *The density test had no refuting result:* "do not help", "hurt"
+   and "not tested" now written, with the falling clause.
+Suggestions adopted: the PR sample-size / cardinality confound in the
+dense widths, the use of U5 games' text in Q1's PRs, the tighter U5
+bars (chance passes likelier), Gundam read separately, the "other"
+share per game. Not re-checked: every change is the critic's own fix as
+worded, so the design is treated as approved (non-interactive mode).
+
+Incident (no data lost): `make_configs.py` rewrote every config, over
+the recorded `resident_config.yaml` copies; restored from git at once.
+It now writes only the runs it is given.
+
 ## Results
 
 ### Q1 · Field density
@@ -802,6 +957,57 @@ arms also passes on its own.)
   shared, deduplicated table of 164k rows (0.23 GiB fp16) for the 10-game
   pool; hybrid 10-108 mean (84-95 in MTG, Yu-Gi-Oh, Pokémon, Digimon; max
   393) over 5.0M rows (7.2 GiB).
+
+### Q5 follow-up · What the attention heads attend to
+
+`analysis/attention_readout.py`; `results/attention_by_key.csv`,
+`results/attention_spread.csv`, `results/attention_seed_agreement.csv`,
+`results/attention_top_keys.png`. Each trained attention head's softmax
+weights over a card's units, on every card of the 15 pool and U5 games.
+Relative weight = a key's share over its equal share (1 = what
+field_meanpool gives it). Descriptive, not pre-registered.
+
+- **Stable:** Spearman ρ 0.97-0.98 between the seeds of each arm (183
+  game-key pairs on ≥ 10% of a game's cards).
+- **Broad:** the effective number of units, exp(entropy), is 0.64-0.80
+  of a card's fields for field_attn (0.56-0.80 valuekey_attn): no head
+  picks out one field.
+- **By key class** (field_attn, median over games; pool and U5 games in
+  the same order): text 2.9×, set 1.7×, colour 1.2×, tribe 1.1×, name
+  0.9×, type 0.8×, other 0.6×, rarity 0.4×, attack 0.3×, health 0.3×,
+  cost 0.25×, level 0.2×. valuekey_attn is more extreme (set 2.4×,
+  colour 1.5×, cost 0.10×).
+- **Against token weighting** (field_tokmeanpool's shares, 2,000 sampled
+  cards per game): share under attention / tokens / equal weight
+
+  | field | attention | tokens | equal |
+  |---|---|---|---|
+  | MTG oracle_text | 0.19 | 0.25 | 0.08 |
+  | MTG legalities | 0.22 | 0.24 | 0.08 |
+  | MTG set | 0.16 | 0.04 | 0.08 |
+  | MTG cmc | 0.012 | 0.038 | 0.082 |
+  | Yu-Gi-Oh text | 0.53 | 0.61 | 0.17 |
+  | One Piece text | 0.32 | 0.40 | 0.10 |
+  | One Piece color | 0.13 | 0.06 | 0.10 |
+  | One Piece cost | 0.020 | 0.049 | 0.099 |
+  | Gundam text | 0.29 | 0.33 | 0.09 |
+  | Gundam color | 0.13 | 0.06 | 0.09 |
+  | Hearthstone set | 0.26 | 0.12 | 0.11 |
+
+  Attention gives rules text about its token share, gives numeric
+  fields less than either weighting, and gives set and colour more
+  than either.
+- Reading, for the Conclusions to weigh: field_tokmeanpool (token
+  weights) = the control, while field_meanpool and field_attn (very
+  different weights on text and numbers) score alike. What the two
+  better heads share against token weighting is more weight on set and
+  colour; so the Q5 gain may come from categorical deck-identity fields
+  (set, colour, tribe), not from short fields as such (numbers get
+  little weight). Set and MTG's legalities are release and format
+  metadata, a real deck signal that does not carry across games.
+  Attention weight is not importance (Jain & Wallace, arXiv:1902.10186),
+  and a weight multiplies vectors of differing norm; occlusion would
+  test it (`experiments/TODO.md`, explainability).
 
 ## Conclusions
 

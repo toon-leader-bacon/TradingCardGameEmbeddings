@@ -33,6 +33,8 @@ from granular_units import (
     key_text,
     sentence_units,
 )
+from field_slots import SlotLayout, SlotWidths, slot_layout
+from src.encoder_model.embedding_head import ResidualMlpEmbeddingHead
 from src.encoder_model.pooling.attention_pooling import AttentionPooling
 from src.encoder_model.text_encoder import TokenEncoding
 
@@ -57,7 +59,9 @@ class Pool(StrEnum):
     NONE = "none"  # one unit: pass it through
     MEAN = "mean"
     TOKEN_MEAN = "token_mean"  # weighted by each unit's token count
-    ATTENTION = "attention"
+    ATTENTION = "attention"  # Arm.queries learned queries, concatenated
+    TRANSFORMER = "transformer"  # self-attention over the units, then their mean (Q6)
+    SLOTS = "slots"  # one projected slot per key class, concatenated (Q6)
 
 
 @dataclass(frozen=True)
@@ -65,6 +69,9 @@ class Arm:
     name: str
     units: Units
     pool: Pool
+    queries: int = 1
+    tied: bool = False  # one learned query, its output repeated `queries` times (capacity control)
+    slots: SlotWidths | None = None
 
 
 ARMS = {
@@ -79,6 +86,13 @@ ARMS = {
         Arm("hybrid_attn", Units.HYBRID, Pool.ATTENTION),
         Arm("token8_card_mean", Units.CARD, Pool.NONE),
         Arm("token8_attn", Units.TOKEN, Pool.ATTENTION),
+        # Q6: fields kept apart past the pool
+        Arm("field_mq4", Units.FIELD, Pool.ATTENTION, queries=4),
+        Arm("field_mq8", Units.FIELD, Pool.ATTENTION, queries=8),
+        Arm("field_mq4_tied", Units.FIELD, Pool.ATTENTION, queries=4, tied=True),
+        Arm("field_xf2", Units.FIELD, Pool.TRANSFORMER),
+        Arm("field_slots_dense", Units.FIELD, Pool.SLOTS, slots=SlotWidths.DENSE),
+        Arm("field_slots_flat", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT),
     )
 }
 
@@ -155,10 +169,17 @@ class UnitBuilder:
         self._token_size = 0
         self._tokens_of: dict[str, tuple[int, int]] = {}  # long text -> (start, count)
         self._pairs: dict[str, tuple[str, str]] = {}  # field text -> (value text, key text)
+        self._layout = slot_layout(arm.slots) if arm.slots else None
 
-    def build_many(self, raws_per_game: Sequence[Sequence[dict | None]]) -> list[GameUnits]:
-        """One GameUnits per list, all sharing one values tensor."""
-        entries = [self._row_entries(raws) for raws in raws_per_game]
+    def build_many(self, raws_per_game: Sequence[Sequence[dict | None]],
+                   games: Sequence[str] | None = None) -> list[GameUnits]:
+        """One GameUnits per list, all sharing one values tensor. games
+        (one name per list) is needed only by slot arms, whose weight
+        channel holds each unit's slot + 1 (key classes are per game)."""
+        if self._layout is not None and games is None:
+            raise ValueError(f"{self.arm.name} needs each list's game")
+        games = games if games is not None else [None] * len(raws_per_game)
+        entries = [self._row_entries(raws, game) for raws, game in zip(raws_per_game, games)]
         values = self._values()
         table_size = self._table_size
         result = []
@@ -201,7 +222,7 @@ class UnitBuilder:
                 cursor += count
             del states
 
-    def _row_entries(self, raws: Sequence[dict | None]):
+    def _row_entries(self, raws: Sequence[dict | None], game: str | None):
         per_row: list[list[int]] = []
         weights: list[list[float]] = []
         units = self.arm.units
@@ -235,6 +256,8 @@ class UnitBuilder:
                 continue
             texts, vector_of, counts = self._unit_texts(raw)
             per_row.append(self._table_rows(texts, vector_of))
+            if self._layout is not None:
+                counts = [float(self._layout.slot_of(game, key) + 1) for key in raw]
             weights.append(counts)
         return per_row, weights
 
@@ -320,30 +343,98 @@ def _texts_and_lengths(raw: dict, counter: TokenCounter):
 # ----- the head -----
 
 
-class SetHead(torch.nn.Module):
-    """Pools a packed [B, U, 769] input (unit vectors and weights) to
-    [B, 768], then the run's residual MLP (the same module, and the same
-    initial weights, as the control's head)."""
+def _real_or_first(weight: torch.Tensor) -> torch.Tensor:
+    """[B, U] bool of real units; a row with none (the sentinel) gets its
+    first (zero) unit, so no softmax runs over nothing."""
+    real = weight > 0
+    real[:, 0] |= ~real.any(1)
+    return real
 
-    def __init__(self, pool: Pool, mlp: torch.nn.Module) -> None:
+
+class FieldTransformer(torch.nn.Module):
+    """Q6: units projected to `width`, `layers` pre-norm self-attention
+    blocks among a card's units (no dropout), then the mean over its real
+    units. output_dim = width."""
+
+    def __init__(self, width: int = 256, layers: int = 2, heads: int = 4) -> None:
         super().__init__()
-        self.pool = pool
+        self.projection = torch.nn.Linear(WIDTH, width)
+        block = torch.nn.TransformerEncoderLayer(width, heads, dim_feedforward=2 * width, dropout=0.0,
+                                                 batch_first=True, norm_first=True)
+        self.layers = torch.nn.TransformerEncoder(block, layers, enable_nested_tensor=False)
+        self.norm = torch.nn.LayerNorm(width)
+        self.output_dim = width
+
+    def forward(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        real = _real_or_first(weight)
+        hidden = self.norm(self.layers(self.projection(x), src_key_padding_mask=~real))
+        share = real.to(hidden.dtype)
+        return (hidden * share.unsqueeze(-1)).sum(1) / share.sum(1, keepdim=True)
+
+
+class SlotConcat(torch.nn.Module):
+    """Q6: each key-class slot is the mean of the card's units in that
+    class, projected to the slot's width (zero when the card has none);
+    the slots are concatenated, then one presence flag per slot.
+    output_dim = total width + slot count. The weight channel holds
+    slot + 1 (0 = padding)."""
+
+    def __init__(self, layout: SlotLayout) -> None:
+        super().__init__()
+        self.projections = torch.nn.ModuleList(torch.nn.Linear(WIDTH, w) for w in layout.widths)
+        self.output_dim = layout.total + len(layout.widths)
+
+    def forward(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        slots = len(self.projections)
+        member = torch.nn.functional.one_hot((weight.long() - 1).clamp(min=0), slots).to(x.dtype)
+        member = member * (weight > 0).unsqueeze(-1).to(x.dtype)  # [B, U, C]
+        counts = member.sum(1)  # [B, C]
+        means = torch.einsum("buc,bud->bcd", member, x) / counts.clamp(min=1).unsqueeze(-1)
+        parts = [projection(means[:, c]) * (counts[:, c : c + 1] > 0) for c, projection in enumerate(self.projections)]
+        return torch.cat(parts + [(counts > 0).to(x.dtype)], dim=1)
+
+
+class SetHead(torch.nn.Module):
+    """Pools a packed [B, U, 769] input (unit vectors and weights), then
+    the run's residual MLP. Q5's pools give [B, 768] (the MLP is the
+    control's module, with its initial weights); Q6's give wider or
+    narrower vectors, and `set_head` builds an MLP of that input width."""
+
+    def __init__(self, arm: Arm, mlp: torch.nn.Module) -> None:
+        super().__init__()
+        self.pool = arm.pool
         self.mlp = mlp
-        if pool == Pool.ATTENTION:
-            self.attention = AttentionPooling(WIDTH, num_queries=1)
+        if arm.pool == Pool.ATTENTION:
+            self.attention = AttentionPooling(WIDTH, num_queries=1 if arm.tied else arm.queries)
+        self.repeats = arm.queries if arm.tied else 1
+        if arm.pool == Pool.TRANSFORMER:
+            self.transformer = FieldTransformer()
+        if arm.pool == Pool.SLOTS:
+            self.slots = SlotConcat(slot_layout(arm.slots))
+        # Q5's ragged arithmetic covers one query and the means only
+        self.supports_ragged = arm.pool in (Pool.MEAN, Pool.TOKEN_MEAN) or (
+            arm.pool == Pool.ATTENTION and arm.queries == 1 and not arm.tied)
         self.output_dim = mlp.output_dim
 
     def forward(self, packed: torch.Tensor) -> torch.Tensor:
         if packed.dim() == 2:
+            if not self.supports_ragged:
+                raise ValueError(f"{self.pool} pooling has no ragged path")
             return self.mlp(self._pool_ragged(packed))
+        return self.mlp(self.pooled(packed))
+
+    def pooled(self, packed: torch.Tensor) -> torch.Tensor:
+        """The pool's output for a padded batch (before the MLP)."""
         x, weight = packed[..., :WIDTH], packed[..., WIDTH]
         if self.pool == Pool.ATTENTION:
-            pooled = self.attention(TokenEncoding(x, (weight > 0).to(x.dtype)))
-        else:
-            total = weight.sum(1, keepdim=True).clamp(min=1e-6)
-            pooled = (x * weight.unsqueeze(-1)).sum(1) / total
-        return self.mlp(pooled)
-
+            pooled = self.attention(TokenEncoding(x, _real_or_first(weight).to(x.dtype)))
+            return pooled.repeat(1, self.repeats) if self.repeats > 1 else pooled
+        if self.pool == Pool.TRANSFORMER:
+            return self.transformer(x, weight)
+        if self.pool == Pool.SLOTS:
+            return self.slots(x, weight)
+        total = weight.sum(1, keepdim=True).clamp(min=1e-6)
+        return (x * weight.unsqueeze(-1)).sum(1) / total
     def _pool_ragged(self, packed: torch.Tensor) -> torch.Tensor:
         """GameUnits.ragged's layout -> [B, 768]: the same pooling as the
         padded path (AttentionPooling's scores and softmax; the weighted
@@ -364,3 +455,26 @@ class SetHead(torch.nn.Module):
             share = weight / total[owner].clamp(min=1e-6)
         return torch.zeros((batch, WIDTH), device=x.device, dtype=x.dtype).index_add(
             0, owner, share.unsqueeze(1) * x)
+
+
+def pooled_width(arm: Arm) -> int:
+    """The width an arm's pool hands the MLP."""
+    if arm.pool == Pool.ATTENTION:
+        return WIDTH * arm.queries
+    if arm.pool == Pool.TRANSFORMER:
+        return FieldTransformer().output_dim
+    if arm.pool == Pool.SLOTS:
+        return SlotConcat(slot_layout(arm.slots)).output_dim
+    return WIDTH
+
+
+def set_head(arm: Arm, mlp: ResidualMlpEmbeddingHead) -> SetHead:
+    """SetHead around mlp, or, when the arm's pool is not 768 wide, around a
+    new residual MLP of the same shape reading the pool's width (built
+    after the pool's parameters, from the same random stream)."""
+    head = SetHead(arm, mlp)
+    width = pooled_width(arm)
+    if width != WIDTH:
+        head.mlp = ResidualMlpEmbeddingHead(width, mlp.output_dim, hidden_dim=mlp.input_projection.out_features,
+                                            num_blocks=len(mlp.blocks))
+    return head

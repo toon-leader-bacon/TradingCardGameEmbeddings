@@ -21,7 +21,7 @@ import torch
 import yaml
 
 import granular_scoring as gs
-from granular_arms import ARMS, SetHead, UnitBuilder, Units
+from granular_arms import ARMS, UnitBuilder, Units, set_head
 from granular_training import TABLES_FOR
 from granular_units import RUNS, FrozenStages, TokenCounter, saved_table
 from src.encoder_model.embedding_head import ResidualMlpEmbeddingHead
@@ -42,7 +42,7 @@ def load_head(run) -> tuple[torch.nn.Module, object]:
     mlp = ResidualMlpEmbeddingHead(768, int(spec["card_embedding_size"]),
                                    hidden_dim=int(spec["mlp_hidden_dim"]),
                                    num_blocks=int(spec["mlp_num_blocks"]))
-    head = mlp if arm.units == Units.CARD else SetHead(arm.pool, mlp)
+    head = mlp if arm.units == Units.CARD else set_head(arm, mlp)
     state = torch.load(run / "latest" / "encoder.pt", map_location="cpu", weights_only=True)
     head.load_state_dict({k[len(HEAD_PREFIX):]: v for k, v in state.items() if k.startswith(HEAD_PREFIX)})
     return head.to(DEVICE).eval(), arm
@@ -63,15 +63,17 @@ class ArmEmbedder:
         return UnitBuilder(self._arm, self._tables, self._stages, self._counter, DEVICE)
 
     @torch.no_grad()
-    def embed(self, raws: list) -> torch.Tensor:
+    def embed(self, raws: list, game: str) -> torch.Tensor:
         token_arm = self._arm.units in (Units.TOKEN, Units.HYBRID)
         block = TOKEN_BLOCK if token_arm else TABLE_BLOCK
         out = None
         for start in range(0, len(raws), block):
             part = raws[start : start + block]
             builder = self._new_builder() if token_arm else self._builder
-            units = builder.build_many([part])[0]
-            packed = units.ragged(torch.arange(len(part), device=DEVICE))
+            units = builder.build_many([part], games=[game])[0]
+            rows = torch.arange(len(part), device=DEVICE)
+            # Q5's heads score ragged (as before); Q6's pools are padded only
+            packed = units.ragged(rows) if self._head.supports_ragged else units.packed(rows).float()
             result = self._head(packed)
             empty = torch.tensor([r is None for r in part], device=DEVICE)
             result[empty] = 0
@@ -139,7 +141,7 @@ def main() -> int:
             # card arms trained on the project's X (the cache's rows): score on it too
             embeddings = {plan.game: _card_embeddings(head, plan) for plan in plans}
         else:
-            embeddings = {plan.game: embedder.embed(raws[plan.game]) for plan in plans}
+            embeddings = {plan.game: embedder.embed(raws[plan.game], plan.game.value) for plan in plans}
         rows = gs.score_embeddings(lambda plan: embeddings[plan.game], plans)
         gs.append(OUTPUT / "scores.csv", run.name, arm.name, "granular", rows)
         del embedder, embeddings, head

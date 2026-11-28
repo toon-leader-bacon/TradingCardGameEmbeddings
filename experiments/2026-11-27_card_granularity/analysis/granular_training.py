@@ -21,7 +21,7 @@ from pathlib import Path
 
 import torch
 
-from granular_arms import ARMS, SetHead, UnitBuilder, Units
+from granular_arms import ARMS, UnitBuilder, Units, set_head
 from granular_scoring import raw_by_row, scorer
 from granular_units import FrozenStages, TokenCounter, saved_table
 from scripts.run_resident_training import create_run_directory, log_structure_counts
@@ -115,7 +115,7 @@ def unit_sources(sources, inputs_by_game, builder: UnitBuilder, shelf) -> tuple[
     values tensor. Returns (sources, per-game unit stats)."""
     games = list(inputs_by_game)
     raws = [raw_by_row(inputs_by_game[g].rows, shelf) for g in games]
-    stores = dict(zip(games, builder.build_many(raws)))
+    stores = dict(zip(games, builder.build_many(raws, games=[g.value for g in games])))
     stats = {
         g.value: {"rows": int(s.index.shape[0]), "max_units": s.max_units,
                   "mean_units": float((s.weight > 0).sum(1).float().mean())}
@@ -171,7 +171,7 @@ def main() -> int:
             torch.cuda.empty_cache()
             torch.manual_seed(config.seed + QUERY_SEED_OFFSET)
             mlp = model.card_pipeline.embedding_head
-            model.card_pipeline.embedding_head = SetHead(arm.pool, mlp).to(config.device)
+            model.card_pipeline.embedding_head = set_head(arm, mlp).to(config.device)
             _logger.info("units: %s", json.dumps(unit_stats))
         run_spec = with_run_whitening_stats(config.model, config.run_directory)
         trainer = ResidentTrainer(dataclasses.replace(config, model=run_spec), sources, model, None)
