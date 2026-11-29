@@ -758,6 +758,13 @@ It now writes only the runs it is given.
   - It comes with no pool gain (0.8671, −0.001 against field_meanpool) and falls in Hearthstone (0.541) and Dominion (0.576).
   - Same head, other Gundam panels: intruder AUC 0.694 (earlier best 0.741, transfer_metrics), completion 0.073 (frozen 0.108). It also has the lowest effective rank (24.8; field heads 31-39, frozen 125) and the lowest CKA to the frozen space (0.16), and recovers the least card information: type 0.34, cost 0.15, rarity 0.08 (frozen 0.96, 0.58, 0.67; field_meanpool 0.66, 0.47, 0.43). So it is the strongest deck-structure transfer so far, and also the strongest trade of card fields for deck structure. That's the same trade-off the knob sweeps found and the human flagged after the attention readout (TODO, "Mixed diet on the resident trainer").
   - What would make it a finding: the 3-seed mean staying clearly above field_meanpool's Gundam 0.630 and the other Q6 arms, and the gain holding on a second clean unseen game. The only clean game is Gundam. One Piece and Lorcana are in the whitening fit and teacher build, and Gwent is reserved for the final check.
+- 2026-11-28 19:30 · Q6 re-seeds done, exit 0 for all 12; every arm's 3-seed mean passes U5, four pass both primary metrics → [bench note](bench_notes/2026-11-28_1930_q6_reseeds.md)
+- 2026-11-28 19:45 · **Correction to the 15:20 entry** (PI). Its Gundam panel numbers other than deck AUC came from a pivot that averaged unlike scalars: intruder AUC with top-1, completion recall@10 with MRR, and full with few-shot retention probes. Seed-0 values for field_xf2, from `q5/scores.csv`, one scalar each:
+  - intruder AUC 0.863, not 0.694. That's above the earlier 117-checkpoint best of 0.741, not below it.
+  - completion recall@10 0.096, not 0.073 (frozen 0.144).
+  - full-probe retention: type 0.575, cost 0.305, rarity 0.138, not 0.34, 0.15 and 0.08. The frozen mean scores 0.987, 0.767 and 0.981; field_meanpool 0.921, 0.608 and 0.718.
+
+  Effective rank (24.8) and CKA (0.16) were right. The 3-seed outcome: field_xf2's Gundam deck AUC is 0.691 ± 0.023 (seeds 0.714 / 0.691 / 0.669), below field_slots_dense's 0.702 ± 0.015. So the 15:20 condition "above the other Q6 arms" is not met. The same averaging error is in what I told the human at 15:20, and I'll correct it there too. 3-seed secondary values now come from `analysis/q6_secondary.py` → `results/q6_secondary.csv`, one named scalar per row.
 
 ## Results
 
@@ -1017,6 +1024,105 @@ field_meanpool gives it). Descriptive, not pre-registered.
   Attention weight is not importance (Jain & Wallace, arXiv:1902.10186),
   and a weight multiplies vectors of differing norm; occlusion would
   test it (`experiments/TODO.md`, explainability).
+
+### Q6 · Fields kept apart past the pool
+
+`results/q6_arms.csv`, `results/q6_tests.csv` (the pre-registered tests),
+`results/q6_secondary.csv` (per U5 game, Gundam's other panels, field
+retention; `analysis/q6_secondary.py`, descriptive), `results/q6_arms.png`;
+raw scores `data/runs/2026-11-27_card_granularity/q5/scores.csv`; runs in the
+[main queue](bench_notes/2026-11-28_1455_q6_main_queue.md) and
+[re-seed](bench_notes/2026-11-28_1930_q6_reseeds.md) bench notes. Metrics as
+in Q5. 3-seed thresholds: pool 0.0058; U5 0.0066 against field_attn, 0.0059
+against field_meanpool.
+
+| arm (3 seeds each) | control | pool | − control | U5 deck | − control | Gundam deck | U5 clean 3 | pre-registered test |
+|---|---|---|---|---|---|---|---|---|
+| field_attn (Q5) | - | 0.8697 ± 0.0019 | | 0.633 ± 0.004 | | 0.660 ± 0.018 | 0.608 | - |
+| field_mq4 | field_attn | 0.8765 ± 0.0014 | +0.007 | 0.643 ± 0.008 | +0.010 | 0.669 ± 0.017 | 0.604 | passes both; level with tied control |
+| field_mq8 | field_attn | 0.8792 ± 0.0012 | +0.009 | 0.655 ± 0.007 | +0.022 | 0.684 ± 0.012 | 0.621 | **passes both; above tied control on both** |
+| field_mq4_tied (capacity control) | field_attn | 0.8723 ± 0.0027 | +0.003 | 0.646 ± 0.008 | +0.014 | 0.651 ± 0.017 | 0.615 | passes U5 |
+| field_meanpool (Q5) | - | 0.8681 ± 0.0003 | | 0.624 ± 0.004 | | 0.630 ± 0.009 | 0.593 | - |
+| field_slots_dense | field_meanpool | 0.8765 ± 0.0006 | +0.008 | **0.674** ± 0.004 | **+0.051** | **0.702** ± 0.015 | **0.637** | **passes both** |
+| field_slots_flat | field_meanpool | **0.8775** ± 0.0022 | +0.009 | 0.669 ± 0.005 | +0.045 | 0.668 ± 0.008 | 0.630 | **passes both** |
+| field_xf2 (H6) | field_meanpool | 0.8699 ± 0.0029 | +0.002 | 0.645 ± 0.005 | +0.021 | 0.691 ± 0.023 | 0.599 | passes U5 |
+| frozen mean (no head) | - | - | | 0.641 | | 0.575 | 0.628 | reference |
+
+(U5 clean 3 = mean deck AUC over Gundam, Hearthstone and Flesh and Blood, the
+U5 games outside the whitening fit and the teacher build; descriptive. No arm
+falls on either metric.)
+
+- **H5, multi-query: supported for field_mq8, not for field_mq4.** field_mq8
+  passes both metrics against field_attn and its 3-seed mean is above the
+  tied control's on both (pool +0.0069, 1.19 thresholds; U5 +0.0084, 1.27).
+  field_mq4's gain over field_attn is matched by the tied control (pool
+  +0.0042, 0.72; U5 −0.0035), so under the rule it reads as capacity.
+  Prediction (a) holds for mq8 only; (c) mq8 ≥ mq4 holds (+0.003 pool, +0.012
+  U5).
+- **The capacity control is not a pure capacity control.** Repeating one
+  vector 4 times into a linear layer computes (W₁ + W₂ + W₃ + W₄)x, the same
+  function class as field_attn's 768-wide layer, with the same initial output
+  variance. It does change optimisation: Adam steps each Wᵢ, so the summed
+  first layer moves about 4× as far per step. The tied arm's U5 gain over
+  field_attn (+0.014, 2.09 thresholds) is therefore an effect of how the
+  first layer is parametrised and trained (the fresh-MLP confound in
+  Method), not of extra views or extra function capacity. This is a reading
+  of the setup, not a test. A learning-rate sweep of field_attn's first
+  layer would test it.
+- **H5, slots: supported, and it is the largest effect in the experiment.**
+  Both slot arms pass both metrics (U5 +0.045 and +0.051, 7.7 and 8.6
+  thresholds). Prediction (b) leaned either way. The slot arms gain in every
+  U5 game, including the clean three, and no pool game with a large "other"
+  share falls. Pokémon (34% in "other") gets 0.949 against field_meanpool's
+  0.945, held-out anchor.
+- **Density widths do not help** (the pre-registered outcome): dense −
+  flat is −0.0011 on the pool (−0.19 thresholds) and +0.0055 on U5 (0.94).
+  Prediction (d) is not borne out. Dense is ahead on Gundam (0.702 against
+  0.668) and on Gundam completion (0.125 against 0.102); neither is a
+  primary metric.
+- **H6, interaction among fields: supported on U5 only** (+0.021, 3.63
+  thresholds; pool +0.002). The U5 gain is mostly One Piece (0.849 against
+  0.758 all view), which is in the whitening fit and teacher build. On the
+  clean three it is +0.006 over field_meanpool and below the frozen mean
+  (Hearthstone 0.560 and Flesh and Blood 0.545, the lowest of any Q6 arm).
+  On Gundam it is 0.691 ± 0.023, with the widest seed spread of any arm.
+  Prediction (e) was uncertain. Q4's "context worth nothing linearly" is not
+  contradicted on the pool.
+- **Unseen-game transfer against the frozen mean.** In Q5 no trained head
+  beat the frozen mean on U5 (0.641). In Q6, field_mq8 and both slot arms
+  do: 0.655, 0.669 and 0.674. On the clean three, only the slot arms are at
+  or above it (0.630 and 0.637 against 0.628). Per clean game the frozen mean
+  still leads in Hearthstone (0.657) and Flesh and Blood (0.653); the slot
+  arms lead it on Gundam by +0.09 to +0.13.
+- **Gundam's other panels** (3-seed means, `q6_secondary.csv`):
+  - intruder AUC: field_slots_dense 0.843, field_xf2 0.829, field_mq8 0.813,
+    against field_meanpool 0.730 and the frozen mean 0.689. The 117-checkpoint
+    best in transfer_metrics was 0.741.
+  - completion recall@10: field_slots_dense 0.125, the closest any trained
+    head comes to the frozen mean's 0.144 (field_meanpool 0.074).
+- **Card information kept** (full-probe retention, mean over the TEST games
+  with the key): the slot arms keep the most of any trained head.
+  - cost: 0.64 and 0.68, against field_meanpool 0.48, field_attn 0.20,
+    field_xf2 0.24 and the frozen mean 0.57;
+  - type: 0.90 and 0.92 (frozen 0.96);
+  - rarity: 0.59 and 0.63 (frozen 0.97, field_meanpool 0.74).
+
+  The attention and transformer heads lose the most, consistent with the
+  attention readout (cost weighted at 0.25×). field_xf2 has the lowest
+  effective rank on Gundam (25.3; the others 33-40) and the lowest CKA to the
+  frozen space (0.15).
+- **Where the slot arms lose:** Dominion (not in the pool macro) falls from
+  field_meanpool's 0.747 to 0.612 (dense) and 0.663 (flat), held-out anchor.
+  field_xf2 falls to 0.624. Dominion has no "other" fields, so the class
+  rules do not explain it. Not examined further.
+- **Confounds still open:**
+  - parameter counts (slots +0.74M, mq8 +2.76M, xf2 +0.99M net);
+  - every Q6 MLP is built fresh at its input width (see the tied-control
+    reading above);
+  - the dense widths used TEST games' card text once (Method).
+- **Cost:** training 563-760 s per run (field_xf2 2,147-2,152 s), peak VRAM
+  allocated 1.98-2.49 GiB, scoring about 6 min a head. The 18 runs took
+  4 h 42 min of training and 1 h 54 min of scoring.
 
 ## Conclusions
 
