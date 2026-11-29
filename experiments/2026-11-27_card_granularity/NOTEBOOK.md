@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** awaiting review
+**Status:** running (Q6 follow-up)
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -479,6 +479,28 @@ nearest neighbours by character-trigram Jaccard of the humanised names.
 - **Experiment 4 (not queued):** the same pools over hybrid units
   (short fields plus long-field tokens), only if Q6 finds a design that
   beats the single pool.
+- **Q6 follow-up: is the slot gain cross-game alignment?** (human,
+  2026-11-29; written before any run.) Arm **field_slots_shuffled**:
+  field_slots_flat with each game's 12 classes relabelled by its own
+  seeded random permutation (`field_slots.py`, `flat_shuffled`, seed 0;
+  `results/slot_shuffle.csv`). Same widths (73), same parameters, same
+  per-card grouping within a game. Across games, slot i no longer holds
+  the same class: about 1 in 12 class pairs stays aligned by chance.
+  3 seeds from the start (0, 1, 2). Tests on 3-seed means at 2 × SD ×
+  √(2/3), with SD = field_meanpool's (pool 0.0058, U5 0.0059):
+  - **alignment matters** if field_slots_flat is above
+    field_slots_shuffled on U5 by over the threshold (pair test);
+  - **separation alone helps** if field_slots_shuffled is still above
+    field_meanpool on U5 by over the threshold;
+  - both can hold. If neither holds, the read is that alignment gives
+    the gain and the within-game grouping gives none on its own.
+  - The pool metric is read the same way. Prediction: the pool falls
+    little, since within a game the grouping is unchanged and the MLP
+    sees which game it is only through the content. U5 falls toward
+    field_meanpool or below, since an unseen game's slots carry no
+    learned meaning.
+  - Gundam is read as before.
+  - Cost: 3 runs of about 12 min plus about 18 min of scoring.
 
 ## Recipe
 
@@ -772,6 +794,7 @@ It now writes only the runs it is given.
   If a hybrid test is wanted, the informative version is hybrid_mq8 against field_mq8, after a ragged multi-query path (a segment softmax per query). Not queued. Q6 is done; status back to awaiting review.
 - 2026-11-28 20:00 · Q6 wrap-up: 18 runs and 3 pilots, all exit 0, no incidents → [bench note](bench_notes/2026-11-28_2000_q6_wrap_up.md)
 - 2026-11-29 · **Correction** (PI): the Q6 Results, `q6_secondary.py` and the [19:30 bench note](bench_notes/2026-11-28_1930_q6_reseeds.md) called Gundam, Hearthstone and Flesh and Blood "the U5 games outside the whitening fit and the teacher build". Method (Scoring) says every U5 game except Gundam is in both. Gundam is the only clean game. The three-game mean is relabelled "U5 less One Piece and Lorcana" (post hoc, descriptive), and the claims about "the clean three" now read as claims about that subset. What I told the human about "three clean unseen games" on 2026-11-28 carries the same error. The numbers don't change.
+- 2026-11-29 · Q6 follow-up added at the human's request (shuffled slot classes; Method, Q6, last bullet). The human approved it directly, so no critic pass. Smoke test passes for field_slots_shuffled and field_slots_flat. 3 runs queued.
 
 ## Results
 

@@ -9,7 +9,9 @@
   2 SD sqrt(4/3), a 3-seed mean over 2 SD sqrt(2/3);
 - two arm-against-arm tests on 3-seed means, at 2 SD sqrt(2/3) (SD of the
   arms' control): field_mq4 and field_mq8 against field_mq4_tied
-  (capacity), field_slots_dense against field_slots_flat (density widths).
+  (capacity), field_slots_dense against field_slots_flat (density widths);
+- Q6 follow-up (2026-11-29): field_slots_shuffled against field_meanpool,
+  and field_slots_flat against field_slots_shuffled (cross-game alignment).
 
 Writes results/q6_arms.csv, results/q6_tests.csv and results/q6_arms.png.
 
@@ -32,9 +34,11 @@ CONTROL_OF = {
     "field_slots_dense": "field_meanpool",
     "field_slots_flat": "field_meanpool",
     "field_xf2": "field_meanpool",
+    "field_slots_shuffled": "field_meanpool",  # Q6 follow-up
 }
 PAIRS = (("field_mq4", "field_mq4_tied"), ("field_mq8", "field_mq4_tied"),
-         ("field_slots_dense", "field_slots_flat"))
+         ("field_slots_dense", "field_slots_flat"),
+         ("field_slots_flat", "field_slots_shuffled"))  # Q6 follow-up: cross-game alignment
 SHOWN = ("card_mean", "field_meanpool", "field_attn", "valuekey_attn") + tuple(CONTROL_OF)
 COLUMNS = ["pool.heldout_auc", "u5.deck_auc", "gundam.deck_auc", "u5.completion", "pool.completion"]
 

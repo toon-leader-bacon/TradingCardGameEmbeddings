@@ -42,6 +42,8 @@ RUN_SEEDS = {
     "field_xf2": (0, 1, 2),  # re-seeded: passed its one-seed test
     "field_slots_dense": (0, 1, 2),  # re-seeded: passed its one-seed test
     "field_slots_flat": (0, 1, 2),  # re-seeded: passed its one-seed test
+    # Q6 follow-up (human, 2026-11-29): 3 seeds from the start
+    "field_slots_shuffled": (0, 1, 2),
 }
 
 

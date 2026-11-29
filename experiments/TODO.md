@@ -527,6 +527,47 @@ vocabulary, more rows stop adding information and may start to harm.
   recover the value (R^2 per key) next to the raw value itself? Then a
   field_attn arm with value channels against field_attn.
 
+- **Per-key centring and whitening of field vectors** (small, mostly no
+  training; human, 2026-11-29). Field vectors today use one global
+  whitening. In [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md)
+  Q2 (descriptive), adjacent values of a short key are nearly the same
+  vector against the corpus background (cosine 0.91-0.95 for small
+  integers). Centring each key on its own mean separates them far more
+  (0.24-0.44): the values differ along directions that are small next to
+  the key's shared direction. Arms, cheapest first:
+  - per-(game, key) centring;
+  - per-(game, key) whitening, where a key has enough distinct values
+    (Q1: short keys have PR 2.7-4.6, so a full whitening needs shrinkage
+    or a low-rank fit);
+  - per-key statistics pooled across games (needs key alignment, below).
+
+  Screen with the Q4 probe and Q2's adjacency cosines, then a field head
+  against the same head on globally whitened fields. Watch unseen games:
+  their per-key statistics come from their own unlabelled cards, a fit
+  on TEST-game text that must be declared.
+
+- **Key alignment across games, learned** (research; human, 2026-11-29,
+  not now). The goal: a model that takes arbitrary JSON and needs no
+  hand mapping. Evidence from card_granularity:
+  - Q3: the frozen encoder doesn't align same-meaning keys spelt
+    differently (`cmc` against `play_cost`, 0 of 23; below chance overall);
+  - Q6: hand key-class slots beat learned multi-query attention on U5
+    (+0.051 against +0.031 over the mean); the shuffled-slot follow-up
+    measures how much of that is alignment.
+
+  Ideas:
+  - a router from (key vector, value statistics: numeric or not,
+    cardinality, length; Q1 found cardinality predicts density) to K
+    learned slots, trained end to end;
+  - hand classes (`results/key_classes.csv`) only as a diagnostic (how well
+    learned groups match them) or as weak supervision, possibly a
+    cross-game "same class" contrastive dojo;
+  - the test: route a held-out game's keys.
+
+  Related: Set Transformer PMA (arXiv:1810.00825), Slot Attention
+  (arXiv:2006.15055), mixture-of-experts routing (arXiv:1701.06538).
+  The bar: the hand slots' U5 and Gundam scores.
+
 ### Explainability: which fields a card's embedding relies on
 
 Human, 2026-11-28 (prior Grad-CAM work), after the attention readout in

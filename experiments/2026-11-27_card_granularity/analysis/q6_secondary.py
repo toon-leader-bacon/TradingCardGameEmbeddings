@@ -22,7 +22,7 @@ import pandas as pd
 from summarise_q5 import RESULTS, SCORES
 
 ARMS = ("field_meanpool", "field_attn", "valuekey_attn", "field_mq4", "field_mq8", "field_mq4_tied",
-        "field_slots_dense", "field_slots_flat", "field_xf2", "frozen_mean")
+        "field_slots_dense", "field_slots_flat", "field_slots_shuffled", "field_xf2", "frozen_mean")
 U5 = ("gundam", "hearthstone", "flesh_and_blood", "one_piece", "lorcana")
 LESS_OP_LORCANA = ("gundam", "hearthstone", "flesh_and_blood")
 GUNDAM_PANELS = (("intruder", "intruder", "auc"), ("completion", "completion", "recall_at_10"),

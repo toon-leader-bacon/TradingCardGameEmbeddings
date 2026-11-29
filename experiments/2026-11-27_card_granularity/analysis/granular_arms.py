@@ -93,6 +93,8 @@ ARMS = {
         Arm("field_xf2", Units.FIELD, Pool.TRANSFORMER),
         Arm("field_slots_dense", Units.FIELD, Pool.SLOTS, slots=SlotWidths.DENSE),
         Arm("field_slots_flat", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT),
+        # Q6 follow-up: the slot gain without cross-game alignment
+        Arm("field_slots_shuffled", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT_SHUFFLED),
     )
 }
 
