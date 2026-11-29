@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** running (Q6)
+**Status:** awaiting review
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -765,6 +765,12 @@ It now writes only the runs it is given.
   - full-probe retention: type 0.575, cost 0.305, rarity 0.138, not 0.34, 0.15 and 0.08. The frozen mean scores 0.987, 0.767 and 0.981; field_meanpool 0.921, 0.608 and 0.718.
 
   Effective rank (24.8) and CKA (0.16) were right. The 3-seed outcome: field_xf2's Gundam deck AUC is 0.691 ± 0.023 (seeds 0.714 / 0.691 / 0.669), below field_slots_dense's 0.702 ± 0.015. So the 15:20 condition "above the other Q6 arms" is not met. The same averaging error is in what I told the human at 15:20, and I'll correct it there too. 3-seed secondary values now come from `analysis/q6_secondary.py` → `results/q6_secondary.csv`, one named scalar per row.
+- 2026-11-28 20:00 · **Experiment 4 (hybrid units under the Q6 pools): its condition is met, but I recommend not running it as specified** (PI; the human's call). Method said "only if Q6 finds a design that beats the single pool", and field_mq8 and both slot arms do. Two problems found while planning it:
+  - **For slots it's nearly the same arm.** A hybrid card's long-field tokens are the same text the field unit encodes. The field vector is the mean of those whitened token states, CLS and SEP excluded (`granular_units.py`, `pooled`). The hybrid stores the same states plus CLS and SEP. A slot's class mean over a long field's tokens is therefore that field's vector, nudged by two tokens. hybrid_slots would test CLS and SEP, not finer units.
+  - **For mq8 it's costly, with a weak prior.** The multi-query and slot pools have no ragged path, and the padded hybrid pilot projected about 3 h per run (17:05 bench note). That's about 18 h for three seeds of one arm, or new ragged code first. Q4 found nothing from finer text, Q5's hybrid fell on both metrics, and sentence units were level with fields.
+
+  If a hybrid test is wanted, the informative version is hybrid_mq8 against field_mq8, after a ragged multi-query path (a segment softmax per query). Not queued. Q6 is done; status back to awaiting review.
+- 2026-11-28 20:00 · Q6 wrap-up: 18 runs and 3 pilots, all exit 0, no incidents → [bench note](bench_notes/2026-11-28_2000_q6_wrap_up.md)
 
 ## Results
 
