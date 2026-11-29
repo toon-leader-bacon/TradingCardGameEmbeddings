@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** running (Q6 follow-up)
+**Status:** awaiting review (Q7 designed; launch held for the human)
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -138,6 +138,51 @@ with its own verdict:
     3× tighter than Q5's (card_mean's U5 SD 0.0116), so chance one-seed
     passes are likelier; only re-seeded passes count. Gundam, the clean
     unseen game, is reported per arm and read as in Q5.
+- **Q7 The field-set encoder's shape (added 2026-11-29 at the human's
+  request; revised after the design check, Log).** It sets the default of
+  the pluggable field-set encoder in `plans/per_field_x.md`. The
+  reference is **field_mq8** (Q6, 3 seeds): 8 learned attention queries
+  over the fields, concatenated ("PMA-8 alone"). Key-class slots are not
+  candidates: the human ruled hand-made slots out of the main
+  architecture on 2026-11-29 (arbitrary JSON in, no mapping). The arms
+  use 2 pre-norm self-attention blocks (SA), width 768, 8 heads:
+  - **H7a** (message passing before a rich readout helps): field_sa_mq8
+    (SA, then PMA-8) beats field_mq8, **and** beats **field_saself_mq8**
+    (the capacity control: the same blocks with each field attending only
+    to itself, so the same parameters without message passing);
+  - **H7b** (the readout matters once fields interact): field_sa_mq8
+    beats field_sa_mean (SA, then the mean);
+  - **H7c** (the 8 views gain from interacting): field_mq8_sa (PMA-8,
+    then SA among the 8 outputs) beats field_mq8;
+  - exploratory: field_sa_mean against field_xf2 (width 768 and 8 heads,
+    against 256 and 4).
+  - **Rule** (as Q6). SD = max(field_mq8's 3-seed SD, 0.00354): pool
+    0.00354, U5 0.0069.
+    - Seed 0 of every arm first. One seed passes or falls at 2 × SD ×
+      √(4/3) (pool 0.0082, U5 0.0159). An arm that passes or falls on
+      either primary metric is re-run at seeds 1 and 2. field_saself_mq8
+      and field_sa_mean are re-seeded whenever field_sa_mq8 is, since H7a
+      and H7b need them at 3 seeds.
+    - Verdicts on 3-seed means at 2 × SD × √(2/3) (pool 0.0058, U5 0.0113):
+      **supported** if the arm passes a metric without falling on the
+      other; **refuted** if it falls on one without passing the other;
+      **trade-off** if it passes one and falls on the other; otherwise
+      **no difference at this resolution**. An arm not re-seeded reads as
+      no difference at one seed.
+    - H7a and H7b are the pair tests at the same threshold.
+    - The width comparison uses field_meanpool's SD (field_xf2's
+      control): U5 threshold 0.0059.
+  - **Default rule:** the encoder default stays PMA-8 alone unless a
+    self-attention arm's 3-seed mean passes **U5** against field_mq8
+    without the pool falling. A pool-only pass doesn't move it: the
+    capacity confound predicts exactly that. For field_sa_mq8, it must
+    also beat field_saself_mq8 on U5, or the gain reads as capacity. If
+    several qualify, take the larger U5 gain.
+  - Card-field retention (cost, type, rarity; full probe, mean over the
+    TEST games) is reported for every arm. An arm more than 0.10 below
+    field_mq8 on any of the three is flagged in the verdict, since a
+    mixed diet will reward retention. Gundam is read separately, as in Q5
+    and Q6.
 
 ## Background
 
@@ -502,6 +547,81 @@ nearest neighbours by character-trigram Jaccard of the humanised names.
   - Gundam is read as before.
   - Cost: 3 runs of about 12 min plus about 18 min of scoring.
 
+### Q7: the field-set encoder's shape (`analysis/granular_arms.py`, Q7 arms)
+
+- **Recipe:** Q6's (Q5's recipe, field units, padded gather).
+  Self-attention blocks are PyTorch `TransformerEncoderLayer`: pre-norm,
+  FF 2 × width, no dropout, a padding mask, no positional encoding (a
+  card's fields are a set).
+
+  | arm | encoder before the MLP | width into the MLP | parameters (head) |
+  |---|---|---|---|
+  | field_mq8 (Q6, 3 seeds; reference) | 8 queries over the raw field vectors, concatenated | 6,144 | 4.07M |
+  | field_sa_mean | 2 SA blocks (768, 8 heads), LayerNorm, mean over real fields | 768 | 10.77M |
+  | field_sa_mq8 | 2 SA blocks, LayerNorm, 8 queries, concatenated | 6,144 | 13.53M |
+  | field_saself_mq8 (capacity control for H7a) | as field_sa_mq8, with the attention masked to self only | 6,144 | 13.53M |
+  | field_mq8_sa | 8 queries over the raw field vectors, then 2 SA blocks among the 8 outputs, LayerNorm, concatenated | 6,144 | 13.53M |
+  | field_xf2 (Q6, 3 seeds; width comparison) | 768 → 256, 2 SA blocks (4 heads), LayerNorm, mean | 256 | 2.31M |
+
+  The self-only control reduces each attention to a per-field linear map
+  (W_O W_V x_i). Every block is then a per-field residual MLP with
+  LayerNorms: the same parameters, FF and norms, minus mixing between
+  fields. No field reads another, so it needs no padding mask.
+- **Predictions, written now.**
+  - (a) H7a: uncertain. Q4 found the context between fields worth nothing
+    linearly; Q6's field_xf2 gained on Gundam, not on the pool.
+  - (b) H7b: the readout matters, so field_sa_mq8 > field_sa_mean on U5.
+    field_xf2's collapse lost the most card information of any Q6 head.
+  - (c) H7c: little or nothing, since concat → MLP already lets the 8
+    views interact.
+  - (d) Width: field_sa_mean ≥ field_xf2 on card-field retention.
+  - (e) The control: field_saself_mq8 near field_mq8 on U5, perhaps above
+    it on the pool (capacity).
+- **Diagnostics** (`analysis/encoder_diagnostics.py`, written before any
+  run; `results/q7_diagnostics.csv`), on up to 2,000 cards per pool and
+  U5 game, cards with 2 or more fields:
+  - smoothing: a card's mean pairwise field cosine before and after the
+    SA blocks. field_saself_mq8 serves as the no-mixing check: per-field
+    maps alone.
+  - query specialisation: mean pairwise overlap of the 8 queries' weight
+    maps (Σ min), their effective fraction, and the cosine between the 8
+    pooled views.
+
+  **Oversmoothing reading:** if field_sa_mq8 falls short of field_mq8, and
+  its blocks raise the field cosine beyond field_saself_mq8's while its
+  query overlap exceeds field_mq8's, the shortfall is read as
+  oversmoothing. It is descriptive, not a test.
+- **Confounds:**
+  - **Parameters:** 2.6-3.3× field_mq8's. field_saself_mq8 controls this
+    for H7a only; H7c and field_sa_mean have no matched control. The knob
+    sweeps found capacity lifts trained-game deck AUC and lowers transfer.
+    Hence the U5-only default rule.
+  - **H7b also changes the MLP's input width** (768 against 6,144,
+    +2.75M). Q6's tied-control reading found a change in the first
+    layer's shape alone lifted U5 by +0.014.
+  - **Every Q7 arm adds a LayerNorm** that field_mq8 lacks. In field_mq8_sa
+    it normalises the MLP input directly, so an H7c gain could be the
+    normalisation.
+  - **MLP initialisation:** field_sa_mean (768 into the MLP) keeps the
+    control's initial MLP, as Q5's arms did. The other arms build theirs
+    fresh at 6,144.
+  - **Step time** differs: equal steps, not equal time.
+  - The width comparison changes width and heads together.
+- **Checks before launch:** `analysis/smoke_units.py` on the four arms; the
+  Q6 heads still load, and `pooled_width` is unchanged for them.
+- **Cost and the fallback, set now:**
+  - Q6's field_xf2 spent about 25 min of its 36 on its 2 blocks at width
+    256. At 768 with FF 1536, a block's FLOPs per field are about 9× that,
+    so seed 0 of field_sa_mean, field_sa_mq8 and field_saself_mq8 may take
+    1.5-4 h each. field_mq8_sa attends over 8 views, likely under 1.5 h.
+  - Pilots of 2,000 steps (field_sa_mq8, field_mq8_sa) at launch.
+  - **Fallback, in order:** if any run projects over 2.5 h, or seed 0 plus
+    the possible re-seeds over about 20 h, every SA arm drops to 1 block
+    (same width and heads), and the notebook records the change before
+    the queue. If it still projects over, report and wait for the human.
+  - Scoring about 6 min a head; diagnostics minutes.
+- **Launch is held for the human's signal** (2026-11-29).
+
 ## Recipe
 
 (Filled in as the scripts are written.)
@@ -795,6 +915,28 @@ It now writes only the runs it is given.
 - 2026-11-28 20:00 · Q6 wrap-up: 18 runs and 3 pilots, all exit 0, no incidents → [bench note](bench_notes/2026-11-28_2000_q6_wrap_up.md)
 - 2026-11-29 · **Correction** (PI): the Q6 Results, `q6_secondary.py` and the [19:30 bench note](bench_notes/2026-11-28_1930_q6_reseeds.md) called Gundam, Hearthstone and Flesh and Blood "the U5 games outside the whitening fit and the teacher build". Method (Scoring) says every U5 game except Gundam is in both. Gundam is the only clean game. The three-game mean is relabelled "U5 less One Piece and Lorcana" (post hoc, descriptive), and the claims about "the clean three" now read as claims about that subset. What I told the human about "three clean unseen games" on 2026-11-28 carries the same error. The numbers don't change.
 - 2026-11-29 · Q6 follow-up added at the human's request (shuffled slot classes; Method, Q6, last bullet). The human approved it directly, so no critic pass. Smoke test passes for field_slots_shuffled and field_slots_flat. 3 runs queued.
+- 2026-11-29 17:50 · **Q7 added (the field-set encoder's shape); design check (experiment-critic, design mode) and changes.** The human asked for it after a discussion of self-attention (SA) and query pooling (PMA): "SA alone, PMA alone, SA then PMA, PMA then SA". "SA alone" needs a readout, so it is SA + mean at width 768. "PMA alone" is field_mq8, already run. Launch is held for the human's signal. The critic raised 3 blockers and 6 smaller issues; all are adopted:
+  1. *Cost likely 3-5× too low, with no fallback set.* The cost line now scales from field_xf2's measured block time: 1.5-4 h per SA run. Seed 0 of every arm runs first, with Q6's re-seed rule replacing "3 seeds from the start". A fallback is set before the pilots: 1 block, then ask.
+  2. *The default could flip on a pool pass that the notebook calls capacity, and there was no capacity control.* Added field_saself_mq8: the same blocks with self-only attention, so the same parameters without message passing. H7a needs field_sa_mq8 to beat it too. The default now moves only on a U5 pass with the pool not falling.
+  3. *The width comparison's threshold differed between notebook and code.* The notebook now says field_meanpool's SD, matching `summarise_q7.py`.
+  4. *H7b's MLP width.* Now listed as a confound.
+  5. *The added LayerNorm.* Now listed as a confound.
+  6. *"Every MLP fresh" was untrue for field_sa_mean.* Corrected.
+  7. *No verdict when an arm passes one metric and falls on the other.* Added "trade-off".
+  8. *No stated reason for leaving slots out.* The human's decision of 2026-11-29 is now stated.
+  9. *One-field cards skewed the query diagnostics.* They are excluded now.
+
+  Not re-checked by the critic after the changes.
+- 2026-11-29 18:05 · Shuffled-slot follow-up done, exit 0 for all 3: slot alignment carries the whole U5 gain (flat − shuffled +0.047, 7.9 thresholds); separation alone gives the pool gain → [bench note](bench_notes/2026-11-29_1805_shuffled_slots.md)
+- 2026-11-29 18:05 · Q7 checks before launch (PI):
+  - `smoke_units.py` passes for field_sa_mean, field_sa_mq8, field_saself_mq8, field_mq8_sa, field_mq8 and field_xf2;
+  - Q6 parameter counts and pool widths are unchanged;
+  - the self-only control is isolated: replacing one field leaves every other field's block output unchanged (max change 0.0). Full SA mixes (1.5).
+  - `encoder_diagnostics.py`, run on the existing field_mq8 and field_xf2 heads (`results/q7_diagnostics.csv`, overwritten at the Q7 run):
+    - field_mq8: query overlap 0.49, effective fraction 0.51, view cosine 0.76;
+    - field_xf2: a card's field cosine goes from 0.16 after the 256 projection to 0.42 after its blocks (input 0.44). That's descriptive evidence of smoothing in field_xf2.
+
+  Pilots and the queue wait for the human's signal.
 
 ## Results
 
@@ -1155,6 +1297,31 @@ Corrected 2026-11-29, Log. No arm falls on either metric.)
 - **Cost:** training 563-760 s per run (field_xf2 2,147-2,152 s), peak VRAM
   allocated 1.98-2.49 GiB, scoring about 6 min a head. The 18 runs took
   4 h 42 min of training and 1 h 54 min of scoring.
+- **Follow-up: shuffled slot classes** (2026-11-29, pre-registered in
+  Method, Q6, last bullet;
+  [bench note](bench_notes/2026-11-29_1805_shuffled_slots.md)).
+  field_slots_shuffled keeps the slot layout and each game's grouping of
+  its fields, but relabels each game's classes by its own random
+  permutation, so slots no longer mean the same class across games.
+  3-seed means: pool 0.8759 ± 0.0021, U5 0.6222 ± 0.0024, Gundam 0.608 ±
+  0.016.
+  - **Alignment matters: supported.** field_slots_flat − shuffled on U5 is
+    +0.047 (7.9 thresholds). On the pool it is +0.002 (0.29).
+  - **Separation alone helps: on the pool only.** Shuffled − field_meanpool
+    is +0.0078 on the pool (1.34 thresholds) and −0.001 on U5 (−0.23).
+  - Reading, for the Conclusions to weigh: keeping a card's fields in
+    separate places gives the gain on unseen cards of the training games,
+    whatever the slots mean. The **cross-game alignment of what the slots
+    mean gives all of the unseen-game gain**: without it, U5 is back at
+    field_meanpool's level and below the frozen mean, and Gundam falls
+    below field_meanpool. This is the prediction written before the run.
+  - That's the mechanism a learned key router has to reproduce (TODO:
+    learned key alignment). It also explains why field_mq8, with learned
+    queries shared across games but no cross-game alignment, took only
+    part of the U5 gain.
+  - Retention is not what's lost: the shuffled heads keep cost, type and
+    rarity as well as flat or better (rarity 0.89 against 0.63; frozen
+    0.97).
 
 ## Conclusions
 

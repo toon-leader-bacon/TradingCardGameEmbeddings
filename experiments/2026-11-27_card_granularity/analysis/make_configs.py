@@ -44,6 +44,12 @@ RUN_SEEDS = {
     "field_slots_flat": (0, 1, 2),  # re-seeded: passed its one-seed test
     # Q6 follow-up (human, 2026-11-29): 3 seeds from the start
     "field_slots_shuffled": (0, 1, 2),
+    # Q7 (human, 2026-11-29): the field-set encoder's shape
+    # seed 0 first; seeds 1 and 2 under the re-seed rule (Method, Q7)
+    "field_sa_mean": (0,),
+    "field_sa_mq8": (0,),
+    "field_mq8_sa": (0,),
+    "field_saself_mq8": (0,),  # capacity control for H7a: the blocks with self-only attention
 }
 
 

@@ -7,6 +7,7 @@ field_mq8,flesh_and_blood,deck_auc,0.5788265466690063,0.00921114556975021,3
 field_mq4_tied,flesh_and_blood,deck_auc,0.573399563630422,0.005000133395004661,3
 field_slots_dense,flesh_and_blood,deck_auc,0.5862393180529276,0.008356071632804413,3
 field_slots_flat,flesh_and_blood,deck_auc,0.5968864560127258,0.002478201125975682,3
+field_slots_shuffled,flesh_and_blood,deck_auc,0.582484245300293,0.005461732639686878,3
 field_xf2,flesh_and_blood,deck_auc,0.5452293157577515,0.006817642828727529,3
 frozen_mean,flesh_and_blood,deck_auc,0.6528043150901794,,1
 field_meanpool,gundam,completion.completion.recall_at_10,0.07411900286873176,0.02444031253195236,3
@@ -17,6 +18,7 @@ field_mq8,gundam,completion.completion.recall_at_10,0.0828353588779767,0.0189141
 field_mq4_tied,gundam,completion.completion.recall_at_10,0.07773600767056144,0.0037737742881123206,3
 field_slots_dense,gundam,completion.completion.recall_at_10,0.12526272982358924,0.018365214938038887,3
 field_slots_flat,gundam,completion.completion.recall_at_10,0.10207798580328618,0.006229253952590692,3
+field_slots_shuffled,gundam,completion.completion.recall_at_10,0.09708678722381588,0.02375565376082073,3
 field_xf2,gundam,completion.completion.recall_at_10,0.08305082718531283,0.011670158921344063,3
 frozen_mean,gundam,completion.completion.recall_at_10,0.1444796919822693,,1
 field_meanpool,gundam,deck_auc,0.630031943321228,0.008819454754126536,3
@@ -27,6 +29,7 @@ field_mq8,gundam,deck_auc,0.6840079228083292,0.012411359462404065,3
 field_mq4_tied,gundam,deck_auc,0.6506438255310059,0.017032229480831832,3
 field_slots_dense,gundam,deck_auc,0.702476421991984,0.014764478127534548,3
 field_slots_flat,gundam,deck_auc,0.6680907408396403,0.007873959683808843,3
+field_slots_shuffled,gundam,deck_auc,0.6084807515144348,0.01557898625788248,3
 field_xf2,gundam,deck_auc,0.6914865175882975,0.02257806948068106,3
 frozen_mean,gundam,deck_auc,0.5747119784355164,,1
 field_meanpool,gundam,geometry.cka_frozen.value,0.27429284993445674,0.010503263764298132,3
@@ -37,6 +40,7 @@ field_mq8,gundam,geometry.cka_frozen.value,0.24243742505359211,0.014119025102545
 field_mq4_tied,gundam,geometry.cka_frozen.value,0.23236245451828677,0.00659607251357087,3
 field_slots_dense,gundam,geometry.cka_frozen.value,0.24486930567627593,0.02181775562636241,3
 field_slots_flat,gundam,geometry.cka_frozen.value,0.24048120492012856,0.016804043400362997,3
+field_slots_shuffled,gundam,geometry.cka_frozen.value,0.34621691452647,0.007709391876956104,3
 field_xf2,gundam,geometry.cka_frozen.value,0.14557190051833974,0.014344789587272304,3
 frozen_mean,gundam,geometry.cka_frozen.value,1.0,,1
 field_meanpool,gundam,geometry.effective_rank.value,34.80157216389974,0.8388447895616519,3
@@ -47,6 +51,7 @@ field_mq8,gundam,geometry.effective_rank.value,36.18150075276693,1.9870605828631
 field_mq4_tied,gundam,geometry.effective_rank.value,33.14323170979818,0.3193376354607787,3
 field_slots_dense,gundam,geometry.effective_rank.value,39.59909693400065,1.1686924776226266,3
 field_slots_flat,gundam,geometry.effective_rank.value,39.22373708089193,0.49716152623429055,3
+field_slots_shuffled,gundam,geometry.effective_rank.value,40.599005381266274,0.8837941661027865,3
 field_xf2,gundam,geometry.effective_rank.value,25.329497655232746,2.226720502689978,3
 frozen_mean,gundam,geometry.effective_rank.value,124.99011993408205,,1
 field_meanpool,gundam,intruder.intruder.auc,0.7303576469421387,0.013288892956373297,3
@@ -57,6 +62,7 @@ field_mq8,gundam,intruder.intruder.auc,0.8127484917640686,0.012912106026467963,3
 field_mq4_tied,gundam,intruder.intruder.auc,0.7596739133199056,0.014220082179330806,3
 field_slots_dense,gundam,intruder.intruder.auc,0.8433308601379395,0.017134175160604163,3
 field_slots_flat,gundam,intruder.intruder.auc,0.7985550165176392,0.013268000723429204,3
+field_slots_shuffled,gundam,intruder.intruder.auc,0.6992379824320475,0.01516997524156834,3
 field_xf2,gundam,intruder.intruder.auc,0.8288259307543436,0.032420228115235955,3
 frozen_mean,gundam,intruder.intruder.auc,0.6889415979385376,,1
 field_meanpool,gundam,retention.color.full,0.949059030111827,0.004104400473761295,3
@@ -67,6 +73,7 @@ field_mq8,gundam,retention.color.full,0.9814352805480038,0.009936981095624887,3
 field_mq4_tied,gundam,retention.color.full,0.9466157352407493,0.027149286483214796,3
 field_slots_dense,gundam,retention.color.full,0.9992288748481708,0.0006683492750083764,3
 field_slots_flat,gundam,retention.color.full,1.0,0.0,3
+field_slots_shuffled,gundam,retention.color.full,0.992654614252773,0.0017711951857025637,3
 field_xf2,gundam,retention.color.full,0.9996124031007753,0.0006713375223135323,3
 frozen_mean,gundam,retention.color.full,0.9526101079252756,,1
 field_meanpool,gundam,retention.cost.full,0.6499540493882424,0.036700305455012204,3
@@ -77,6 +84,7 @@ field_mq8,gundam,retention.cost.full,0.42924907045786487,0.01993711899214074,3
 field_mq4_tied,gundam,retention.cost.full,0.419509327094191,0.011139504079492832,3
 field_slots_dense,gundam,retention.cost.full,0.6725196682741381,0.006910062311868697,3
 field_slots_flat,gundam,retention.cost.full,0.6788366500206776,0.03934974481652574,3
+field_slots_shuffled,gundam,retention.cost.full,0.8058859518006235,0.01479301769132825,3
 field_xf2,gundam,retention.cost.full,0.33710203639431224,0.028874680290000326,3
 frozen_mean,gundam,retention.cost.full,0.7670665550449277,,1
 field_meanpool,gundam,retention.level.full,0.6036412461438846,0.049424172981949475,3
@@ -87,6 +95,7 @@ field_mq8,gundam,retention.level.full,0.30689862507870863,0.01697597518993696,3
 field_mq4_tied,gundam,retention.level.full,0.31482182920491436,0.02093299146511073,3
 field_slots_dense,gundam,retention.level.full,0.5636484154870698,0.006790504662040389,3
 field_slots_flat,gundam,retention.level.full,0.58646800393782,0.03306909686407769,3
+field_slots_shuffled,gundam,retention.level.full,0.7734389776660153,0.015466760915091603,3
 field_xf2,gundam,retention.level.full,0.2521563810790464,0.018042766004030788,3
 frozen_mean,gundam,retention.level.full,0.7407498717898401,,1
 field_meanpool,gundam,retention.rarity.full,0.7508431531137955,0.029160304950683925,3
@@ -97,6 +106,7 @@ field_mq8,gundam,retention.rarity.full,0.4568700778104448,0.018392900301250965,3
 field_mq4_tied,gundam,retention.rarity.full,0.3576360994021544,0.039696801202682264,3
 field_slots_dense,gundam,retention.rarity.full,0.6330780190413218,0.07159059919988182,3
 field_slots_flat,gundam,retention.rarity.full,0.6662044482227969,0.009000217546653071,3
+field_slots_shuffled,gundam,retention.rarity.full,0.9127196954490532,0.019586694497789957,3
 field_xf2,gundam,retention.rarity.full,0.13153269258773845,0.06098250159070517,3
 frozen_mean,gundam,retention.rarity.full,0.9813803088803088,,1
 field_meanpool,gundam,retention.type.full,0.9220865128677271,0.007617969562478122,3
@@ -107,6 +117,7 @@ field_mq8,gundam,retention.type.full,0.8889610048006382,0.011470089912733902,3
 field_mq4_tied,gundam,retention.type.full,0.8840336468927537,0.026657990817473293,3
 field_slots_dense,gundam,retention.type.full,0.9625707574848469,0.012253183878503616,3
 field_slots_flat,gundam,retention.type.full,0.9691014503294001,0.01300704456983643,3
+field_slots_shuffled,gundam,retention.type.full,0.9934896270841288,0.0037451936976385064,3
 field_xf2,gundam,retention.type.full,0.5467967494725801,0.039352426882934055,3
 frozen_mean,gundam,retention.type.full,0.9872592592592592,,1
 field_meanpool,hearthstone,deck_auc,0.5825082262357076,0.004173151700848412,3
@@ -117,6 +128,7 @@ field_mq8,hearthstone,deck_auc,0.6011417905489603,0.025236819396589068,3
 field_mq4_tied,hearthstone,deck_auc,0.6222469210624695,0.010468704574749023,3
 field_slots_dense,hearthstone,deck_auc,0.6214914520581564,0.013360701641362273,3
 field_slots_flat,hearthstone,deck_auc,0.6244783997535706,0.030380498826595173,3
+field_slots_shuffled,hearthstone,deck_auc,0.5884212056795756,0.003228855450434883,3
 field_xf2,hearthstone,deck_auc,0.5596646467844645,0.01721689347228272,3
 frozen_mean,hearthstone,deck_auc,0.6566058993339539,,1
 field_meanpool,lorcana,deck_auc,0.582162876923879,0.015670444183975854,3
@@ -127,6 +139,7 @@ field_mq8,lorcana,deck_auc,0.5889232754707336,0.006774022558325423,3
 field_mq4_tied,lorcana,deck_auc,0.5916162331899008,0.019369097302367595,3
 field_slots_dense,lorcana,deck_auc,0.6287399331728617,0.024708388780094386,3
 field_slots_flat,lorcana,deck_auc,0.6287051836649576,0.015963676576934704,3
+field_slots_shuffled,lorcana,deck_auc,0.6466303666432699,0.01368804873584328,3
 field_xf2,lorcana,deck_auc,0.5792220830917358,0.01966052995506858,3
 frozen_mean,lorcana,deck_auc,0.6065820455551147,,1
 field_meanpool,one_piece,deck_auc,0.7582188049952189,0.01002928621879666,3
@@ -137,6 +150,7 @@ field_mq8,one_piece,deck_auc,0.8208680351575216,0.012941001549746362,3
 field_mq4_tied,one_piece,deck_auc,0.7937601804733276,0.009556682125515038,3
 field_slots_dense,one_piece,deck_auc,0.8326007723808289,0.006493880815061775,3
 field_slots_flat,one_piece,deck_auc,0.8258043924967448,0.0015842165596175663,3
+field_slots_shuffled,one_piece,deck_auc,0.685085395971934,0.015858664096236815,3
 field_xf2,one_piece,deck_auc,0.8490302165349325,0.005827264294327626,3
 frozen_mean,one_piece,deck_auc,0.7120903730392456,,1
 field_meanpool,test_games_mean,retention.cost.full,0.48054583040493376,0.006935289137008073,3
@@ -147,6 +161,7 @@ field_mq8,test_games_mean,retention.cost.full,0.26029919501595494,0.003137975030
 field_mq4_tied,test_games_mean,retention.cost.full,0.2866435240852059,0.009013009363835731,3
 field_slots_dense,test_games_mean,retention.cost.full,0.6355426699264991,0.033007903254976684,3
 field_slots_flat,test_games_mean,retention.cost.full,0.6800044048455641,0.02044586792490516,3
+field_slots_shuffled,test_games_mean,retention.cost.full,0.6689331278264218,0.007478047311692469,3
 field_xf2,test_games_mean,retention.cost.full,0.235663938303487,0.056431696348048364,3
 frozen_mean,test_games_mean,retention.cost.full,0.5717767601481327,,1
 field_meanpool,test_games_mean,retention.rarity.full,0.7429519875416766,0.02909355326315665,3
@@ -157,6 +172,7 @@ field_mq8,test_games_mean,retention.rarity.full,0.5710315082650131,0.02241630023
 field_mq4_tied,test_games_mean,retention.rarity.full,0.4890203860483051,0.017598697812799772,3
 field_slots_dense,test_games_mean,retention.rarity.full,0.5888715926875355,0.008178984794691884,3
 field_slots_flat,test_games_mean,retention.rarity.full,0.63172519263306,0.03097800339308113,3
+field_slots_shuffled,test_games_mean,retention.rarity.full,0.8940056631975993,0.013774514227693055,3
 field_xf2,test_games_mean,retention.rarity.full,0.4065657010844553,0.03031059759484664,3
 frozen_mean,test_games_mean,retention.rarity.full,0.9686030555055898,,1
 field_meanpool,test_games_mean,retention.type.full,0.8939957918195486,0.011784309815729916,3
@@ -167,6 +183,7 @@ field_mq8,test_games_mean,retention.type.full,0.7664911891572554,0.0248307246416
 field_mq4_tied,test_games_mean,retention.type.full,0.7494628771220325,0.03718707515126667,3
 field_slots_dense,test_games_mean,retention.type.full,0.8969342011807768,0.018602355413865432,3
 field_slots_flat,test_games_mean,retention.type.full,0.9195017727709486,0.0036482166124993665,3
+field_slots_shuffled,test_games_mean,retention.type.full,0.9527192135535477,0.010026886216115001,3
 field_xf2,test_games_mean,retention.type.full,0.5260224662001806,0.05024310385859981,3
 frozen_mean,test_games_mean,retention.type.full,0.963681146404088,,1
 field_meanpool,u5_less_op_lorcana,deck_auc,0.5925316082106696,0.002986142164738624,3
@@ -177,5 +194,6 @@ field_mq8,u5_less_op_lorcana,deck_auc,0.6213254200087653,0.014380645254477152,3
 field_mq4_tied,u5_less_op_lorcana,deck_auc,0.6154301034079657,0.0078060953972528355,3
 field_slots_dense,u5_less_op_lorcana,deck_auc,0.6367357307010226,0.006291899417861803,3
 field_slots_flat,u5_less_op_lorcana,deck_auc,0.629818532201979,0.012306046809054599,3
+field_slots_shuffled,u5_less_op_lorcana,deck_auc,0.5931287341647677,0.00505419515337005,3
 field_xf2,u5_less_op_lorcana,deck_auc,0.5987934933768377,0.005407650931802023,3
 frozen_mean,u5_less_op_lorcana,deck_auc,0.6280407309532166,,1

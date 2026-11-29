@@ -62,6 +62,8 @@ class Pool(StrEnum):
     ATTENTION = "attention"  # Arm.queries learned queries, concatenated
     TRANSFORMER = "transformer"  # self-attention over the units, then their mean (Q6)
     SLOTS = "slots"  # one projected slot per key class, concatenated (Q6)
+    TRANSFORMER_QUERIES = "transformer_queries"  # self-attention, then Arm.queries learned queries (Q7)
+    QUERIES_TRANSFORMER = "queries_transformer"  # Arm.queries learned queries, then self-attention among them (Q7)
 
 
 @dataclass(frozen=True)
@@ -72,6 +74,11 @@ class Arm:
     queries: int = 1
     tied: bool = False  # one learned query, its output repeated `queries` times (capacity control)
     slots: SlotWidths | None = None
+    # self-attention blocks (TRANSFORMER, TRANSFORMER_QUERIES, QUERIES_TRANSFORMER)
+    xf_width: int = 256  # units projected to this width first (none when 768)
+    xf_layers: int = 2
+    xf_heads: int = 4
+    xf_self_only: bool = False  # each unit attends to itself only: the blocks without message passing (Q7 control)
 
 
 ARMS = {
@@ -95,6 +102,12 @@ ARMS = {
         Arm("field_slots_flat", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT),
         # Q6 follow-up: the slot gain without cross-game alignment
         Arm("field_slots_shuffled", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT_SHUFFLED),
+        # Q7: the field-set encoder's shape (all at width 768, 2 blocks, 8 heads)
+        Arm("field_sa_mean", Units.FIELD, Pool.TRANSFORMER, xf_width=768, xf_heads=8),
+        Arm("field_sa_mq8", Units.FIELD, Pool.TRANSFORMER_QUERIES, queries=8, xf_width=768, xf_heads=8),
+        Arm("field_mq8_sa", Units.FIELD, Pool.QUERIES_TRANSFORMER, queries=8, xf_width=768, xf_heads=8),
+        Arm("field_saself_mq8", Units.FIELD, Pool.TRANSFORMER_QUERIES, queries=8, xf_width=768, xf_heads=8,
+            xf_self_only=True),
     )
 }
 
@@ -353,25 +366,70 @@ def _real_or_first(weight: torch.Tensor) -> torch.Tensor:
     return real
 
 
-class FieldTransformer(torch.nn.Module):
-    """Q6: units projected to `width`, `layers` pre-norm self-attention
-    blocks among a card's units (no dropout), then the mean over its real
-    units. output_dim = width."""
+def _blocks(width: int, layers: int, heads: int) -> torch.nn.TransformerEncoder:
+    """`layers` pre-norm self-attention blocks (FF 2 x width, no dropout)."""
+    block = torch.nn.TransformerEncoderLayer(width, heads, dim_feedforward=2 * width, dropout=0.0,
+                                             batch_first=True, norm_first=True)
+    return torch.nn.TransformerEncoder(block, layers, enable_nested_tensor=False)
 
-    def __init__(self, width: int = 256, layers: int = 2, heads: int = 4) -> None:
+
+class FieldTransformer(torch.nn.Module):
+    """Q6 / Q7: units projected to `width` (no projection at 768),
+    `layers` pre-norm self-attention blocks among a card's units, a
+    LayerNorm, then the readout: the mean over the real units
+    (queries = 0; output_dim = width) or `queries` learned attention
+    queries, concatenated (output_dim = queries x width). self_only: each
+    unit attends to itself only (the same parameters, no message passing;
+    padding then needs no key mask, since no unit reads another)."""
+
+    def __init__(self, width: int = 256, layers: int = 2, heads: int = 4, queries: int = 0,
+                 self_only: bool = False) -> None:
         super().__init__()
-        self.projection = torch.nn.Linear(WIDTH, width)
-        block = torch.nn.TransformerEncoderLayer(width, heads, dim_feedforward=2 * width, dropout=0.0,
-                                                 batch_first=True, norm_first=True)
-        self.layers = torch.nn.TransformerEncoder(block, layers, enable_nested_tensor=False)
+        self.self_only = self_only
+        self.projection = torch.nn.Linear(WIDTH, width) if width != WIDTH else torch.nn.Identity()
+        self.layers = _blocks(width, layers, heads)
         self.norm = torch.nn.LayerNorm(width)
-        self.output_dim = width
+        self.readout = AttentionPooling(width, num_queries=queries) if queries else None
+        self.output_dim = width * queries if queries else width
+
+    def blocks_output(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        """[B, U, width]: the units after the blocks, before the LayerNorm."""
+        projected = self.projection(x)
+        if self.self_only:
+            units = x.shape[1]
+            others = ~torch.eye(units, dtype=torch.bool, device=x.device)  # True = may not attend
+            return self.layers(projected, mask=others)
+        return self.layers(projected, src_key_padding_mask=~_real_or_first(weight))
 
     def forward(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
         real = _real_or_first(weight)
-        hidden = self.norm(self.layers(self.projection(x), src_key_padding_mask=~real))
+        hidden = self.norm(self.blocks_output(x, weight))
+        if self.readout is not None:
+            return self.readout(TokenEncoding(hidden, real.to(hidden.dtype)))
         share = real.to(hidden.dtype)
         return (hidden * share.unsqueeze(-1)).sum(1) / share.sum(1, keepdim=True)
+
+
+class ViewTransformer(torch.nn.Module):
+    """Q7: `queries` learned attention queries over the units (as
+    field_mq8), then `layers` pre-norm self-attention blocks among the
+    query outputs, a LayerNorm, concatenated: output_dim = queries x 768."""
+
+    def __init__(self, queries: int, layers: int, heads: int) -> None:
+        super().__init__()
+        self.attention = AttentionPooling(WIDTH, num_queries=queries)
+        self.layers = _blocks(WIDTH, layers, heads)
+        self.norm = torch.nn.LayerNorm(WIDTH)
+        self.queries = queries
+        self.output_dim = queries * WIDTH
+
+    def views(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        """[B, queries, 768]: the query outputs, before the blocks."""
+        pooled = self.attention(TokenEncoding(x, _real_or_first(weight).to(x.dtype)))
+        return pooled.view(x.shape[0], self.queries, WIDTH)
+
+    def forward(self, x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
+        return self.norm(self.layers(self.views(x, weight))).flatten(1)
 
 
 class SlotConcat(torch.nn.Module):
@@ -409,8 +467,12 @@ class SetHead(torch.nn.Module):
         if arm.pool == Pool.ATTENTION:
             self.attention = AttentionPooling(WIDTH, num_queries=1 if arm.tied else arm.queries)
         self.repeats = arm.queries if arm.tied else 1
-        if arm.pool == Pool.TRANSFORMER:
-            self.transformer = FieldTransformer()
+        if arm.pool in (Pool.TRANSFORMER, Pool.TRANSFORMER_QUERIES):
+            readout = arm.queries if arm.pool == Pool.TRANSFORMER_QUERIES else 0
+            self.transformer = FieldTransformer(arm.xf_width, arm.xf_layers, arm.xf_heads, readout,
+                                                arm.xf_self_only)
+        if arm.pool == Pool.QUERIES_TRANSFORMER:
+            self.transformer = ViewTransformer(arm.queries, arm.xf_layers, arm.xf_heads)
         if arm.pool == Pool.SLOTS:
             self.slots = SlotConcat(slot_layout(arm.slots))
         # Q5's ragged arithmetic covers one query and the means only
@@ -431,7 +493,7 @@ class SetHead(torch.nn.Module):
         if self.pool == Pool.ATTENTION:
             pooled = self.attention(TokenEncoding(x, _real_or_first(weight).to(x.dtype)))
             return pooled.repeat(1, self.repeats) if self.repeats > 1 else pooled
-        if self.pool == Pool.TRANSFORMER:
+        if self.pool in (Pool.TRANSFORMER, Pool.TRANSFORMER_QUERIES, Pool.QUERIES_TRANSFORMER):
             return self.transformer(x, weight)
         if self.pool == Pool.SLOTS:
             return self.slots(x, weight)
@@ -463,8 +525,10 @@ def pooled_width(arm: Arm) -> int:
     """The width an arm's pool hands the MLP."""
     if arm.pool == Pool.ATTENTION:
         return WIDTH * arm.queries
-    if arm.pool == Pool.TRANSFORMER:
-        return FieldTransformer().output_dim
+    if arm.pool in (Pool.TRANSFORMER, Pool.TRANSFORMER_QUERIES):
+        return arm.xf_width * (arm.queries if arm.pool == Pool.TRANSFORMER_QUERIES else 1)
+    if arm.pool == Pool.QUERIES_TRANSFORMER:
+        return WIDTH * arm.queries
     if arm.pool == Pool.SLOTS:
         return SlotConcat(slot_layout(arm.slots)).output_dim
     return WIDTH

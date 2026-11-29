@@ -32,10 +32,10 @@ GUNDAM_PANELS = (("intruder", "intruder", "auc"), ("completion", "completion", "
 ALL_GAME_RETENTION = ("cost", "type", "rarity")
 
 
-def with_arm(scores: pd.DataFrame) -> pd.DataFrame:
+def with_arm(scores: pd.DataFrame, arms: tuple[str, ...]) -> pd.DataFrame:
     part = scores[scores.tier == "test"].copy()
     part["arm"] = part.encoder.str.replace(r"_s[12]$", "", regex=True)
-    return part[part.arm.isin(ARMS)]
+    return part[part.arm.isin(arms)]
 
 
 def summarised(per_seed: pd.Series, scope: str, metric: str) -> list[dict]:
@@ -75,12 +75,16 @@ def retention_rows(part: pd.DataFrame) -> list[dict]:
     return rows
 
 
-def main() -> None:
-    part = with_arm(pd.read_csv(SCORES))
+def secondary_table(scores: pd.DataFrame, arms: tuple[str, ...]) -> pd.DataFrame:
+    """The long table above for these arms (also used by summarise_q7)."""
+    part = with_arm(scores, arms)
     table = pd.DataFrame(deck_rows(part) + gundam_rows(part) + retention_rows(part))
-    order = {arm: i for i, arm in enumerate(ARMS)}
-    table = table.sort_values(["scope", "metric", "arm"], key=lambda c: c.map(order) if c.name == "arm" else c)
-    table.to_csv(RESULTS / "q6_secondary.csv", index=False)
+    order = {arm: i for i, arm in enumerate(arms)}
+    return table.sort_values(["scope", "metric", "arm"], key=lambda c: c.map(order) if c.name == "arm" else c)
+
+
+def main() -> None:
+    secondary_table(pd.read_csv(SCORES), ARMS).to_csv(RESULTS / "q6_secondary.csv", index=False)
 
 
 if __name__ == "__main__":
