@@ -1,9 +1,10 @@
 """Q6's secondary read-outs (not pre-registered tests), from the same
 scores file as Q5 and Q6 (data/runs/2026-11-27_card_granularity/q5/scores.csv),
 TEST tier. Per arm, over its seeds (mean, SD, count):
-- per U5 game deck AUC (all view), and the mean over the three U5 games
-  outside the whitening fit and the teacher build (Gundam, Hearthstone,
-  Flesh and Blood: "u5_clean3");
+- per U5 game deck AUC (all view), and the mean over U5 less One Piece
+  and Lorcana, the two games where the field arms gain most (Gundam,
+  Hearthstone, Flesh and Blood: "u5_less_op_lorcana"; post hoc). Only
+  Gundam is outside the whitening fit and the teacher build;
 - Gundam's other panels: intruder AUC, completion recall@10, effective
   rank, CKA to the frozen space, and field retention (full probe) for
   cost, level, rarity, type and colour;
@@ -23,7 +24,7 @@ from summarise_q5 import RESULTS, SCORES
 ARMS = ("field_meanpool", "field_attn", "valuekey_attn", "field_mq4", "field_mq8", "field_mq4_tied",
         "field_slots_dense", "field_slots_flat", "field_xf2", "frozen_mean")
 U5 = ("gundam", "hearthstone", "flesh_and_blood", "one_piece", "lorcana")
-CLEAN3 = ("gundam", "hearthstone", "flesh_and_blood")
+LESS_OP_LORCANA = ("gundam", "hearthstone", "flesh_and_blood")
 GUNDAM_PANELS = (("intruder", "intruder", "auc"), ("completion", "completion", "recall_at_10"),
                  ("geometry", "effective_rank", "value"), ("geometry", "cka_frozen", "value"),
                  ("retention", "cost", "full"), ("retention", "level", "full"), ("retention", "rarity", "full"),
@@ -51,7 +52,7 @@ def deck_rows(part: pd.DataFrame) -> list[dict]:
     rows = []
     for game in U5:
         rows += summarised(by_seed[game], game, "deck_auc")
-    rows += summarised(by_seed[list(CLEAN3)].mean(axis=1), "u5_clean3", "deck_auc")
+    rows += summarised(by_seed[list(LESS_OP_LORCANA)].mean(axis=1), "u5_less_op_lorcana", "deck_auc")
     return rows
 
 

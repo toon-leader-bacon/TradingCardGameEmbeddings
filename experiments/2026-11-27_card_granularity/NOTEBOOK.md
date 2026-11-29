@@ -771,6 +771,7 @@ It now writes only the runs it is given.
 
   If a hybrid test is wanted, the informative version is hybrid_mq8 against field_mq8, after a ragged multi-query path (a segment softmax per query). Not queued. Q6 is done; status back to awaiting review.
 - 2026-11-28 20:00 · Q6 wrap-up: 18 runs and 3 pilots, all exit 0, no incidents → [bench note](bench_notes/2026-11-28_2000_q6_wrap_up.md)
+- 2026-11-29 · **Correction** (PI): the Q6 Results, `q6_secondary.py` and the [19:30 bench note](bench_notes/2026-11-28_1930_q6_reseeds.md) called Gundam, Hearthstone and Flesh and Blood "the U5 games outside the whitening fit and the teacher build". Method (Scoring) says every U5 game except Gundam is in both. Gundam is the only clean game. The three-game mean is relabelled "U5 less One Piece and Lorcana" (post hoc, descriptive), and the claims about "the clean three" now read as claims about that subset. What I told the human about "three clean unseen games" on 2026-11-28 carries the same error. The numbers don't change.
 
 ## Results
 
@@ -1042,7 +1043,7 @@ raw scores `data/runs/2026-11-27_card_granularity/q5/scores.csv`; runs in the
 in Q5. 3-seed thresholds: pool 0.0058; U5 0.0066 against field_attn, 0.0059
 against field_meanpool.
 
-| arm (3 seeds each) | control | pool | − control | U5 deck | − control | Gundam deck | U5 clean 3 | pre-registered test |
+| arm (3 seeds each) | control | pool | − control | U5 deck | − control | Gundam deck | U5 less OP, Lorcana | pre-registered test |
 |---|---|---|---|---|---|---|---|---|
 | field_attn (Q5) | - | 0.8697 ± 0.0019 | | 0.633 ± 0.004 | | 0.660 ± 0.018 | 0.608 | - |
 | field_mq4 | field_attn | 0.8765 ± 0.0014 | +0.007 | 0.643 ± 0.008 | +0.010 | 0.669 ± 0.017 | 0.604 | passes both; level with tied control |
@@ -1054,9 +1055,11 @@ against field_meanpool.
 | field_xf2 (H6) | field_meanpool | 0.8699 ± 0.0029 | +0.002 | 0.645 ± 0.005 | +0.021 | 0.691 ± 0.023 | 0.599 | passes U5 |
 | frozen mean (no head) | - | - | | 0.641 | | 0.575 | 0.628 | reference |
 
-(U5 clean 3 = mean deck AUC over Gundam, Hearthstone and Flesh and Blood, the
-U5 games outside the whitening fit and the teacher build; descriptive. No arm
-falls on either metric.)
+(U5 less OP, Lorcana = mean deck AUC over Gundam, Hearthstone and Flesh and
+Blood; post hoc and descriptive. Only Gundam is clean: Hearthstone and Flesh
+and Blood are in the whitening fit and the teacher build too (Method,
+Scoring). The column drops the two games where the field arms gain most.
+Corrected 2026-11-29, Log. No arm falls on either metric.)
 
 - **H5, multi-query: supported for field_mq8, not for field_mq4.** field_mq8
   passes both metrics against field_attn and its 3-seed mean is above the
@@ -1078,7 +1081,7 @@ falls on either metric.)
 - **H5, slots: supported, and it is the largest effect in the experiment.**
   Both slot arms pass both metrics (U5 +0.045 and +0.051, 7.7 and 8.6
   thresholds). Prediction (b) leaned either way. The slot arms gain in every
-  U5 game, including the clean three, and no pool game with a large "other"
+  U5 game, Gundam included, and no pool game with a large "other"
   share falls. Pokémon (34% in "other") gets 0.949 against field_meanpool's
   0.945, held-out anchor.
 - **Density widths do not help** (the pre-registered outcome): dense −
@@ -1088,16 +1091,16 @@ falls on either metric.)
   primary metric.
 - **H6, interaction among fields: supported on U5 only** (+0.021, 3.63
   thresholds; pool +0.002). The U5 gain is mostly One Piece (0.849 against
-  0.758 all view), which is in the whitening fit and teacher build. On the
-  clean three it is +0.006 over field_meanpool and below the frozen mean
+  0.758 all view), which is in the whitening fit and teacher build. Without One
+  Piece and Lorcana it is +0.006 over field_meanpool and below the frozen mean
   (Hearthstone 0.560 and Flesh and Blood 0.545, the lowest of any Q6 arm).
   On Gundam it is 0.691 ± 0.023, with the widest seed spread of any arm.
   Prediction (e) was uncertain. Q4's "context worth nothing linearly" is not
   contradicted on the pool.
 - **Unseen-game transfer against the frozen mean.** In Q5 no trained head
   beat the frozen mean on U5 (0.641). In Q6, field_mq8 and both slot arms
-  do: 0.655, 0.669 and 0.674. On the clean three, only the slot arms are at
-  or above it (0.630 and 0.637 against 0.628). Per clean game the frozen mean
+  do: 0.655, 0.669 and 0.674. Without One Piece and Lorcana, only the slot arms are
+  at or above it (0.630 and 0.637 against 0.628). Per game the frozen mean
   still leads in Hearthstone (0.657) and Flesh and Blood (0.653); the slot
   arms lead it on Gundam by +0.09 to +0.13.
 - **Gundam's other panels** (3-seed means, `q6_secondary.csv`):
