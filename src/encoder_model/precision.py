@@ -99,6 +99,28 @@ def autocast_for(model: ParameterOwner, precision: Precision) -> ContextManager[
     return torch.autocast(device_type=device_type_of(model), dtype=dtype)
 
 
+def autocast_on(device: torch.device, precision: Precision) -> ContextManager[Any]:
+    """A context that runs ops at exactly `precision` on device's type,
+    whatever autocast the caller has entered: "fp32" switches autocast off
+    rather than leaving an outer one active.
+
+    Inputs: device (its type names the autocast), precision (Precision).
+    Output: torch.autocast(device.type, dtype) for "fp16"/"bf16";
+        torch.autocast(device.type, enabled=False) for "fp32".
+    Side effects: none until entered.
+    Exceptions: none here; torch may raise on entry if the device does not
+        support the dtype.
+
+    Example:
+        >>> with autocast_on(torch.device("cuda"), "fp32"):
+        ...     vectors = frozen_stages(texts)   # fp32 even inside an fp16 autocast
+    """
+    dtype = _autocast_dtype(precision)
+    if dtype is None:
+        return torch.autocast(device_type=device.type, enabled=False)
+    return torch.autocast(device_type=device.type, dtype=dtype)
+
+
 @contextlib.contextmanager
 def inference_context(model: InferenceModel, precision: Precision) -> Iterator[None]:
     """Run the enclosed forward passes without training: eval mode (no

@@ -1,9 +1,9 @@
 """PipelineCut: how a CardEmbeddingPipeline gets from texts to pooled
 vectors, split in two at the point a feature cache stands in for.
 
-Strategy, private to CardEmbeddingPipeline (its single consumer). The
-part before the cut is what the cache stores; the part after runs on
-every call:
+Strategy, used by CardEmbeddingPipeline (every cut) and by the chunked
+model's FrozenChunkEncoder (PooledCut). The part before the cut is what
+the cache stores; the part after runs on every call:
 
 - PooledCut: text encoder -> enrichment -> pooling come before the cut
   (one vector per text); nothing but the head runs after. It is also

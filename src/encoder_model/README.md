@@ -13,6 +13,15 @@ texts           token states          one vector       one embedding
 The multi-card model adds self-attention across the cards of one group,
 so each card's embedding is contextualized by the rest of its group.
 
+The chunked model (`chunked/`) reads a card as a weighted set of frozen
+chunk vectors instead (one per field, or the whole card as one chunk):
+
+```
+card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding head
+(card_chunking)  one vector       (optional)              one vector     one embedding
+                 per chunk                                per card       per card
+```
+
 ## Files
 
 - `text_encoder.py` - `TextEncoder` Strategy, texts -> `TokenEncoding`
@@ -69,7 +78,8 @@ so each card's embedding is contextualized by the rest of its group.
   parameters),
   `AttentionPooling(num_queries)` (learned queries, each a softmax-weighted
   average of the tokens; outputs concatenated, so `output_dim` is
-  `num_queries * input_dim`), and `TransformerPooling(inner)` (trainable
+  `num_queries * input_dim`; its math is `query_pooling.pool_by_queries`,
+  shared with `chunked/`'s query reader), and `TransformerPooling(inner)` (trainable
   pre-norm transformer layers over the tokens, then a mean or attention
   pooling).
 - `embedding_head.py` - `EmbeddingHead` Strategy, one pooled vector per
@@ -78,6 +88,12 @@ so each card's embedding is contextualized by the rest of its group.
   variance 1 across the coordinates, L2 norm sqrt(`output_dim`)), so the
   embedding scale cannot drift; the multi-card model's self-attention
   stack ends in the same norm.
+- `chunked/` - the chunked single-card model: `ChunkBatch` (its whole
+  input: chunk vectors, weights in [0, 1], key ids), `KeyRegistry`,
+  `FrozenChunkEncoder` (chunk texts -> frozen pooled vectors, through the
+  feature cache), `KeyStatistics` and `KeyNormalization`, the
+  `ChunkReader`s and `ChunkedCardModel` (`forward(batch)`, and
+  `embed(cards)` for any card). See its README.
 - `card_embedding_pipeline.py` - `CardEmbeddingPipeline(text_encoder,
   enrichment, pooling, embedding_head, feature_cache=None)`: the one
   place the stages are chained. `embed(cards)` serializes, encodes,
@@ -129,7 +145,9 @@ so each card's embedding is contextualized by the rest of its group.
   gets one unmasked dummy slot (a fully masked row would give NaN), which
   `forward` zeroes.
 - `precision.py` - `Precision` (`"fp32"`/`"fp16"`/`"bf16"`),
-  `autocast_for(model, precision)`, and `inference_context(model,
+  `autocast_for(model, precision)`, `autocast_on(device, precision)`
+  (exactly that precision even inside an outer autocast: fp32 turns
+  autocast off), and `inference_context(model,
   precision)` (eval mode + no_grad + autocast, prior mode restored). Shared
   by `training/` and `isolated_embeddings`.
 - `reference_card_pipelines.py` - preset pipelines as factory functions
