@@ -35,6 +35,7 @@ from src.data_refinement.snapshots.stamps import (
     StaleSnapshotError,
 )
 from src.schema.game_id import GameId
+from src.schema.holdout import CardTier, HoldoutSpec
 
 CARD_SNAPSHOT_FILE_NAME = "cards.arrow"
 
@@ -73,6 +74,25 @@ class CardSnapshot:
         """Rows in the snapshot. Inputs: none. Output: int.
         Side effects: none. Exceptions: none."""
         return len(self.card_uuids)
+
+    def tier_mask(self, holdout: HoldoutSpec, tiers: frozenset[CardTier]) -> np.ndarray:
+        """Which rows hold a card whose holdout tier is in tiers, never the
+        Unknown sentinel (it stands for cards the binder lacks).
+
+        Inputs: holdout, tiers.
+        Output: np.ndarray bool (card_count,).
+        Side effects: none (one holdout.tier_of per card: ~35k hashes for
+            MTG). Exceptions: none.
+
+        Example:
+            >>> card_snapshot.tier_mask(holdout, frozenset({CardTier.TRAIN})).sum()
+            27731
+        """
+        result = np.zeros(self.card_count, dtype=bool)
+        for row, card_uuid in enumerate(self.card_uuids):
+            result[row] = holdout.tier_of(card_uuid, self.source_game) in tiers
+        result[self.unknown_index] = False
+        return result
 
     @staticmethod
     def default_directory(source_game: GameId) -> Path:

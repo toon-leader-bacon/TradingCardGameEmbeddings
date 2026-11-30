@@ -1,0 +1,244 @@
+"""Tests for GameChunks, key_registry_of and ChunkTables."""
+
+import dataclasses
+from pathlib import Path
+from typing import Callable
+
+import pytest
+import torch
+
+from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+from src.encoder_model.chunked.key_registry import KeyRegistry
+from src.schema.game_id import GameId
+from src.training.chunk_inputs.chunk_tables import ChunkTables
+from src.training.chunk_inputs.game_chunks import (
+    GameChunks,
+    build_game_chunks,
+    key_registry_of,
+)
+from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
+from tests.training.chunk_inputs.chunk_input_fakes import (
+    GUNDAM_CARDS,
+    MTG_CARDS,
+    game_files,
+    two_games,
+)
+
+
+class TestKeyRegistryOf:
+    def test_every_games_keys_sorted_by_game_then_key(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        registry = key_registry_of({g: f.chunk_snapshot for g, f in files.items()})
+
+        assert registry.names() == (
+            (GameId.GUNDAM, "ap"),
+            (GameId.GUNDAM, "cost"),
+            (GameId.GUNDAM, "name"),
+            (GameId.MTG, "cost"),
+            (GameId.MTG, "name"),
+            (GameId.MTG, "rarity"),
+        )
+
+    def test_a_snapshot_filed_under_another_game_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        files = two_games(tmp_path)
+        with pytest.raises(ValueError, match="filed under"):
+            key_registry_of({GameId.POKEMON: files[GameId.MTG].chunk_snapshot})
+
+
+class TestBuildGameChunks:
+    def test_x_holds_every_chunk_and_a_zero_pad_row(self, tmp_path: Path) -> None:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+        encoder = frozen_encoder()
+
+        chunks = build_game_chunks(snapshot, encoder, registry, CPU)
+
+        assert chunks.pad_row == snapshot.chunk_count
+        assert torch.equal(chunks.table[:-1], encoder.encode(snapshot.chunk_texts, CPU))
+        assert torch.equal(
+            chunks.table[-1],
+            torch.zeros(chunks.table.shape[1], dtype=chunks.table.dtype),
+        )
+
+    def test_card_rows_are_the_snapshots_padded(self, tmp_path: Path) -> None:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+
+        chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+
+        assert chunks.card_chunks.shape == (snapshot.card_count, 3)  # Zaku has 3 fields
+        for row in range(snapshot.card_count):
+            start, end = snapshot.card_offsets[row], snapshot.card_offsets[row + 1]
+            real = [int(i) for i in snapshot.card_chunk_ids[start:end]]
+            padded = chunks.card_chunks[row].tolist()
+            assert padded == real + [chunks.pad_row] * (3 - len(real))
+
+    def test_keys_and_masked_chunks_are_in_registry_ids(self, tmp_path: Path) -> None:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+
+        chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+
+        for chunk_id, text in enumerate(snapshot.chunk_texts):
+            key = snapshot.key_texts[snapshot.chunk_key_ids[chunk_id]]
+            assert int(chunks.chunk_key_ids[chunk_id]) == registry.id_of(
+                GameId.GUNDAM, key
+            )
+            assert text.startswith(f'"{key}":')
+        cost = registry.id_of(GameId.GUNDAM, "cost")
+        assert (
+            snapshot.chunk_texts[int(chunks.masked_chunk_ids[cost])]
+            == '"cost":"[MASK]"'
+        )
+        assert int(chunks.masked_chunk_ids[KeyRegistry.NO_KEY]) == chunks.pad_row
+        assert int(chunks.chunk_key_ids[chunks.pad_row]) == KeyRegistry.NO_KEY
+
+    def test_whole_card_chunks_have_no_key(self, tmp_path: Path) -> None:
+        snapshot = two_games(tmp_path, ChunkerKind.WHOLE_CARD)[
+            GameId.GUNDAM
+        ].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+
+        chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+
+        assert chunks.card_chunks.shape[1] == 1
+        assert torch.equal(chunks.chunk_key_ids, torch.zeros_like(chunks.chunk_key_ids))
+
+    def test_a_registry_missing_a_key_is_refused(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        mtg_only = key_registry_of({GameId.MTG: files[GameId.MTG].chunk_snapshot})
+
+        with pytest.raises(ValueError, match="lacks gundam keys"):
+            build_game_chunks(
+                files[GameId.GUNDAM].chunk_snapshot, frozen_encoder(), mtg_only, CPU
+            )
+
+
+class TestChunkTables:
+    def test_build_gives_every_game_against_one_registry(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        encoder = frozen_encoder()
+
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in files.items()}, encoder, CPU
+        )
+
+        assert set(tables.games) == {GameId.MTG, GameId.GUNDAM}
+        assert tables.frozen_stages == encoder.fingerprint
+        assert tables.chunker == (ChunkerKind.FIELD, 1)
+        assert tables.device == CPU
+        assert tables.chunks_of(GameId.GUNDAM).game is GameId.GUNDAM
+
+    def test_an_unknown_game_is_refused(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = ChunkTables.build(
+            {GameId.MTG: files[GameId.MTG].chunk_snapshot}, frozen_encoder(), CPU
+        )
+
+        with pytest.raises(ValueError, match="no X for gundam"):
+            tables.chunks_of(GameId.GUNDAM)
+
+    def test_chunks_of_another_registry_are_refused(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        snapshots = {g: f.chunk_snapshot for g, f in files.items()}
+        tables = ChunkTables.build(snapshots, frozen_encoder(), CPU)
+        gundam_only = key_registry_of(
+            {GameId.GUNDAM: files[GameId.GUNDAM].chunk_snapshot}
+        )
+        foreign = build_game_chunks(
+            files[GameId.GUNDAM].chunk_snapshot, frozen_encoder(), gundam_only, CPU
+        )
+
+        with pytest.raises(ValueError, match="another registry"):
+            ChunkTables(tables.registry, tables.frozen_stages, {GameId.GUNDAM: foreign})
+
+    def test_no_games_are_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="no games"):
+            ChunkTables(KeyRegistry([]), frozen_encoder().fingerprint, {})
+
+
+class TestGameChunksRefuses:
+    def _parts(self, tmp_path: Path) -> GameChunks:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+        return build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+
+    @pytest.mark.parametrize(
+        "field, change, message",
+        [
+            ("table", lambda t: t.float(), "table is"),
+            ("card_chunks", lambda t: t[:, :0], "card_chunks is"),
+            ("chunk_key_ids", lambda t: t[:-1], "chunk_key_ids is"),
+            ("masked_chunk_ids", lambda t: t.long(), "masked_chunk_ids is"),
+            ("card_chunks", lambda t: t.to("meta"), "card_chunks is"),
+        ],
+    )
+    def test_parts_that_disagree(
+        self,
+        tmp_path: Path,
+        field: str,
+        change: Callable[[torch.Tensor], torch.Tensor],
+        message: str,
+    ) -> None:
+        chunks = self._parts(tmp_path)
+        with pytest.raises(ValueError, match=message):
+            dataclasses.replace(chunks, **{field: change(getattr(chunks, field))})
+
+
+class TestChunkTablesRefuses:
+    def test_a_game_filed_under_another(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = ChunkTables.build(
+            {GameId.MTG: files[GameId.MTG].chunk_snapshot}, frozen_encoder(), CPU
+        )
+
+        with pytest.raises(ValueError, match="filed under pokemon"):
+            ChunkTables(
+                tables.registry,
+                tables.frozen_stages,
+                {GameId.POKEMON: tables.chunks_of(GameId.MTG)},
+            )
+
+    def test_another_width(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = ChunkTables.build(
+            {GameId.MTG: files[GameId.MTG].chunk_snapshot}, frozen_encoder(), CPU
+        )
+        wider = dataclasses.replace(
+            tables.frozen_stages, width=tables.frozen_stages.width + 1
+        )
+
+        with pytest.raises(ValueError, match="width"):
+            ChunkTables(tables.registry, wider, tables.games)
+
+    def test_two_chunkers(self, tmp_path: Path) -> None:
+        field = game_files(tmp_path / "f", GameId.MTG, MTG_CARDS, ChunkerKind.FIELD)
+        whole = game_files(
+            tmp_path / "w", GameId.GUNDAM, GUNDAM_CARDS, ChunkerKind.WHOLE_CARD
+        )
+
+        with pytest.raises(ValueError, match="chunked 2 ways"):
+            ChunkTables.build(
+                {GameId.MTG: field.chunk_snapshot, GameId.GUNDAM: whole.chunk_snapshot},
+                frozen_encoder(),
+                CPU,
+            )
+
+    def test_two_devices(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        snapshots = {g: f.chunk_snapshot for g, f in files.items()}
+        registry = key_registry_of(snapshots)
+        encoder = frozen_encoder()
+        games = {
+            GameId.MTG: build_game_chunks(
+                snapshots[GameId.MTG], encoder, registry, CPU
+            ),
+            GameId.GUNDAM: build_game_chunks(
+                snapshots[GameId.GUNDAM], encoder, registry, torch.device("meta")
+            ),
+        }
+
+        with pytest.raises(ValueError, match="2 devices"):
+            ChunkTables(registry, encoder.fingerprint, games)

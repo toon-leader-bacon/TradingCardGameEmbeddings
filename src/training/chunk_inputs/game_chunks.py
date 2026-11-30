@@ -1,0 +1,264 @@
+"""GameChunks: one game's X on the device, built once before training
+from its chunk snapshot; and the run's KeyRegistry, built from every
+game's snapshot.
+
+X is a table of the game's distinct chunk vectors plus a zero pad row,
+and each card row's chunk ids padded with the pad row. Snapshot key ids
+are local; GameChunks holds registry ids, mapped by key text. X has a
+row for every card snapshot row whatever its tier: visibility is the
+consumer's job.
+"""
+
+from dataclasses import dataclass
+from typing import Mapping
+
+import numpy as np
+import torch
+
+from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
+from src.data_refinement.snapshots.columns import NO_LOCAL_KEY_ID
+from src.data_refinement.snapshots.stamps import ChunkSnapshotStamp
+from src.encoder_model.chunked.frozen_chunk_encoder import (
+    CHUNK_VECTOR_DTYPE,
+    FrozenChunkEncoder,
+)
+from src.encoder_model.chunked.key_registry import KeyRegistry
+from src.schema.game_id import GameId
+
+
+@dataclass(frozen=True, eq=False)
+class GameChunks:
+    """One game's X.
+
+    game: whose. stamp: the chunk snapshot it was built from.
+    table: CHUNK_VECTOR_DTYPE [N + 1, d]; row N (pad_row) is zeros.
+    card_chunks: int32 [n, C_max], card snapshot row -> its chunk ids,
+        padded with pad_row (C_max >= 1).
+    chunk_key_ids: int32 [N + 1], chunk id -> registry id (NO_KEY for a
+        whole-card chunk and the pad row).
+    masked_chunk_ids: int32 [K] (K = the registry's length), registry id
+        -> this game's masked chunk of that key (pad_row where the game
+        lacks the key, and for NO_KEY).
+    """
+
+    game: GameId
+    stamp: ChunkSnapshotStamp
+    table: torch.Tensor
+    card_chunks: torch.Tensor
+    chunk_key_ids: torch.Tensor
+    masked_chunk_ids: torch.Tensor
+
+    def __post_init__(self) -> None:
+        """Refuse parts that disagree (metadata only: no device read):
+        dtypes, a 2-D table, card_chunks [n, C_max >= 1], chunk_key_ids one
+        per table row, every part on the table's device.
+
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError naming every disagreement.
+        """
+        table, card_chunks = self.table, self.card_chunks
+        problems: list[str] = []
+        if table.dim() != 2 or table.dtype != CHUNK_VECTOR_DTYPE:
+            problems.append(f"table is {table.dtype} {tuple(table.shape)}")
+        if card_chunks.dim() != 2 or card_chunks.shape[1] < 1:
+            problems.append(f"card_chunks is {tuple(card_chunks.shape)}")
+        if self.chunk_key_ids.shape != (table.shape[0],):
+            problems.append(
+                f"chunk_key_ids is {tuple(self.chunk_key_ids.shape)} for "
+                f"{table.shape[0]} table rows"
+            )
+        for name, part in (
+            ("card_chunks", card_chunks),
+            ("chunk_key_ids", self.chunk_key_ids),
+            ("masked_chunk_ids", self.masked_chunk_ids),
+        ):
+            if part.dtype != torch.int32 or part.device != table.device:
+                problems.append(f"{name} is {part.dtype} on {part.device}")
+        if problems:
+            raise ValueError(
+                f"{self.game.value} chunks disagree: {'; '.join(problems)}"
+            )
+
+    @property
+    def pad_row(self) -> int:
+        """N: the table's zero row, which pads card_chunks. Inputs: none.
+        Output: int. Side effects: none. Exceptions: none."""
+        return int(self.table.shape[0]) - 1
+
+    @property
+    def card_count(self) -> int:
+        """n, the card snapshot's rows. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        return int(self.card_chunks.shape[0])
+
+    @property
+    def device(self) -> torch.device:
+        """Where every part is. Inputs: none. Output: torch.device.
+        Side effects: none. Exceptions: none."""
+        return self.table.device
+
+
+def key_registry_of(snapshots: Mapping[GameId, ChunkSnapshot]) -> KeyRegistry:
+    """The run's KeyRegistry: every (game, key) of the given snapshots,
+    sorted by game value then key, so the same snapshots always give the
+    same ids.
+
+    Inputs: snapshots (the run's games, each its chunk snapshot under the
+        run's chunker).
+    Output: KeyRegistry.
+    Side effects: none.
+    Exceptions: ValueError if a snapshot's game is not its mapping key.
+
+    Example:
+        >>> registry = key_registry_of({GameId.MTG: mtg_chunks, GameId.GUNDAM: gundam_chunks})
+        >>> registry.id_of(GameId.GUNDAM, "cost")
+        3
+    """
+    names: list[tuple[GameId, str]] = []
+
+    # Validate: each snapshot is the game it is filed under
+    for game, snapshot in snapshots.items():
+        if snapshot.source_game is not game:
+            raise ValueError(
+                f"the snapshot filed under {game.value} is {snapshot.source_game.value}'s"
+            )
+        names.extend((game, key) for key in snapshot.key_texts)
+
+    return KeyRegistry(sorted(names, key=lambda name: (name[0].value, name[1])))
+
+
+def build_game_chunks(
+    snapshot: ChunkSnapshot,
+    encoder: FrozenChunkEncoder,
+    registry: KeyRegistry,
+    device: torch.device,
+) -> GameChunks:
+    """Encode one game's chunk texts into X and lay out its card rows.
+
+    The texts are encoded durably (through the encoder's cache to its disk
+    tier, when it has one), so a later live embed reads the same rows.
+
+    Inputs: snapshot (the game's chunk snapshot), encoder (the run's
+        frozen chunk encoder), registry (the run's; must hold every key of
+        the snapshot), device (where X goes).
+    Output: GameChunks on device.
+    Side effects: runs the frozen stages on texts the encoder's cache
+        lacks; the cache stores them durably.
+    Exceptions: ValueError if registry lacks one of the snapshot's keys;
+        whatever the encoder raises.
+
+    Example:
+        >>> chunks = build_game_chunks(gundam_chunks, encoder, registry, torch.device("cuda"))
+        >>> chunks.table.shape
+        torch.Size([2228, 768])
+    """
+    # Validate: every key of the game has a registry id
+    registry_ids_of_local_keys = _registry_ids_of_keys(snapshot, registry)
+
+    # The table: every chunk text encoded once, then the zero pad row
+    vectors = encoder.encode(snapshot.chunk_texts, device, durable=True)
+    pad = torch.zeros((1, encoder.output_dim), dtype=CHUNK_VECTOR_DTYPE, device=device)
+    table = torch.cat([vectors, pad])
+    pad_row = snapshot.chunk_count
+
+    # Card rows, chunk keys and masked chunks, in registry ids
+    card_chunks = _padded_card_chunks(
+        snapshot.card_offsets, snapshot.card_chunk_ids, pad_row
+    )
+    chunk_key_ids = _chunk_registry_ids(
+        snapshot.chunk_key_ids, registry_ids_of_local_keys
+    )
+    masked_chunk_ids = _masked_chunks_by_registry_id(
+        snapshot.masked_chunk_ids, registry_ids_of_local_keys, len(registry), pad_row
+    )
+    return GameChunks(
+        game=snapshot.source_game,
+        stamp=snapshot.stamp,
+        table=table,
+        card_chunks=torch.from_numpy(card_chunks).to(device),
+        chunk_key_ids=torch.from_numpy(chunk_key_ids).to(device),
+        masked_chunk_ids=torch.from_numpy(masked_chunk_ids).to(device),
+    )
+
+
+def _registry_ids_of_keys(snapshot: ChunkSnapshot, registry: KeyRegistry) -> np.ndarray:
+    """Each local key id's registry id.
+
+    Private helper - single consumer is build_game_chunks.
+    Inputs: snapshot, registry. Output: int32 [K_local].
+    Side effects: none.
+    Exceptions: ValueError naming the keys registry lacks.
+    """
+    game = snapshot.source_game
+    result = np.array(
+        [registry.id_of(game, key) for key in snapshot.key_texts], dtype=np.int32
+    )
+    missing = [
+        key
+        for key, key_id in zip(snapshot.key_texts, result)
+        if key_id == KeyRegistry.NO_KEY
+    ]
+    if missing:
+        raise ValueError(
+            f"the key registry lacks {game.value} keys {missing[:10]}"
+            f"{'...' if len(missing) > 10 else ''}"
+        )
+    return result
+
+
+def _padded_card_chunks(
+    card_offsets: np.ndarray, card_chunk_ids: np.ndarray, pad_row: int
+) -> np.ndarray:
+    """The CSR card rows as a padded int32 [n, C_max] array (C_max >= 1),
+    filled with pad_row past each card's chunks (vectorized, no Python
+    loop over cards).
+
+    Private helper - single consumer is build_game_chunks.
+    Inputs: card_offsets int32 [n + 1], card_chunk_ids int32, pad_row.
+    Output: int32 [n, C_max]. Side effects: none. Exceptions: none.
+    """
+    offsets = card_offsets.astype(np.int64)
+    counts = np.diff(offsets)
+    slots = max(1, int(counts.max()) if len(counts) else 1)
+    result = np.full((len(counts), slots), pad_row, dtype=np.int32)
+
+    # Entry e of card r sits at column e - offsets[r]
+    rows = np.repeat(np.arange(len(counts)), counts)
+    columns = np.arange(int(offsets[-1])) - np.repeat(offsets[:-1], counts)
+    result[rows, columns] = card_chunk_ids
+    return result
+
+
+def _chunk_registry_ids(
+    chunk_key_ids: np.ndarray, registry_ids_of_local_keys: np.ndarray
+) -> np.ndarray:
+    """Each chunk's registry id (NO_KEY for a keyless chunk), plus NO_KEY
+    for the pad row.
+
+    Private helper - single consumer is build_game_chunks.
+    Inputs: chunk_key_ids (local, NO_LOCAL_KEY_ID for none),
+        registry_ids_of_local_keys. Output: int32 [N + 1].
+    Side effects: none. Exceptions: none.
+    """
+    result = np.full(len(chunk_key_ids) + 1, KeyRegistry.NO_KEY, dtype=np.int32)
+    keyed = chunk_key_ids != NO_LOCAL_KEY_ID
+    result[:-1][keyed] = registry_ids_of_local_keys[chunk_key_ids[keyed]]
+    return result
+
+
+def _masked_chunks_by_registry_id(
+    masked_chunk_ids: np.ndarray,
+    registry_ids_of_local_keys: np.ndarray,
+    key_count: int,
+    pad_row: int,
+) -> np.ndarray:
+    """Registry id -> this game's masked chunk id (pad_row where absent).
+
+    Private helper - single consumer is build_game_chunks.
+    Inputs: masked_chunk_ids (local key id -> chunk id),
+        registry_ids_of_local_keys, key_count (K), pad_row.
+    Output: int32 [K]. Side effects: none. Exceptions: none.
+    """
+    result = np.full(key_count, pad_row, dtype=np.int32)
+    result[registry_ids_of_local_keys] = masked_chunk_ids
+    return result

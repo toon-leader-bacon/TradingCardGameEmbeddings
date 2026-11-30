@@ -16,6 +16,7 @@ from src.data_refinement.snapshots.stamps import (
     StaleSnapshotError,
 )
 from src.schema.game_id import GameId
+from src.schema.holdout import CardTier, HoldoutSpec
 from tests.snapshot_fixtures import binder_with_cards, card
 
 
@@ -128,3 +129,29 @@ def _write_card_table(
         schema=schema,
     )
     write_table_atomically(table, directory / CARD_SNAPSHOT_FILE_NAME)
+
+
+class TestTierMask:
+    def test_rows_in_the_tiers_never_the_sentinel(self, tmp_path: Path) -> None:
+        binder = binder_with_cards(40)
+        build_card_snapshot(binder, GameId.MTG, tmp_path)
+        snapshot = CardSnapshot.open(tmp_path, binder, GameId.MTG)
+        holdout = HoldoutSpec(1, (1, 1, 1), frozenset())
+
+        train = snapshot.tier_mask(holdout, frozenset({CardTier.TRAIN}))
+        every = snapshot.tier_mask(holdout, frozenset(CardTier))
+
+        assert not every[snapshot.unknown_index]
+        assert int(every.sum()) == snapshot.card_count - 1
+        for row, card_uuid in enumerate(snapshot.card_uuids):
+            if row != snapshot.unknown_index:
+                tier = holdout.tier_of(card_uuid, GameId.MTG)
+                assert bool(train[row]) == (tier is CardTier.TRAIN)
+
+    def test_a_held_out_game_has_no_train_rows(self, tmp_path: Path) -> None:
+        binder = binder_with_cards(5)
+        build_card_snapshot(binder, GameId.MTG, tmp_path)
+        snapshot = CardSnapshot.open(tmp_path, binder, GameId.MTG)
+        holdout = HoldoutSpec(1, (8, 1, 1), frozenset({GameId.MTG}))
+
+        assert not snapshot.tier_mask(holdout, frozenset({CardTier.TRAIN})).any()

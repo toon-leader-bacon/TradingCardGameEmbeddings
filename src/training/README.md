@@ -202,6 +202,11 @@ Subdirectories:
   tracker, batch stream).
 - [recording/](recording/README.md): what comes out of training (reports,
   checkpointer, listeners).
+- [chunk_inputs/](chunk_inputs/README.md): the chunked model's inputs for
+  the resident trainer being rebuilt (`plans/resident_training.md`): a
+  run's X per game on the device, the card assembler (card rows + chunk
+  mods -> `ChunkBatch`) and key statistics fitting. Not used by the
+  object trainer.
 
 ## Vocabulary
 

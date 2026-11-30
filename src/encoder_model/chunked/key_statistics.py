@@ -69,6 +69,42 @@ class KeyStatisticsStamp:
                 f"order, got {games}"
             )
 
+    def require_fits(self, run: "KeyStatisticsStamp") -> None:
+        """Raise unless statistics with this stamp fit a run described by
+        run: the holdout, frozen stages, chunker and chunker version equal
+        run's, and every game this stamp was fitted on is in run's chunk
+        snapshots with the same stamp (run's other games, e.g. held-out
+        ones, are not compared). The snapshot stamp carries the binder
+        version, so re-ingesting a fitted game makes statistics stale.
+
+        Inputs: run (the run's own stamp, its chunk_snapshots every game
+            it builds X for).
+        Output: none. Side effects: none.
+        Exceptions: ValueError naming every mismatch.
+
+        Example:
+            >>> statistics.stamp.require_fits(run_stamp)
+        """
+        problems: list[str] = []
+        if self.holdout != run.holdout:
+            problems.append("another holdout")
+        if self.frozen_stages != run.frozen_stages:
+            problems.append(f"other frozen stages ({self.frozen_stages.describe()})")
+        if (self.chunker, self.chunker_version) != (run.chunker, run.chunker_version):
+            problems.append(f"chunker {self.chunker.value} v{self.chunker_version}")
+        run_snapshots = dict(run.chunk_snapshots)
+        for game, snapshot_stamp in self.chunk_snapshots:
+            if game not in run_snapshots:
+                problems.append(f"{game.value}, which the run lacks")
+            elif run_snapshots[game] != snapshot_stamp:
+                problems.append(f"another {game.value} chunk snapshot")
+        if problems:
+            raise ValueError(
+                "these key statistics were fitted on "
+                + "; ".join(problems)
+                + "; refit them for this run"
+            )
+
 
 @dataclass(frozen=True, eq=False)
 class KeyScales:

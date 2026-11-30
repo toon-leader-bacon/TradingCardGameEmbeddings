@@ -82,14 +82,4 @@ class TeacherInputs:
         Example:
             >>> mask = inputs.selected_card_mask(frozenset({CardTier.TRAIN}))
         """
-        cards = self.decks.card_snapshot
-        game = self.decks.source_game
-        result = np.zeros(cards.card_count, dtype=bool)
-
-        # Keep each card whose tier is chosen
-        for row, card_uuid in enumerate(cards.card_uuids):
-            result[row] = self.holdout.tier_of(card_uuid, game) in card_tiers
-
-        # The sentinel stands for cards the binder lacks: never a teacher row
-        result[cards.unknown_index] = False
-        return result
+        return self.decks.card_snapshot.tier_mask(self.holdout, card_tiers)
