@@ -10,7 +10,7 @@ from typing import Any, List, Sequence
 import torch
 import torch.nn as nn
 
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.encoder_model.embedding_head import EmbeddingHead
 from src.encoder_model.enrichment.token_enrichment import TokenEnrichment
 from src.encoder_model.feature_cache.frozen_feature_cache import (

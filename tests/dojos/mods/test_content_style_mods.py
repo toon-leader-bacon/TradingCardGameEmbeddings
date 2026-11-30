@@ -23,7 +23,7 @@ from src.dojos.mods.content_style_mods import (
     ValueCaseMod,
     _key_words,
 )
-from src.dojos.mods.mod import MASK_TOKEN
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId

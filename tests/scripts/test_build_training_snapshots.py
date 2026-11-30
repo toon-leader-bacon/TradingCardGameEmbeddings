@@ -11,6 +11,7 @@ import pytest
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
+from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import StaleDeckBoxError
 from src.schema.card import GenericDeck
@@ -54,16 +55,24 @@ def level_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CardBinder:
     monkeypatch.setattr(
         DeckSnapshot, "default_directory", lambda game: tmp_path / "decks" / game.value
     )
+    monkeypatch.setattr(
+        ChunkSnapshot,
+        "default_directory",
+        lambda game, kind: tmp_path / "chunks" / game.value / kind.value,
+    )
     return binder
 
 
-def test_builds_both_snapshots(
+def test_builds_every_snapshot(
     script: ModuleType, level_one: CardBinder, tmp_path: Path
 ) -> None:
     script.build_game(GameId.MTG, force=False)
 
     assert (tmp_path / "cards" / "mtg" / "cards.arrow").exists()
     assert (tmp_path / "decks" / "mtg" / "decks.arrow").exists()
+    for kind in ("field", "whole_card"):
+        for name in ("chunks.arrow", "keys.arrow", "card_chunks.arrow"):
+            assert (tmp_path / "chunks" / "mtg" / kind / name).exists()
 
 
 def test_a_second_run_skips_current_snapshots(
@@ -75,6 +84,8 @@ def test_a_second_run_skips_current_snapshots(
 
     messages = [record.getMessage() for record in caplog.records]
     assert "mtg: card snapshot is current" in messages
+    assert "mtg: field chunk snapshot is current" in messages
+    assert "mtg: whole_card chunk snapshot is current" in messages
     assert "mtg: deck snapshot is current" in messages
 
 

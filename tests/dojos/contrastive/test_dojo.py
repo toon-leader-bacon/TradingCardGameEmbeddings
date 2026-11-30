@@ -15,7 +15,7 @@ from src.dojos.contrastive.dojo import ContrastiveDojo
 from src.dojos.dojo import BatchBudget, Dojo
 from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
 from src.dojos.mods.card_field_mods import RandomKeyMaskMod
-from src.dojos.mods.mod import MASK_TOKEN
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
 from src.dojos.mods.mod_pipeline import ModPipeline
 from src.schema.holdout import HoldoutSpec, UnknownDeckSplitError
 from src.schema.splits import Split

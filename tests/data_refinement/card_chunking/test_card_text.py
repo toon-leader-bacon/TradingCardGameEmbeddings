@@ -1,9 +1,14 @@
+"""Tests for src/data_refinement/card_chunking/card_text.py."""
+
 import json
 from datetime import datetime, timezone
 from typing import Any
 from uuid import uuid4
 
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import (
+    field_text,
+    serialize_card_to_json,
+)
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
@@ -50,3 +55,9 @@ def test_key_order_is_preserved_not_sorted() -> None:
 
 def test_empty_content_serializes_to_empty_object() -> None:
     assert serialize_card_to_json(_card({})) == "{}"
+
+
+def test_field_text_is_the_pair_as_it_reads_in_the_card_text() -> None:
+    assert field_text("cost", 3) == '"cost":3'
+    assert field_text("colors", ["R", "U"]) == '"colors":["R","U"]'
+    assert field_text("name", "Æther") == '"name":"Æther"'

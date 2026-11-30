@@ -47,7 +47,7 @@ import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.evaluation.intrinsic.deck_retrieval.deck_retrieval_auc import DeckRetrievalAuc
 from src.evaluation.intrinsic.deck_retrieval.evaluation_decks import (
     EvaluationDeck,

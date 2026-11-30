@@ -5,7 +5,8 @@ src/dojos/README.md, mods/)."""
 import random
 from typing import List, cast
 
-from src.dojos.mods.mod import MASK_TOKEN, Mod
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
+from src.dojos.mods.mod import Mod
 from src.schema.card import GenericCard
 from src.schema.card_factory import FieldPath, GenericCardFactory, MissingPathPolicy
 from src.schema.type_hints import LabelT, TrainingDatum

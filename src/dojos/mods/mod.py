@@ -6,9 +6,6 @@ from src.schema.card import GenericCard
 from src.schema.card_factory import GenericCardFactory
 from src.schema.type_hints import LabelT, TrainingDatum
 
-# What every masking mod writes in place of a hidden value
-MASK_TOKEN = "[MASK]"
-
 
 @dataclass
 class ModTally:

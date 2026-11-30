@@ -90,7 +90,7 @@
   - *Text formats:* write a card as YAML, CSV, XML or plain
     `key: value` text instead of JSON. A mod cannot do this alone: mods
     edit `raw_content` (a dict) and `serialize_card_to_json`
-    (`src/encoder_model/card_serialization.py`) always writes JSON.
+    (`src/data_refinement/card_chunking/card_text.py`) always writes JSON.
     Planned design: a `text_format` field on `GenericCard` (default JSON,
     ignored by equality and kept by `dataclasses.replace`, like
     `cacheable`) that a format mod sets and the serializer dispatches on.

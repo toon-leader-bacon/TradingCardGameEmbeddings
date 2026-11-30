@@ -11,6 +11,8 @@ keys too, so one file names both versions it depends on.
 from dataclasses import dataclass
 from pathlib import Path
 
+from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+
 # Every level-2 file lives under here (ignored by git, rebuilt, never edited)
 SNAPSHOT_ROOT = Path("data/derived")
 
@@ -18,6 +20,7 @@ SNAPSHOT_ROOT = Path("data/derived")
 # another format_version is stale
 CARD_SNAPSHOT_FORMAT_VERSION = 1
 DECK_SNAPSHOT_FORMAT_VERSION = 1
+CHUNK_SNAPSHOT_FORMAT_VERSION = 1
 
 # The command every stale-snapshot message names
 BUILD_COMMAND = "PYTHONPATH=. python3 scripts/build_training_snapshots.py --game <game>"
@@ -28,6 +31,9 @@ _CARD_BINDER_VERSION_KEY = b"card_binder_version"
 _CARD_FORMAT_VERSION_KEY = b"card_snapshot_format_version"
 _DECK_BOX_VERSION_KEY = b"deck_box_version"
 _DECK_FORMAT_VERSION_KEY = b"deck_snapshot_format_version"
+_CHUNKER_KEY = b"chunker"
+_CHUNKER_VERSION_KEY = b"chunker_version"
+_CHUNK_FORMAT_VERSION_KEY = b"chunk_snapshot_format_version"
 
 
 class StaleSnapshotError(Exception):
@@ -135,10 +141,73 @@ class DeckSnapshotStamp:
         )
 
 
+@dataclass(frozen=True)
+class ChunkSnapshotStamp:
+    """What a chunk snapshot was compiled from. All three of its files
+    carry the same stamp.
+
+    card_snapshot: the stamp of the card snapshot whose rows it indexes.
+    chunker: the chunker's kind. chunker_version: its version at build.
+    format_version: CHUNK_SNAPSHOT_FORMAT_VERSION at build.
+    """
+
+    card_snapshot: CardSnapshotStamp
+    chunker: ChunkerKind
+    chunker_version: int
+    format_version: int
+
+    def to_schema_metadata(self) -> dict[bytes, bytes]:
+        """This stamp (with its card snapshot stamp's keys) as Arrow schema
+        metadata.
+
+        Inputs: none. Output: dict[bytes, bytes].
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> schema.with_metadata(stamp.to_schema_metadata())
+        """
+        return {
+            **self.card_snapshot.to_schema_metadata(),
+            _CHUNKER_KEY: self.chunker.value.encode(),
+            _CHUNKER_VERSION_KEY: str(self.chunker_version).encode(),
+            _CHUNK_FORMAT_VERSION_KEY: str(self.format_version).encode(),
+        }
+
+    @classmethod
+    def from_schema_metadata(
+        cls, metadata: dict[bytes, bytes] | None
+    ) -> "ChunkSnapshotStamp":
+        """Read a stamp back from Arrow schema metadata.
+
+        Inputs: metadata (a file's schema.metadata; None when it has none).
+        Output: ChunkSnapshotStamp.
+        Side effects: none.
+        Exceptions: StaleSnapshotError if a key is missing or unreadable,
+            or the chunker is not a ChunkerKind.
+
+        Example:
+            >>> ChunkSnapshotStamp.from_schema_metadata(table.schema.metadata)
+        """
+        chunker_text = _text_of(metadata, _CHUNKER_KEY)
+        try:
+            chunker = ChunkerKind(chunker_text)
+        except ValueError as error:
+            raise StaleSnapshotError(
+                f"snapshot metadata names an unknown chunker {chunker_text!r}; "
+                f"rebuild with {BUILD_COMMAND}"
+            ) from error
+        return cls(
+            card_snapshot=CardSnapshotStamp.from_schema_metadata(metadata),
+            chunker=chunker,
+            chunker_version=_integer_of(metadata, _CHUNKER_VERSION_KEY),
+            format_version=_integer_of(metadata, _CHUNK_FORMAT_VERSION_KEY),
+        )
+
+
 def _text_of(metadata: dict[bytes, bytes] | None, key: bytes) -> str:
     """metadata[key] decoded as UTF-8.
 
-    Private helper - shared by both stamps' from_schema_metadata.
+    Private helper - shared by every stamp's from_schema_metadata.
     Inputs: metadata, key. Output: str. Side effects: none.
     Exceptions: StaleSnapshotError if the key is missing or not UTF-8.
     """
@@ -159,7 +228,7 @@ def _text_of(metadata: dict[bytes, bytes] | None, key: bytes) -> str:
 def _integer_of(metadata: dict[bytes, bytes] | None, key: bytes) -> int:
     """metadata[key] as an int.
 
-    Private helper - shared by both stamps' from_schema_metadata.
+    Private helper - shared by every stamp's from_schema_metadata.
     Inputs: metadata, key. Output: int. Side effects: none.
     Exceptions: StaleSnapshotError if the key is missing or not an int.
     """

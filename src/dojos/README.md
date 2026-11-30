@@ -163,7 +163,8 @@ rows never straddle TRAIN and VALIDATION.
   splits. It reports the inner mods' tallies through `Mod.child_tallies()`,
   which `ModPipeline.mod_tallies` lists under the mod's key
   (`1:PerGameMod/gwent/0:ShuffleKeysMod`).
-  `MASK_TOKEN` (`mod.py`) is the one mask string every masking mod writes,
+  `MASK_TOKEN` (`src/data_refinement/card_chunking/card_text.py`, shared
+  with the chunkers) is the one mask string every masking mod writes,
   and `ModTally` lives there too (`Mod.tally` is None for mods that keep
   none). **The do-not-cache stamp.** Every mod that builds a card passes
   it through `Mod.stamped_if_random`, which sets `GenericCard.cacheable`

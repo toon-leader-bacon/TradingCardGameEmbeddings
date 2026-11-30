@@ -16,7 +16,8 @@ from src.dojos.mods.card_field_mods import (
     ShuffleKeysMod,
     WeightedFieldMaskMod,
 )
-from src.dojos.mods.mod import MASK_TOKEN, ModTally
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
+from src.dojos.mods.mod import ModTally
 from src.dojos.mods.variant_seeds import (
     MAX_VARIANTS,
     VARIANT_SEEDS,

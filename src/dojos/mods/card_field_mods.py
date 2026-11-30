@@ -43,7 +43,8 @@ import random
 from abc import abstractmethod
 from dataclasses import dataclass
 
-from src.dojos.mods.mod import MASK_TOKEN, Mod, ModTally
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
+from src.dojos.mods.mod import Mod, ModTally
 from src.dojos.mods.variant_seeds import MAX_VARIANTS, card_variant_rng, mod_salt
 from src.schema.card import GenericCard
 from src.schema.card_factory import FieldPath, GenericCardFactory, MissingPathPolicy

@@ -98,7 +98,7 @@ class TextEncoder(nn.Module, ABC):
     def encode(self, texts: List[str]) -> TokenEncoding:
         """
         Inputs: texts, a batch of already-serialized card strings (see
-            card_serialization.serialize_card_to_json).
+            card_text.serialize_card_to_json).
         Output: a TokenEncoding with one row of hidden states/mask per
             text, in the same order.
         Side effects: none directly. A trainable (non-frozen) concrete

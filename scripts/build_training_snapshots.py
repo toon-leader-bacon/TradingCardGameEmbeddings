@@ -1,13 +1,14 @@
 """Builds the level-2 training snapshots (src/data_refinement/snapshots/)
 for one game, or every game with a card binder: first the card snapshot
-from the game's binder, then the deck snapshot from its published deck
-box (data/final/decks/<game>.db) and that card snapshot.
+from the game's binder, then one chunk snapshot per chunker from the
+binder and that card snapshot, then the deck snapshot from its published
+deck box (data/final/decks/<game>.db) and that card snapshot.
 
 Run after card binder and deck box ingestion; training never builds a
 snapshot, it refuses a missing or stale one and names this script.
 
 A snapshot whose stamp already matches level 1 is skipped unless
---force. A game with no published deck box gets only a card snapshot.
+--force. A game with no published deck box gets no deck snapshot.
 The MTG deck snapshot reads the whole 40 GB deck box once (minutes).
 
 Usage (from the project root):
@@ -25,12 +26,16 @@ import sys
 import time
 
 from src.data_refinement.card_binder.card_binder import CardBinder
+from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.snapshots.build import (
     build_card_snapshot,
     build_deck_snapshot,
 )
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
+from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
+from src.data_refinement.snapshots.chunk_snapshot_build import build_chunk_snapshot
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import StaleSnapshotError
 from src.run_logging import (
@@ -46,17 +51,20 @@ _logger = script_logger(__file__)
 
 
 def build_game(game: GameId, force: bool) -> None:
-    """Build game's card snapshot, then its deck snapshot if the game has
-    a published deck box, skipping each one already current unless force.
+    """Build game's card snapshot, then one chunk snapshot per chunker,
+    then its deck snapshot if the game has a published deck box, skipping
+    each one already current unless force.
 
     Inputs: game; force (rebuild even when current).
     Output: none.
     Side effects: loads the game's binder and opens its deck box
-        read-only; writes data/derived/card_snapshots/<game>/cards.arrow
-        and data/derived/deck_snapshots/<game>/decks.arrow; logs.
+        read-only; writes data/derived/card_snapshots/<game>/cards.arrow,
+        data/derived/chunk_snapshots/<game>/<chunker>/ (three files per
+        chunker) and data/derived/deck_snapshots/<game>/decks.arrow; logs.
     Exceptions: FileNotFoundError if the game has no binder;
         StaleDeckBoxError if its deck box was minted against another
-        binder; ValueError as the builders.
+        binder; ValueError as the builders; TypeError if a card's
+        raw_content cannot be serialized.
 
     Example:
         >>> build_game(GameId.GWENT, force=False)
@@ -64,13 +72,17 @@ def build_game(game: GameId, force: bool) -> None:
     # Load the binder (level 1, the source of the card snapshot)
     binder = _load_binder(game)
 
-    # Card snapshot first: the deck snapshot's indices point into it
+    # Card snapshot first: the chunk and deck snapshots index its rows
     card_snapshot = _current_or_rebuilt_card_snapshot(binder, game, force)
+
+    # One chunk snapshot per chunker
+    for kind in ChunkerKind:
+        _build_chunk_snapshot_unless_current(binder, card_snapshot, kind, force)
 
     # Deck snapshot, when the game has a published deck box
     box_path = DeckBox.default_output_path(game)
     if not box_path.exists():
-        _logger.info("%s: no deck box at %s; card snapshot only", game.value, box_path)
+        _logger.info("%s: no deck box at %s; no deck snapshot", game.value, box_path)
         return
     _build_deck_snapshot_unless_current(
         DeckBox.open_read_only(box_path), card_snapshot, force
@@ -136,6 +148,38 @@ def _current_or_rebuilt_card_snapshot(
         stamp.card_binder_version[:12],
     )
     return result
+
+
+def _build_chunk_snapshot_unless_current(
+    binder: CardBinder, card_snapshot: CardSnapshot, kind: ChunkerKind, force: bool
+) -> None:
+    """Rebuild card_snapshot's game's chunk snapshot under kind's chunker
+    when missing, stale or forced. Inputs: binder, card_snapshot, kind,
+    force. Output: none. Side effects: may write the three chunk files;
+    logs. Exceptions: as build_chunk_snapshot."""
+    game = card_snapshot.source_game
+    chunker = chunker_of(kind)
+    directory = ChunkSnapshot.default_directory(game, kind)
+    if not force:
+        try:
+            ChunkSnapshot.open(directory, card_snapshot, chunker)
+            _logger.info("%s: %s chunk snapshot is current", game.value, kind.value)
+            return
+        except StaleSnapshotError as error:
+            _logger.info(
+                "%s: rebuilding the %s chunk snapshot (%s)", game.value, kind.value, error
+            )
+
+    build_chunk_snapshot(binder, card_snapshot, chunker, directory)
+    chunks = ChunkSnapshot.open(directory, card_snapshot, chunker)
+    _logger.info(
+        "%s: wrote %s chunks: %d distinct over %d cards, %d keys",
+        game.value,
+        kind.value,
+        chunks.chunk_count,
+        chunks.card_count,
+        len(chunks.key_texts),
+    )
 
 
 def _build_deck_snapshot_unless_current(

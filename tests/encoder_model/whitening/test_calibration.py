@@ -9,7 +9,7 @@ import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_binder.card_lookup import CardLookup
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.encoder_model.text_encoder import PretrainedTextEncoder
 from src.encoder_model.whitening.calibration import (
     CalibrationSample,

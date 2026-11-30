@@ -1,7 +1,9 @@
 import pytest
 
+from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.snapshots.stamps import (
     CardSnapshotStamp,
+    ChunkSnapshotStamp,
     DeckSnapshotStamp,
     StaleSnapshotError,
 )
@@ -9,6 +11,12 @@ from src.data_refinement.snapshots.stamps import (
 _CARD_STAMP = CardSnapshotStamp(card_binder_version="binder-v1", format_version=1)
 _DECK_STAMP = DeckSnapshotStamp(
     card_snapshot=_CARD_STAMP, deck_box_version="box-v1", format_version=1
+)
+_CHUNK_STAMP = ChunkSnapshotStamp(
+    card_snapshot=_CARD_STAMP,
+    chunker=ChunkerKind.FIELD,
+    chunker_version=3,
+    format_version=1,
 )
 
 
@@ -46,3 +54,20 @@ class TestUnreadable:
         metadata[b"card_binder_version"] = b"\xff\xfe"
         with pytest.raises(StaleSnapshotError, match="unreadable"):
             CardSnapshotStamp.from_schema_metadata(metadata)
+
+
+class TestChunkStamp:
+    def test_a_chunk_stamp_round_trips_with_its_card_stamp(self) -> None:
+        metadata = _CHUNK_STAMP.to_schema_metadata()
+        assert ChunkSnapshotStamp.from_schema_metadata(metadata) == _CHUNK_STAMP
+        assert CardSnapshotStamp.from_schema_metadata(metadata) == _CARD_STAMP
+
+    def test_an_unknown_chunker_is_stale(self) -> None:
+        metadata = _CHUNK_STAMP.to_schema_metadata()
+        metadata[b"chunker"] = b"sentence"
+        with pytest.raises(StaleSnapshotError, match="unknown chunker"):
+            ChunkSnapshotStamp.from_schema_metadata(metadata)
+
+    def test_a_card_stamp_alone_is_stale(self) -> None:
+        with pytest.raises(StaleSnapshotError):
+            ChunkSnapshotStamp.from_schema_metadata(_CARD_STAMP.to_schema_metadata())

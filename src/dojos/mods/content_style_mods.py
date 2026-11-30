@@ -46,7 +46,7 @@ from src.dojos.mods.content_rewrite import (
     flattened_content,
     rewritten_content,
 )
-from src.dojos.mods.mod import MASK_TOKEN
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
 from src.schema.card import GenericCard
 from src.schema.json_types import JsonObject, JsonScalar, JsonValue
 

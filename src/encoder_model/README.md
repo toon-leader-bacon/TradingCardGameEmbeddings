@@ -15,10 +15,6 @@ so each card's embedding is contextualized by the rest of its group.
 
 ## Files
 
-- `card_serialization.py` - `serialize_card_to_json(card)`: a card's
-  `raw_content` as compact JSON, with no per-game logic (what goes in
-  `raw_content` is decided at ingestion; see
-  `../data_refinement/card_binder/README.md`).
 - `text_encoder.py` - `TextEncoder` Strategy, texts -> `TokenEncoding`
   (token states plus attention mask), with `output_dim` (the token
   width). `PretrainedTextEncoder` wraps a Hugging Face model

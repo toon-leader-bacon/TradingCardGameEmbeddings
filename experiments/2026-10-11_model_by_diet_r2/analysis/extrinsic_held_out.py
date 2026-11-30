@@ -35,7 +35,7 @@ from types import MethodType
 import torch
 
 from src.dojos.loss.regression_objective import RegressionObjective
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.evaluation.extrinsic.run_extrinsic import ExtrinsicSpec, run_extrinsic
 from src.training.dojo_catalog import DOJO_CATALOG, CardShelf, DojoBuildContext, build_dojos
 from src.training.plan import HardwareLimits, SaturationSpec, Uniform
