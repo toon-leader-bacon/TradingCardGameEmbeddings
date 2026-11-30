@@ -1,4 +1,4 @@
-"""plot_learning_curves: overlay every encoder's per-round TEST loss, one
+"""plot_learning_curves: overlay every encoder's per-round VALIDATION loss, one
 chart per dojo, from the rounds CSVs that run_extrinsic wrote.
 
 Reads the CSVs only through read_rounds_csv - the writer's module owns the
@@ -26,7 +26,7 @@ def plot_learning_curves(
     *,
     renderer: CurveRenderer = CurveRenderer(),
 ) -> tuple[Path, ...]:
-    """One overlay chart per dojo of every encoder's TEST loss vs x_axis.
+    """One overlay chart per dojo of every encoder's VALIDATION loss vs x_axis.
 
     Inputs: curves (encoder label -> its rounds CSV, e.g.
         ExtrinsicResult.rounds_csv; the mapping's order fixes each

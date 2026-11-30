@@ -41,7 +41,7 @@ PYTHONPATH=. python3 scripts/run_evaluation.py --name smoke --smoke  # wiring ch
 ```
 
 It writes `EffectiveRank` under `intrinsic/<encoder>/unlabeled/`. It
-samples deck retrieval AUC's VALIDATION decks once per run from each
+samples deck retrieval AUC's TEST decks once per run from each
 corpus game's deck box (`data/final/decks/<game>.db`) under the
 checkpoint's holdout, so every encoder is scored on the same decks; a
 missing or unreadable box, or a holdout with no deck split, skips that

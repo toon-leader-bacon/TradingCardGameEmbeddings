@@ -32,7 +32,7 @@ class CalibrationSampleOptions:
 
     holdout: only its TRAIN-tier cards are sampled
         (HoldoutSpec.no_holdout() to sample from every card). Held-out
-        games are always VALIDATION, so they are never sampled.
+        games are always TEST, so they are never sampled.
     games: the games to sample from, each at most cards_per_game cards.
     cards_per_game: >= 1; a cap, so a large game (MTG) does not dominate.
     seed: for the sample.

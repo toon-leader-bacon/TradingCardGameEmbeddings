@@ -27,7 +27,7 @@ class HeldOutDeckCardDataConstructor:
 
     Holdout (lookup is the split's VisibleCardLookup, a hidden card
     reads as None):
-    - target hidden or unparseable -> the row is skipped, so a TEST-tier
+    - target hidden or unparseable -> the row is skipped, so a VALIDATION-tier
       target never reaches a TRAIN row;
     - a hidden or unparseable decoy is dropped and the label index is
       taken after dropping; no decoy left -> skipped;

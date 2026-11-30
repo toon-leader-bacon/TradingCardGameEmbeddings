@@ -53,7 +53,7 @@ class SplitLoss:
 class RoundReport:
     """State at the end of one round.
 
-    per_dojo_test_loss: TEST SplitLoss (raw mean loss and baseline, so
+    per_dojo_validation_loss: VALIDATION SplitLoss (raw mean loss and baseline, so
         also normalized loss) of every registered dojo (diet or not,
         including held-out) that evaluated successfully this round; a dojo
         whose evaluation failed is omitted, not scored.
@@ -61,7 +61,7 @@ class RoundReport:
     elapsed_seconds: monotonic wall-clock seconds from the start of
         Trainer.run() to this round's scoring, for loss-vs-time plots.
     held_out: the plan's held-out dojos. Their heads are never trained, so
-        their TEST loss is a random head's on the current encoder, not a
+        their VALIDATION loss is a random head's on the current encoder, not a
         learned score.
     """
 
@@ -69,7 +69,7 @@ class RoundReport:
     round_index: int
     step: int
     elapsed_seconds: float
-    per_dojo_test_loss: Mapping[str, SplitLoss]
+    per_dojo_validation_loss: Mapping[str, SplitLoss]
     statuses: Mapping[str, DojoStatus]
     quarantined: frozenset[str]
     held_out: frozenset[str] = frozenset()
@@ -97,7 +97,7 @@ class TrainingResult:
     stopped_early_reason: str | None
 
 
-def mean_normalized_test_loss_over(
+def mean_normalized_validation_loss_over(
     report: RoundReport, dojo_names: tuple[str, ...]
 ) -> float:
     """The score used to pick a phase's best checkpoint (lower is better).
@@ -105,19 +105,19 @@ def mean_normalized_test_loss_over(
     Normalized (loss / baseline), so no dojo's loss scale decides it: 1.0
     for a dojo means it learned nothing.
     Inputs: report (RoundReport), dojo_names (the phase's diet dojos).
-    Output: unweighted mean of those dojos' normalized TEST losses.
+    Output: unweighted mean of those dojos' normalized VALIDATION losses.
     Side effects: none.
     Exceptions: none; named dojos missing from the report are ignored, and
         the score is +inf if none are present (never the best).
 
     Example:
-        >>> mean_normalized_test_loss_over(report, ("pick", "deck"))
+        >>> mean_normalized_validation_loss_over(report, ("pick", "deck"))
         0.83
     """
     losses = [
-        report.per_dojo_test_loss[name].normalized
+        report.per_dojo_validation_loss[name].normalized
         for name in dojo_names
-        if name in report.per_dojo_test_loss
+        if name in report.per_dojo_validation_loss
     ]
     if not losses:
         return float("inf")
@@ -130,7 +130,7 @@ def is_better_round(
     """Whether candidate beats incumbent, judged on the same dojos.
 
     Inputs: two reports and the phase's diet dojo names.
-    Output: True if candidate's mean normalized TEST loss is strictly lower,
+    Output: True if candidate's mean normalized VALIDATION loss is strictly lower,
         taken over only the dojos scored in BOTH reports (so a round where a
         hard dojo failed to evaluate cannot win by omission); False if they
         share none.
@@ -143,10 +143,11 @@ def is_better_round(
     shared = tuple(
         name
         for name in dojo_names
-        if name in candidate.per_dojo_test_loss and name in incumbent.per_dojo_test_loss
+        if name in candidate.per_dojo_validation_loss
+        and name in incumbent.per_dojo_validation_loss
     )
     if not shared:
         return False
-    return mean_normalized_test_loss_over(
+    return mean_normalized_validation_loss_over(
         candidate, shared
-    ) < mean_normalized_test_loss_over(incumbent, shared)
+    ) < mean_normalized_validation_loss_over(incumbent, shared)

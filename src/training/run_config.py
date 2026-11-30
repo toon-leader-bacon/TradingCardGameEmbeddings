@@ -502,8 +502,8 @@ def _expanded_dojo_entries(
 
 
 def _parse_holdout(section: ConfigSection) -> HoldoutSpec:
-    """{"seed", "tier_ratios": [train, test, validation], "held_out_games":
-    [GameId values], "deck_split_ratios": [train, test, validation]} ->
+    """{"seed", "tier_ratios": [train, validation, test], "held_out_games":
+    [GameId values], "deck_split_ratios": [train, validation, test]} ->
     HoldoutSpec; held_out_games optional (empty), deck_split_ratios
     optional (HoldoutSpec's default).
 
@@ -536,7 +536,7 @@ def _parse_holdout(section: ConfigSection) -> HoldoutSpec:
 
 
 def _parse_ratios(section: ConfigSection, key: str) -> tuple[float, float, float]:
-    """section[key] as (train, test, validation) ratios.
+    """section[key] as (train, validation, test) ratios.
 
     Inputs: section, key (a required three-number list).
     Output: three floats. Side effects: marks key read.
@@ -547,11 +547,11 @@ def _parse_ratios(section: ConfigSection, key: str) -> tuple[float, float, float
     ratios = section.required_list(key)
     if len(ratios) != _TIER_COUNT:
         raise ValueError(f"{location} must have {_TIER_COUNT} numbers")
-    train, test, validation = (
+    train, validation, test = (
         checked_scalar(ratio, float, f"{location}.{index}")
         for index, ratio in enumerate(ratios)
     )
-    return (train, test, validation)
+    return (train, validation, test)
 
 
 def _parse_game(value: str, where: str) -> GameId:

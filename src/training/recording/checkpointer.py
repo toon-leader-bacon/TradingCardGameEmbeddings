@@ -13,6 +13,7 @@ from torch import nn
 
 from src.dojos.dojo import Dojo
 from src.schema.holdout import HoldoutSpec
+from src.schema.splits import SPLIT_NAMING_VERSION
 from src.training.plan import TrainingPlan
 from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.trainable_encoder import TrainableEncoder
@@ -243,20 +244,23 @@ class DirectoryCheckpointer:
     def _write_manifest(
         self, directory: Path, plan: TrainingPlan, report: RoundReport
     ) -> None:
-        """manifest.json: the report (each dojo's TEST loss, baseline and
-        normalized loss) plus repr(plan), for reproducibility."""
+        """manifest.json: the report (each dojo's VALIDATION loss, baseline and
+        normalized loss) plus repr(plan), for reproducibility, and the
+        split naming (manifests before the 2026-11-30 split rename have
+        none, and call the same losses per_dojo_test_loss)."""
         manifest = {
+            "split_naming": SPLIT_NAMING_VERSION,
             "phase": report.phase,
             "round_index": report.round_index,
             "step": report.step,
             "elapsed_seconds": report.elapsed_seconds,
-            "per_dojo_test_loss": {
+            "per_dojo_validation_loss": {
                 name: {
                     "loss": split_loss.loss,
                     "baseline_loss": split_loss.baseline_loss,
                     "normalized": split_loss.normalized,
                 }
-                for name, split_loss in report.per_dojo_test_loss.items()
+                for name, split_loss in report.per_dojo_validation_loss.items()
             },
             "statuses": {n: s.value for n, s in report.statuses.items()},
             "quarantined": sorted(report.quarantined),

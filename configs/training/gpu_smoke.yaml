@@ -50,7 +50,7 @@ phases:
     encoder_lr: 1.0e-3
     head_lr: 1.0e-3
     # ~0.3-0.5 s/step frozen at batch 32 -> ~100 s of steps per round, plus
-    # a TEST pass of 8 x 128 examples
+    # a VALIDATION pass of 8 x 128 examples
     steps_per_round: 200
     max_rounds: 5
     saturation:

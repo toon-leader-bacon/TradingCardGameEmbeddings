@@ -10,7 +10,7 @@ stays flat; a dojo reads the file in chunks.
 Output columns:
     run_id, deck_uuid: the run and the player's published deck box deck;
         run_id is the dojo's split group (a run yields many rows, and
-        splitting by row would put one run in both TRAIN and TEST).
+        splitting by row would put one run in both TRAIN and VALIDATION).
     floor: the decision's floor.
     deck_uuids: the deck on arrival, one card uuid per copy. An unordered
         multiset: its order carries no meaning.

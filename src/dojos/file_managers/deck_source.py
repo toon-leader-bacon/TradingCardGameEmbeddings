@@ -13,7 +13,7 @@ from src.schema.splits import Split
 
 
 class DeckSource(Protocol):
-    """Deals one game's decks, split into TRAIN, TEST and VALIDATION."""
+    """Deals one game's decks, split into TRAIN, VALIDATION and TEST."""
 
     @property
     def deck_split_key(self) -> str:

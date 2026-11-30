@@ -552,7 +552,7 @@ def require_whitening_fits_run(spec: ModelSpec, holdout: HoldoutSpec) -> None:
     """Refuse token-whitening stats the run cannot use, before any dojo is
     built: fitted on another text encoder than spec.checkpoint, or under
     other card tiers than the run's (their sample may include this run's
-    TEST or VALIDATION cards; the deck split does not matter). No-op
+    VALIDATION or TEST cards; the deck split does not matter). No-op
     without token whitening.
 
     Inputs: spec (the run's model), holdout (the run's).
@@ -646,10 +646,10 @@ def preflight_passes(dojos: list[Dojo], config: RunConfig) -> bool:
         if check.ok:
             passed += 1
             _logger.info(
-                "[ OK ] %s: train=%d test=%d sample loss=%.4g baseline=%.4g",
+                "[ OK ] %s: train=%d validation=%d sample loss=%.4g baseline=%.4g",
                 check.dojo_name,
                 check.train_count,
-                check.test_count,
+                check.validation_count,
                 check.sample_loss,
                 check.sample_baseline_loss,
             )
@@ -766,7 +766,7 @@ def batch_warmer_for(model: CardEncoderModel, limits: HardwareLimits) -> BatchWa
 
 
 def log_summary(result: TrainingResult, run_directory: Path) -> None:
-    """Log why the run ended, its final per-dojo TEST loss and where the
+    """Log why the run ended, its final per-dojo VALIDATION loss and where the
     best checkpoint and logs are.
 
     Inputs: result (TrainingResult), run_directory (Path). Output: none.
@@ -777,8 +777,8 @@ def log_summary(result: TrainingResult, run_directory: Path) -> None:
     """
     _logger.info("stopped early: %s", result.stopped_early_reason or "no")
     if result.final_report is not None:
-        _logger.info("final round %d TEST loss:", result.final_report.round_index)
-        for name, split_loss in sorted(result.final_report.per_dojo_test_loss.items()):
+        _logger.info("final round %d VALIDATION loss:", result.final_report.round_index)
+        for name, split_loss in sorted(result.final_report.per_dojo_validation_loss.items()):
             _logger.info(
                 "  %s: %.4g (%.3fx baseline)",
                 name,

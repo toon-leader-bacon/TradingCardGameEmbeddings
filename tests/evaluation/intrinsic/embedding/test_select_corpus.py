@@ -30,25 +30,25 @@ def test_only_the_chosen_games() -> None:
 
 def test_a_tier_filter_keeps_exactly_its_tiers() -> None:
     holdout = HoldoutSpec(seed=3, tier_ratios=(1, 1, 1), held_out_games=frozenset())
-    only_validation = TierFilter(holdout, frozenset({CardTier.VALIDATION}))
-    spec = CorpusSpec(frozenset({GameId.MTG}), tier_filter=only_validation)
+    only_test = TierFilter(holdout, frozenset({CardTier.TEST}))
+    spec = CorpusSpec(frozenset({GameId.MTG}), tier_filter=only_test)
 
     selected = list(select_corpus(_LOOKUP, spec))
 
     expected = [
         card
         for card in _MTG
-        if holdout.tier_of(card.nocab_uuid, card.source_game) is CardTier.VALIDATION
+        if holdout.tier_of(card.nocab_uuid, card.source_game) is CardTier.TEST
     ]
     assert selected == expected
     assert 0 < len(selected) < len(_MTG)
 
 
-def test_a_held_out_game_is_entirely_validation() -> None:
+def test_a_held_out_game_is_entirely_test() -> None:
     holdout = HoldoutSpec(
         seed=0, tier_ratios=(1, 0, 0), held_out_games=frozenset({GameId.GWENT})
     )
-    tier_filter = TierFilter(holdout, frozenset({CardTier.VALIDATION}))
+    tier_filter = TierFilter(holdout, frozenset({CardTier.TEST}))
     spec = CorpusSpec(frozenset({GameId.MTG, GameId.GWENT}), tier_filter)
     assert list(select_corpus(_LOOKUP, spec)) == _GWENT
 

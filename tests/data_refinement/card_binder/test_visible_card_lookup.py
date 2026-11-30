@@ -43,8 +43,8 @@ def test_train_view_sees_only_train_tier() -> None:
     binder, spec, by_tier = _binder_with_one_card_per_tier()
     view = VisibleCardLookup(binder, spec, Split.TRAIN)
     assert view.get_by_uuid(by_tier[CardTier.TRAIN].nocab_uuid) is not None
-    assert view.get_by_uuid(by_tier[CardTier.TEST].nocab_uuid) is None
     assert view.get_by_uuid(by_tier[CardTier.VALIDATION].nocab_uuid) is None
+    assert view.get_by_uuid(by_tier[CardTier.TEST].nocab_uuid) is None
 
 
 def test_source_games_of_hides_cards_outside_the_view() -> None:
@@ -57,9 +57,9 @@ def test_source_games_of_hides_cards_outside_the_view() -> None:
     }
 
 
-def test_validation_view_sees_everything() -> None:
+def test_test_view_sees_everything() -> None:
     binder, spec, by_tier = _binder_with_one_card_per_tier()
-    view = VisibleCardLookup(binder, spec, Split.VALIDATION)
+    view = VisibleCardLookup(binder, spec, Split.TEST)
     assert {c.nocab_uuid for c in view.all_cards(GameId.MTG)} == {
         c.nocab_uuid for c in by_tier.values()
     }
@@ -67,10 +67,10 @@ def test_validation_view_sees_everything() -> None:
 
 def test_name_and_enumeration_methods_filter() -> None:
     binder, spec, by_tier = _binder_with_one_card_per_tier()
-    view = VisibleCardLookup(binder, spec, Split.TEST)
-    hidden = by_tier[CardTier.VALIDATION]
+    view = VisibleCardLookup(binder, spec, Split.VALIDATION)
+    hidden = by_tier[CardTier.TEST]
     assert view.get_by_name(GameId.MTG, hidden.name) == []
     assert view.get_by_name_single(GameId.MTG, hidden.name) is None
     assert view.get_by_name_regex(GameId.MTG, hidden.name) == []
     assert hidden.nocab_uuid not in set(view.all_uuids())
-    assert by_tier[CardTier.TEST].nocab_uuid in set(view.all_uuids(GameId.MTG))
+    assert by_tier[CardTier.VALIDATION].nocab_uuid in set(view.all_uuids(GameId.MTG))

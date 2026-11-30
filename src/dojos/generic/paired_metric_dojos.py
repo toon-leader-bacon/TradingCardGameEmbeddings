@@ -573,7 +573,7 @@ class HeldOutDeckCardMetricDojo(MultiGroupOptionSelectionDojo):
     point into the game's published DeckBox, which is also handed to
     the cell so its metric version check can verify the box. Splits are
     by deck_uuid, so a deck's held-out rows never straddle TRAIN and
-    TEST.
+    VALIDATION.
     """
 
     METRIC: ClassVar[OutputPathMetric]

@@ -30,7 +30,7 @@ def _report(
         round_index=round_index,
         step=step,
         elapsed_seconds=12.5,
-        per_dojo_test_loss={
+        per_dojo_validation_loss={
             "color_mask": SplitLoss(0.5, 2.0),
             "faction_mask": SplitLoss(1.25, 1.0),
         },
@@ -42,8 +42,15 @@ def _report(
     )
 
 
-# A rounds CSV written before normalized_test_loss existed
-_LEGACY_HEADER = (
+# A rounds CSV written before the 2026-11-30 split rename: its test_loss
+# columns hold what is now called the VALIDATION loss
+_SPLIT_NAMING_1_HEADER = (
+    "phase,round_index,step,elapsed_seconds,dojo,test_loss,"
+    "normalized_test_loss,status,quarantined"
+)
+
+# Older still: written before normalized_test_loss existed
+_PRE_NORMALIZED_HEADER = (
     "phase,round_index,step,elapsed_seconds,dojo,test_loss,status,quarantined"
 )
 
@@ -66,8 +73,8 @@ class TestOnRoundEnd:
         assert color_row["round_index"] == "0"
         assert color_row["step"] == "5"
         assert color_row["elapsed_seconds"] == "12.5"
-        assert color_row["test_loss"] == "0.5"
-        assert color_row["normalized_test_loss"] == "0.25"
+        assert color_row["validation_loss"] == "0.5"
+        assert color_row["normalized_validation_loss"] == "0.25"
         assert color_row["status"] == "active"
         assert color_row["quarantined"] == "False"
 
@@ -89,7 +96,7 @@ class TestOnRoundEnd:
             round_index=0,
             step=0,
             elapsed_seconds=0.0,
-            per_dojo_test_loss={"held_out": SplitLoss(2.0, 1.0)},
+            per_dojo_validation_loss={"held_out": SplitLoss(2.0, 1.0)},
             statuses={},
             quarantined=frozenset(),
         )
@@ -206,8 +213,8 @@ class TestReadRoundsCsv:
             step=5,
             elapsed_seconds=12.5,
             dojo="color_mask",
-            test_loss=0.5,
-            normalized_test_loss=0.25,
+            validation_loss=0.5,
+            normalized_validation_loss=0.25,
             status=DojoStatus.ACTIVE,
             quarantined=False,
         )
@@ -231,6 +238,9 @@ class TestReadRoundsCsv:
         [
             "",
             "phase,round_index,step,dojo,test_loss,status,quarantined\n",
+            # New and old split names mixed in one header
+            "phase,round_index,step,elapsed_seconds,dojo,validation_loss,"
+            "normalized_test_loss,status,quarantined\n",
         ],
     )
     def test_a_wrong_or_missing_header_raises(self, tmp_path: Path, text: str) -> None:
@@ -254,29 +264,46 @@ class TestReadRoundsCsv:
     ) -> None:
         path = tmp_path / "rounds.csv"
         header = (
-            "phase,round_index,step,elapsed_seconds,dojo,test_loss,"
-            "normalized_test_loss,status,quarantined"
+            "phase,round_index,step,elapsed_seconds,dojo,validation_loss,"
+            "normalized_validation_loss,status,quarantined"
         )
         path.write_text(f"{header}\n{row}\n")
         with pytest.raises(ValueError, match=":2:"):
             read_rounds_csv(path)
 
+    def test_a_split_naming_1_file_reads_its_test_loss_as_validation_loss(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "rounds.csv"
+        path.write_text(
+            f"{_SPLIT_NAMING_1_HEADER}\np,0,3,1.5,a,0.5,0.25,active,False\n"
+        )
+
+        (row,) = read_rounds_csv(path)
+
+        assert row.validation_loss == 0.5
+        assert row.normalized_validation_loss == 0.25
+        assert row.status is DojoStatus.ACTIVE
+
     def test_a_legacy_file_without_normalized_loss_still_reads(
         self, tmp_path: Path
     ) -> None:
         path = tmp_path / "rounds.csv"
-        path.write_text(f"{_LEGACY_HEADER}\np,0,3,1.5,a,0.5,active,False\n")
+        path.write_text(f"{_PRE_NORMALIZED_HEADER}\np,0,3,1.5,a,0.5,active,False\n")
 
         (row,) = read_rounds_csv(path)
 
-        assert row.test_loss == 0.5
-        assert row.normalized_test_loss is None
+        assert row.validation_loss == 0.5
+        assert row.normalized_validation_loss is None
         assert row.status is DojoStatus.ACTIVE
 
-    def test_appending_to_a_legacy_file_raises(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("header", [_SPLIT_NAMING_1_HEADER, _PRE_NORMALIZED_HEADER])
+    def test_appending_to_a_legacy_file_raises(
+        self, tmp_path: Path, header: str
+    ) -> None:
         # Reading old files is supported; mixing two formats in one is not
         path = tmp_path / "rounds.csv"
-        path.write_text(f"{_LEGACY_HEADER}\n")
+        path.write_text(f"{header}\n")
         with pytest.raises(ValueError, match="header"):
             CsvRunListener(path).on_round_end(_report())
 

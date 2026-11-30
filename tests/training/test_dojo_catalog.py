@@ -570,7 +570,7 @@ class TestTeacherGameValidation:
                 method=PpmiSvdOptions(dim=4),
                 neighbours=TopKNeighbours(k=2),
             )
-            views = TeacherViews({Split.TRAIN: train, Split.TEST: train})
+            views = TeacherViews({Split.TRAIN: train, Split.VALIDATION: train})
         return DojoBuildContext(
             shelf=_RecordingShelf(),
             holdout=HoldoutSpec.no_holdout(),

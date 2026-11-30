@@ -20,7 +20,7 @@ Regression (MultiGroupRegressionDojo):
 The [[card], kingdom] metrics write one row per (kingdom, card), and
 DeckCardSetCopyCount one per (deck, card). Those dojos set
 SPLIT_GROUP_COLUMN, so all of one kingdom's (or deck's) rows land in one
-split instead of leaking across TRAIN and TEST.
+split instead of leaking across TRAIN and VALIDATION.
 """
 
 from abc import abstractmethod

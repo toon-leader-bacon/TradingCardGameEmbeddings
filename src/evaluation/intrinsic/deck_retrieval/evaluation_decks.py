@@ -1,4 +1,4 @@
-"""EvaluationDeck and sample_evaluation_decks: the seeded VALIDATION decks
+"""EvaluationDeck and sample_evaluation_decks: the seeded TEST decks
 that deck-level analyses score every encoder on.
 
 An EmbeddingTable holds cards only, so decks come from here, the way card
@@ -71,17 +71,17 @@ def sample_evaluation_decks(
     holdout: HoldoutSpec,
     spec: EvaluationDeckSpec,
 ) -> tuple[EvaluationDeck, ...]:
-    """Up to spec.count VALIDATION decks of game, in a seeded order, each
+    """Up to spec.count TEST decks of game, in a seeded order, each
     with at least spec.min_cards distinct known cards.
 
     The order is the sha256 of (seed, deck uuid), so it is the same across
     box rebuilds and machines and does not depend on SQLite row order. The
-    VALIDATION candidates' (key, uuid) pairs are held in memory: a tenth of
+    TEST candidates' (key, uuid) pairs are held in memory: a tenth of
     the game's decks at the default 8/1/1 split, but every deck of a game
-    in holdout.held_out_games (all its decks are VALIDATION) - about 50 MB
+    in holdout.held_out_games (all its decks are TEST) - about 50 MB
     per million decks. Decks are loaded one at a
     time, in key order, until spec.count qualify. Card tiers are not
-    filtered: the VALIDATION view sees every tier.
+    filtered: the TEST view sees every tier.
 
     Inputs: deck_lookup (only read), game, holdout (the run's spec; its
         deck split picks the decks), spec.
@@ -90,7 +90,7 @@ def sample_evaluation_decks(
         empty when it has none.
     Side effects: reads deck_lookup; logs a shortfall.
     Exceptions: UnknownDeckSplitError if holdout has no deck split (a spec
-        from before decks were split by the holdout): its VALIDATION
+        from before decks were split by the holdout): its TEST
         decks cannot be known, and guessing would score training decks.
 
     Example:
@@ -106,8 +106,8 @@ def sample_evaluation_decks(
     # decks (deck_split_key raises UnknownDeckSplitError for one)
     holdout.deck_split_key(game)
 
-    # Rank every VALIDATION deck by its seeded key
-    candidates = _ranked_validation_uuids(deck_lookup, game, holdout, spec.seed)
+    # Rank every TEST deck by its seeded key
+    candidates = _ranked_test_uuids(deck_lookup, game, holdout, spec.seed)
 
     # Load decks in key order until enough qualify
     for deck_uuid in candidates:
@@ -129,10 +129,10 @@ def sample_evaluation_decks(
     return tuple(result)
 
 
-def _ranked_validation_uuids(
+def _ranked_test_uuids(
     deck_lookup: DeckLookup, game: GameId, holdout: HoldoutSpec, seed: int
 ) -> list[UUID]:
-    """game's VALIDATION deck uuids, sorted by _ordering_key.
+    """game's TEST deck uuids, sorted by _ordering_key.
 
     Inputs: deck_lookup, game, holdout, seed. Output: list of UUID.
     Side effects: streams deck_lookup.all_uuids(game).
@@ -141,7 +141,7 @@ def _ranked_validation_uuids(
     keyed = [
         (_ordering_key(seed, deck_uuid), deck_uuid)
         for deck_uuid in deck_lookup.all_uuids(game)
-        if holdout.deck_split_of(deck_uuid, game) == Split.VALIDATION
+        if holdout.deck_split_of(deck_uuid, game) == Split.TEST
     ]
     return [deck_uuid for _, deck_uuid in sorted(keyed)]
 

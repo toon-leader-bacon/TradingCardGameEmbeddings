@@ -48,7 +48,7 @@ def test_writes_state_encoder_and_manifest(tmp_path: Path) -> None:
     assert len(state["dojo_heads"]["a"]) == 2  # weight and bias
     manifest = json.loads((directory / "manifest.json").read_text())
     assert manifest["round_index"] == 2
-    assert manifest["per_dojo_test_loss"] == {
+    assert manifest["per_dojo_validation_loss"] == {
         "a": {"loss": 0.5, "baseline_loss": 2.0, "normalized": 0.25}
     }
 

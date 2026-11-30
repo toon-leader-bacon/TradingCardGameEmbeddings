@@ -11,7 +11,7 @@ output is kept:
 Measures "a card stays recognisably itself in any context".
 
 Primarily an evaluation dojo, not for training: keep it out of training
-diets and run it on TEST batches as a probe. As a training signal it has
+diets and run it on VALIDATION batches as a probe. As a training signal it has
 an easy win (attention that ignores context scores perfectly), and for
 SingleCardModel (no attention) it is trivially solved: both copies of the
 anchor embed identically. As a probe it measures identity retention,

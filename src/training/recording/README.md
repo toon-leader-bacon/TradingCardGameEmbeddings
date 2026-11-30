@@ -5,9 +5,9 @@ hooks for observers.
 
 ## Files
 
-- [reports.py](reports.py): `RoundReport` (each dojo's TEST
+- [reports.py](reports.py): `RoundReport` (each dojo's VALIDATION
   `SplitLoss`: raw loss, baseline and `.normalized`), `CheckpointRecord`,
-  `TrainingResult`, `DojoStatus`, and `mean_normalized_test_loss_over`,
+  `TrainingResult`, `DojoStatus`, and `mean_normalized_validation_loss_over`,
   the score used to pick a phase's best checkpoint.
 - [checkpointer.py](checkpointer.py): `Checkpointer` Protocol and
   `DirectoryCheckpointer`, which writes a weights snapshot (`state.pt`), an
@@ -23,9 +23,12 @@ hooks for observers.
   per-dojo losses and checkpoint records to two CSV files, for tailing or
   loading with pandas during an overnight run). `RoundRow` is the single
   definition of the rounds-CSV format: the header is its field names
-  (`test_loss` raw, `normalized_test_loss`), and `read_rounds_csv` parses
-  a file back into `RoundRow`s. It also reads files written before
-  `normalized_test_loss` existed, with that field `None`. The listener
+  (`validation_loss` raw, `normalized_validation_loss`), and
+  `read_rounds_csv` parses a file back into `RoundRow`s. It also reads
+  legacy files: those written before the 2026-11-30 split rename, whose
+  header names the same columns `test_loss` / `normalized_test_loss`
+  (read under today's names), and those written before the normalized
+  column existed, with that field `None`. The listener
   creates directories on first write (constructing one touches nothing),
   and refuses (`ValueError`) to append to a CSV whose header differs, e.g.
   one written before a column was added.

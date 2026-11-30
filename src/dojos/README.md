@@ -32,14 +32,14 @@ reads decks straight from a `DeckBox` instead.
 
 Card holdout: each dojo is built with a `CardLookup` and a `HoldoutSpec`
 (`src/schema/holdout.py`) and reads cards through one `VisibleCardLookup`
-per split, so a TRAIN example never contains a TEST- or VALIDATION-tier
-card (TEST sees TRAIN+TEST; VALIDATION sees all). Row splits (8/1/1)
+per split, so a TRAIN example never contains a VALIDATION- or TEST-tier
+card (VALIDATION sees TRAIN+VALIDATION; TEST sees all). Row splits (8/1/1)
 layer under it. They are by row, by deck for contrastive (the
 `HoldoutSpec`'s own deck split, `deck_split_of`, so every contrastive dojo
 and evaluation built from one spec agrees on which decks are which), or by
 `DojoConfig.split_group_column` for a metric with several rows per deck
 or kingdom (the held-out-card dojos and four isotropic dojos), so those
-rows never straddle TRAIN and TEST.
+rows never straddle TRAIN and VALIDATION.
 
 ## Files
 
@@ -182,7 +182,7 @@ rows never straddle TRAIN and TEST.
   Per-game default specs are in `augmentation_defaults.py`; see
   `contrastive/` below.
 - **`file_managers/`** - split management. `FileManagerParquet` splits a
-  metric's parquet into train/test/validation files and streams them in
+  metric's parquet into train/validation/test files and streams them in
   chunks (`splits_exist()` lets a repeat construction reuse them).
   The rows are in uniformly random order across the whole file, so any
   prefix of a split is a fair sample (calibration reads one). Metric
@@ -204,7 +204,7 @@ rows never straddle TRAIN and TEST.
   `<cache dir>/<game>.<split tag>.deck_splits.arrow` with the snapshot
   stamp it numbers and rebuilt when that stamp or the deck split changes.
   Decks are dealt as fixed-size samples per split, rebuilt from the
-  snapshot's arrays (name `""`, no provenance): TEST and VALIDATION in
+  snapshot's arrays (name `""`, no provenance): VALIDATION and TEST in
   deck uuid order, TRAIN in a fresh permutation per pass from a generator
   seeded at construction, so a run's epochs are reproducible.
   `NeighbourDealer` deals teacher-neighbour pseudo-decks instead (see
@@ -227,7 +227,7 @@ rows never straddle TRAIN and TEST.
   `GenericDojo._chunks`, for training and for the loss calibration alike,
   so uncapped TRAIN passes are random (a capped one, such as the
   calibration sample, restarts from the seed and reads the same rows each
-  time); TEST and VALIDATION are read in file order.
+  time); VALIDATION and TEST are read in file order.
   Its `RarityTierDataConstructor` drops OTHER rows. Catalog key
   `cross_game.rarity_tier`, built by `MultiGameCardDojoRecipe`.
 - **`contrastive/`** - `ContrastiveDojo`, below.
@@ -341,7 +341,7 @@ a1 (context 1): positive a1 (context 2); negatives both b1s
 
 It is primarily an evaluation dojo, not for training diets: attention
 that ignores context wins it outright, and for `SingleCardModel` it is
-trivially solved. Run on TEST batches, it measures identity retention
+trivially solved. Run on VALIDATION batches, it measures identity retention
 (see `src/evaluation/TODO.md`).
 
 None of these teach copy counts (how many of a card a deck should run):
@@ -485,16 +485,16 @@ box) trains the same way on pseudo-decks dealt by `NeighbourDealer`
 - **Anchors.** Split S deals one pseudo-deck per row of S's teacher whose
   card tier is S and that has at least `student.min_neighbours_per_deck`
   neighbours. With the default views, TRAIN anchors are TRAIN cards of a
-  TRAIN-only teacher, and TEST anchors are TEST cards of a TRAIN + TEST
-  teacher: cards the student never trains on. TRAIN and TEST teachers are
+  TRAIN-only teacher, and VALIDATION anchors are VALIDATION cards of a TRAIN + VALIDATION
+  teacher: cards the student never trains on. TRAIN and VALIDATION teachers are
   required, each must have anchors, and each must have been built under
-  the run's holdout; VALIDATION has no teacher by default and deals
+  the run's holdout; TEST has no teacher by default and deals
   nothing.
 - **Pseudo-decks.** The anchor plus `min(student.max_neighbours_per_deck,
   its neighbour count)` of its neighbours, re-drawn on every deal. The
   default of 1 makes a 2-card pseudo-deck, so the single-card style's
   2-card draw always pairs the anchor with a neighbour. TRAIN reshuffles
-  anchors and re-draws neighbours each pass; TEST and VALIDATION deal the
+  anchors and re-draws neighbours each pass; VALIDATION and TEST deal the
   same pseudo-decks every pass.
 - **Not offered:** staple subsampling (`build_dojos` refuses a threshold
   on these dojos).

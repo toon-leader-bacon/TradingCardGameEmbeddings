@@ -119,7 +119,7 @@ class TestPreflightAgainstAFakeDojo:
         assert result.ok
         assert result.dojo_name == "healthy"
         assert result.train_count == 50
-        assert result.test_count == 50
+        assert result.validation_count == 50
         assert result.sample_loss is not None
         assert result.sample_baseline_loss == 1.0
         assert result.error is None

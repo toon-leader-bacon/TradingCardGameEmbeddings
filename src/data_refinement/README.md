@@ -112,7 +112,7 @@ flowchart TD
     subgraph TRAIN["training (abstracted)"]
         Shelf["CardShelf<br/>binders + snapshots per game,<br/>deck boxes per path, split indices"]
         subgraph CACHES["per-run split caches (built at dojo construction, reused)"]
-            Splits[("metric splits<br/>data/splits/&lt;dojo&gt;_{train,test,validation}.parquet<br/>Parquet · shuffled 8/1/1")]
+            Splits[("metric splits<br/>data/splits/&lt;dojo&gt;_{train,validation,test}.parquet<br/>Parquet · shuffled 8/1/1")]
             DeckSplits[("contrastive deck splits<br/>data/splits/contrastive/<br/>Arrow per game + deck split key")]
         end
         Dojos["dojos<br/>build batches, own heads + losses"]

@@ -88,7 +88,7 @@ class Dojo(Protocol):
         missing card, 1x for the others), not by the data.
 
         max_examples truncates to the first N examples of the split in its
-        fixed file order, so a capped TEST pass is deterministic.
+        fixed file order, so a capped VALIDATION pass is deterministic.
         """
         ...
 

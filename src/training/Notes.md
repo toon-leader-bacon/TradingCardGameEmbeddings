@@ -391,7 +391,7 @@ The RX 6800 setup:
 - Training steps alone: about 1.3x faster.
 - The fill-before-pause costs nothing here: the worker keeps its queues
   full between steps.
-- The TEST losses differ slightly between the two runs (2.720 against
+- The VALIDATION losses differ slightly between the two runs (2.720 against
   2.738 at round 1). That is expected for this dojo: the deck dealer's
   TRAIN reshuffle is an unseeded `ORDER BY RANDOM()`, so even depth-0
   runs are not reproducible.

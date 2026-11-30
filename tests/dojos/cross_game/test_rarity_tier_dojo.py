@@ -99,7 +99,7 @@ class TestRarityTierDojo:
             "special",
         ]
 
-    @pytest.mark.parametrize("split", [Split.TRAIN, Split.TEST, Split.VALIDATION])
+    @pytest.mark.parametrize("split", [Split.TRAIN, Split.VALIDATION, Split.TEST])
     def test_the_rarity_field_is_masked_on_every_split_for_every_game(
         self, binder: CardBinder, metric_path: Path, split: Split
     ) -> None:
@@ -128,18 +128,18 @@ class TestRarityTierDojo:
     ) -> None:
         dojo = _dojo(binder, metric_path)
 
-        for split in (Split.TRAIN, Split.TEST, Split.VALIDATION):
+        for split in (Split.TRAIN, Split.VALIDATION, Split.TEST):
             examples = list(_examples(dojo, split))
             assert all(label in dojo.label_values for _, label in examples)
             assert not any(card.name.startswith("c") for card, _ in examples)
 
-    def test_test_and_validation_are_read_in_file_order(
+    def test_validation_and_test_are_read_in_file_order(
         self, binder: CardBinder, metric_path: Path
     ) -> None:
         dojo = _dojo(binder, metric_path)
 
-        first = [card.nocab_uuid for card, _ in _examples(dojo, Split.TEST)]
-        second = [card.nocab_uuid for card, _ in _examples(dojo, Split.TEST)]
+        first = [card.nocab_uuid for card, _ in _examples(dojo, Split.VALIDATION)]
+        second = [card.nocab_uuid for card, _ in _examples(dojo, Split.VALIDATION)]
 
         assert first == second
 

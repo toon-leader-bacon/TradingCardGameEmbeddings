@@ -79,7 +79,7 @@ class TestPickDojosWithoutASkip:
         dojo = _dojo(dojo_class, tmp_path)
         batches = [
             batch
-            for split in (Split.TRAIN, Split.TEST, Split.VALIDATION)
+            for split in (Split.TRAIN, Split.VALIDATION, Split.TEST)
             for batch in dojo.batches(split, _BUDGET)
         ]
         assert batches
@@ -102,7 +102,7 @@ class TestPickDojosWithoutASkip:
 
         counts = [
             sum(len(b.labels) for b in dojo.batches(split, _BUDGET))
-            for split in (Split.TRAIN, Split.TEST, Split.VALIDATION)
+            for split in (Split.TRAIN, Split.VALIDATION, Split.TEST)
         ]
 
         assert sum(counts) == 20

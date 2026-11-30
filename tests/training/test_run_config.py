@@ -1093,7 +1093,7 @@ class TestTeacherSection:
         assert config.teacher is not None
         assert config.teacher.games == (GameId.MTG,)
         assert config.teacher.by_split[Split.TRAIN].method.dim == 16
-        assert set(config.teacher.by_split) == {Split.TRAIN, Split.TEST}
+        assert set(config.teacher.by_split) == {Split.TRAIN, Split.VALIDATION}
 
     def test_held_out_teacher_game_raises(self) -> None:
         document = _with(
@@ -1115,8 +1115,14 @@ class TestTeacherSection:
             "method": {"kind": "ppmi_svd", "dim": 16},
             "neighbours": {"kind": "top_k", "k": 4},
             "views": {
-                "train": {"deck_splits": ["train"], "card_tiers": ["train", "test"]},
-                "test": {"deck_splits": ["train"], "card_tiers": ["train", "test"]},
+                "train": {
+                    "deck_splits": ["train"],
+                    "card_tiers": ["train", "validation"],
+                },
+                "validation": {
+                    "deck_splits": ["train"],
+                    "card_tiers": ["train", "validation"],
+                },
             },
         }
 

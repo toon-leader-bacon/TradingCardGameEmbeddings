@@ -12,7 +12,7 @@
       directory: data/teachers        # optional
       views:                          # optional; these are the defaults
         train: {deck_splits: [train], card_tiers: [train]}
-        test: {deck_splits: [train, test], card_tiers: [train, test]}
+        validation: {deck_splits: [train, validation], card_tiers: [train, validation]}
 
 One teacher per view: each student split deals pseudo-decks from its own
 view's teacher (NeighbourDealer). `method` and `neighbours` are
@@ -53,12 +53,12 @@ from src.training.config_parsing.config_section import (
 _View = tuple[frozenset[Split], frozenset[CardTier]]
 
 # The views when the section names none: the student trains on a
-# TRAIN-only teacher and is tested on TEST cards of a TRAIN + TEST teacher
+# TRAIN-only teacher and is tested on VALIDATION cards of a TRAIN + VALIDATION teacher
 _DEFAULT_VIEWS: dict[Split, _View] = {
     Split.TRAIN: (frozenset({Split.TRAIN}), frozenset({CardTier.TRAIN})),
-    Split.TEST: (
-        frozenset({Split.TRAIN, Split.TEST}),
-        frozenset({CardTier.TRAIN, CardTier.TEST}),
+    Split.VALIDATION: (
+        frozenset({Split.TRAIN, Split.VALIDATION}),
+        frozenset({CardTier.TRAIN, CardTier.VALIDATION}),
     ),
 }
 
@@ -77,8 +77,8 @@ def parse_teacher(section: ConfigSection) -> TeacherViews:
         rejects.
 
     Example:
-        >>> parse_teacher(top.required_section("teacher")).by_split[Split.TEST].card_tiers
-        frozenset({<CardTier.TRAIN: 'train'>, <CardTier.TEST: 'test'>})
+        >>> parse_teacher(top.required_section("teacher")).by_split[Split.VALIDATION].card_tiers
+        frozenset({<CardTier.TRAIN: 'train'>, <CardTier.VALIDATION: 'validation'>})
     """
     # The fit every view shares, at the default scope
     base = _parse_shared_settings(section)

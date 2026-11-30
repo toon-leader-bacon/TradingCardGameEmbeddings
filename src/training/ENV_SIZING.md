@@ -95,7 +95,7 @@ Measured on 2026-10-22: the r2-like mixed diet (162 dojos, `single_mixed`),
 | Step, mean / median / p90 | 193 / 52 / 268 ms |
 | Waiting for the next batch | 78% of step time |
 | Forward and loss / backward and optimizer | 14% / 8% |
-| TEST pass (162 dojos) | 33 s |
+| VALIDATION pass (162 dojos) | 33 s |
 | Peak allocated / reserved | 4.5 / 6.5 GiB |
 
 The GPU work is small: a contrastive step's forward and loss take about
@@ -112,7 +112,7 @@ Contrastive batches still count real cards. Notes:
 - Commander and limited decks share `final_decks.held_out_card_mtg`
   batches; the padded budget keeps them within the same peak memory.
 - A small deck box cannot fill a large batch: a split's last batch holds
-  whatever decks are left, and a capped TEST pass trims its last batch.
+  whatever decks are left, and a capped VALIDATION pass trims its last batch.
   A huge budget against a small deck box still means every batch is the
   whole box (Pokemon at 512 cards: one 159-deck batch per step).
 - With the default mods of 2026-10-21 (field mask and key mask), 40% of

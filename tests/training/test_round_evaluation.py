@@ -12,7 +12,7 @@ from tests.training.fakes import BUDGET, FakeDojo, FakeModel
 def _score(
     model: FakeModel,
     dojos: list[FakeDojo],
-    split: Split = Split.TEST,
+    split: Split = Split.VALIDATION,
     precision: Precision = "fp32",
 ) -> dict[str, SplitLoss]:
     return dict(
@@ -45,7 +45,7 @@ def test_a_dojo_with_an_unusable_baseline_is_omitted() -> None:
 
 
 def test_a_failing_dojo_is_logged_and_omitted(caplog: pytest.LogCaptureFixture) -> None:
-    dojos = [FakeDojo("a"), FakeDojo("bad", fail="test")]
+    dojos = [FakeDojo("a"), FakeDojo("bad", fail="validation")]
     with caplog.at_level(logging.WARNING):
         losses = _score(FakeModel(), dojos)
     assert set(losses) == {"a"}
@@ -63,15 +63,15 @@ def test_restores_the_models_previous_mode_and_builds_no_graph() -> None:
     _score(model, [FakeDojo("a")])
     assert model.training is False
     model.train(True)
-    _score(model, [FakeDojo("bad", fail="test")])
+    _score(model, [FakeDojo("bad", fail="validation")])
     assert model.training is True
 
 
 def test_scores_the_requested_split_only() -> None:
-    # This dojo cannot serve VALIDATION but serves TEST fine
-    dojo = FakeDojo("a", fail="validation")
-    assert set(_score(FakeModel(), [dojo], split=Split.TEST)) == {"a"}
-    assert _score(FakeModel(), [dojo], split=Split.VALIDATION) == {}
+    # This dojo cannot serve TEST but serves VALIDATION fine
+    dojo = FakeDojo("a", fail="test")
+    assert set(_score(FakeModel(), [dojo], split=Split.VALIDATION)) == {"a"}
+    assert _score(FakeModel(), [dojo], split=Split.TEST) == {}
 
 
 def test_runs_under_autocast_at_a_lower_precision() -> None:

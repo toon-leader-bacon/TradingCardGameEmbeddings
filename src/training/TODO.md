@@ -34,7 +34,7 @@ install) is in `Notes.md`.
   `isotropic.kingdom_game_length` (50) and `NextTurnActionCountDojo`
   (30). The MSE-vs-Huber experiment is listed in `experiments/TODO.md`;
   when it runs, compare both arms with loss weighting on and off on
-  RMSE and MAE in label units on TEST plus wall-clock time (normalized
+  RMSE and MAE in label units on VALIDATION plus wall-clock time (normalized
   loss is not comparable across them), then decide the default, whether
   to keep the two caps, and whether the Huber baseline is the
   loss-weighting divisor (Huber baselines, 2026-10-08: 0.49 to 1.0 over
@@ -50,7 +50,7 @@ install) is in `Notes.md`.
   construction and only appear in the construction log line. That is
   reproducible while the split files stay put, but a rebuilt split would
   silently pair a checkpoint's head with different stats. Write each
-  dojo's stats into the run directory (manifest or `validation.json`) and
+  dojo's stats into the run directory (manifest or `test.json`) and
   read them back for evaluation, so predictions convert to label units
   reliably.
 - [ ] **Cache calibrated baselines** (only if dojo startup becomes slow
@@ -120,7 +120,7 @@ install) is in `Notes.md`.
   `src/dojos/contrastive/staple_subsampling.py`. Document frequency comes
   from 20,000 TRAIN decks, cached under `data/splits/contrastive/`. A deck
   thinned below `items_per_deck` is skipped. Measured on 3,000 Dominion
-  VALIDATION decks, as the share of 2-card positive pairs with at least
+  TEST decks, as the share of 2-card positive pairs with at least
   one staple (df > 0.5): t = inf 79.8%, 0.3 66.3%, 0.1 53.9%, 0.03 42.5%,
   0.01 42.2% (98.8% of decks kept). It levels off near 42% because decks
   hold many staple copies. Suggested arms: inf, 0.1, 0.01. Every
@@ -146,8 +146,8 @@ install) is in `Notes.md`.
   when a phase sets `lr_schedule:`). torch's own default is post-norm. Read up on it, or ask for an
   explanation, and decide whether it deserves an ablation.
 - [ ] **Log training loss per round, per dojo.** Without it, a dojo whose
-  TEST is worse than the mean predictor can't be told apart as
-  overfitting or as a TRAIN/TEST label shift (2026-10-11_model_by_diet_r2,
+  VALIDATION is worse than the mean predictor can't be told apart as
+  overfitting or as a TRAIN/VALIDATION label shift (2026-10-11_model_by_diet_r2,
   Corrections).
 
 ## Binder mods

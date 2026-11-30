@@ -10,7 +10,7 @@ so one cell serves every metric family with the same shape.
 
 - `generic_dojo.py` - `GenericDojo`, the parquet-backed `Dojo`
   implementation every cell builds on: splits the metric file into
-  train/test/validation (`FileManagerParquet`), reads each split through
+  train/validation/test (`FileManagerParquet`), reads each split through
   a holdout-filtered `VisibleCardLookup`, applies the `ModPipeline`,
   packs examples to the trainer's `BatchBudget`, and checks the metric
   file's embedded `CardBinder`/`DeckBox` versions at construction. Its
@@ -207,7 +207,7 @@ constructor) subclasses its cell directly.
 
 ```mermaid
 flowchart LR
-    P[metric parquet] --> FM[FileManagerParquet<br/>train/test/validation files]
+    P[metric parquet] --> FM[FileManagerParquet<br/>train/validation/test files]
     FM --> DC[DataConstructor.build<br/>rows -> input, label]
     VL[VisibleCardLookup<br/>per-split holdout] --> DC
     DC --> M[ModPipeline] --> B[group_by_budget] --> T[Trainer]

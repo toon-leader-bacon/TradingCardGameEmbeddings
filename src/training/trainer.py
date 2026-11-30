@@ -42,7 +42,7 @@ from src.training.recording.reports import (
     RoundReport,
     TrainingResult,
     is_better_round,
-    mean_normalized_test_loss_over,
+    mean_normalized_validation_loss_over,
 )
 from src.training.recording.run_listener import RunListener
 from src.training.round_evaluation import evaluate_split_losses
@@ -215,7 +215,7 @@ class Trainer:
         Inputs: none (all configuration is in the constructor).
         Output: TrainingResult: the last round's report, the best
             checkpoint of the last phase that wrote one (best = strictly
-            lowest mean normalized TEST loss over the diet dojos scored in
+            lowest mean normalized VALIDATION loss over the diet dojos scored in
             both rounds),
             and why the run stopped early, if it did. best_checkpoint is
             always None when the Trainer has no checkpointer.
@@ -670,13 +670,13 @@ class Trainer:
     def _evaluate_round(
         self, phase_run: PhaseRun, round_index: int, run_started: float
     ) -> RoundReport:
-        """The TEST pass over ALL dojos, feed the tracker, assemble the
+        """The VALIDATION pass over ALL dojos, feed the tracker, assemble the
         RoundReport (elapsed_seconds measured from run_started, a
         time.monotonic() reading)."""
         losses = evaluate_split_losses(
             self._model,
             list(self._dojos.values()),
-            split=Split.TEST,
+            split=Split.VALIDATION,
             budget=self._budget,
             max_examples=self._plan.eval_examples_per_dojo,
             precision=self._precision,
@@ -691,7 +691,7 @@ class Trainer:
             round_index=round_index,
             step=self._steps_taken,
             elapsed_seconds=time.monotonic() - run_started,
-            per_dojo_test_loss=losses,
+            per_dojo_validation_loss=losses,
             statuses=statuses,
             quarantined=phase_run.faults.quarantined_names(),
             held_out=self._plan.held_out_dojos,
@@ -739,7 +739,7 @@ class Trainer:
         names = phase_run.phase.dojo_names
         if best is None:
             # Never checkpoint a round in which no diet dojo was scored
-            if mean_normalized_test_loss_over(report, names) == float("inf"):
+            if mean_normalized_validation_loss_over(report, names) == float("inf"):
                 return None
         elif not is_better_round(report, best.report, names):
             return best

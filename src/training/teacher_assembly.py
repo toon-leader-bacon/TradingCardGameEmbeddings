@@ -77,7 +77,7 @@ def teachers_for(
     Exceptions: as teacher_for.
 
     Example:
-        >>> teachers_for(GameId.MTG, CardShelf(), holdout, config.teacher)[Split.TEST]
+        >>> teachers_for(GameId.MTG, CardShelf(), holdout, config.teacher)[Split.VALIDATION]
     """
     return {
         split: teacher_for(game, shelf, holdout, settings, deck_box_path)

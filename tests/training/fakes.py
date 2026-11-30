@@ -48,8 +48,8 @@ class FakeModel(nn.Module):
 class FakeDojo:
     """Regression-to-zero dojo with a linear head.
 
-    fail: 'train' raises when TRAIN batches are requested, 'test' when
-    TEST ones are; nan_loss makes compute_loss return NaN; loss_gain
+    fail: 'train' raises when TRAIN batches are requested, 'validation' when
+    VALIDATION ones are; nan_loss makes compute_loss return NaN; loss_gain
     multiplies the loss (large values overflow fp16 gradients until the
     loss scale backs off); baseline is what baseline_loss returns.
     """

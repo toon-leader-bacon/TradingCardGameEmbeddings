@@ -88,7 +88,7 @@ class TestSplits:
 
         counts = [
             sum(len(batch.labels) for batch in dojo.batches(split, _BUDGET))
-            for split in (Split.TRAIN, Split.TEST, Split.VALIDATION)
+            for split in (Split.TRAIN, Split.VALIDATION, Split.TEST)
         ]
 
         assert counts == [80, 10, 10]
@@ -142,7 +142,7 @@ class TestGroupSwapMod:
         )
 
         train = next(iter(dojo.batches(Split.TRAIN, _BUDGET)))
-        test = next(iter(dojo.batches(Split.TEST, _BUDGET)))
+        validation = next(iter(dojo.batches(Split.VALIDATION, _BUDGET)))
 
         assert all(inputs[0][0] is b for inputs in train.inputs)
-        assert all(inputs[0][0] is a for inputs in test.inputs)
+        assert all(inputs[0][0] is a for inputs in validation.inputs)

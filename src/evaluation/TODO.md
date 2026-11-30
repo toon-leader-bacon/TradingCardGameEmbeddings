@@ -14,7 +14,7 @@ a model that ignores context scores perfectly, and `SingleCardModel` does by
 construction. So report it as one axis of a pair:
 
 - **Identity retention**: card-in-contexts loss (normalized by its
-  baseline) and top-1 accuracy on TEST batches. Does a card stay
+  baseline) and top-1 accuracy on VALIDATION batches. Does a card stay
   recognizably itself across decks?
 - **Context sensitivity**: how far a card's contextual embedding moves
   away from its isolated one (cosine distance, averaged over contexts), and
@@ -49,7 +49,7 @@ docstring.
   `experiments/2026-10-10_pooling_probe/analysis/probe.py` and its wrapper
   `experiments/2026-10-11_model_by_diet_r2/analysis/probe_cells.py`, once
   their runs are re-scored here. Numbers differ slightly from theirs:
-  VALIDATION decks only, every same-game negative instead of a small
+  TEST decks only, every same-game negative instead of a small
   pool, and ties counted 1/2.
 - **Paired per-deck comparison across encoders**, from each encoder's
   `per_deck.csv` (same decks within one evaluation run): a per-deck
@@ -73,7 +73,7 @@ evaluating a finished experiment is one command instead of new
   `held_out_dojos` (or a named list) via `build_dojos`, with the run's
   own holdout.
 - **Held-out cards:** a corpus `TierFilter` option (e.g. only
-  VALIDATION/TEST cards under the run's holdout), and per-tier splits of
+  TEST/VALIDATION cards under the run's holdout), and per-tier splits of
   every analysis's scalars.
 - **Held-out games:** choose the corpus games, and report games no dojo
   trained (e.g. Gwent) separately.
@@ -103,7 +103,7 @@ report 1 in its `reviews/`):
   one control seed.
 - **A convergence check on the fresh-head budget.** At 3,000 steps about
   half the held-out heads (51 of 104) and a fifth of the Gwent heads (32
-  of 156) hit their best TEST in the last round. Either stop on plateau, or
+  of 156) hit their best VALIDATION in the last round. Either stop on plateau, or
   flag dojos whose best round is the last, so a learning-speed difference
   isn't read as a ceiling.
 - **Centered-cosine variants** of the cosine-based analyses

@@ -33,7 +33,7 @@ class TestParseTeacher:
         views = parse_teacher(_section())
 
         assert views.games == (GameId.MTG, GameId.FLESH_AND_BLOOD)
-        assert set(views.by_split) == {Split.TRAIN, Split.TEST}
+        assert set(views.by_split) == {Split.TRAIN, Split.VALIDATION}
         train = views.by_split[Split.TRAIN]
         assert train.method == PpmiSvdOptions(dim=128)
         assert train.neighbours == TopKNeighbours(32)
@@ -43,12 +43,12 @@ class TestParseTeacher:
         assert train.min_deck_count == 5
         assert train.directory == DEFAULT_TEACHER_DIRECTORY
 
-    def test_default_test_view_sees_train_and_test(self) -> None:
-        test = parse_teacher(_section()).by_split[Split.TEST]
+    def test_default_validation_view_sees_train_and_validation(self) -> None:
+        validation = parse_teacher(_section()).by_split[Split.VALIDATION]
 
-        assert test.deck_splits == frozenset({Split.TRAIN, Split.TEST})
-        assert test.card_tiers == frozenset({CardTier.TRAIN, CardTier.TEST})
-        assert test.method == PpmiSvdOptions(dim=128)
+        assert validation.deck_splits == frozenset({Split.TRAIN, Split.VALIDATION})
+        assert validation.card_tiers == frozenset({CardTier.TRAIN, CardTier.VALIDATION})
+        assert validation.method == PpmiSvdOptions(dim=128)
 
     def test_every_option(self) -> None:
         views = parse_teacher(
@@ -67,13 +67,16 @@ class TestParseTeacher:
                 directory="elsewhere",
                 views={
                     "train": {
-                        "deck_splits": ["train", "test"],
+                        "deck_splits": ["train", "validation"],
                         "card_tiers": ["train"],
                     },
-                    "test": {"deck_splits": ["test"], "card_tiers": ["test"]},
                     "validation": {
                         "deck_splits": ["validation"],
                         "card_tiers": ["validation"],
+                    },
+                    "test": {
+                        "deck_splits": ["test"],
+                        "card_tiers": ["test"],
                     },
                 },
             )
@@ -81,9 +84,11 @@ class TestParseTeacher:
 
         assert set(views.by_split) == set(Split)
         train = views.by_split[Split.TRAIN]
-        assert train.deck_splits == frozenset({Split.TRAIN, Split.TEST})
+        assert train.deck_splits == frozenset({Split.TRAIN, Split.VALIDATION})
         assert train.card_tiers == frozenset({CardTier.TRAIN})
-        assert views.by_split[Split.TEST].card_tiers == frozenset({CardTier.TEST})
+        assert views.by_split[Split.VALIDATION].card_tiers == frozenset(
+            {CardTier.VALIDATION}
+        )
         for settings in views.by_split.values():
             assert settings.cooccurrence == CooccurrenceOptions(
                 CopyCountRule.LOG_COPIES, DeckSizeRule.INVERSE_SIZE
@@ -114,13 +119,16 @@ class TestParseTeacher:
                         "train": {"deck_splits": ["train"], "card_tiers": ["train"]}
                     }
                 },
-                "test",
+                "validation",
             ),
             (
                 {
                     "views": {
                         "train": {"deck_splits": ["train"], "card_tiers": ["middle"]},
-                        "test": {"deck_splits": ["train"], "card_tiers": ["train"]},
+                        "validation": {
+                            "deck_splits": ["train"],
+                            "card_tiers": ["train"],
+                        },
                     }
                 },
                 "middle",
@@ -138,7 +146,7 @@ class TestParseTeacher:
                 {
                     "views": {
                         "train": {"deck_splits": ["train"], "card_tiers": ["train"]},
-                        "test": {"deck_splits": ["train"]},
+                        "validation": {"deck_splits": ["train"]},
                     }
                 },
                 "card_tiers",
@@ -151,7 +159,10 @@ class TestParseTeacher:
                             "card_tiers": ["train"],
                             "dim": 3,
                         },
-                        "test": {"deck_splits": ["train"], "card_tiers": ["train"]},
+                        "validation": {
+                            "deck_splits": ["train"],
+                            "card_tiers": ["train"],
+                        },
                     }
                 },
                 "dim",

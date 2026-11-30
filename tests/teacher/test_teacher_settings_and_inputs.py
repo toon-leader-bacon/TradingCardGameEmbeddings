@@ -33,8 +33,8 @@ class TestFitDigest:
         "change",
         [
             {"method": PpmiSvdOptions(dim=5)},
-            {"card_tiers": frozenset({CardTier.TRAIN, CardTier.TEST})},
-            {"deck_splits": frozenset({Split.TRAIN, Split.TEST})},
+            {"card_tiers": frozenset({CardTier.TRAIN, CardTier.VALIDATION})},
+            {"deck_splits": frozenset({Split.TRAIN, Split.VALIDATION})},
             {"cooccurrence": CooccurrenceOptions(copy_count_rule=CopyCountRule.COPIES)},
             {"min_deck_count": 9},
         ],
@@ -100,12 +100,12 @@ class TestTeacherInputs:
 class TestTeacherViews:
     def _views(self, tmp_path: Path, **overrides: object) -> dict:
         train = settings(tmp_path)
-        test = replace(
+        validation = replace(
             train,
-            deck_splits=frozenset({Split.TRAIN, Split.TEST}),
-            card_tiers=frozenset({CardTier.TRAIN, CardTier.TEST}),
+            deck_splits=frozenset({Split.TRAIN, Split.VALIDATION}),
+            card_tiers=frozenset({CardTier.TRAIN, CardTier.VALIDATION}),
         )
-        views = {Split.TRAIN: train, Split.TEST: test}
+        views = {Split.TRAIN: train, Split.VALIDATION: validation}
         views.update({Split(key): value for key, value in overrides.items()})
         return views
 
@@ -118,10 +118,12 @@ class TestTeacherViews:
         views = TeacherViews(self._views(tmp_path))
 
         with pytest.raises(TypeError):
-            views.by_split[Split.VALIDATION] = views.by_split[Split.TRAIN]  # type: ignore[index]
+            views.by_split[Split.TEST] = views.by_split[Split.TRAIN]  # type: ignore[index]
 
-    @pytest.mark.parametrize("missing", [Split.TRAIN, Split.TEST])
-    def test_train_and_test_are_required(self, tmp_path: Path, missing: Split) -> None:
+    @pytest.mark.parametrize("missing", [Split.TRAIN, Split.VALIDATION])
+    def test_train_and_validation_are_required(
+        self, tmp_path: Path, missing: Split
+    ) -> None:
         by_split = self._views(tmp_path)
         del by_split[missing]
 
@@ -131,5 +133,5 @@ class TestTeacherViews:
     def test_views_may_differ_only_in_scope(self, tmp_path: Path) -> None:
         other_fit = replace(settings(tmp_path), method=PpmiSvdOptions(dim=9))
 
-        with pytest.raises(ValueError, match="test differs"):
-            TeacherViews(self._views(tmp_path, test=other_fit))
+        with pytest.raises(ValueError, match="validation differs"):
+            TeacherViews(self._views(tmp_path, validation=other_fit))

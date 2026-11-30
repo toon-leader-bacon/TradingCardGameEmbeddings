@@ -188,10 +188,10 @@ def main() -> int:
     for result in results:
         if result.ok:
             _logger.info(
-                "[ OK ] %s: train=%d test=%d sample loss=%.4g",
+                "[ OK ] %s: train=%d validation=%d sample loss=%.4g",
                 result.dojo_name,
                 result.train_count,
-                result.test_count,
+                result.validation_count,
                 result.sample_loss,
             )
         else:

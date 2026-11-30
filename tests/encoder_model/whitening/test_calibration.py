@@ -90,7 +90,7 @@ def test_the_sample_is_train_tier_only_capped_and_carries_its_holdout() -> None:
 def test_a_cap_above_a_game_size_takes_all_its_train_cards() -> None:
     sample = sample_calibration_cards(_lookup(), _sample_options(cards_per_game=1000))
     mtg = [card for card in sample.cards if card.source_game is GameId.MTG]
-    # Some of the 60 fall in TEST/VALIDATION; the placeholder never counts
+    # Some of the 60 fall in VALIDATION/TEST; the placeholder never counts
     assert 0 < len(mtg) < 60
 
 

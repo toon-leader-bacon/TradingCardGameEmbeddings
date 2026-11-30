@@ -79,8 +79,8 @@ flowchart LR
 A run builds one teacher per student split (`TeacherViews`, in
 `teacher_settings.py`): the views share every setting but `deck_splits`
 and `card_tiers`. By default the TRAIN view counts TRAIN decks and keeps
-TRAIN cards, and the TEST view counts TRAIN + TEST decks and keeps TRAIN +
-TEST cards, so the student is scored on TEST cards it never trained on
+TRAIN cards, and the VALIDATION view counts TRAIN + VALIDATION decks and keeps TRAIN +
+VALIDATION cards, so the student is scored on VALIDATION cards it never trained on
 (see `src/dojos/file_managers/neighbour_dealer.py`). Each view caches
 separately: its scope is in its fit digest.
 
@@ -100,7 +100,7 @@ teacher:
   neighbours: {kind: top_k, k: 32}
   views:                    # optional; these are the defaults
     train: {deck_splits: [train], card_tiers: [train]}
-    test: {deck_splits: [train, test], card_tiers: [train, test]}
+    validation: {deck_splits: [train, validation], card_tiers: [train, validation]}
 ```
 
 A view may only keep card tiers its split can see

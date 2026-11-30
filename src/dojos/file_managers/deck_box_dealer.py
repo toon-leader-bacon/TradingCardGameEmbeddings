@@ -1,4 +1,4 @@
-"""Mechanical train/test/validation dealing over one game's deck snapshot.
+"""Mechanical train/validation/test dealing over one game's deck snapshot.
 
 The deck-snapshot counterpart of file_manager_parquet.py: the same "split
 management for training consumption" job, over level-2 Arrow arrays
@@ -10,7 +10,7 @@ deck's uuid, so every dojo and evaluation built from the same spec agrees
 on it, and a deck keeps its split when the box grows.
 
 REPRODUCIBILITY: split membership is fixed by the spec. The fixed order
-(shuffle=False, used for TEST and VALIDATION) is deck uuid order. Deck
+(shuffle=False, used for VALIDATION and TEST) is deck uuid order. Deck
 uuids are hash-derived, so effectively random: the first N decks of a
 split are a random sample, the same one every time. The per-epoch
 reshuffle (shuffle=True, used for TRAIN) is a NumPy permutation of the
@@ -165,16 +165,6 @@ class DeckBoxDealer:
         """
         yield from self.decks_for(Split.TRAIN, decks_per_sample, shuffle)
 
-    def test_decks(
-        self, decks_per_sample: int, shuffle: bool = True
-    ) -> Iterator[list[GenericDeck]]:
-        """Yield the test split's decks, grouped into samples.
-
-        See decks_for()'s docstring - identical shape, sourced from
-        Split.TEST.
-        """
-        yield from self.decks_for(Split.TEST, decks_per_sample, shuffle)
-
     def validation_decks(
         self, decks_per_sample: int, shuffle: bool = True
     ) -> Iterator[list[GenericDeck]]:
@@ -184,6 +174,16 @@ class DeckBoxDealer:
         Split.VALIDATION.
         """
         yield from self.decks_for(Split.VALIDATION, decks_per_sample, shuffle)
+
+    def test_decks(
+        self, decks_per_sample: int, shuffle: bool = True
+    ) -> Iterator[list[GenericDeck]]:
+        """Yield the test split's decks, grouped into samples.
+
+        See decks_for()'s docstring - identical shape, sourced from
+        Split.TEST.
+        """
+        yield from self.decks_for(Split.TEST, decks_per_sample, shuffle)
 
     def deck_count(self, split: Split) -> int:
         """Number of decks assigned to a split.

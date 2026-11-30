@@ -7,7 +7,7 @@ from src.training.recording.reports import (
     RoundReport,
     SplitLoss,
     is_better_round,
-    mean_normalized_test_loss_over,
+    mean_normalized_validation_loss_over,
 )
 
 
@@ -19,12 +19,14 @@ def _report(losses: dict[str, float], baseline: float = 1.0) -> RoundReport:
 
 def test_mean_over_only_the_named_dojos() -> None:
     report = _report({"a": 1.0, "b": 3.0, "held_out": 100.0})
-    assert mean_normalized_test_loss_over(report, ("a", "b")) == 2.0
+    assert mean_normalized_validation_loss_over(report, ("a", "b")) == 2.0
 
 
 def test_missing_dojos_are_ignored_and_none_present_is_infinite() -> None:
-    assert mean_normalized_test_loss_over(_report({"a": 1.0}), ("a", "gone")) == 1.0
-    assert mean_normalized_test_loss_over(_report({}), ("a",)) == float("inf")
+    assert (
+        mean_normalized_validation_loss_over(_report({"a": 1.0}), ("a", "gone")) == 1.0
+    )
+    assert mean_normalized_validation_loss_over(_report({}), ("a",)) == float("inf")
 
 
 def test_the_mean_is_of_normalized_not_raw_losses() -> None:
@@ -38,7 +40,7 @@ def test_the_mean_is_of_normalized_not_raw_losses() -> None:
         {},
         frozenset(),
     )
-    assert mean_normalized_test_loss_over(report, ("big", "small")) == 0.75
+    assert mean_normalized_validation_loss_over(report, ("big", "small")) == 0.75
 
 
 def test_status_values() -> None:

@@ -18,7 +18,7 @@ phase) is finished.
   per dojo (`plan_diet_shares`), printed by `scripts/run_training.py` (also
   under `--check`) and written to the run directory as `diet_shares.csv`.
 - [saturation_tracker.py](saturation_tracker.py): per-dojo ACTIVE/SATURATED
-  state driven by each round's normalized TEST loss (loss / baseline);
+  state driven by each round's normalized VALIDATION loss (loss / baseline);
   reports which dojos are still active and when the phase is done.
 - [dojo_batch_stream.py](dojo_batch_stream.py): turns a dojo's finite TRAIN
   pass into an endless batch supply.
@@ -54,7 +54,7 @@ phase) is finished.
 Each round, `Trainer` asks the tracker for the ACTIVE dojos and draws the
 round's schedule from the sampler. It hands the schedule to the phase's
 batch feed (`begin_round`), then takes each step's batch in schedule
-order. After the round it ends the feed's round, and the normalized TEST
+order. After the round it ends the feed's round, and the normalized VALIDATION
 losses go back into the tracker.
 
 When a step's failure quarantines a dojo, the trainer draws the rest of
@@ -74,7 +74,7 @@ worker fetched until it is used.
   of a round that ran to the end, every dojo's stream has advanced by
   exactly the batches the round used, at any depth. Runs are therefore
   reproducible across depths, including depth 0, except after a
-  mid-round quarantine in a dojo that draws TRAIN and TEST from one RNG
+  mid-round quarantine in a dojo that draws TRAIN and VALIDATION from one RNG
   (OddOneOut).
 - **Each built batch is reserved.** `BatchWarmer.reserve` pins its cards
   in the cache's memory tiers, then warms them, on the worker's own CUDA

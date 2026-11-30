@@ -34,7 +34,7 @@ class _BinderShelf(CardShelf):
 
 def _views(tmp_path: Path) -> TeacherViews:
     train = settings(tmp_path)
-    return TeacherViews({Split.TRAIN: train, Split.TEST: train})
+    return TeacherViews({Split.TRAIN: train, Split.VALIDATION: train})
 
 
 def _context(teacher: TeacherViews | None) -> DojoBuildContext:

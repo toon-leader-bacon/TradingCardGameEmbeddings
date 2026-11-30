@@ -1,4 +1,4 @@
-"""Per-dojo ACTIVE/SATURATED state machine driven by round normalized TEST losses.
+"""Per-dojo ACTIVE/SATURATED state machine driven by round normalized VALIDATION losses.
 
 State pattern: each dojo moves ACTIVE -> SATURATED after `patience_rounds`
 rounds without a > epsilon improvement, and back to ACTIVE if its loss
@@ -45,10 +45,10 @@ class SaturationTracker:
     def record_round(
         self, per_dojo_normalized_loss: Mapping[str, float]
     ) -> Mapping[str, DojoStatus]:
-        """Fold one round's normalized TEST losses into the tracker.
+        """Fold one round's normalized VALIDATION losses into the tracker.
 
         Inputs: per_dojo_normalized_loss, the tracked dojos' normalized
-            TEST loss (SplitLoss.normalized: loss / baseline, so epsilon and
+            VALIDATION loss (SplitLoss.normalized: loss / baseline, so epsilon and
             reactivation_delta are fractions of each dojo's "learned
             nothing" loss); extra names, e.g. held-out dojos, are ignored.
         Output: current status of every tracked dojo.

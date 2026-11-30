@@ -34,7 +34,7 @@ class PreflightResult:
     """One dojo's health check.
 
     dojo_name: identity, for a report table.
-    train_count / test_count: dojo.example_count() per split; -1 if that
+    train_count / validation_count: dojo.example_count() per split; -1 if that
         call itself raised (never reached, or raised before either did).
     sample_loss: compute_loss on one TRAIN batch against random
         embeddings; None if any earlier step failed.
@@ -51,7 +51,7 @@ class PreflightResult:
 
     dojo_name: str
     train_count: int
-    test_count: int
+    validation_count: int
     sample_loss: float | None
     error: str | None
     mod_tallies: Mapping[str, ModTally] = field(default_factory=dict)
@@ -131,10 +131,10 @@ def preflight_dojo(
         >>> preflight_dojo(ColorMaskDojo(binder, holdout, 32), budget, 32).ok
         True
     """
-    train_count = test_count = -1
+    train_count = validation_count = -1
     try:
         train_count = dojo.example_count(Split.TRAIN)
-        test_count = dojo.example_count(Split.TEST)
+        validation_count = dojo.example_count(Split.VALIDATION)
         if train_count <= 0:
             raise ValueError(
                 f"{train_count} TRAIN examples (stale split file, or every "
@@ -160,7 +160,7 @@ def preflight_dojo(
         return PreflightResult(
             dojo.name,
             train_count,
-            test_count,
+            validation_count,
             loss.item(),
             None,
             _tally_snapshot(dojo),
@@ -170,7 +170,7 @@ def preflight_dojo(
         return PreflightResult(
             dojo.name,
             train_count,
-            test_count,
+            validation_count,
             None,
             f"{type(error).__name__}: {error}",
             _tally_snapshot(dojo),

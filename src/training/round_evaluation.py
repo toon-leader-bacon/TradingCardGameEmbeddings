@@ -1,8 +1,8 @@
 """A scoring pass: every dojo's mean loss on one split, without training.
 
-Trainer calls it each round on TEST, to feed the SaturationTracker (the
+Trainer calls it each round on VALIDATION, to feed the SaturationTracker (the
 loop's own cheap signal). evaluation/'s extrinsic runs call it once on
-VALIDATION after training finishes. It never calls evaluation/.
+TEST after training finishes. It never calls evaluation/.
 """
 
 import logging
@@ -45,7 +45,7 @@ def evaluate_split_losses(
         support); that is not per-dojo and propagates.
 
     Example:
-        >>> evaluate_split_losses(model, dojos, split=Split.TEST, budget=budget,
+        >>> evaluate_split_losses(model, dojos, split=Split.VALIDATION, budget=budget,
         ...                       max_examples=512, precision="fp16")["pick"]
         SplitLoss(loss=1.37, baseline_loss=2.71)
     """

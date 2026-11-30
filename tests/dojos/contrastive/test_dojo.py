@@ -299,7 +299,7 @@ class TestBudget:
         assert constructor.deck_counts == [3, 2]
 
     def test_a_budget_larger_than_the_split_yields_one_batch_of_it(self) -> None:
-        # e.g. a small deck box under a large budget, or a capped TEST pass
+        # e.g. a small deck box under a large budget, or a capped VALIDATION pass
         constructor = _DeckCountingPairConstructor()
         dojo = _counting_dojo(constructor, deck_count=5)
 
@@ -453,7 +453,7 @@ class TestMods:
     def test_train_only_mods_skip_test_batches(self) -> None:
         original = self._batch()
         dojo = self._dojo(original, [RandomKeyMaskMod(rng_seed=0)])
-        batch = next(dojo.batches(Split.TEST, _BUDGET))
+        batch = next(dojo.batches(Split.VALIDATION, _BUDGET))
         assert batch.inputs == original.inputs
 
     def test_no_mods_yields_the_batch_cards_unchanged(self) -> None:
