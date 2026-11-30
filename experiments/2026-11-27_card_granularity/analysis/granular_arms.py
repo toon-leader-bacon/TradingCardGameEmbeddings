@@ -102,12 +102,13 @@ ARMS = {
         Arm("field_slots_flat", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT),
         # Q6 follow-up: the slot gain without cross-game alignment
         Arm("field_slots_shuffled", Units.FIELD, Pool.SLOTS, slots=SlotWidths.FLAT_SHUFFLED),
-        # Q7: the field-set encoder's shape (all at width 768, 2 blocks, 8 heads)
-        Arm("field_sa_mean", Units.FIELD, Pool.TRANSFORMER, xf_width=768, xf_heads=8),
-        Arm("field_sa_mq8", Units.FIELD, Pool.TRANSFORMER_QUERIES, queries=8, xf_width=768, xf_heads=8),
-        Arm("field_mq8_sa", Units.FIELD, Pool.QUERIES_TRANSFORMER, queries=8, xf_width=768, xf_heads=8),
+        # Q7: the field-set encoder's shape (all at width 768, 8 heads; 1 block after the
+        # pre-registered cost fallback, 2026-11-30: 2 blocks projected 2.6 h a run)
+        Arm("field_sa_mean", Units.FIELD, Pool.TRANSFORMER, xf_width=768, xf_heads=8, xf_layers=1),
+        Arm("field_sa_mq8", Units.FIELD, Pool.TRANSFORMER_QUERIES, queries=8, xf_width=768, xf_heads=8, xf_layers=1),
+        Arm("field_mq8_sa", Units.FIELD, Pool.QUERIES_TRANSFORMER, queries=8, xf_width=768, xf_heads=8, xf_layers=1),
         Arm("field_saself_mq8", Units.FIELD, Pool.TRANSFORMER_QUERIES, queries=8, xf_width=768, xf_heads=8,
-            xf_self_only=True),
+            xf_layers=1, xf_self_only=True),
     )
 }
 

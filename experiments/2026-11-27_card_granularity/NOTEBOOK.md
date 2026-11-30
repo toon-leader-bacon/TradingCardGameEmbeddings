@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** awaiting review (Q7 designed; launch held for the human)
+**Status:** running (Q7 launched 2026-11-30 at the human's signal)
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -621,6 +621,9 @@ nearest neighbours by character-trigram Jaccard of the humanised names.
     the queue. If it still projects over, report and wait for the human.
   - Scoring about 6 min a head; diagnostics minutes.
 - **Launch is held for the human's signal** (2026-11-29).
+- **Applied 2026-11-30:** the fallback fired at the pilots; every SA arm
+  runs 1 block (Log, 2026-11-30 08:05). The table above shows the 2-block
+  design as planned.
 
 ## Recipe
 
@@ -937,6 +940,7 @@ It now writes only the runs it is given.
     - field_xf2: a card's field cosine goes from 0.16 after the 256 projection to 0.42 after its blocks (input 0.44). That's descriptive evidence of smoothing in field_xf2.
 
   Pilots and the queue wait for the human's signal.
+- 2026-11-30 08:05 · [Q7 pilots; the cost fallback applied](bench_notes/2026-11-30_0805_q7_pilots.md). The human gave the launch signal ("Ok, go for the last experiment"). At 2 blocks field_sa_mq8 projects 2.63 h a run (trigger 2.5 h), and seed 0 plus every re-seed ~28 h (trigger ~20 h). As pre-registered, **every Q7 SA arm drops to 1 block** (width 768, 8 heads). 1-block pilot: 1.43 h a run; seed 0 ~5.7 h, worst case ~17 h. Head parameters now 8.80M (1.48× field_mq8 for field_sa_mean at 6.04M, 2.16× for the others). This weakens the oversmoothing reading (1 block), and field_sa_mean against field_xf2 now differs in depth too. Queued seed 0: field_sa_mq8, field_saself_mq8, field_sa_mean, field_mq8_sa.
 
 ## Results
 

@@ -177,7 +177,7 @@ def main() -> int:
         trainer = ResidentTrainer(dataclasses.replace(config, model=run_spec), sources, model, None)
         create_run_directory(config, run_spec, document)
         (config.run_directory / "arm.json").write_text(json.dumps({
-            "arm": arm.name, "units": arm.units.value, "pool": arm.pool.value,
+            "arm": arm.name, "units": arm.units.value, "pool": arm.pool.value, "xf_layers": arm.xf_layers,
             "head_parameters": sum(p.numel() for p in model.card_pipeline.embedding_head.parameters()),
             "unit_stats": unit_stats, "setup_seconds": time.perf_counter() - started,
             "overrides": args.overrides, "argv": sys.argv,
