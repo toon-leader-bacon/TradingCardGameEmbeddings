@@ -16,6 +16,13 @@ problem, or both.
   trainer, `device_scoring`, held-out tiers) that is being rebuilt, not
   merged. Their `analysis/` scripts and configs run only at the git tag
   `prototype/resident-2026-11-30`; check it out to re-run them.
+- **Split names:** the splits were renamed to the literature's names on
+  2026-11-30. Experiments up to and including 2026-11-27 use the OLD
+  names: their TEST (the set scored every round to choose checkpoints and
+  settings) is today's VALIDATION, and their VALIDATION (the set touched
+  only by a final check) is today's TEST. The same holds for those runs'
+  files: `test_loss` columns in `rounds.csv`, `per_dojo_test_loss` in
+  checkpoint manifests, and `validation.json` final-pass results.
 
 ## Workflow
 

@@ -1,21 +1,12 @@
 # TODO
 
-- [ ] **Rename the split and tier names to match the literature.** Here
-  TEST is what the trainer scores during training to choose checkpoints
-  and settings (the literature's *validation* or *dev* set), and
-  VALIDATION is what no run touches until a final check (the
-  literature's *test* set). The names are swapped, and that confuses
-  every design discussion. Rename across `src/schema` (`Split`,
-  `CardTier`, `HoldoutSpec`), configs, CSV columns, READMEs and
-  notebooks' cited names. Plan how recorded runs and caches keyed on the
-  old names are read. Later; noted 2026-11-22.
 - [ ] **A project glossary (`TERMS.md` at the root).** One place that
   defines the project's vocabulary and how the terms relate:
   - metric vs. dojo, one feeding the other;
   - dojo vs. dojo cell;
   - card binder and deck box;
   - batch, step, round, phase, diet, saturation and epoch;
-  - TRAIN / TEST / VALIDATION splits vs. holdout tiers;
+  - TRAIN / VALIDATION / TEST splits vs. holdout tiers;
   - baseline and normalized loss;
   - held-out dojos and held-out games.
 
@@ -31,7 +22,7 @@
   contrastive off chance, deck AUC ~0.68-0.70) and the numeric detail
   (unwhitened 4-query attention: numeric-field R^2 0.57, lost under
   whitening).
-- Use the test loss to adjust the loss function temperature in an
+- Use the validation loss to adjust the loss function temperature in an
   intelligent way.
 - Explore a "just-in-time" metric-generation architecture where a dojo
   drives its associated metric generator directly against the raw data
