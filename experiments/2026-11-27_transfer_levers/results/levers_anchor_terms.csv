@@ -1,0 +1,7 @@
+run,train_calls,anchor,teacher_kl_from_uniform,source
+anchor_recon_b0.3,100000,0.5911,0.0,data\runs\2026-11-27_transfer_levers\anchor_recon_b0.3\anchor_log.csv
+anchor_recon_b1,100000,0.4929,0.0,data\runs\2026-11-27_transfer_levers\anchor_recon_b1\anchor_log.csv
+anchor_recon_b3,100000,0.4052,0.0,data\runs\2026-11-27_transfer_levers\anchor_recon_b3\anchor_log.csv
+anchor_relational_b0.3,100000,1.5644,1.8872,data\runs\2026-11-27_transfer_levers\anchor_relational_b0.3\anchor_log.csv
+anchor_relational_b1,100000,0.7524,1.8872,data\runs\2026-11-27_transfer_levers\anchor_relational_b1\anchor_log.csv
+anchor_relational_b3,100000,0.319,1.8872,data\runs\2026-11-27_transfer_levers\anchor_relational_b3\anchor_log.csv

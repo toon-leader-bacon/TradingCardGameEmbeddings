@@ -1,0 +1,10 @@
+arm,a,b,keys,spearman
+field_attn,field_attn,field_attn_s1,183,0.9778712022119008
+field_attn,field_attn,field_attn_s2,183,0.9719439505611994
+field_attn,field_attn_s1,field_attn_s2,183,0.9737943809576027
+sentence_attn,sentence_attn,sentence_attn_s1,183,0.9736357726379111
+sentence_attn,sentence_attn,sentence_attn_s2,183,0.9676184471266439
+sentence_attn,sentence_attn_s1,sentence_attn_s2,183,0.9668958981147151
+valuekey_attn,valuekey_attn,valuekey_attn_s1,183,0.9795258198679441
+valuekey_attn,valuekey_attn,valuekey_attn_s2,183,0.9800545142669166
+valuekey_attn,valuekey_attn_s1,valuekey_attn_s2,183,0.9772034807672728

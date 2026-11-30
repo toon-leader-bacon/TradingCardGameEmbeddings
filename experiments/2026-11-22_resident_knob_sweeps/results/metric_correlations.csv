@@ -1,0 +1,18 @@
+set,measure,target,spearman
+styles (17 trained encoders),trained deck AUC (TEST),rarity lift over majority (TEST),+0.44
+styles (17 trained encoders),trained effective rank (TEST),rarity lift over majority (TEST),+0.61
+styles (17 trained encoders),trained mean cosine (TEST),rarity lift over majority (TEST),-0.35
+styles (17 trained encoders),Gundam deck AUC (TEST),rarity lift over majority (TEST),+0.40
+styles (17 trained encoders),trained deck AUC (TEST),Gundam deck AUC (TEST),+0.37
+styles (17 trained encoders),trained effective rank (TEST),Gundam deck AUC (TEST),+0.37
+styles (17 trained encoders),trained mean cosine (TEST),Gundam deck AUC (TEST),-0.52
+final (8 trained finalists),trained deck AUC (VALIDATION),Gwent deck AUC,-0.07
+final (8 trained finalists),Gundam deck AUC (TEST),Gwent deck AUC,-0.46
+final (8 trained finalists),Gwent effective rank,Gwent deck AUC,+0.76
+final (8 trained finalists),"Gundam effective rank (TEST, final round)",Gwent deck AUC,-0.05
+final (8 trained finalists),"trained effective rank (TEST, final round)",Gwent deck AUC,+0.52
+final (8 trained finalists),trained deck AUC (VALIDATION),Gwent faction accuracy,-0.29
+final (8 trained finalists),Gundam deck AUC (TEST),Gwent faction accuracy,-0.24
+final (8 trained finalists),Gwent effective rank,Gwent faction accuracy,+0.90
+final (8 trained finalists),"Gundam effective rank (TEST, final round)",Gwent faction accuracy,+0.24
+final (8 trained finalists),"trained effective rank (TEST, final round)",Gwent faction accuracy,+0.62

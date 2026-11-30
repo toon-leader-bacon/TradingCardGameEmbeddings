@@ -1,0 +1,25 @@
+batch,probe,knob,value
+batch1,lr3e-5_t0.0175,head_lr x temperature,3e-05 x 0.0175
+batch1,lr3e-5_t0.035,head_lr x temperature,3e-05 x 0.035
+batch1,lr3e-5_t0.07,head_lr x temperature,3e-05 x 0.07
+batch1,lr3e-5_t0.14,head_lr x temperature,3e-05 x 0.14
+batch1,lr3e-5_t0.28,head_lr x temperature,3e-05 x 0.28
+batch1,lr0.0001_t0.0175,head_lr x temperature,0.0001 x 0.0175
+batch1,lr0.0001_t0.035,head_lr x temperature,0.0001 x 0.035
+batch1,lr0.0001_t0.07,head_lr x temperature,0.0001 x 0.07
+batch1,lr0.0001_t0.14,head_lr x temperature,0.0001 x 0.14
+batch1,lr0.0001_t0.28,head_lr x temperature,0.0001 x 0.28
+batch1,lr0.0003_t0.0175,head_lr x temperature,0.0003 x 0.0175
+batch1,lr0.0003_t0.035,head_lr x temperature,0.0003 x 0.035
+batch1,lr0.0003_t0.14,head_lr x temperature,0.0003 x 0.14
+batch1,lr0.0003_t0.28,head_lr x temperature,0.0003 x 0.28
+batch1,lr0.001_t0.0175,head_lr x temperature,0.001 x 0.0175
+batch1,lr0.001_t0.035,head_lr x temperature,0.001 x 0.035
+batch1,lr0.001_t0.07,head_lr x temperature,0.001 x 0.07
+batch1,lr0.001_t0.14,head_lr x temperature,0.001 x 0.14
+batch1,lr0.001_t0.28,head_lr x temperature,0.001 x 0.28
+batch1,lr0.003_t0.0175,head_lr x temperature,0.003 x 0.0175
+batch1,lr0.003_t0.035,head_lr x temperature,0.003 x 0.035
+batch1,lr0.003_t0.07,head_lr x temperature,0.003 x 0.07
+batch1,lr0.003_t0.14,head_lr x temperature,0.003 x 0.14
+batch1,lr0.003_t0.28,head_lr x temperature,0.003 x 0.28
