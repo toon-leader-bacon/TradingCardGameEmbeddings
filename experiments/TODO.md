@@ -568,6 +568,25 @@ vocabulary, more rows stop adding information and may start to harm.
   (arXiv:2006.15055), mixture-of-experts routing (arXiv:1701.06538).
   The bar: the hand slots' U5 and Gundam scores.
 
+- **Retest the field-set encoder's shape** (human, 2026-11-30; in about a
+  week, after the sprint's sure wins). [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md)
+  Q7 (seed 0, 1 SA block, deck-only objective) left the choice open: SA
+  alone, SA then PMA-8, and a per-field block then PMA-8 came 60-80% of
+  the way from PMA-8 to the hand slots on U5, and SA alone and the
+  per-field block reached the slots on Gundam (0.70), but no arm passed
+  at one seed, and the gains sat on One Piece and Lorcana. PMA then SA
+  gave nothing and is dropped. Retest on the new pipeline, once it has:
+  - resident metric dojos and a mixed diet (they reward the field
+    retention these heads lost under deck-only training);
+  - per-field X and the pluggable FieldSetEncoder (`plans/per_field_x.md`);
+  - 2-3 more clean held-out games besides Gundam, and the evaluation
+    module's updates beyond AUC.
+
+  Arms: PMA-8 alone (control), SA + mean, SA + PMA-8, per-field MLP +
+  PMA-8 (built as an MLP, not masked attention, so it's cheap), at 3
+  seeds each; 1 and 2 SA blocks if the cost allows (2 blocks at width 768
+  was about 2.6 h a run on the RX 6800).
+
 ### Explainability: which fields a card's embedding relies on
 
 Human, 2026-11-28 (prior Grad-CAM work), after the attention readout in

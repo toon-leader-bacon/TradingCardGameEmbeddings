@@ -942,6 +942,25 @@ It now writes only the runs it is given.
   Pilots and the queue wait for the human's signal.
 - 2026-11-30 08:05 · [Q7 pilots; the cost fallback applied](bench_notes/2026-11-30_0805_q7_pilots.md). The human gave the launch signal ("Ok, go for the last experiment"). At 2 blocks field_sa_mq8 projects 2.63 h a run (trigger 2.5 h), and seed 0 plus every re-seed ~28 h (trigger ~20 h). As pre-registered, **every Q7 SA arm drops to 1 block** (width 768, 8 heads). 1-block pilot: 1.43 h a run; seed 0 ~5.7 h, worst case ~17 h. Head parameters now 8.80M (1.48× field_mq8 for field_sa_mean at 6.04M, 2.16× for the others). This weakens the oversmoothing reading (1 block), and field_sa_mean against field_xf2 now differs in depth too. Queued seed 0: field_sa_mq8, field_saself_mq8, field_sa_mean, field_mq8_sa.
 - 2026-11-30 13:50 · [Q7 seed 0 done; scoring and diagnostics](bench_notes/2026-11-30_1350_q7_seed0.md). No arm passes or falls at one seed (largest: field_sa_mq8 U5 +0.0152, 0.96 thresholds), so under the rule none is re-seeded and the default stays PMA-8. The 1-block SA spreads a card's fields apart (cosine 0.44 → 0.30-0.34) rather than smoothing them. Q7 Results written; `summarise_q7.py` now also draws `results/q7_arms.png`. Status: awaiting review.
+- 2026-11-30 14:30 · **Q7 reinterpreted with the human; the architecture decision is deferred.** The human questioned the Results' framing ("some of these results look good to me"). The Results apply the rule against field_mq8, and under it nothing moves at one seed. Read against the hand slots instead (the reference ceiling, Q6), several arms come close **without any key mapping**. Descriptive, seed 0, gaps to field_mq8 (3-seed mean):
+
+  | arm | pool | U5 | Gundam (clean) | share of the mq8 → slots_dense U5 gap |
+  |---|---|---|---|---|
+  | PMA alone (field_mq8, 3 seeds) | 0.879 | 0.655 | 0.684 | 0% |
+  | SA alone (field_sa_mean) | +0.001 | +0.011 | 0.702 | ~60% |
+  | SA then PMA (field_sa_mq8) | −0.007 | +0.015 | 0.692 | ~80% |
+  | PMA then SA (field_mq8_sa) | −0.006 | −0.002 | 0.675 | none |
+  | per-field block then PMA (field_saself_mq8) | +0.002 | +0.012 | 0.706 | ~65% |
+  | hand slots (field_slots_dense, 3 seeds; reference) | −0.003 | +0.019 | 0.702 | 100% |
+
+  - **SA alone** is level with PMA on the pool and matches the hand slots on Gundam, with the fewest SA parameters (1.48×). At width 768 and 1 block it spreads fields apart rather than smoothing them, unlike field_xf2.
+  - **SA then PMA** has the highest U5 and gives up a little pool. The self-only control matches it, so message passing between fields isn't shown to be the source.
+  - **The self-only control** is the best all-rounder at seed 0. It is a fifth shape, not one of the four asked: a per-field residual block (Deep Sets' φ) before PMA. The reading: **transforming each field before pooling helps; mixing between fields hasn't shown its value yet.**
+  - **PMA then SA** gives nothing on any metric.
+  - **Retention:** the losses on type and rarity are a known effect of deck-only training. The human plans resident metric dojos and a mixed diet in the coming sprint, which reward retention. So the flag argues for re-ranking under that diet, not for ruling arms out.
+  - **Caveats, kept:** one seed. field_xf2's seed-0 Gundam 0.714 became 0.691 over 3 seeds, and Gundam's seed SD is 0.012-0.023. The U5 gains sit on One Piece and Lorcana, which aren't clean; on Gundam, Hearthstone and Flesh and Blood together all arms are level.
+
+  **Human's decision:** "We can't 100% decide a model architecture now, largely because there are too many todo features in the development pipeline that I want to get in." **Retest** all these shapes in about a week, once some of the sure wins are in (`experiments/TODO.md`, "Retest the field-set encoder's shape"). Meanwhile the pluggable encoder in `plans/per_field_x.md` covers PMA alone (default for now: 3 seeds, about 8× cheaper per step), SA then a readout (mean or PMA), and a per-field MLP option. PMA then SA is dropped.
 
 ## Results
 
@@ -1402,3 +1421,9 @@ One-seed thresholds: pool 0.0082, U5 0.0159.
 ## Conclusions
 
 ## Open questions
+
+- **Which field-set encoder shape?** Deferred by the human (2026-11-30): SA
+  alone, SA then PMA and a per-field block then PMA came close to the hand
+  slots at seed 0 without a key mapping, on a deck-only objective. Retest
+  after the sprint (resident metric dojos, mixed diet, per-field X, more
+  clean held-out games); `experiments/TODO.md`.
