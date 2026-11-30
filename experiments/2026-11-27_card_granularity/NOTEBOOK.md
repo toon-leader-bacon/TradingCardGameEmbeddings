@@ -1,6 +1,6 @@
 # Card granularity and field density (engineering spike)
 
-**Status:** running (Q7 launched 2026-11-30 at the human's signal)
+**Status:** awaiting review (Q7 seed 0 done; no re-seeds under the rule)
 **Dates:** 2026-11-27 - 2026-11-28
 **Parent:** [2026-11-27_transfer_levers](../2026-11-27_transfer_levers/NOTEBOOK.md) · **Branch:** `card_granularity`
 
@@ -941,6 +941,7 @@ It now writes only the runs it is given.
 
   Pilots and the queue wait for the human's signal.
 - 2026-11-30 08:05 · [Q7 pilots; the cost fallback applied](bench_notes/2026-11-30_0805_q7_pilots.md). The human gave the launch signal ("Ok, go for the last experiment"). At 2 blocks field_sa_mq8 projects 2.63 h a run (trigger 2.5 h), and seed 0 plus every re-seed ~28 h (trigger ~20 h). As pre-registered, **every Q7 SA arm drops to 1 block** (width 768, 8 heads). 1-block pilot: 1.43 h a run; seed 0 ~5.7 h, worst case ~17 h. Head parameters now 8.80M (1.48× field_mq8 for field_sa_mean at 6.04M, 2.16× for the others). This weakens the oversmoothing reading (1 block), and field_sa_mean against field_xf2 now differs in depth too. Queued seed 0: field_sa_mq8, field_saself_mq8, field_sa_mean, field_mq8_sa.
+- 2026-11-30 13:50 · [Q7 seed 0 done; scoring and diagnostics](bench_notes/2026-11-30_1350_q7_seed0.md). No arm passes or falls at one seed (largest: field_sa_mq8 U5 +0.0152, 0.96 thresholds), so under the rule none is re-seeded and the default stays PMA-8. The 1-block SA spreads a card's fields apart (cosine 0.44 → 0.30-0.34) rather than smoothing them. Q7 Results written; `summarise_q7.py` now also draws `results/q7_arms.png`. Status: awaiting review.
 
 ## Results
 
@@ -1326,6 +1327,77 @@ Corrected 2026-11-29, Log. No arm falls on either metric.)
   - Retention is not what's lost: the shuffled heads keep cost, type and
     rarity as well as flat or better (rarity 0.89 against 0.63; frozen
     0.97).
+
+### Q7 · The field-set encoder's shape (seed 0; 1 self-attention block)
+
+`results/q7_arms.csv`, `results/q7_tests.csv` (the pre-registered screen),
+`results/q7_secondary.csv` (per U5 game, Gundam's panels, retention),
+`results/q7_diagnostics.csv`, `results/q7_arms.png`; raw scores
+`data/runs/2026-11-27_card_granularity/q5/scores.csv`; runs in the
+[pilots](bench_notes/2026-11-30_0805_q7_pilots.md) and
+[seed 0](bench_notes/2026-11-30_1350_q7_seed0.md) bench notes.
+
+**Deviation:** the pre-registered cost fallback fired at the pilots, so every
+SA arm has **1 block** (width 768, 8 heads), not 2 (Log, 2026-11-30 08:05).
+Head parameters: 8.80M (2.16× field_mq8) for sa_mq8, saself_mq8 and mq8_sa;
+6.04M (1.48×) for sa_mean.
+
+| arm (seed 0) | pool | − field_mq8 | U5 deck | − field_mq8 | Gundam deck | U5 less OP, Lorcana | screen (one seed) |
+|---|---|---|---|---|---|---|---|
+| field_mq8 (Q6, 3 seeds; reference) | 0.8792 ± 0.0012 | | 0.655 ± 0.007 | | 0.684 ± 0.012 | 0.621 | - |
+| field_sa_mq8 (SA → PMA-8) | 0.8722 | −0.0070 | 0.670 | +0.0152 | 0.692 | 0.619 | neither |
+| field_saself_mq8 (self-only control) | 0.8809 | +0.0018 | 0.667 | +0.0123 | 0.706 | 0.617 | neither |
+| field_sa_mean (SA → mean) | 0.8804 | +0.0013 | 0.666 | +0.0114 | 0.702 | 0.622 | neither |
+| field_mq8_sa (PMA-8 → SA) | 0.8730 | −0.0061 | 0.653 | −0.0021 | 0.675 | 0.618 | neither |
+| field_slots_dense (Q6, 3 seeds; reference only) | 0.8765 | | 0.674 | | 0.702 | 0.637 | - |
+| frozen mean (no head) | - | | 0.641 | | 0.575 | 0.628 | - |
+
+One-seed thresholds: pool 0.0082, U5 0.0159.
+
+- **Under the rule, every Q7 arm reads "no difference at one seed".** None
+  passes or falls on either primary metric, so none is re-seeded. The
+  largest gap is field_sa_mq8 on U5, +0.0152 (0.96 thresholds). H7a, H7b
+  and the width comparison are 3-seed pair tests, so they're **untested**.
+- **Default rule:** no arm qualifies, so the encoder default stays PMA-8
+  alone (field_mq8).
+- **Against the predictions:**
+  - (a) H7a, uncertain: untested. At seed 0 the self-only control matches
+    full SA (pool +0.009, U5 −0.003, Gundam +0.014 for self-only).
+  - (b) H7b, sa_mq8 > sa_mean on U5: untested; +0.004 at seed 0.
+  - (c) H7c, little or nothing: consistent. mq8_sa is level on U5 (−0.002)
+    and below on the pool (−0.006, under the threshold).
+  - (d) Width, sa_mean ≥ xf2 on retention: holds descriptively (cost 0.330
+    vs 0.236, type 0.650 vs 0.526, rarity 0.438 vs 0.407; one seed against
+    3; depth differs too).
+  - (e) The control near field_mq8 on U5, perhaps above on the pool: near on
+    both (+0.012, +0.002).
+- **Where the U5 gaps sit** (descriptive). The three arms above field_mq8
+  gain on One Piece (+0.02-0.03) and Lorcana (+0.02-0.05); sa_mean and
+  saself_mq8 also on Gundam (+0.02). On Gundam, Hearthstone and Flesh and
+  Blood together, all four arms are level with field_mq8 (0.617-0.622
+  against 0.621). One Piece and Lorcana are not clean unseen games
+  (Method, Scoring).
+- **Retention flag** (more than 0.10 below field_mq8, mean over TEST games):
+  sa_mq8 on type (−0.11); saself_mq8 on type (−0.15) and rarity (−0.27);
+  sa_mean on type (−0.12) and rarity (−0.13). mq8_sa isn't flagged. Every
+  head with a block over the fields gains cost (+0.07 to +0.11).
+- **Diagnostics** (descriptive; pool / U5 means):
+  - **No oversmoothing at 1 block.** One block at width 768 spreads a
+    card's fields apart: mean within-card cosine 0.44 → 0.34 (sa_mq8) and
+    0.30 (sa_mean). The self-only block pulls them together (→ 0.50). So
+    the pre-registered oversmoothing reading doesn't apply. field_xf2's 2
+    blocks at 256 raised it (0.16 after the projection → 0.44).
+  - field_sa_mq8's queries specialise more than field_mq8's on the pool
+    (overlap 0.35 against 0.48; views' cosine 0.45 against 0.75), less so on
+    U5 (0.47 against 0.50).
+  - field_mq8_sa's 8 views are more alike than field_mq8's (0.82 against
+    0.75), and its block barely changes them (0.84).
+- **Cost:** 80-89 min a run with a block over the fields, 52 min for
+  mq8_sa (field_mq8: about 11.5); peak VRAM under 3 GiB; scoring about 6
+  min a head. Seed 0 took 5 h 7 min of training and 26 min of scoring.
+- **Not run:** seeds 1 and 2 (not called for by the rule), and 2 blocks
+  (the fallback). A 3-seed check of the arms at 0.7-1.0 thresholds on U5
+  would be a post-hoc addition, the human's call.
 
 ## Conclusions
 
