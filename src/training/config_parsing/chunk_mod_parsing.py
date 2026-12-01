@@ -1,0 +1,133 @@
+"""A run config's `chunk_mods:` section -> named chunk-mod chains (specs
+for src/training/chunk_inputs/, built per run by chain_of).
+
+    chunk_mods:
+      deck_masked:
+        - {kind: mask, select: {kind: deck_key_groups}}
+        - {kind: drop, select: {kind: rate, rate: 0.1}}
+      jittered:
+        - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 2}}
+        - {kind: blend, low: 0.0, high: 1.0, select: {kind: rate, rate: 0.1}}
+        - {kind: noise, std: 0.1, select: {kind: rate, rate: 0.2}}
+        - {kind: borrow, low: 1, high: 2, source: same_game}
+        - {kind: shuffle}
+      canonical: []
+
+Edits (drop, dim, mask, blend, noise) require `select:`; borrow and
+shuffle take none. An edit's and borrow's parameters are optional (the
+specs' defaults); a selection's are required (rate; count's low and
+high).
+"""
+
+from functools import partial
+from typing import Any, Callable
+
+from src.training.chunk_inputs.chunk_edits import (
+    ChunkEditSpec,
+    DimEdit,
+    DropEdit,
+    KeyMeanBlendSpec,
+    KeyScaledNoiseSpec,
+    MaskEdit,
+    SelectedEditSpec,
+)
+from src.training.chunk_inputs.chunk_mod_building import ChunkModSpec
+from src.training.chunk_inputs.chunk_selections import (
+    ChunkSelectionSpec,
+    CountSelection,
+    DeckKeyGroupsSpec,
+    RateSelection,
+)
+from src.training.chunk_inputs.chunk_slot_mods import (
+    BorrowSource,
+    BorrowSpec,
+    ShuffleChunks,
+)
+from src.training.config_parsing.config_section import (
+    ConfigSection,
+    build_flat_dataclass,
+    choice_of,
+    parse_by_kind,
+)
+
+
+def parse_chunk_mod_chains(
+    section: ConfigSection,
+) -> dict[str, tuple[ChunkModSpec, ...]]:
+    """The `chunk_mods:` section: chain name -> its specs in order (an
+    empty list is the canonical cards).
+
+    Inputs: section ("chunk_mods", possibly empty). Output: dict.
+    Side effects: records the keys as read.
+    Exceptions: ValueError, naming the location, for a malformed entry,
+        an unknown kind or key, or a parameter a spec refuses.
+
+    Example:
+        >>> parse_chunk_mod_chains(top.optional_section("chunk_mods"))["deck_masked"]
+        (SelectedEditSpec(selection=DeckKeyGroupsSpec(), edit=MaskEdit()), ...)
+    """
+    result: dict[str, tuple[ChunkModSpec, ...]] = {}
+
+    # Each chain: its entries, each by kind
+    for name in section.keys():
+        result[name] = tuple(
+            parse_by_kind(entry, _MOD_PARSERS)
+            for entry in section.required_section_list(name)
+        )
+    section.reject_unread_keys()
+    return result
+
+
+def _selected(section: ConfigSection, edit: type[ChunkEditSpec]) -> SelectedEditSpec:
+    """An edit entry -> SelectedEditSpec: its `select:` section (by kind),
+    then the edit's flat parameters (build_flat_dataclass, which refuses
+    unread keys, so select is read first).
+
+    Private helper - consumer is _MOD_PARSERS.
+    Inputs: section (the entry), edit (its spec class, a flat dataclass).
+    Output: SelectedEditSpec. Side effects: records keys as read.
+    Exceptions: ValueError for a missing or malformed select, or a
+        malformed parameter.
+    """
+    selection = parse_by_kind(section.required_section("select"), _SELECTION_PARSERS)
+    return SelectedEditSpec(selection, build_flat_dataclass(edit, section))
+
+
+def _parse_borrow(section: ConfigSection) -> BorrowSpec:
+    """A borrow entry -> BorrowSpec (low, high, source optional; absent
+    ones take the spec's defaults). Not build_flat_dataclass: source is
+    an enum.
+
+    Private helper - consumer is _MOD_PARSERS.
+    Inputs: section. Output: BorrowSpec. Side effects: records keys.
+    Exceptions: ValueError as the spec, or an unknown source.
+    """
+    values: dict[str, Any] = {}
+    for count in ("low", "high"):
+        if section.has(count):
+            values[count] = section.required(count, int)
+    if section.has("source"):
+        where = section.location_of("source")
+        values["source"] = choice_of(
+            section.required("source", str), BorrowSource, where
+        )
+    return BorrowSpec(**values)
+
+
+# Each selection kind's parser, by its config name (flat dataclasses)
+_SELECTION_PARSERS: dict[str, Callable[[ConfigSection], ChunkSelectionSpec]] = {
+    "rate": partial(build_flat_dataclass, RateSelection),
+    "count": partial(build_flat_dataclass, CountSelection),
+    "deck_key_groups": partial(build_flat_dataclass, DeckKeyGroupsSpec),
+}
+
+# Each mod kind's parser, by its config name
+_MOD_PARSERS: dict[str, Callable[[ConfigSection], ChunkModSpec]] = {
+    "drop": partial(_selected, edit=DropEdit),
+    "dim": partial(_selected, edit=DimEdit),
+    "mask": partial(_selected, edit=MaskEdit),
+    "blend": partial(_selected, edit=KeyMeanBlendSpec),
+    "noise": partial(_selected, edit=KeyScaledNoiseSpec),
+    "borrow": _parse_borrow,
+    "shuffle": partial(build_flat_dataclass, ShuffleChunks),
+}

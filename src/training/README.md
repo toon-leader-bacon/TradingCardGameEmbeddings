@@ -152,7 +152,9 @@ Top level:
   raise) and the shared scalar checks; `diet_parsing.py`,
   `model_parsing.py`, `mod_parsing.py`, `teacher_parsing.py` and
   `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
-  `binder_mods:`, `teacher:` and `student:` sections. The optional
+  `binder_mods:`, `teacher:` and `student:` sections. `chunk_mod_parsing.py`
+  parses a `chunk_mods:` section into named chunk-mod chains for the
+  chunked model (`chunk_inputs/README.md`); no run config reads it yet. The optional
   `teacher:` section becomes `RunConfig.teacher` (`TeacherViews`, one
   teacher per student split, see `../teacher/README.md`): none of its
   games may be held out, and no view may keep card tiers its split cannot

@@ -42,6 +42,38 @@ mods" and hands the batch to the model.
   passed in; a run checks statistics with `statistics.stamp.require_fits(
   statistics_stamp_of(tables, holdout, tables.games))`.
 
+- `chunk_mod_building.py`: `ChunkModContext.of(tables, card_snapshots,
+  holdout, statistics)`, what a mod spec is built against: the tables,
+  the run's key statistics (checked with `require_fits`; may be None) and
+  `lending_rows` (each training game's TRAIN-tier rows, from
+  `ChunkTables.train_rows_of`). `SpecOf[T]`, the spec protocol
+  (`built(context) -> T`), `ChunkModSpec = SpecOf[ChunkMod]`, the
+  `BuiltAsIs` mixin for specs that need nothing from the run, and
+  `chain_of(specs, context)`, a config chain built into ChunkMods.
+- `chunk_selections.py`: which real chunks (weight > 0) an edit touches.
+  `RateSelection(rate)` per chunk; `CountSelection(low, high)` per card;
+  `KeyGroupSelection.of(registry, groups_by_game, device)`, one key group
+  per card drawn by its chance; `DeckKeyGroupsSpec` builds that from
+  `deck_key_groups_for` (`src/dojos/augmentation_defaults.py`) for every
+  game of the tables. A non-empty group naming none of its game's keys is
+  refused (so deck groups refuse a whole-card run).
+- `chunk_edits.py`: `SelectedEdit(selection, edit)`, the ChunkMod, and
+  its spec. Edits: `DropEdit` (weight 0), `DimEdit(low=0.25, high=0.75)`
+  (weight times a draw), `MaskEdit` (the key's masked chunk; chunks the
+  game cannot mask are left alone), `KeyMeanBlendSpec(low=0, high=1)` ->
+  `KeyMeanBlend` (toward the key's centre; needs statistics) and
+  `KeyScaledNoiseSpec(std=0.1)` -> `KeyScaledNoise` (Gaussian times the
+  key's scale; ones without statistics or scales). Centres and scales are
+  `KeyNormalization.from_statistics(..., GLOBAL_FALLBACK)`'s buffers.
+- `chunk_slot_mods.py`: `ShuffleChunks` (a random slot order per card)
+  and `BorrowSpec(low=1, high=2, source=SAME_GAME)` -> `BorrowChunks`:
+  per card, up to `high` free slots (weight 0, in slot order) each get a
+  chunk of a random lending card, at weight 1; `ANY_GAME` draws a lending
+  game per slot. A batch of a game that lends nothing is refused with
+  SAME_GAME.
+- `chunk_draws.py`: the draws the mods share (`counts_per_card`,
+  `uniform_between`).
+
 ## How it works
 
 ```mermaid
@@ -61,9 +93,15 @@ flowchart LR
   model's live `embed(cards)` later reads the same rows (a padded text
   encoder's output shifts slightly with its batch; the cache pins each
   text's first encode).
+- **Mods on the device.** Every mod returns a new batch, draws only from
+  the caller's generator and reads no device value (checked on ROCm under
+  `torch.cuda.set_sync_debug_mode("error")`). A config names chains of
+  specs (`config_parsing/chunk_mod_parsing.py`); `chain_of` builds them
+  once per run.
 - **No leak through statistics.** Only TRAIN-tier cards of training games
   are fitted; held-out games are neither fitted nor stamped, and their
-  keys get the model's unseen-key policy.
+  keys get the model's unseen-key policy. Borrowing lends only the same
+  TRAIN-tier rows.
 
 ## How to run
 
@@ -78,4 +116,26 @@ statistics = fit_key_statistics(tables, card_snapshots, holdout, scale_floor=1e-
 assembler = CardAssembler(tables, extra_slots=4)
 batch = assembler.assemble(GameId.MTG, rows, (), generator)   # rows: int64 [B] on cuda
 embeddings = model(batch)
+
+# Mods: specs from a config's chunk_mods section, built once per run
+context = ChunkModContext.of(tables, card_snapshots, holdout, statistics)
+chains = parse_chunk_mod_chains(top.optional_section("chunk_mods"))
+mods = chain_of(chains["deck_masked"], context)
+batch = assembler.assemble(GameId.MTG, rows, mods, generator)
+```
+
+A `chunk_mods:` section:
+
+```yaml
+chunk_mods:
+  deck_masked:
+    - {kind: mask, select: {kind: deck_key_groups}}
+    - {kind: drop, select: {kind: rate, rate: 0.1}}
+  jittered:
+    - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 2}}
+    - {kind: blend, select: {kind: rate, rate: 0.1}}
+    - {kind: noise, std: 0.1, select: {kind: rate, rate: 0.2}}
+    - {kind: borrow, low: 1, high: 2, source: same_game}
+    - {kind: shuffle}
+  canonical: []
 ```

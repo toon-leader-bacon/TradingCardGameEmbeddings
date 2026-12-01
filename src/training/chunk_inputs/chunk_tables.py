@@ -10,9 +10,11 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping
 
+import numpy as np
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
 from src.encoder_model.chunked.key_registry import KeyRegistry
@@ -20,11 +22,14 @@ from src.encoder_model.feature_cache.frozen_stage_fingerprint import (
     FrozenStageFingerprint,
 )
 from src.schema.game_id import GameId
+from src.schema.holdout import CardTier, HoldoutSpec
 from src.training.chunk_inputs.game_chunks import (
     GameChunks,
     build_game_chunks,
     key_registry_of,
 )
+
+_TRAIN_TIER = frozenset({CardTier.TRAIN})
 
 
 @dataclass(frozen=True, eq=False)
@@ -127,3 +132,38 @@ class ChunkTables:
             held = ", ".join(sorted(g.value for g in self.games))
             raise ValueError(f"no X for {game.value}; the tables hold {held}")
         return chunks
+
+    def train_rows_of(
+        self, card_snapshots: Mapping[GameId, CardSnapshot], holdout: HoldoutSpec
+    ) -> dict[GameId, torch.Tensor]:
+        """Each training game's TRAIN-tier card rows (the tables' games less
+        holdout's held-out games): the only rows key statistics are fitted
+        on and chunks are borrowed from.
+
+        Inputs: card_snapshots (at least each training game's, the ones
+            its X was built from); holdout.
+        Output: dict game -> int64 rows on the tables' device (possibly
+            empty), in the tables' game order.
+        Side effects: none (one holdout.tier_of per card).
+        Exceptions: ValueError if no game is a training game, or a
+            training game's card snapshot is missing or not its X's.
+
+        Example:
+            >>> tables.train_rows_of(card_snapshots, holdout)[GameId.MTG].shape
+            torch.Size([27733])
+        """
+        games = [game for game in self.games if game not in holdout.held_out_games]
+        if not games:
+            raise ValueError("every game of the tables is held out")
+        result: dict[GameId, torch.Tensor] = {}
+        for game in games:
+            card_snapshot = card_snapshots.get(game)
+            if card_snapshot is None:
+                raise ValueError(f"no card snapshot for training game {game.value}")
+            if card_snapshot.stamp != self.games[game].stamp.card_snapshot:
+                raise ValueError(
+                    f"{game.value}'s card snapshot is not the one its X used"
+                )
+            rows = np.flatnonzero(card_snapshot.tier_mask(holdout, _TRAIN_TIER))
+            result[game] = torch.from_numpy(rows).to(self.device)
+        return result

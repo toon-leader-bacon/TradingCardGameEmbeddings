@@ -16,7 +16,6 @@ card and never count.
 
 from typing import Iterable, Mapping, NamedTuple
 
-import numpy as np
 import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
@@ -27,10 +26,8 @@ from src.encoder_model.chunked.key_statistics import (
     KeyStatisticsStamp,
 )
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import HoldoutSpec
 from src.training.chunk_inputs.chunk_tables import ChunkTables
-
-_TRAIN_TIER = frozenset({CardTier.TRAIN})
 
 
 class _KeyMoments(NamedTuple):
@@ -96,7 +93,7 @@ def fit_key_statistics(
     # Validate inputs; the training games and their TRAIN-tier rows
     if scale_floor is not None and not scale_floor > 0:
         raise ValueError(f"scale_floor must be > 0, got {scale_floor}")
-    train_rows = _train_rows_of(tables, card_snapshots, holdout)
+    train_rows = tables.train_rows_of(card_snapshots, holdout)
 
     # Sum, square-sum and count each key's chunk vectors over every game
     moments = _key_moments(tables, train_rows)
@@ -106,35 +103,6 @@ def fit_key_statistics(
     # Per key and global: the mean, and the floored deviation as the scale
     stamp = statistics_stamp_of(tables, holdout, train_rows.keys())
     return _statistics_of(tables.registry, moments, stamp, scale_floor)
-
-
-def _train_rows_of(
-    tables: ChunkTables,
-    card_snapshots: Mapping[GameId, CardSnapshot],
-    holdout: HoldoutSpec,
-) -> dict[GameId, torch.Tensor]:
-    """Each training game's TRAIN-tier card rows, int64 on the tables'
-    device.
-
-    Private helper - single consumer is fit_key_statistics.
-    Inputs: as fit_key_statistics. Output: dict game -> rows.
-    Side effects: none.
-    Exceptions: ValueError if no game is a training game, or a training
-        game's card snapshot is missing or not its X's.
-    """
-    games = [game for game in tables.games if game not in holdout.held_out_games]
-    if not games:
-        raise ValueError("every game of the tables is held out; nothing to fit")
-    result: dict[GameId, torch.Tensor] = {}
-    for game in games:
-        card_snapshot = card_snapshots.get(game)
-        if card_snapshot is None:
-            raise ValueError(f"no card snapshot for training game {game.value}")
-        if card_snapshot.stamp != tables.chunks_of(game).stamp.card_snapshot:
-            raise ValueError(f"{game.value}'s card snapshot is not the one its X used")
-        rows = np.flatnonzero(card_snapshot.tier_mask(holdout, _TRAIN_TIER))
-        result[game] = torch.from_numpy(rows).to(tables.device)
-    return result
 
 
 def _key_moments(

@@ -463,7 +463,10 @@ defeated the feature cache (2026-10-21); a run config can still add
 `raw_content` keys, so they follow the game's card-binder ingestion stage;
 each mainly masks the field that nearly identifies a card's deck (Gwent
 `faction`, STS2 `color`), so same-deck positives cannot be matched on that
-field alone. A `ModSpec` is a frozen recipe; each dojo builds its own mods
+field alone. `deck_key_groups_for(game)` gives the same tables to the
+chunk mods (`src/training/chunk_inputs/`) as top-level key groups and
+their chances: a nested path masks its whole top-level key, and outcomes
+that collapse to one group add their chances. A `ModSpec` is a frozen recipe; each dojo builds its own mods
 from it, with its own seed and tally. Every catalog dojo takes its game's
 defaults (`src/training/dojo_recipes/augmentations.py`): a contrastive dojo as its whole
 pipeline, a metric dojo after its own task mods (`GenericDojo.append_mods`),

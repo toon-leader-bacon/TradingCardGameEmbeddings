@@ -264,23 +264,29 @@ def _standard_augmentations(masks: DropTable[FieldMask]) -> tuple[ModSpec, ...]:
     )
 
 
+# Each game's deck-defining mask table: the one source of both the object
+# trainer's default augmentations and the chunk mods' key groups
+_DECK_MASKS: Mapping[GameId, DropTable[FieldMask]] = {
+    GameId.GWENT: _GWENT_MASKS,
+    GameId.SLAY_THE_SPIRE_2: _STS2_MASKS,
+    GameId.FLESH_AND_BLOOD: _FAB_MASKS,
+    GameId.MTG: _MTG_MASKS,
+    GameId.POKEMON: _POKEMON_MASKS,
+    GameId.DOMINION: _DOMINION_MASKS,
+    GameId.HEARTHSTONE: _HEARTHSTONE_MASKS,
+    GameId.ONE_PIECE: _ONE_PIECE_MASKS,
+    GameId.DIGIMON: _DIGIMON_MASKS,
+    GameId.GUNDAM: _GUNDAM_MASKS,
+    GameId.DRAGON_BALL_FUSION_WORLD: _DB_FUSION_WORLD_MASKS,
+    GameId.DRAGON_BALL_MASTERS: _DB_MASTERS_MASKS,
+    GameId.BATTLE_SPIRITS_SAGA: _BATTLE_SPIRITS_SAGA_MASKS,
+    GameId.STAR_WARS_UNLIMITED: _STAR_WARS_UNLIMITED_MASKS,
+    GameId.LORCANA: _LORCANA_MASKS,
+    GameId.YUGIOH: _YUGIOH_MASKS,
+}
+
 DEFAULT_AUGMENTATIONS: Mapping[GameId, tuple[ModSpec, ...]] = {
-    GameId.GWENT: _standard_augmentations(_GWENT_MASKS),
-    GameId.SLAY_THE_SPIRE_2: _standard_augmentations(_STS2_MASKS),
-    GameId.FLESH_AND_BLOOD: _standard_augmentations(_FAB_MASKS),
-    GameId.MTG: _standard_augmentations(_MTG_MASKS),
-    GameId.POKEMON: _standard_augmentations(_POKEMON_MASKS),
-    GameId.DOMINION: _standard_augmentations(_DOMINION_MASKS),
-    GameId.HEARTHSTONE: _standard_augmentations(_HEARTHSTONE_MASKS),
-    GameId.ONE_PIECE: _standard_augmentations(_ONE_PIECE_MASKS),
-    GameId.DIGIMON: _standard_augmentations(_DIGIMON_MASKS),
-    GameId.GUNDAM: _standard_augmentations(_GUNDAM_MASKS),
-    GameId.DRAGON_BALL_FUSION_WORLD: _standard_augmentations(_DB_FUSION_WORLD_MASKS),
-    GameId.DRAGON_BALL_MASTERS: _standard_augmentations(_DB_MASTERS_MASKS),
-    GameId.BATTLE_SPIRITS_SAGA: _standard_augmentations(_BATTLE_SPIRITS_SAGA_MASKS),
-    GameId.STAR_WARS_UNLIMITED: _standard_augmentations(_STAR_WARS_UNLIMITED_MASKS),
-    GameId.LORCANA: _standard_augmentations(_LORCANA_MASKS),
-    GameId.YUGIOH: _standard_augmentations(_YUGIOH_MASKS),
+    game: _standard_augmentations(masks) for game, masks in _DECK_MASKS.items()
 }
 
 
@@ -295,3 +301,29 @@ def default_augmentations_for(game: GameId) -> tuple[ModSpec, ...]:
         ['WeightedFieldMaskSpec', 'RandomKeyMaskSpec']
     """
     return DEFAULT_AUGMENTATIONS.get(game, ())
+
+
+def deck_key_groups_for(game: GameId) -> dict[frozenset[str], float]:
+    """game's deck-defining mask table as top-level key groups and their
+    chances: each FieldMask outcome becomes the set of its paths' first
+    steps (a nested path such as FaB's ("back_face", "name") masks its
+    whole top-level key), and outcomes that become the same set add their
+    chances. The empty set is "mask nothing". {} for a game with no table.
+
+    Inputs: game. Output: dict key group -> chance (summing to 1).
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> deck_key_groups_for(GameId.GUNDAM)[frozenset({"color"})]
+        0.45
+    """
+    table = _DECK_MASKS.get(game)
+    if table is None:
+        return {}
+    result: dict[frozenset[str], float] = {}
+
+    # Each outcome's top-level keys; equal groups add their chances
+    for mask, chance in table.outcome_probabilities().items():
+        group = frozenset(str(path[0]) for path in mask.paths)
+        result[group] = result.get(group, 0.0) + chance
+    return result
