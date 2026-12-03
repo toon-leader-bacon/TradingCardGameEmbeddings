@@ -50,6 +50,10 @@ directly here are shared by more than one family (or, like
     analysis on the view gives its centered-cosine variant, one shared
     transform instead of a per-analysis option: encoders differ in mean
     cosine (0.53 to 0.99), which confounds raw-cosine comparisons.
+    `per_game=True` subtracts each card's own game mean instead, which
+    also removes each game's offset from the global mean: the view for
+    within-game analyses (deck AUC). It erases what separates games, so
+    game-label analyses on it mean nothing.
   - [embedding_table_metadata.py](embedding/embedding_table_metadata.py):
     `EmbeddingTableMetadata`, what produced a table (encoder label,
     checkpoint, width, binder version per game, time), with its lossless

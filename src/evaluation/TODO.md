@@ -54,11 +54,13 @@ docstring.
 - **Paired per-deck comparison across encoders**, from each encoder's
   `per_deck.csv` (same decks within one evaluation run): a per-deck
   difference and its interval says more than two overlapping intervals.
-- **Per-game centered cosine.** `CenteredEmbeddingTable` subtracts the
-  table's mean over every game (`run_evaluation.py` writes each
-  analysis's centered variant under `intrinsic/<encoder>.centered/`).
-  Deck AUC compares within one game, so a global mean leaves each game's
-  own offset; a per-game mean would remove it.
+- **Write per-game centered deck AUC from `run_evaluation.py`.** The
+  view is built (`CenteredEmbeddingTable(table, per_game=True)`, which
+  subtracts each card's own game mean). `run_evaluation.py` still writes
+  only the global centered variant, under `intrinsic/<encoder>.centered/`;
+  add deck AUC on the per-game view (e.g. `<encoder>.game_centered/`). Not
+  the game-label analyses: per-game centering erases what separates games.
+  Waits on the dojo refactor, since that script builds dojos.
 
 ## run_evaluation.py: held-out dojos, cards and games
 
