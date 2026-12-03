@@ -16,7 +16,7 @@ Shared by every source:
 - `download_utils.py`: stream-to-disk GETs with retries
   (`download_to_file`, `download_to_string`, `call_with_retries`) and
   `paced_get` (a paced GET that returns tolerated statuses such as 404
-  and waits out 429s by Retry-After), manifest-tracked appends for
+  and waits out 429s by Retry-After or RateLimit), manifest-tracked appends for
   resumable crawls (`read_manifest`, `append_with_manifest`), and the
   pruning helpers `pick_keys` and `require_int`, and the digest checks
   `sha256_of` and `check_sha256` (deletes the file on a mismatch).

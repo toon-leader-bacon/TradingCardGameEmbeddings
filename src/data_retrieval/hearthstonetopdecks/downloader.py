@@ -48,7 +48,7 @@ from tqdm import tqdm
 
 from src.data_retrieval.download_utils import (
     append_with_manifest,
-    call_with_retries,
+    paced_get,
     read_manifest,
 )
 from src.data_retrieval.downloader import Downloader
@@ -56,8 +56,6 @@ from src.data_retrieval.rate_limiter import RateLimiter
 
 _logger = logging.getLogger(__name__)
 
-_REQUEST_TIMEOUT_SECONDS = 60
-_MAX_FETCH_ATTEMPTS = 3  # 1 initial try + up to 2 retries
 # A deck page link on a listing page: href="/decks/<slug>/" (the
 # listing's own /decks/page/<n>/ links have a second path segment)
 _DECK_LINK_PATTERN = re.compile(r'href="(/decks/[^"/]+/)"')
@@ -181,7 +179,7 @@ class HearthstoneTopDecksDownloader(Downloader):
             if deck_url in already_downloaded:
                 continue
             try:
-                page_html = self._get_with_retries(deck_url).text
+                page_html = paced_get(deck_url, rate_limiter=self.rate_limiter).text
             except requests.RequestException as error:
                 _logger.warning("HSTD deck page %s failed: %s", deck_url, error)
                 continue
@@ -197,37 +195,18 @@ class HearthstoneTopDecksDownloader(Downloader):
         last page (a 404).
 
         Inputs: page (1-based). Output: absolute deck page URLs.
-        Side effects: paced request(s), see _get_with_retries.
-        Exceptions: as _get_with_retries.
+        Side effects: paced request(s), see paced_get.
+        Exceptions: as paced_get.
         """
-        response = self._get_with_retries(
-            f"{self.site_url}/decks/page/{page}/", allow_not_found=True
+        response = paced_get(
+            f"{self.site_url}/decks/page/{page}/",
+            rate_limiter=self.rate_limiter,
+            tolerated_statuses=frozenset({404}),
         )
         if response.status_code == 404:
             return []
         deck_paths = _DECK_LINK_PATTERN.findall(response.text)
         return [f"{self.site_url}{path}" for path in dict.fromkeys(deck_paths)]
-
-    def _get_with_retries(
-        self, url: str, allow_not_found: bool = False
-    ) -> requests.Response:
-        """GET url, paced, retrying via call_with_retries.
-
-        Inputs: url; allow_not_found (return a 404 instead of raising,
-            and don't retry it).
-        Output: the 2xx response (or the 404, if allowed).
-        Side effects: paced request(s); sleeps between attempts.
-        Exceptions: the last requests.RequestException.
-        """
-
-        def _attempt() -> requests.Response:
-            self.rate_limiter.wait()
-            response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-            if not (allow_not_found and response.status_code == 404):
-                response.raise_for_status()
-            return response
-
-        return call_with_retries(_attempt, max_attempts=_MAX_FETCH_ATTEMPTS)
 
     def _write_deck_urls(self, deck_urls: list[str]) -> None:
         """Overwrite deck_urls.txt with one URL per line.
