@@ -11,7 +11,7 @@ numbers across three copies risk silently drifting apart. See
 src/data_retrieval/README.md.
 
 Retries (added once a second source needed the same retry-on-failure
-loop as PlayGwentDownloader's private _get_with_retries) are built in
+loop as PlayGwentDownloader's old private _get_with_retries) are built in
 here rather than left to each caller. download_to_string() was added
 alongside it once a two-phase downloader (sts_gg) needed to inspect a
 paginated list endpoint's parsed body before deciding whether to keep
