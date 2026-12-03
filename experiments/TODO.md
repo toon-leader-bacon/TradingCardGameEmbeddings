@@ -227,8 +227,11 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   One per contrastive dojo, trained at the head learning rate. Not yet
   tried in a run.
 - **Track geometry every round** (code, small). Log raw and centered
-  cos, same-game vs. cross-game, over a fixed card set at each TEST pass
-  (`2026-10-09_model_by_diet/analysis/embedding_scale.py` does it offline).
+  cos, same-game vs. cross-game, over a fixed card set at each TEST pass.
+  The measurement is built as `EmbeddingGeometry`
+  (`src/evaluation/intrinsic/embedding_geometry.py`, on an embedding
+  table); calling it from the trainer each round waits on the dojo
+  refactor.
 
 ### Getting more steps to each head
 

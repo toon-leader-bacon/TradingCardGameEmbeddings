@@ -27,6 +27,13 @@ directly here are shared by more than one family (or, like
   how many directions the embedding really uses (`effective_rank`,
   `effective_rank_fraction`, `top1_variance_share`,
   `top5_variance_share`). Flags dimensional collapse.
+- [embedding_geometry.py](embedding_geometry.py): `EmbeddingGeometry`,
+  label-free and unsampled: how much of the embedding is one shared
+  offset (`offset_norm`, `offset_share`, `mean_norm`) and the mean cosine
+  over all pairs, within games and across games, raw and centered
+  (`mean_cosine`, `same_game_cosine[.<game>]`, `cross_game_cosine`, each
+  also `_centered`). Exact from per-game sums of unit vectors, so
+  O(cards x width).
 
 - [embedding/](embedding/): cards to stored vectors.
   - [select_corpus.py](embedding/select_corpus.py): `CorpusSpec` (games,
