@@ -164,6 +164,14 @@ directly here are shared by more than one family (or, like
     `anchor_aucs`, one deck's scoring.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
     from every game's deck scores.
+  - [paired_deck_comparison.py](deck_retrieval/paired_deck_comparison.py):
+    `compare_deck_aucs(candidate_csv, baseline_csvs)`, one encoder against
+    one or more baselines (averaged per deck, e.g. control seeds), paired
+    deck by deck from their `per_deck.csv` files: `delta_deck_auc` with a
+    bootstrap interval (decks resampled within each game), per game and
+    per tier, `candidate_wins`, and the paired/unpaired deck counts. Not an
+    `EmbeddingAnalysis`: it reads results, not a table.
+    `scripts/compare_deck_auc.py` runs it from the command line.
 
 ## How it works
 

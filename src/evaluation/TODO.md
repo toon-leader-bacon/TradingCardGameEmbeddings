@@ -51,9 +51,6 @@ docstring.
   their runs are re-scored here. Numbers differ slightly from theirs:
   VALIDATION decks only, every same-game negative instead of a small
   pool, and ties counted 1/2.
-- **Paired per-deck comparison across encoders**, from each encoder's
-  `per_deck.csv` (same decks within one evaluation run): a per-deck
-  difference and its interval says more than two overlapping intervals.
 - **Write per-game centered deck AUC from `run_evaluation.py`.** The
   view is built (`CenteredEmbeddingTable(table, per_game=True)`, which
   subtracts each card's own game mean). `run_evaluation.py` still writes
