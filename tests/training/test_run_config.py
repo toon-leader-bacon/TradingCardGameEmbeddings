@@ -190,6 +190,13 @@ class TestParseRunConfig:
             5, "cosine", 0.1
         )
 
+    def test_a_wsd_lr_schedule_is_parsed(self) -> None:
+        schedule = {"decay": "wsd", "min_lr_fraction": 0.1, "decay_fraction": 0.2}
+        config = parse_run_config(_with(["phases", 0, "lr_schedule"], schedule))
+        assert config.plan.phases[0].lr_schedule == LearningRateSchedule(
+            decay="wsd", min_lr_fraction=0.1, decay_fraction=0.2
+        )
+
     def test_an_unknown_lr_decay_is_refused(self) -> None:
         document = _with(["phases", 0, "lr_schedule"], {"decay": "step"})
         with pytest.raises(ValueError, match="decay"):

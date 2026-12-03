@@ -264,8 +264,9 @@ class Phase:
     max_grad_norm: gradients are clipped to this norm; a non-finite
         gradient skips the step instead of poisoning the weights.
     lr_schedule: the multiplier on encoder_lr and head_lr over the
-        phase's max_rounds x steps_per_round steps (warmup, then constant
-        or cosine decay); the default keeps both rates constant.
+        phase's max_rounds x steps_per_round steps (warmup, then constant,
+        cosine or warmup-stable-decay); the default keeps both rates
+        constant.
     """
 
     name: str

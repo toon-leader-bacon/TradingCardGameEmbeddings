@@ -257,13 +257,18 @@ cells take the objective; the catalog binds it in `_constructor_for`.
 **Learning-rate schedule:** a phase's optional `lr_schedule:` section
 (`LearningRateSchedule`, `learning_rate_schedule.py`) scales its
 `encoder_lr` and `head_lr` alike: `warmup_steps` (linear from near 0,
-default 0), then `decay: constant` (the default) or `cosine`, which
+default 0), then `decay: constant` (the default), `cosine`, which
 falls to `min_lr_fraction` of the base rate at the phase's last possible
 step (`max_rounds × steps_per_round`; saturation can end the phase
-before the decay finishes). The step count includes skipped and failed
+before the decay finishes), or `wsd` (warmup-stable-decay), which holds
+the full rate and then falls linearly to `min_lr_fraction` over the last
+`decay_fraction` (default 0.1) of the steps after the warmup, ending at
+that same last step. With `wsd` a plateau in the TEST loss is not the
+schedule's doing until the decay starts. The step count includes skipped and failed
 steps, so the schedule follows the budget. A phase with a schedule logs
 its multiplier at the end of each round. Example:
-`lr_schedule: {warmup_steps: 500, decay: cosine, min_lr_fraction: 0.1}`.
+`lr_schedule: {warmup_steps: 500, decay: cosine, min_lr_fraction: 0.1}`, or
+`lr_schedule: {warmup_steps: 500, decay: wsd, decay_fraction: 0.2}`.
 
 **Saturation:** a dojo whose normalized TEST loss has stopped improving
 (no gain larger than `epsilon` for `patience_rounds` rounds) leaves the

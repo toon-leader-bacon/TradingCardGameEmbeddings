@@ -341,9 +341,10 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   arm is masked? Only T was ablated.
 - **Seeds** (config-only) for whichever arm wins next; the 0.02 margin
   has never been measured against seed spread.
-- **Warmup-stable-decay schedule** (code, small:
+- **Warmup-stable-decay schedule** (config-only now: built 2026-12-03 as
+  `lr_schedule: {decay: wsd, decay_fraction: 0.1}`,
   `src/training/learning_rate_schedule.py`; MiniCPM, arXiv:2404.06395),
-  so a plateau can be told apart from the decay.
+  so a plateau can be told apart from the decay. Not yet tried in a run.
 - **Dominion's deck AUC** (analysis): several unrelated encoders score
   below chance on it, including a near-exact fit of the teacher; check
   the metric before trusting per-game Dominion numbers.
