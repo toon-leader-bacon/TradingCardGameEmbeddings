@@ -54,13 +54,11 @@ docstring.
 - **Paired per-deck comparison across encoders**, from each encoder's
   `per_deck.csv` (same decks within one evaluation run): a per-deck
   difference and its interval says more than two overlapping intervals.
-- ~~**Centered cosine**: subtract the table's mean vector before every
-  cosine analysis (deck AUC included), as one shared vector transform
-  rather than per analysis. Raised by the r2 referee.~~ Done 2026-12-03:
-  `CenteredEmbeddingTable`; `run_evaluation.py` writes every analysis's
-  centered variant under `intrinsic/<encoder>.centered/`. Open: a
-  per-game mean (deck AUC compares within one game, so a global mean
-  leaves each game's own offset).
+- **Per-game centered cosine.** `CenteredEmbeddingTable` subtracts the
+  table's mean over every game (`run_evaluation.py` writes each
+  analysis's centered variant under `intrinsic/<encoder>.centered/`).
+  Deck AUC compares within one game, so a global mean leaves each game's
+  own offset; a per-game mean would remove it.
 
 ## run_evaluation.py: held-out dojos, cards and games
 
@@ -109,7 +107,7 @@ report 1 in its `reviews/`):
   half the held-out heads (51 of 104) and a fifth of the Gwent heads (32
   of 156) hit their best TEST in the last round. Either stop on plateau, or
   flag dojos whose best round is the last, so a learning-speed difference
-  isn't read as a ceiling.
-- ~~**Centered-cosine variants** of the cosine-based analyses
-  (nearest-centroid, cluster agreement, deck AUC).~~ Done 2026-12-03 (see
-  "Centered cosine" above).
+  isn't read as a ceiling. `run_evaluation.py`'s own extrinsic budget
+  already stops on plateau (patience 3, up to 60 rounds of 50 steps); the
+  experiment scripts' fixed budgets do not, and nothing flags a head
+  whose best round is its last.

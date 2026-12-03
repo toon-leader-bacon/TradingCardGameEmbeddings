@@ -19,16 +19,11 @@ this list is about runs and comparisons.
 
 ## Series
 
-- [ ] **1. Model × diet (first real series).** Single-card and multi-card
-  models, each trained on three diets: contrastive only, metric dojos
-  only, and 50/50 (per-dojo diet weights, so the contrastive keys
-  together are drawn half the time in expectation). ModernBERT frozen,
-  `residual_mlp` head, both models about 2.9M trainable parameters (sizes
-  in the series notebook). Both models get the same
-  contrastive dojos: all five training styles, each style equally often
-  (series 2 then separates them). Configs and notebook: [2026-10-09_model_by_diet](2026-10-09_model_by_diet/NOTEBOOK.md). 6 runs
-  plus 2 controls, evaluated together (8 encoders fit the learning-curve
-  plots).
+- **1. Model × diet** ran as
+  [2026-10-11_model_by_diet_r2](2026-10-11_model_by_diet_r2/NOTEBOOK.md)
+  (concluded 2026-10-14; the first attempt,
+  [2026-10-09_model_by_diet](2026-10-09_model_by_diet/NOTEBOOK.md), was
+  halted). Its follow-ups are under "From model_by_diet_r2" below.
 - [ ] **2. Contrastive styles against each other.** Single-card,
   cross-slice card match, slice match, missing card, odd one out
   (`plans/multi_card_contrastive_dojos.md`). Card in contexts is not an
@@ -117,8 +112,13 @@ Proposed experiments:
   start, at equal steps.
 - [ ] **C. Why metric training collapses.** Smaller heads; per-card
   against run- and deck-level metric dojos, trained separately.
-- [ ] **D. Train from cached frozen features**, for throughput. Check the
-  results match an uncached run.
+- [ ] **D. Train from cached frozen features**, for throughput. The
+  cache is built and its cheap half measured in
+  [2026-10-21_cache_shakeout](2026-10-21_cache_shakeout/NOTEBOOK.md)
+  (awaiting review): cached vs uncached TEST losses differ by a median
+  0.032, under the 0.056 seed-only gap; TEST passes run 10-12x faster,
+  steps only 1.21x (default mods leave most texts uncacheable). Open:
+  the review, and a full-length cached run against an uncached one.
 - [ ] **E. Seeds** of `single_contrastive`, `multi_contrastive` and
   `single_mixed`, before any model or diet ranking is trusted.
 - [ ] **F. A finite pool of augmentations (offline augmentation).**
@@ -128,8 +128,10 @@ Proposed experiments:
   (`plans/frozen_feature_cache.md`). The question: how small can K be
   before the regularization benefit is lost? Arms: K = 1, 2, 4, 8, 16
   against fresh-per-draw and against mods off, same diet and steps.
-  Needs D's cache, plus a per-card seed pool in the mods
-  (`src/dojos/mods/`).
+  The code is built: D's cache, and bounded variants in the three
+  card-field mods (`{kind: ..., variants: N}`,
+  `src/dojos/mods/variant_seeds.py`); `src/dojos/TODO.md` has the
+  follow-ups.
 - [ ] Contrastive-only at 10k steps, to separate "metric hurts" from
   "mixed gets half the contrastive steps".
 - [ ] Probe the per-round checkpoints: is the trade between deck AUC and
@@ -206,10 +208,6 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 
 ### The shared offset and the contrastive dojos
 
-- **Contrastive-only control first** (config-only). `multi_contrastive`
-  with the LayerNorm, 2-3 rounds. If contrastive cannot leave chance
-  even alone, mixing is not the cause; if it can, the mixed diet is
-  starving it (20 steps per contrastive dojo per round today).
 - **Center the frozen features** (code, small). ModernBERT is frozen, so
   its mean pooled vector over the card binder is a constant: compute it
   once and subtract it (optionally whiten, "all-but-the-top") before the
@@ -313,12 +311,9 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 
 ### Architecture
 
-- **Remove the shared direction** (code). The LayerNorm fixes the scale
-  but does not stop all cards sharing one direction. One fix: center
-  the pooled ModernBERT features with a running mean before the head,
-  as in whitening / "all-but-the-top". Track it with mean pairwise cos
-  (`2026-10-09_model_by_diet/analysis/embedding_scale.py`). Token
-  whitening is built; see "Center the frozen features" above.
+- **Remove the shared direction**: see "The shared offset and the
+  contrastive dojos" above (token whitening and centering before the
+  cosine are built; whitening the pooled vector is open).
 - **Token-level head; thawing ModernBERT's top layers**: see
   `src/encoder_model/TODO.md` and series 3.
 

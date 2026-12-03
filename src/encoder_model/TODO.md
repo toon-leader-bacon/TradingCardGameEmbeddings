@@ -1,13 +1,15 @@
 # TODO (encoder_model): beyond the frozen linear baseline
 
 Started 2026-09-29. Every run so far uses a frozen pretrained text
-encoder (`answerdotai/ModernBERT-base`), mean pooling and a small head.
-Mean pooling a masked-LM's token states blurs exactly the details cards
-turn on (a 7 vs an 8, which keyword attaches to which clause, negation),
-and no depth after the pool can recover them. The trainable poolings in
-`pooling/` (multi-query attention, transformer layers over the tokens)
-exist but are not yet compared; see `README.md` and
-`experiments/TODO.md`.
+encoder (`answerdotai/ModernBERT-base`), token whitening, mean pooling
+and a small head. Mean pooling a masked-LM's token states blurs exactly
+the details cards turn on (a 7 vs an 8, which keyword attaches to which
+clause, negation), and no depth after the pool can recover them. The
+2026-10-10 pooling pilot compared the trainable poolings in `pooling/`
+(multi-query attention, transformer layers over the tokens): they added
+little over whitened mean pooling for deck signal, though unwhitened
+4-query attention kept numeric fields best. Two arms are still open; see
+`experiments/TODO.md`, "Pooling and whitening".
 
 - [ ] **Consider alternative text encoders.** ModernBERT-base was chosen
   in `src/training/Notes.md` (license, 8k context, code-heavy
