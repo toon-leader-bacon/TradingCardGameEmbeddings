@@ -35,9 +35,9 @@ Work for the switch:
    "costInk"); One Piece rarity is a code ("SR"); list fields are one
    ";"-joined string ("Straw Hat Crew;Supernovas"), so LIST fields need
    splitting.
-3. Bug: Riftbound's type key is "Card Type" (space), but
-   `tcgcsv/catalog.py` reads only "CardType", so every Riftbound card
-   would come in untyped.
+3. ~~Bug: Riftbound's type key is "Card Type" (space), but
+   `tcgcsv/catalog.py` reads only "CardType".~~ Fixed 2026-12-03: the
+   reader takes either spelling.
 4. Re-ingest the binders (re-ingest, don't migrate), then rename the
    pipeline source-neutral and retire `src/data_retrieval/tcgjson/`.
 
