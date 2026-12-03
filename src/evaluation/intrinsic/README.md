@@ -99,6 +99,12 @@ directly here are shared by more than one family (or, like
     `LabelCompactness`: `silhouette`, and `nearest_centroid_accuracy`
     with leave-one-out centroids (a card never votes for itself) next to
     its `majority_baseline`. Needs some label with two or more cards.
+  - [knn_label_accuracy.py](label_agreement/knn_label_accuracy.py):
+    `KnnLabelAccuracy`: `knn_accuracy_k<k>` (cosine k-NN majority vote,
+    ties to the closest card's label) next to `majority_baseline`. Leave-
+    one-out by default; with `query_games`, transfer: those games' cards
+    are labeled from the other games' cards only (`query_label_coverage`:
+    the share of queries whose label the references have at all).
 
 - [projection/](projection/): an illustrative t-SNE picture; report it
   next to a numeric analysis. Samples through `label_agreement/`'s
@@ -121,7 +127,7 @@ directly here are shared by more than one family (or, like
     (`len(series)`): only three colors stay distinguishable in a scatter
     for color-blind readers, so a custom `series` must be re-validated.
 
-  The three label-using analyses work on unit-length vectors, so distances
+  The label-using analyses work on unit-length vectors, so distances
   rank pairs like cosine distance, and all report `n_cards` and `n_labels`
   (`LabeledSample.size_scalars`) - a convention for label-using analyses,
   not something the Protocol enforces.

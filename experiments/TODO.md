@@ -350,8 +350,11 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 - **Dominion's deck AUC** (analysis): several unrelated encoders score
   below chance on it, including a near-exact fit of the teacher; check
   the metric before trusting per-game Dominion numbers.
-- **Gwent kNN and fresh heads** (code, `src/evaluation`): the transfer
-  measures planned in teacher_vs_real_pairs but never built.
+- **Gwent kNN and fresh heads** (`src/evaluation`): the transfer
+  measures planned in teacher_vs_real_pairs. kNN is built
+  (`KnnLabelAccuracy`, leave-one-out or `query_games` transfer, intrinsic
+  `label_agreement/`); Gwent fresh heads are not, and wait on the dojo
+  refactor.
 - **Throughput gap** (engineering, an `architect` session): the real
   trainer runs 10k steps in 7-30 min where an offline loop on the same
   cached features takes 25-70 s.
