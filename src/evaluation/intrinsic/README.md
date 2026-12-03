@@ -43,6 +43,13 @@ directly here are shared by more than one family (or, like
     tables over the same corpus. Every `add()` is committed before it
     returns, and a stored table is always finite
     (`require_finite_vectors`, `NonFiniteEmbeddingError`).
+  - [centered_embedding_table.py](embedding/centered_embedding_table.py):
+    `EmbeddingSource`, the read side (`rows()`, `vectors_for()`) every
+    analysis takes, and `CenteredEmbeddingTable`, a view of a table with
+    its mean vector over every stored card subtracted. Running an
+    analysis on the view gives its centered-cosine variant, one shared
+    transform instead of a per-analysis option: encoders differ in mean
+    cosine (0.53 to 0.99), which confounds raw-cosine comparisons.
   - [embedding_table_metadata.py](embedding/embedding_table_metadata.py):
     `EmbeddingTableMetadata`, what produced a table (encoder label,
     checkpoint, width, binder version per game, time), with its lossless

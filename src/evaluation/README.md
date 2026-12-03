@@ -40,7 +40,10 @@ PYTHONPATH=. python3 scripts/run_evaluation.py --name gwent_v1 \
 PYTHONPATH=. python3 scripts/run_evaluation.py --name smoke --smoke  # wiring check
 ```
 
-It writes `EffectiveRank` under `intrinsic/<encoder>/unlabeled/`. It
+It writes `EffectiveRank` under `intrinsic/<encoder>/unlabeled/`. Every
+analysis but effective rank runs a second time on the centered table
+(`CenteredEmbeddingTable`: the table's mean vector subtracted, so cosines
+are centered cosines), under `intrinsic/<encoder>.centered/`. It
 samples deck retrieval AUC's VALIDATION decks once per run from each
 corpus game's deck box (`data/final/decks/<game>.db`) under the
 checkpoint's holdout, so every encoder is scored on the same decks; a

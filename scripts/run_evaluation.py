@@ -7,7 +7,10 @@ multi-card checkpoint, and an untrained single-card baseline):
 1. Intrinsic: embed a corpus once into an EmbeddingTable, then run the
    three analyses (cluster agreement, label compactness, projection plot)
    against each label source, plus the label-free ones (effective rank,
-   and deck retrieval AUC on VALIDATION decks sampled once per run).
+   and deck retrieval AUC on VALIDATION decks sampled once per run). Each
+   analysis but effective rank runs again on the centered table (its mean
+   vector subtracted, so cosines are centered cosines), under
+   intrinsic/<encoder>.centered/.
 2. Extrinsic: train fresh dojo heads on the frozen encoder (run_extrinsic),
    reusing the same dojo objects for every encoder so each starts from
    identical heads; then overlay every encoder's learning curves.
@@ -66,6 +69,10 @@ from src.evaluation.intrinsic.deck_retrieval.evaluation_decks import (
     sample_evaluation_decks,
 )
 from src.evaluation.intrinsic.embedding.embed_corpus import embed_corpus
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    CenteredEmbeddingTable,
+    EmbeddingSource,
+)
 from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
 from src.evaluation.intrinsic.embedding.embedding_table_metadata import EmbeddingTableMetadata
 from src.evaluation.extrinsic.learning_curves import plot_learning_curves
@@ -97,6 +104,8 @@ _GAMES = frozenset({GameId.GWENT})
 # Every encoder and every dojo head must agree on this width
 _EMBED_DIM = 256
 _SEED = 0
+# intrinsic/<encoder><suffix>/ holds the centered-cosine variants
+_CENTERED_SUFFIX = ".centered"
 
 
 @dataclass(frozen=True)
@@ -315,31 +324,54 @@ def analyze_encoder(
     """Stage 1b: every analysis x every label source, into
     intrinsic/<encoder>/<label source>/<analysis>/, plus the label-free
     analyses (deck_auc when not None) into
-    intrinsic/<encoder>/unlabeled/<analysis>/. Existing results are kept
-    (skipped), so an interrupted run can be resumed."""
+    intrinsic/<encoder>/unlabeled/<analysis>/. Then the same analyses on the
+    centered table (the table's mean vector subtracted: centered cosine)
+    into intrinsic/<encoder>.centered/; effective rank is skipped there, as
+    it centers anyway. Existing results are kept (skipped), so an
+    interrupted run can be resumed."""
     with EmbeddingTable.open(table_path) as table:
-        unlabeled = run_dir / "intrinsic" / encoder.label / "unlabeled"
-        label_free: list[EmbeddingAnalysis] = [EffectiveRank()]
-        if deck_auc is not None:
-            label_free.append(deck_auc)
-        for analysis in label_free:
-            _run_analysis(analysis, table, unlabeled / analysis.name)
-        for cluster_labels in groupings:
-            sample = PerLabelCap(budget.per_label_cap)
-            analyses: list[EmbeddingAnalysis] = [
-                ClusterAgreement(cluster_labels, sample, seed=_SEED),
-                LabelCompactness(cluster_labels, sample, seed=_SEED),
-                ProjectionPlot(cluster_labels, sample, seed=_SEED),
-            ]
-            for analysis in analyses:
-                out = (
-                    run_dir / "intrinsic" / encoder.label / cluster_labels.grouping / analysis.name
-                )
-                _run_analysis(analysis, table, out)
+        _analyze_table(
+            table, run_dir / "intrinsic" / encoder.label, groupings, deck_auc, budget
+        )
+        _analyze_table(
+            CenteredEmbeddingTable(table),
+            run_dir / "intrinsic" / f"{encoder.label}{_CENTERED_SUFFIX}",
+            groupings,
+            deck_auc,
+            budget,
+        )
+
+
+def _analyze_table(
+    table: EmbeddingSource,
+    encoder_dir: Path,
+    groupings: list[ClusterLabels],
+    deck_auc: DeckRetrievalAuc | None,
+    budget: Budget,
+) -> None:
+    """Every analysis of one table (raw or centered) under encoder_dir; see
+    analyze_encoder. Effective rank runs on the raw table only."""
+    label_free: list[EmbeddingAnalysis] = []
+    if not isinstance(table, CenteredEmbeddingTable):
+        label_free.append(EffectiveRank())
+    if deck_auc is not None:
+        label_free.append(deck_auc)
+    for analysis in label_free:
+        _run_analysis(analysis, table, encoder_dir / "unlabeled" / analysis.name)
+    for cluster_labels in groupings:
+        sample = PerLabelCap(budget.per_label_cap)
+        analyses: list[EmbeddingAnalysis] = [
+            ClusterAgreement(cluster_labels, sample, seed=_SEED),
+            LabelCompactness(cluster_labels, sample, seed=_SEED),
+            ProjectionPlot(cluster_labels, sample, seed=_SEED),
+        ]
+        for analysis in analyses:
+            out = encoder_dir / cluster_labels.grouping / analysis.name
+            _run_analysis(analysis, table, out)
 
 
 def _run_analysis(
-    analysis: EmbeddingAnalysis, table: EmbeddingTable, out: Path
+    analysis: EmbeddingAnalysis, table: EmbeddingSource, out: Path
 ) -> None:
     """One analysis, logged and skipped on failure - a label source that
     doesn't fit this corpus (e.g. one label) must not stop the others."""

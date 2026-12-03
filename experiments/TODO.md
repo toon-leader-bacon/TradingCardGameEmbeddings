@@ -135,7 +135,9 @@ Proposed experiments:
 - [ ] Probe the per-round checkpoints: is the trade between deck AUC and
   linear-cls monotone over training?
 - [ ] Centered-cosine deck AUC and nearest-centroid, to separate offset
-  from collapse.
+  from collapse. The code is built (2026-12-03): `run_evaluation.py`
+  writes them under `intrinsic/<encoder>.centered/`, and
+  `CenteredEmbeddingTable` centers any table for a script of its own.
 - [ ] How deck splits interact across dojos built from the same source
   (contrastive decks against FaB hero-from-deck VALIDATION decks), before
   deck-level results are read as transfer.

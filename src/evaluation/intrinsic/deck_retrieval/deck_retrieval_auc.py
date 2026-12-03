@@ -29,7 +29,9 @@ from src.evaluation.intrinsic.embedding_analysis import (
 from src.evaluation.intrinsic.unit_length import scale_to_unit_length
 from src.evaluation.intrinsic.card_row import CardRow
 from src.evaluation.intrinsic.deck_retrieval.evaluation_decks import EvaluationDeck
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
 
@@ -147,7 +149,7 @@ class DeckRetrievalAuc:
         self._config = config
         self._seed = seed
 
-    def run(self, table: EmbeddingTable, output_dir: Path) -> AnalysisResult:
+    def run(self, table: EmbeddingSource, output_dir: Path) -> AnalysisResult:
         """See EmbeddingAnalysis.run. Writes per_deck.csv and scalars.json.
         Raises ValueError (nothing written) if no deck can be scored.
 
@@ -183,7 +185,7 @@ class DeckRetrievalAuc:
         return write_analysis_result(output_dir, scalars, extra_files=(per_deck,))
 
     def _game_cards(
-        self, table: EmbeddingTable, seed: np.random.SeedSequence
+        self, table: EmbeddingSource, seed: np.random.SeedSequence
     ) -> dict[GameId, _GameCards]:
         """Every deck game's cards in the table (a game with none gets an
         empty _GameCards, so its decks drop rather than fail).
