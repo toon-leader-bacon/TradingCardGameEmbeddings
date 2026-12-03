@@ -43,14 +43,6 @@ Yu-Gi-Oh is not part of this: it moved to YGOPRODeck's card table
 (`ygoprodeck/`, 2026-11-07), since tcgcsv has no Level/Rank and the
 decks name cards by passcode.
 
-## Move hearthstonejson/ and tcgjson/ onto pool_mirror.py
-
-`pool_mirror.py` holds the create-or-merge and delete-the-rest steps of
-a stage that mirrors a whole card pool; `ygoprodeck/` uses it, but
-`hearthstonejson/ingestion_stage.py` and `tcgjson/ingestion_stage.py`
-still carry their own copies (`_store_group`'s create-or-merge branch,
-`_delete_untaken_cards`). Replace both with the shared functions.
-
 ## Yu-Gi-Oh: YGOPRODeck's temporary pre-release ids
 
 After the 2026-11-07 rebuild, 0.30% of Yu-Gi-Oh deck card copies (in

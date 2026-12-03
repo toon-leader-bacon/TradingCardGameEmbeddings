@@ -45,8 +45,11 @@ from uuid import UUID, uuid4
 
 from tqdm import tqdm
 
-from src.data_refinement.card_binder import merge_strategies
 from src.data_refinement.card_binder.card_binder import CardBinder
+from src.data_refinement.card_binder.pool_mirror import (
+    delete_cards_except,
+    store_mirrored_card,
+)
 from src.data_refinement.card_binder.tcgjson.catalog import TcgjsonCatalog
 from src.data_refinement.card_binder.tcgjson.game_spec import (
     DIGIMON_SPEC,
@@ -134,7 +137,7 @@ class TcgjsonCardIngestionStage:
                 result.append(stored_uuid)
 
         # Drop the cards this catalog no longer has
-        self._delete_untaken_cards(binder, taken)
+        delete_cards_except(binder, self.SOURCE_GAME, taken)
         return result
 
     def _catalog_path(self, raw_path: Path) -> Path:
@@ -153,8 +156,8 @@ class TcgjsonCardIngestionStage:
         binder: CardBinder,
         taken: set[UUID],
     ) -> tuple[UUID, bool]:
-        """Create-or-merge one card; register every product id and card
-        number of the group as an alias on every branch.
+        """Create-or-merge one card (store_mirrored_card); register every
+        product id and card number of the group as an alias of it.
         Inputs: group, catalog, binder, taken (uuids earlier groups
             stored into; read only).
         Output: (stored nocab_uuid, whether this call created or changed
@@ -162,20 +165,9 @@ class TcgjsonCardIngestionStage:
         Side effects: creates or replaces one card; registers aliases.
         Exceptions: none beyond CardBinder's own."""
         existing = self._existing_card(group, binder, taken)
-        candidate = self._build_card(group, catalog)
-
-        if existing is None:
-            binder.create(candidate)
-            stored_uuid = candidate.nocab_uuid
-            changed = True
-        else:
-            merged = merge_strategies.keep_incoming_if_content_differs(
-                existing, candidate
-            )
-            changed = merged != existing
-            if changed:
-                binder.replace(existing.nocab_uuid, merged)
-            stored_uuid = existing.nocab_uuid
+        stored_uuid, changed = store_mirrored_card(
+            binder, existing, self._build_card(group, catalog)
+        )
 
         for product in group.products:
             binder.register_alias(
@@ -225,19 +217,6 @@ class TcgjsonCardIngestionStage:
                 fetched_at=datetime.now(timezone.utc),
             ),
         )
-
-    def _delete_untaken_cards(self, binder: CardBinder, taken: set[UUID]) -> None:
-        """Delete every SOURCE_GAME card no group took, except the
-        Unknown sentinel.
-        Inputs: binder, taken. Output: none.
-        Side effects: deletes cards from binder.
-        Exceptions: none beyond CardBinder's own."""
-        keep = taken | {CardBinder.unknown_card_uuid(self.SOURCE_GAME)}
-        stale = [
-            uuid for uuid in binder.all_uuids(self.SOURCE_GAME) if uuid not in keep
-        ]
-        for uuid in stale:
-            binder.delete(uuid)
 
 
 class LorcanaTcgjsonCardIngestionStage(TcgjsonCardIngestionStage):
