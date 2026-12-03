@@ -50,8 +50,9 @@ rows never straddle TRAIN and TEST.
   batches within a `BatchBudget`, charging each batch its
   `padded_cost`: example count times the costliest example, since every
   example is padded to the longest. An outlier deck therefore keeps its
-  batch small instead of padding a crowd of small decks. Generic dojos
-  batch through it.
+  batch small instead of padding a crowd of small decks. A multi-group
+  example counts one row per group, every row padded to the longest group
+  in the batch. Generic dojos batch through it.
 
 ## Subdirectories
 
