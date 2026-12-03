@@ -215,10 +215,12 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   whitening (`model.enrichment`, before pooling) and measured in the
   pooling pilot; whitening the pooled vector instead is still open
   (`src/encoder_model/TODO.md`).
-- **Center before the cosine** (code, small). Subtract the batch mean
-  (or a running mean, as DINO does) from the embeddings inside the
+- **Center before the cosine** (config-only now: built 2026-12-03,
+  `contrastive: {centering: batch}` or `running`). Subtract the batch
+  mean (or a running mean, as DINO does) from the embeddings inside the
   contrastive losses, so a shared offset added later (the attention
-  stack's) cannot hide card differences from them.
+  stack's) cannot hide card differences from them. InfoNCE styles only
+  (not odd one out). Not yet tried in a run.
 - **Learnable contrastive temperature** (config-only now: built
   2026-12-03, `contrastive: {learnable_temperature: true}`). CLIP's
   `logit_scale`: the loss can sharpen itself when cosines are bunched.

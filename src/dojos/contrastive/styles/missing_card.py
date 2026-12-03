@@ -14,6 +14,8 @@ from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
     ContrastiveTemperature,
     DegenerateBatchError,
+    UnitCentering,
+    centering_module,
     check_item_embeddings,
     clique_positive_mask,
     constant_logit_baseline,
@@ -170,18 +172,25 @@ class MissingCardInfoNCELoss:
     a card never share an identity).
     """
 
-    def __init__(self, temperature: float | ContrastiveTemperature = 0.07) -> None:
+    def __init__(
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
+    ) -> None:
         """
         Inputs:
             temperature: InfoNCE's softmax temperature - see
                 SingleCardInfoNCELoss.__init__.
                 A ContrastiveTemperature (fixed or learnable) is used
                 as given; a float is a fixed one.
+            centering: the mean subtracted from the comparison units
+                before the cosine (see UnitCentering); None for none.
         Output: none (constructor).
         Side effects: none.
         Exceptions: ValueError if a float temperature is <= 0.
         """
         self._temperature = temperature_module(temperature)
+        self._centering = centering_module(centering)
 
     def calculate(
         self,
@@ -214,7 +223,7 @@ class MissingCardInfoNCELoss:
 
         # One unit per item: a context's mean embedding, a card's own
         units = item_embeddings.mean_per_example()
-        return info_nce_loss(units, masks, self._temperature.current())
+        return info_nce_loss(self._centering(units), masks, self._temperature.current())
 
     def constant_logit_loss(
         self,
@@ -359,7 +368,9 @@ class MissingCardStyle:
         )
 
     def contrastive_loss(
-        self, temperature: float | ContrastiveTemperature = 0.07
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
     ) -> ContrastiveLoss:
         """See ContrastiveStyle.contrastive_loss."""
-        return MissingCardInfoNCELoss(temperature)
+        return MissingCardInfoNCELoss(temperature, centering)

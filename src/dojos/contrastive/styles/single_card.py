@@ -13,6 +13,8 @@ from src.dojos.contrastive.contrastive_loss import (
     ComparisonMasks,
     ContrastiveLoss,
     ContrastiveTemperature,
+    UnitCentering,
+    centering_module,
     check_item_embeddings,
     clique_positive_mask,
     constant_logit_baseline,
@@ -140,7 +142,11 @@ class SingleCardInfoNCELoss:
     anchor's negatives at loss time - never precomputed or stored on the
     batch itself."""
 
-    def __init__(self, temperature: float | ContrastiveTemperature = 0.07) -> None:
+    def __init__(
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
+    ) -> None:
         """
         Inputs:
             temperature: InfoNCE's softmax temperature - lower sharpens
@@ -148,11 +154,14 @@ class SingleCardInfoNCELoss:
                 cited default.
                 A ContrastiveTemperature (fixed or learnable) is used
                 as given; a float is a fixed one.
+            centering: the mean subtracted from the comparison units
+                before the cosine (see UnitCentering); None for none.
         Output: none (constructor).
         Side effects: none.
         Exceptions: ValueError if a float temperature is <= 0.
         """
         self._temperature = temperature_module(temperature)
+        self._centering = centering_module(centering)
 
     def calculate(
         self,
@@ -187,7 +196,9 @@ class SingleCardInfoNCELoss:
         # One unit per item: its one card
         masks = self._masks(identities, positive_cliques)
         return info_nce_loss(
-            item_embeddings.cards[:, 0], masks, self._temperature.current()
+            self._centering(item_embeddings.cards[:, 0]),
+            masks,
+            self._temperature.current(),
         )
 
     def constant_logit_loss(
@@ -245,7 +256,9 @@ class SingleCardStyle:
         )
 
     def contrastive_loss(
-        self, temperature: float | ContrastiveTemperature = 0.07
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
     ) -> ContrastiveLoss:
         """See ContrastiveStyle.contrastive_loss."""
-        return SingleCardInfoNCELoss(temperature)
+        return SingleCardInfoNCELoss(temperature, centering)

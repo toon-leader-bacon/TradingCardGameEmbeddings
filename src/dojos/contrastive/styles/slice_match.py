@@ -18,6 +18,7 @@ import torch
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
     ContrastiveTemperature,
+    UnitCentering,
     check_item_embeddings,
 )
 from src.dojos.contrastive.pair_constructor import ContrastivePairConstructor
@@ -138,7 +139,9 @@ class SliceMatchStyle:
         )
 
     def contrastive_loss(
-        self, temperature: float | ContrastiveTemperature = 0.07
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
     ) -> ContrastiveLoss:
         """See ContrastiveStyle.contrastive_loss."""
-        return PooledItemsLoss(SingleCardInfoNCELoss(temperature))
+        return PooledItemsLoss(SingleCardInfoNCELoss(temperature, centering))

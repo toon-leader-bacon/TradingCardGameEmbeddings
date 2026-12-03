@@ -13,6 +13,7 @@ from typing import Protocol
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
     ContrastiveTemperature,
+    UnitCentering,
 )
 from src.dojos.contrastive.pair_constructor import ContrastivePairConstructor
 from src.dojos.contrastive.staple_subsampling import StapleSubsampling
@@ -36,13 +37,18 @@ class ContrastiveStyle(Protocol):
         ...
 
     def contrastive_loss(
-        self, temperature: float | ContrastiveTemperature = 0.07
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
     ) -> ContrastiveLoss:
         """This style's loss, matching pair_constructor()'s batches.
 
         Inputs: temperature, its softmax temperature: a float is fixed; a
             ContrastiveTemperature is used as given (learnable or not),
             so the caller can train and reset it as the dojo's head.
+            centering: the mean an InfoNCE style subtracts from its
+            comparison units before the cosine (None: none); a style that
+            is not InfoNCE (odd one out) ignores it.
         Output: ContrastiveLoss. Side effects: none.
         Exceptions: ValueError if a float temperature is <= 0.
         """

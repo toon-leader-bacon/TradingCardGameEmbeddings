@@ -19,15 +19,16 @@ Odd one out's loss is not InfoNCE (its candidates are positions within
 one item) and uses only check_item_embeddings and DegenerateBatchError.
 
 It also holds ContrastiveTemperature, every style's softmax temperature:
-fixed, or learned as CLIP's logit scale, and ContrastiveLossModule, the
-base of a loss's own parameters and state, which its ContrastiveDojo
-trains, moves and resets as its head.
+fixed, or learned as CLIP's logit scale; UnitCentering, an optional mean
+subtracted from the InfoNCE units before the cosine; and
+ContrastiveLossModule, the base of both, which a ContrastiveDojo trains,
+moves and resets as its head.
 """
 
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Hashable, Protocol, Sequence
+from typing import Hashable, Literal, Protocol, Sequence, get_args
 from uuid import UUID
 
 import torch
@@ -145,6 +146,102 @@ def temperature_module(
     if not temperature > 0:
         raise ValueError("temperature must be positive")
     return ContrastiveTemperature(temperature, min_temperature=temperature)
+
+
+CenteringKind = Literal["none", "batch", "running"]
+
+
+class UnitCentering(ContrastiveLossModule):
+    """Subtracts a mean from an InfoNCE loss's comparison units before the
+    cosine, so a shared offset (every embedding pointing one way, cosines
+    bunched near 1) cannot hide the units' differences from the loss.
+
+    kind "none" leaves the units alone (the default). "batch" subtracts
+    this batch's mean unit (gradient flows through it). "running"
+    subtracts an exponential moving average of past batch means (DINO's
+    center, Caron et al. 2021), held as a buffer: the current batch is
+    centered with the center before this batch updates it, the first
+    batch with its own mean. The center only updates while gradients are
+    enabled, so evaluation passes (no_grad) read it without moving it.
+    """
+
+    center: torch.Tensor
+
+    def __init__(self, kind: CenteringKind = "none", momentum: float = 0.9) -> None:
+        """
+        Inputs: kind (see the class); momentum, the running center's
+            weight on its past, in [0, 1).
+        Output: none (constructor).
+        Side effects: none.
+        Exceptions: ValueError on an unknown kind or a momentum outside
+            [0, 1).
+
+        Example:
+            >>> UnitCentering("batch")(torch.tensor([[1.0, 2.0], [3.0, 2.0]]))
+            tensor([[-1., 0.], [1., 0.]])
+        """
+        super().__init__()
+        if kind not in get_args(CenteringKind):
+            raise ValueError(
+                f"centering must be one of {get_args(CenteringKind)}, got {kind!r}"
+            )
+        if not 0.0 <= momentum < 1.0:
+            raise ValueError(f"centering momentum must be in [0, 1), got {momentum}")
+        self.kind = kind
+        self.momentum = momentum
+        # Empty until the first batch fixes the width (and device)
+        self.register_buffer("center", torch.zeros(0))
+
+    def forward(self, units: torch.Tensor) -> torch.Tensor:
+        """units with this module's mean subtracted.
+
+        Inputs: units (N, d).
+        Output: (N, d), units' dtype and device.
+        Side effects: kind "running" with gradients enabled replaces the
+            center buffer with its update (no device sync).
+        Exceptions: none.
+        """
+        if self.kind == "none":
+            return units
+        if self.kind == "batch":
+            return units - units.mean(dim=0, keepdim=True)
+        return units - self._running_center(units).to(units.dtype)
+
+    def reset(self) -> None:
+        """See ContrastiveLossModule.reset: forget the running center."""
+        self.center = torch.zeros(0, device=self.center.device)
+
+    def _running_center(self, units: torch.Tensor) -> torch.Tensor:
+        """The center to subtract from units, updating the stored one when
+        training.
+
+        Private helper - single caller is forward.
+        Inputs: units (N, d). Output: (d,) float32, detached.
+        Side effects: replaces self.center when gradients are enabled.
+        Exceptions: none.
+        """
+        observed = units.detach().float().mean(dim=0)
+        # The first batch (or a new width) has no past: use its own mean
+        initialized = tuple(self.center.shape) == tuple(observed.shape)
+        current = self.center.to(observed.device) if initialized else observed
+        if torch.is_grad_enabled():
+            updated = self.momentum * current + (1.0 - self.momentum) * observed
+            self.center = updated if initialized else observed
+        return current
+
+
+def centering_module(centering: UnitCentering | None) -> UnitCentering:
+    """A loss's centering argument as a module: None leaves units alone.
+
+    Shared by the InfoNCE styles' loss constructors.
+    Inputs: centering, or None. Output: UnitCentering.
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> centering_module(None).kind
+        'none'
+    """
+    return centering if centering is not None else UnitCentering()
 
 
 @dataclass(frozen=True, eq=False)  # tensors have no truth value to compare
