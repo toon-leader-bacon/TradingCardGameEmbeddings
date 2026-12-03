@@ -219,8 +219,11 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   (or a running mean, as DINO does) from the embeddings inside the
   contrastive losses, so a shared offset added later (the attention
   stack's) cannot hide card differences from them.
-- **Learnable contrastive temperature** (code, small). CLIP's
+- **Learnable contrastive temperature** (config-only now: built
+  2026-12-03, `contrastive: {learnable_temperature: true}`). CLIP's
   `logit_scale`: the loss can sharpen itself when cosines are bunched.
+  One per contrastive dojo, trained at the head learning rate. Not yet
+  tried in a run.
 - **Track geometry every round** (code, small). Log raw and centered
   cos, same-game vs. cross-game, over a fixed card set at each TEST pass
   (`2026-10-09_model_by_diet/analysis/embedding_scale.py` does it offline).

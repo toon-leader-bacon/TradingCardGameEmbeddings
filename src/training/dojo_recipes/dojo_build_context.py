@@ -4,6 +4,7 @@ DojoRecipe Protocol the catalog's entries satisfy."""
 from dataclasses import dataclass, field
 from typing import Mapping, Protocol
 
+from src.dojos.contrastive.contrastive_settings import ContrastiveSettings
 from src.dojos.dojo import Dojo
 from src.dojos.file_managers.neighbour_dealer import StudentSettings
 from src.dojos.loss.regression_objective import RegressionObjective
@@ -37,6 +38,9 @@ class DojoBuildContext:
     config's `teacher:` section); None when the run has none, and then a teacher-sourced dojo
     refuses to build. student: how teacher-sourced dojos deal their
     pseudo-decks (the `student:` section; defaults when absent).
+    contrastive: how every contrastive dojo's loss scores (the
+    `contrastive:` section: temperature, fixed or learned); each dojo
+    builds its own modules from it. Defaults when absent.
     """
 
     shelf: CardShelf
@@ -51,6 +55,7 @@ class DojoBuildContext:
     default_augmentation: AugmentationRates = AugmentationRates()
     teacher: TeacherViews | None = None
     student: StudentSettings = StudentSettings()
+    contrastive: ContrastiveSettings = ContrastiveSettings()
 
 
 class DojoRecipe(Protocol):

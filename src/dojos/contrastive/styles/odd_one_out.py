@@ -23,9 +23,11 @@ from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
+    ContrastiveTemperature,
     DegenerateBatchError,
     check_item_embeddings,
     require_card_aligned_identities,
+    temperature_module,
 )
 from src.dojos.contrastive.pair_constructor import (
     ContrastivePairConstructor,
@@ -208,18 +210,18 @@ class OddOneOutLoss:
     Baseline (equal logits): ln(n) per item, averaged over items.
     """
 
-    def __init__(self, temperature: float = 0.07) -> None:
+    def __init__(self, temperature: float | ContrastiveTemperature = 0.07) -> None:
         """
         Inputs:
             temperature: softmax temperature over an item's fit scores
                 (lower sharpens). Same default as the InfoNCE losses.
+                A ContrastiveTemperature (fixed or learnable) is used
+                as given; a float is a fixed one.
         Output: none (constructor).
         Side effects: none.
-        Exceptions: ValueError if temperature <= 0.
+        Exceptions: ValueError if a float temperature is <= 0.
         """
-        if temperature <= 0:
-            raise ValueError("temperature must be positive")
-        self._temperature = temperature
+        self._temperature = temperature_module(temperature)
 
     def calculate(
         self,
@@ -298,7 +300,7 @@ class OddOneOutLoss:
         others_mean = (cards.sum(dim=1, keepdim=True) - cards) / (lengths - 1)
         fit = torch.nn.functional.cosine_similarity(cards, others_mean, dim=2)
         # The worst fit should win: negate; padding can never be picked
-        return (-fit / self._temperature).masked_fill(
+        return (-fit / self._temperature.current()).masked_fill(
             ~item_embeddings.mask, float("-inf")
         )
 
@@ -372,6 +374,8 @@ class OddOneOutStyle:
             self.slice_size, rng_seed=rng_seed, staple_subsampling=staple_subsampling
         )
 
-    def contrastive_loss(self) -> ContrastiveLoss:
+    def contrastive_loss(
+        self, temperature: float | ContrastiveTemperature = 0.07
+    ) -> ContrastiveLoss:
         """See ContrastiveStyle.contrastive_loss."""
-        return OddOneOutLoss()
+        return OddOneOutLoss(temperature)

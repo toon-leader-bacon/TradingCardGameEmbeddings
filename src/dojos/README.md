@@ -424,6 +424,12 @@ Files:
   `ComparisonMasks` (which pairs are positives, which are valid
   negatives) on the CPU from identities and cliques, with
   `same_key_mask`, `clique_positive_mask` and `info_nce_masks`.
+  `ContrastiveTemperature` is every style's softmax temperature: fixed
+  (0.07 by default), or learned as CLIP's `logit_scale` (log of the
+  inverse temperature, clamped at a floor, 0.01). A learned one is a
+  `ContrastiveLossModule`, which its dojo trains, moves and resets as its
+  head; `contrastive_settings.py`'s `ContrastiveSettings` (the run
+  config's `contrastive:` section) builds one per dojo.
   `info_nce_loss(units, masks, temperature)` scores every anchor and
   positive in a few kernels with no device sync (an anchor without
   negatives contributes 0 with a finite gradient), and
@@ -442,8 +448,9 @@ Files:
   contract, as in the generic dojos). A batch whose loss is undefined (the
   loss raises `DegenerateBatchError`, e.g. one surviving deck) is skipped
   and logged, so training and evaluation never see one; a malformed batch
-  (any other error from the loss) still raises. It has no trainable
-  parameters. Defaults to `SingleCardInfoNCELoss`. An optional
+  (any other error from the loss) still raises. Its only trainable
+  parameters are its `loss_modules` (a learnable temperature), none by
+  default. Defaults to `SingleCardInfoNCELoss`. An optional
   `ModPipeline` runs over every item card after the pair constructor
   builds a batch (identities and positive cliques are kept: a modded card
   is still the same card); train-only mods run on TRAIN batches only.

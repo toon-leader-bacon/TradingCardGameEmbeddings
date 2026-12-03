@@ -62,15 +62,18 @@ class TeacherContrastiveDojoRecipe:
             teachers, context.holdout, context.student, context.rng_seed
         )
 
-        # The style builds the pair constructor and loss as a matched set
+        # The style builds the pair constructor and loss as a matched set;
+        # the loss's temperature is this dojo's own (its head when learned)
+        temperature = context.contrastive.build_temperature()
         return ContrastiveDojo(
             dealer,
             self.style.pair_constructor(context.rng_seed, None),
             binder,
             context.holdout,
-            contrastive_loss=self.style.contrastive_loss(),
+            contrastive_loss=self.style.contrastive_loss(temperature),
             name=name,
             mod_pipeline=build_augmentation_pipeline(name, self.game, context),
+            loss_modules=(temperature,),
         )
 
 

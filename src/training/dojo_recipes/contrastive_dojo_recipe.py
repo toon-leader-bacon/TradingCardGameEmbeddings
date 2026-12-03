@@ -50,13 +50,16 @@ class ContrastiveDojoRecipe:
         context.mod_overrides[name] if present, else the game's
         defaults, each built with its own seed. A
         context.staple_thresholds[name] turns on staple subsampling, its
-        document frequency cached beside the split index."""
+        document frequency cached beside the split index. The loss's
+        temperature is built from context.contrastive, one per dojo."""
         binder = context.shelf.card_binder(self.game)
         # Both levels are checked here: the box exists, the snapshot matches it
         snapshot = context.shelf.deck_snapshot(self.game, self.deck_box_path)
         split_index = context.shelf.deck_split_index(snapshot, context.holdout)
         dealer = DeckBoxDealer(snapshot, split_index, context.rng_seed)
-        # The style builds the pair constructor and loss as a matched set
+        # The style builds the pair constructor and loss as a matched set;
+        # the loss's temperature is this dojo's own (its head when learned)
+        temperature = context.contrastive.build_temperature()
         pair_constructor = self.style.pair_constructor(
             context.rng_seed, _staple_subsampling(name, dealer, context)
         )
@@ -65,9 +68,10 @@ class ContrastiveDojoRecipe:
             pair_constructor,
             binder,
             context.holdout,
-            contrastive_loss=self.style.contrastive_loss(),
+            contrastive_loss=self.style.contrastive_loss(temperature),
             name=name,
             mod_pipeline=build_augmentation_pipeline(name, self.game, context),
+            loss_modules=(temperature,),
         )
 
 

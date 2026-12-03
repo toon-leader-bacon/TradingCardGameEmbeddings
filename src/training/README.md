@@ -157,7 +157,12 @@ Top level:
   teacher per student split, see `../teacher/README.md`): none of its
   games may be held out, and no view may keep card tiers its split cannot
   see. The optional `student:` section (`StudentSettings`, how
-  teacher-sourced dojos deal pseudo-decks) needs `teacher:`.
+  teacher-sourced dojos deal pseudo-decks) needs `teacher:`. The
+  optional `contrastive:` section (`ContrastiveSettings`, see
+  `../dojos/contrastive/contrastive_settings.py`) sets every contrastive
+  dojo's temperature: `{temperature: 0.07, learnable_temperature: true,
+  min_temperature: 0.01}` learns one per dojo, CLIP-style, at the head
+  learning rate.
 - [dojo_catalog.py](dojo_catalog.py): `DOJO_CATALOG`, every dojo a config
   can name, keyed `"<metric source>.<metric stem>"` (e.g.
   `gwent_one.color_mask`). The key becomes the dojo's `name`, so same-stem

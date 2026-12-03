@@ -10,7 +10,10 @@ Each concrete style lives in styles/, beside its own constructor and loss.
 
 from typing import Protocol
 
-from src.dojos.contrastive.contrastive_loss import ContrastiveLoss
+from src.dojos.contrastive.contrastive_loss import (
+    ContrastiveLoss,
+    ContrastiveTemperature,
+)
 from src.dojos.contrastive.pair_constructor import ContrastivePairConstructor
 from src.dojos.contrastive.staple_subsampling import StapleSubsampling
 
@@ -32,10 +35,15 @@ class ContrastiveStyle(Protocol):
         """
         ...
 
-    def contrastive_loss(self) -> ContrastiveLoss:
+    def contrastive_loss(
+        self, temperature: float | ContrastiveTemperature = 0.07
+    ) -> ContrastiveLoss:
         """This style's loss, matching pair_constructor()'s batches.
 
-        Inputs: none. Output: ContrastiveLoss. Side effects: none.
-        Exceptions: none.
+        Inputs: temperature, its softmax temperature: a float is fixed; a
+            ContrastiveTemperature is used as given (learnable or not),
+            so the caller can train and reset it as the dojo's head.
+        Output: ContrastiveLoss. Side effects: none.
+        Exceptions: ValueError if a float temperature is <= 0.
         """
         ...
