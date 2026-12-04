@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
+from src.data_retrieval.download_utils import _RETRY_BACKOFF_SECONDS
 from src.data_retrieval.limitless_play.downloader import (
     _MAX_RATE_LIMITED_WAITS,
     LimitlessGame,
@@ -14,7 +15,7 @@ from src.data_retrieval.rate_limiter import RateLimiter
 
 _API_URL = "https://example.test/api"
 _GET = "src.data_retrieval.limitless_play.downloader.requests.get"
-_SLEEP = "src.data_retrieval.limitless_play.downloader.time.sleep"
+_SLEEP = "src.data_retrieval.download_utils.time.sleep"
 
 
 def _make_downloader(
@@ -141,9 +142,7 @@ class TestPhase2:
                 return _response([], status_code=500)
             return _response([{"placing": 1}])
 
-        with patch(_GET, side_effect=_get), patch(
-            "src.data_retrieval.download_utils.time.sleep"
-        ):
+        with patch(_GET, side_effect=_get), patch(_SLEEP):
             result = downloader.phase_2()
 
         assert [row["tournament_id"] for row in _jsonl(result)] == ["good"]
@@ -165,23 +164,16 @@ class TestRateLimiting:
         assert result == [{"placing": 1}]
         sleep.assert_called_once_with(43.0)
 
-    @pytest.mark.parametrize(
-        "headers, expected_seconds",
-        [
-            ({"Retry-After": "7"}, 7.0),
-            ({"RateLimit": '"50-in-5min"; r=0; t=212'}, 213.0),
-            ({}, 300.0),
-        ],
-    )
-    def test_wait_seconds_from_headers(
-        self, tmp_path: Path, headers: dict[str, str], expected_seconds: float
+    def test_a_429_naming_no_wait_waits_the_servers_window(
+        self, tmp_path: Path
     ) -> None:
         downloader = _make_downloader(tmp_path)
+        responses = [_rate_limited({}), _response([{"placing": 1}])]
 
-        assert (
-            downloader._rate_limited_wait_seconds(_rate_limited(headers))
-            == expected_seconds
-        )
+        with patch(_GET, side_effect=responses), patch(_SLEEP) as sleep:
+            downloader._fetch_standings("t1")
+
+        sleep.assert_called_once_with(300.0)
 
     def test_gives_up_after_repeated_429s(self, tmp_path: Path) -> None:
         downloader = _make_downloader(tmp_path)
@@ -202,12 +194,11 @@ class TestRateLimiting:
         downloader = _make_downloader(tmp_path)
         responses = [_response([], status_code=500), _response([{"placing": 1}])]
 
-        with patch(_GET, side_effect=responses), patch(_SLEEP) as sleep, patch(
-            "src.data_retrieval.download_utils.time.sleep"
-        ):
+        with patch(_GET, side_effect=responses), patch(_SLEEP) as sleep:
             assert downloader._fetch_standings("t1") == [{"placing": 1}]
 
-        sleep.assert_not_called()
+        # Only call_with_retries' short backoff, no rate-limit wait
+        sleep.assert_called_once_with(_RETRY_BACKOFF_SECONDS)
 
 
 class TestRawDataDir:

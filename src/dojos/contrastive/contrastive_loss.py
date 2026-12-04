@@ -17,14 +17,22 @@ units they score (an item's first card, its mean, every flat card) and
 how they derive the masks; that derivation stays private to each loss.
 Odd one out's loss is not InfoNCE (its candidates are positions within
 one item) and uses only check_item_embeddings and DegenerateBatchError.
+
+It also holds ContrastiveTemperature, every style's softmax temperature:
+fixed, or learned as CLIP's logit scale; UnitCentering, an optional mean
+subtracted from the InfoNCE units before the cosine; and
+ContrastiveLossModule, the base of both, which a ContrastiveDojo trains,
+moves and resets as its head.
 """
 
 import math
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Hashable, Protocol, Sequence
+from typing import Hashable, Literal, Protocol, Sequence, get_args
 from uuid import UUID
 
 import torch
+from torch import nn
 
 from src.schema.padded_embeddings import PaddedEmbeddings
 from src.schema.type_hints import InputShape
@@ -36,6 +44,204 @@ class DegenerateBatchError(ValueError):
     or no anchor has a negative (e.g. one surviving deck). Distinct from a
     malformed batch (a ValueError from a loss's own parsing), which is a
     pair-constructor bug; ContrastiveDojo skips only this one."""
+
+
+class ContrastiveLossModule(nn.Module, ABC):
+    """A contrastive loss's own parameters or state (a learned temperature),
+    built per dojo. Its ContrastiveDojo returns its trainable parameters,
+    moves it beside the encoder and resets it as the dojo's head."""
+
+    @abstractmethod
+    def reset(self) -> None:
+        """Restore the as-built state; deterministic, like Dojo.reset_head.
+
+        Inputs: none. Output: none. Side effects: overwrites the module's
+        parameters and buffers in place. Exceptions: none.
+        """
+
+
+class ContrastiveTemperature(ContrastiveLossModule):
+    """The softmax temperature a contrastive loss divides its scores by.
+
+    Fixed (the default), or learnable as CLIP's logit_scale (Radford et al.
+    2021): the parameter is log(1 / temperature), so a step changes the
+    temperature multiplicatively, and the scale is clamped at
+    1 / min_temperature (CLIP's 100) so the logits cannot run away. A
+    learned temperature lets the loss sharpen itself when cosines are
+    bunched (the shared-offset problem), instead of staying at 0.07.
+    """
+
+    def __init__(
+        self,
+        initial: float = 0.07,
+        learnable: bool = False,
+        min_temperature: float = 0.01,
+    ) -> None:
+        """
+        Inputs:
+            initial: the starting (and, when fixed, only) temperature.
+            learnable: train it with the dojo's head.
+            min_temperature: the floor a learned temperature is clamped
+                to; at most initial.
+        Output: none (constructor).
+        Side effects: none.
+        Exceptions: ValueError unless 0 < min_temperature <= initial, both
+            finite.
+
+        Example:
+            >>> ContrastiveTemperature(0.07, learnable=True).current()
+            tensor(0.0700, grad_fn=<ExpBackward0>)
+        """
+        super().__init__()
+        if not (0.0 < min_temperature <= initial < math.inf):
+            raise ValueError(
+                "temperature needs 0 < min_temperature <= initial, got "
+                f"{min_temperature} and {initial}"
+            )
+        self.initial = initial
+        self.learnable = learnable
+        self.min_temperature = min_temperature
+        self.log_scale = nn.Parameter(
+            torch.tensor(math.log(1.0 / initial)), requires_grad=learnable
+        )
+
+    def current(self) -> float | torch.Tensor:
+        """The temperature to divide by now.
+
+        Inputs: none.
+        Output: the exact float initial when fixed (so a fixed run's
+            logits are unchanged to the bit); when learnable, a 0-dim
+            tensor exp(-min(log_scale, log(1 / min_temperature))), on the
+            module's device, carrying the gradient.
+        Side effects: none beyond autograd. Exceptions: none.
+        """
+        if not self.learnable:
+            return self.initial
+        max_log_scale = math.log(1.0 / self.min_temperature)
+        return torch.exp(-self.log_scale.clamp(max=max_log_scale))
+
+    def reset(self) -> None:
+        """See ContrastiveLossModule.reset: back to initial."""
+        with torch.no_grad():
+            self.log_scale.fill_(math.log(1.0 / self.initial))
+
+
+def temperature_module(
+    temperature: float | ContrastiveTemperature,
+) -> ContrastiveTemperature:
+    """A loss's temperature argument as a module: a float is a fixed one.
+
+    Shared by every style's loss constructor.
+    Inputs: temperature (a float > 0, or a ContrastiveTemperature).
+    Output: ContrastiveTemperature.
+    Side effects: none.
+    Exceptions: ValueError if a float is not > 0.
+
+    Example:
+        >>> temperature_module(0.1).current()
+        0.1
+    """
+    if isinstance(temperature, ContrastiveTemperature):
+        return temperature
+    if not temperature > 0:
+        raise ValueError("temperature must be positive")
+    return ContrastiveTemperature(temperature, min_temperature=temperature)
+
+
+CenteringKind = Literal["none", "batch", "running"]
+
+
+class UnitCentering(ContrastiveLossModule):
+    """Subtracts a mean from an InfoNCE loss's comparison units before the
+    cosine, so a shared offset (every embedding pointing one way, cosines
+    bunched near 1) cannot hide the units' differences from the loss.
+
+    kind "none" leaves the units alone (the default). "batch" subtracts
+    this batch's mean unit (gradient flows through it). "running"
+    subtracts an exponential moving average of past batch means (DINO's
+    center, Caron et al. 2021), held as a buffer: the current batch is
+    centered with the center before this batch updates it, the first
+    batch with its own mean. The center only updates while gradients are
+    enabled, so evaluation passes (no_grad) read it without moving it.
+    """
+
+    center: torch.Tensor
+
+    def __init__(self, kind: CenteringKind = "none", momentum: float = 0.9) -> None:
+        """
+        Inputs: kind (see the class); momentum, the running center's
+            weight on its past, in [0, 1).
+        Output: none (constructor).
+        Side effects: none.
+        Exceptions: ValueError on an unknown kind or a momentum outside
+            [0, 1).
+
+        Example:
+            >>> UnitCentering("batch")(torch.tensor([[1.0, 2.0], [3.0, 2.0]]))
+            tensor([[-1., 0.], [1., 0.]])
+        """
+        super().__init__()
+        if kind not in get_args(CenteringKind):
+            raise ValueError(
+                f"centering must be one of {get_args(CenteringKind)}, got {kind!r}"
+            )
+        if not 0.0 <= momentum < 1.0:
+            raise ValueError(f"centering momentum must be in [0, 1), got {momentum}")
+        self.kind = kind
+        self.momentum = momentum
+        # Empty until the first batch fixes the width (and device)
+        self.register_buffer("center", torch.zeros(0))
+
+    def forward(self, units: torch.Tensor) -> torch.Tensor:
+        """units with this module's mean subtracted.
+
+        Inputs: units (N, d).
+        Output: (N, d), units' dtype and device.
+        Side effects: kind "running" with gradients enabled replaces the
+            center buffer with its update (no device sync).
+        Exceptions: none.
+        """
+        if self.kind == "none":
+            return units
+        if self.kind == "batch":
+            return units - units.mean(dim=0, keepdim=True)
+        return units - self._running_center(units).to(units.dtype)
+
+    def reset(self) -> None:
+        """See ContrastiveLossModule.reset: forget the running center."""
+        self.center = torch.zeros(0, device=self.center.device)
+
+    def _running_center(self, units: torch.Tensor) -> torch.Tensor:
+        """The center to subtract from units, updating the stored one when
+        training.
+
+        Private helper - single caller is forward.
+        Inputs: units (N, d). Output: (d,) float32, detached.
+        Side effects: replaces self.center when gradients are enabled.
+        Exceptions: none.
+        """
+        observed = units.detach().float().mean(dim=0)
+        # The first batch (or a new width) has no past: use its own mean
+        initialized = tuple(self.center.shape) == tuple(observed.shape)
+        current = self.center.to(observed.device) if initialized else observed
+        if torch.is_grad_enabled():
+            updated = self.momentum * current + (1.0 - self.momentum) * observed
+            self.center = updated if initialized else observed
+        return current
+
+
+def centering_module(centering: UnitCentering | None) -> UnitCentering:
+    """A loss's centering argument as a module: None leaves units alone.
+
+    Shared by the InfoNCE styles' loss constructors.
+    Inputs: centering, or None. Output: UnitCentering.
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> centering_module(None).kind
+        'none'
+    """
+    return centering if centering is not None else UnitCentering()
 
 
 @dataclass(frozen=True, eq=False)  # tensors have no truth value to compare
@@ -202,7 +408,7 @@ def info_nce_masks(
 
 
 def info_nce_loss(
-    units: torch.Tensor, masks: ComparisonMasks, temperature: float
+    units: torch.Tensor, masks: ComparisonMasks, temperature: float | torch.Tensor
 ) -> torch.Tensor:
     """Mean single-positive InfoNCE over every anchor with a positive, as
     one batched computation.
@@ -214,7 +420,9 @@ def info_nce_loss(
     weighting as averaging per-anchor losses). An anchor with no negative
     contributes 0 with a finite, zero gradient: no reduction ever runs
     over an all -inf row (its NaN gradient would poison the batch).
-    Inputs: units (N, d) on the device; masks (N units); temperature > 0.
+    Inputs: units (N, d) on the device; masks (N units); temperature > 0,
+        a float or a 0-dim tensor (ContrastiveTemperature.current(): a
+        learned one gets the gradient).
     Output: scalar tensor.
     Side effects: non-blocking host-to-device copies of the masks; no
         device sync.
@@ -359,7 +567,9 @@ def _require_unit_count(units: torch.Tensor, masks: ComparisonMasks) -> None:
         )
 
 
-def _cosine_logits(units: torch.Tensor, temperature: float) -> torch.Tensor:
+def _cosine_logits(
+    units: torch.Tensor, temperature: float | torch.Tensor
+) -> torch.Tensor:
     """Private helper - single caller is info_nce_loss.
     Inputs: units (N, d), temperature.
     Output: (N, N) cosine similarity / temperature.

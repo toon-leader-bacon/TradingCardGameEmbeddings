@@ -6,12 +6,13 @@ one ContrastiveBatch built from a sample of decks, an "example" is one
 source deck, and the batch budget is translated into a deck count (a
 contrastive batch only makes sense whole - its negatives are the other
 decks' items - so it is never split by card cost). It has no decoder
-head: the loss reads the encoder's embeddings directly.
+head: the loss reads the encoder's embeddings directly. Its only head is
+the loss's own modules (a learnable temperature), when it has any.
 """
 
 import dataclasses
 import logging
-from typing import Iterable, Iterator, Mapping, cast
+from typing import Iterable, Iterator, Mapping, Sequence, cast
 
 import torch
 from torch import nn
@@ -21,6 +22,7 @@ from src.data_refinement.card_binder.visible_card_lookup import VisibleCardLooku
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
+    ContrastiveLossModule,
     DegenerateBatchError,
 )
 from src.dojos.contrastive.styles.single_card import SingleCardInfoNCELoss
@@ -56,6 +58,7 @@ class ContrastiveDojo:
         name: str = "contrastive",
         strict_version_check: bool = True,
         mod_pipeline: ModPipeline | None = None,
+        loss_modules: Sequence[ContrastiveLossModule] = (),
     ) -> None:
         """
         Inputs:
@@ -79,6 +82,11 @@ class ContrastiveDojo:
                 positive cliques unchanged: a modded card is still the
                 same card). Train-only mods run on TRAIN only. None means
                 no mods.
+            loss_modules: the modules contrastive_loss was built with
+                (e.g. its ContrastiveTemperature); together they are this
+                dojo's head: their trainable parameters are its
+                trainable_parameters, and move_head_to and reset_head act
+                on them. Empty (default) for a loss with nothing to learn.
             strict_version_check: when True (default), dealer's
                 recorded CardBinder version (dealer.card_binder_version)
                 is checked against
@@ -101,6 +109,7 @@ class ContrastiveDojo:
         self._pair_constructor = pair_constructor
         self._contrastive_loss = contrastive_loss or SingleCardInfoNCELoss()
         self._mod_pipeline = mod_pipeline or ModPipeline([])
+        self._loss_modules = tuple(loss_modules)
         self._require_dealer_split_matches(dealer, holdout)
         self._check_deck_box_version(dealer, card_lookup, strict_version_check)
         self._lookups = {
@@ -232,14 +241,24 @@ class ContrastiveDojo:
         )
 
     def trainable_parameters(self) -> Iterable[nn.Parameter]:
-        """None: the contrastive loss has no learned head."""
-        return []
+        """The loss modules' parameters that require a gradient (e.g. a
+        learnable temperature); none for a fixed-temperature loss."""
+        return [
+            parameter
+            for module in self._loss_modules
+            for parameter in module.parameters()
+            if parameter.requires_grad
+        ]
 
     def move_head_to(self, device: torch.device) -> None:
-        """No head to move."""
+        """Move the loss modules to device (a no-op without any)."""
+        for module in self._loss_modules:
+            module.to(device)
 
     def reset_head(self) -> None:
-        """No head to reset."""
+        """Reset every loss module to its as-built state."""
+        for module in self._loss_modules:
+            module.reset()
 
     def mod_tallies(self) -> Mapping[str, ModTally]:
         """See Dojo.mod_tallies: its mod pipeline's tallies."""

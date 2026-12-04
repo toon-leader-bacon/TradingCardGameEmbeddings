@@ -27,6 +27,13 @@ directly here are shared by more than one family (or, like
   how many directions the embedding really uses (`effective_rank`,
   `effective_rank_fraction`, `top1_variance_share`,
   `top5_variance_share`). Flags dimensional collapse.
+- [embedding_geometry.py](embedding_geometry.py): `EmbeddingGeometry`,
+  label-free and unsampled: how much of the embedding is one shared
+  offset (`offset_norm`, `offset_share`, `mean_norm`) and the mean cosine
+  over all pairs, within games and across games, raw and centered
+  (`mean_cosine`, `same_game_cosine[.<game>]`, `cross_game_cosine`, each
+  also `_centered`). Exact from per-game sums of unit vectors, so
+  O(cards x width).
 
 - [embedding/](embedding/): cards to stored vectors.
   - [select_corpus.py](embedding/select_corpus.py): `CorpusSpec` (games,
@@ -43,6 +50,17 @@ directly here are shared by more than one family (or, like
     tables over the same corpus. Every `add()` is committed before it
     returns, and a stored table is always finite
     (`require_finite_vectors`, `NonFiniteEmbeddingError`).
+  - [centered_embedding_table.py](embedding/centered_embedding_table.py):
+    `EmbeddingSource`, the read side (`rows()`, `vectors_for()`) every
+    analysis takes, and `CenteredEmbeddingTable`, a view of a table with
+    its mean vector over every stored card subtracted. Running an
+    analysis on the view gives its centered-cosine variant, one shared
+    transform instead of a per-analysis option: encoders differ in mean
+    cosine (0.53 to 0.99), which confounds raw-cosine comparisons.
+    `per_game=True` subtracts each card's own game mean instead, which
+    also removes each game's offset from the global mean: the view for
+    within-game analyses (deck AUC). It erases what separates games, so
+    game-label analyses on it mean nothing.
   - [embedding_table_metadata.py](embedding/embedding_table_metadata.py):
     `EmbeddingTableMetadata`, what produced a table (encoder label,
     checkpoint, width, binder version per game, time), with its lossless
@@ -88,6 +106,12 @@ directly here are shared by more than one family (or, like
     `LabelCompactness`: `silhouette`, and `nearest_centroid_accuracy`
     with leave-one-out centroids (a card never votes for itself) next to
     its `majority_baseline`. Needs some label with two or more cards.
+  - [knn_label_accuracy.py](label_agreement/knn_label_accuracy.py):
+    `KnnLabelAccuracy`: `knn_accuracy_k<k>` (cosine k-NN majority vote,
+    ties to the closest card's label) next to `majority_baseline`. Leave-
+    one-out by default; with `query_games`, transfer: those games' cards
+    are labeled from the other games' cards only (`query_label_coverage`:
+    the share of queries whose label the references have at all).
 
 - [projection/](projection/): an illustrative t-SNE picture; report it
   next to a numeric analysis. Samples through `label_agreement/`'s
@@ -110,7 +134,7 @@ directly here are shared by more than one family (or, like
     (`len(series)`): only three colors stay distinguishable in a scatter
     for color-blind readers, so a custom `series` must be re-validated.
 
-  The three label-using analyses work on unit-length vectors, so distances
+  The label-using analyses work on unit-length vectors, so distances
   rank pairs like cosine distance, and all report `n_cards` and `n_labels`
   (`LabeledSample.size_scalars`) - a convention for label-using analyses,
   not something the Protocol enforces.
@@ -153,6 +177,14 @@ directly here are shared by more than one family (or, like
     `anchor_aucs`, one deck's scoring.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
     from every game's deck scores.
+  - [paired_deck_comparison.py](deck_retrieval/paired_deck_comparison.py):
+    `compare_deck_aucs(candidate_csv, baseline_csvs)`, one encoder against
+    one or more baselines (averaged per deck, e.g. control seeds), paired
+    deck by deck from their `per_deck.csv` files: `delta_deck_auc` with a
+    bootstrap interval (decks resampled within each game), per game and
+    per tier, `candidate_wins`, and the paired/unpaired deck counts. Not an
+    `EmbeddingAnalysis`: it reads results, not a table.
+    `scripts/compare_deck_auc.py` runs it from the command line.
 
 ## How it works
 

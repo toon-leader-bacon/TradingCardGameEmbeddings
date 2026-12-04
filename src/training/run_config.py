@@ -27,6 +27,7 @@ from typing import Any, Mapping, Sequence
 import torch
 import yaml
 
+from src.dojos.contrastive.contrastive_settings import ContrastiveSettings
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.mods.mod_specs import AugmentationRates, ModSpec
 from src.schema.game_id import GameId
@@ -109,6 +110,9 @@ class RunConfig:
     student: how teacher-sourced dojos deal pseudo-decks (top-level
         `student:`, see config_parsing/student_parsing.py); defaults
         when absent.
+    contrastive: how every contrastive dojo's loss scores (top-level
+        `contrastive:`, see src/dojos/contrastive/contrastive_settings.py);
+        defaults (fixed temperature 0.07) when absent.
     keep_round_encoders: also keep every round's encoder weights
         (top-level `keep_round_encoders: true`; see DirectoryCheckpointer),
         for evaluating a run at each round. False by default.
@@ -128,6 +132,7 @@ class RunConfig:
     binder_mods: BinderModsSpec | None = None
     teacher: TeacherViews | None = None
     student: StudentSettings = StudentSettings()
+    contrastive: ContrastiveSettings = ContrastiveSettings()
     keep_round_encoders: bool = False
 
     def __post_init__(self) -> None:
@@ -240,8 +245,9 @@ def parse_run_config(
     see _parse_regression_loss), binder_mods (optional: see
     mod_parsing.parse_binder_mods), teacher (optional: see
     config_parsing/teacher_parsing.py) and student (optional: see
-    config_parsing/student_parsing.py), keep_round_encoders (optional
-    bool, default false).
+    config_parsing/student_parsing.py), contrastive (optional: see
+    src/dojos/contrastive/contrastive_settings.py), keep_round_encoders
+    (optional bool, default false).
     A phase without a "dojos" key trains every run dojo that is not held out.
 
     Inputs: document (ConfigDocument), catalog_names (every dojo name a
@@ -322,6 +328,9 @@ def parse_run_config(
         parse_teacher(top.required_section("teacher")) if top.has("teacher") else None
     )
     student = _parse_student_beside(top, teacher)
+    contrastive = build_flat_dataclass(
+        ContrastiveSettings, top.optional_section("contrastive")
+    )
     keep_round_encoders = top.optional("keep_round_encoders", bool, False)
     top.reject_unread_keys()
     result = construct_at(
@@ -341,6 +350,7 @@ def parse_run_config(
             binder_mods=binder_mods,
             teacher=teacher,
             student=student,
+            contrastive=contrastive,
             keep_round_encoders=keep_round_encoders,
         ),
     )

@@ -256,6 +256,7 @@ def main() -> int:
         default_augmentation=config.default_augmentation,
         teacher=config.teacher,
         student=config.student,
+        contrastive=config.contrastive,
     )
     dojos = build_dojos(config.dojo_names, context)
     if not preflight_passes(dojos, config):

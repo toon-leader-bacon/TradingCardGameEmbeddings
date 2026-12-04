@@ -39,6 +39,23 @@ def test_a_sealed_product_has_no_type_rarity_or_text(tmp_path: Path) -> None:
     assert dict(box.attributes) == {}
 
 
+def test_a_type_spelled_card_type_with_a_space_is_read(tmp_path: Path) -> None:
+    # Riftbound's extendedData spells it "Card Type", not "CardType"
+    raw = product(5, "Darius, Trifarian", Card_Type="Unit", Number="OGN-001")
+    (darius,) = read_tcgcsv_catalog(
+        write_catalog(tmp_path / "g.json.gz", [raw])
+    ).products
+    assert darius.card_types == ("Unit",)
+
+
+def test_an_empty_card_type_falls_back_to_card_type_with_a_space(
+    tmp_path: Path,
+) -> None:
+    raw = product(5, "Odd", CardType="", Card_Type="Spell")
+    (odd,) = read_tcgcsv_catalog(write_catalog(tmp_path / "g.json.gz", [raw])).products
+    assert odd.card_types == ("Spell",)
+
+
 def test_malformed_extended_data_entries_are_skipped(tmp_path: Path) -> None:
     raw = product(5, "Odd")
     raw["extendedData"] = [{"value": "x"}, "junk", {"name": "Cost", "value": "2"}]

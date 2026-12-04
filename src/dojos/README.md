@@ -50,8 +50,9 @@ rows never straddle TRAIN and TEST.
   batches within a `BatchBudget`, charging each batch its
   `padded_cost`: example count times the costliest example, since every
   example is padded to the longest. An outlier deck therefore keeps its
-  batch small instead of padding a crowd of small decks. Generic dojos
-  batch through it.
+  batch small instead of padding a crowd of small decks. A multi-group
+  example counts one row per group, every row padded to the longest group
+  in the batch. Generic dojos batch through it.
 
 ## Subdirectories
 
@@ -423,6 +424,17 @@ Files:
   `ComparisonMasks` (which pairs are positives, which are valid
   negatives) on the CPU from identities and cliques, with
   `same_key_mask`, `clique_positive_mask` and `info_nce_masks`.
+  `ContrastiveTemperature` is every style's softmax temperature: fixed
+  (0.07 by default), or learned as CLIP's `logit_scale` (log of the
+  inverse temperature, clamped at a floor, 0.01). A learned one is a
+  `ContrastiveLossModule`, which its dojo trains, moves and resets as its
+  head. `UnitCentering` subtracts a mean from an InfoNCE style's
+  comparison units before the cosine, so a shared offset cannot hide
+  their differences: none (default), the batch's mean, or a running
+  (DINO-style EMA) center, a buffer updated only while gradients are on.
+  Odd one out takes neither centering kind. `contrastive_settings.py`'s
+  `ContrastiveSettings` (the run config's `contrastive:` section) builds
+  both modules once per dojo.
   `info_nce_loss(units, masks, temperature)` scores every anchor and
   positive in a few kernels with no device sync (an anchor without
   negatives contributes 0 with a finite gradient), and
@@ -441,8 +453,9 @@ Files:
   contract, as in the generic dojos). A batch whose loss is undefined (the
   loss raises `DegenerateBatchError`, e.g. one surviving deck) is skipped
   and logged, so training and evaluation never see one; a malformed batch
-  (any other error from the loss) still raises. It has no trainable
-  parameters. Defaults to `SingleCardInfoNCELoss`. An optional
+  (any other error from the loss) still raises. Its only head is its
+  `loss_modules` (a learnable temperature, a running center): no
+  trainable parameters by default. Defaults to `SingleCardInfoNCELoss`. An optional
   `ModPipeline` runs over every item card after the pair constructor
   builds a batch (identities and positive cliques are kept: a modded card
   is still the same card); train-only mods run on TRAIN batches only.

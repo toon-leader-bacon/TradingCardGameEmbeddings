@@ -3,8 +3,8 @@
 ## New deck sources
 
 Flat decks only (a `card_nocab_uuids` multiset), per `GenericDeck`'s
-no-metadata design. Built today: `sts_gg/`, `spire_codex_runs/`,
-`fabtcg_decklists/`, `play_gwent/`, `seventeenlands_game_data/`.
+no-metadata design. The sources built so far are the subdirectories of
+this directory (see `README.md`).
 
 - **`pitchstack`** - `decks.jsonl` holds deck metadata only, no card
   list. The downloader needs the per-version `/cards` endpoint first

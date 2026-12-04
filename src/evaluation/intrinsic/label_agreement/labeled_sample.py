@@ -8,7 +8,9 @@ import numpy as np
 from src.evaluation.intrinsic.label_agreement.card_sample import CardSample
 from src.evaluation.intrinsic.unit_length import scale_to_unit_length
 from src.evaluation.intrinsic.card_row import CardRow
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 from src.evaluation.intrinsic.cluster_labels.cluster_labels import ClusterLabels
 
 
@@ -61,7 +63,7 @@ class LabeledSample:
 
 
 def draw_labeled_sample(
-    table: EmbeddingTable, cluster_labels: ClusterLabels, sample: CardSample, seed: int
+    table: EmbeddingSource, cluster_labels: ClusterLabels, sample: CardSample, seed: int
 ) -> LabeledSample:
     """Sample a table's cards, drop unlabeled ones, and read their vectors.
 
