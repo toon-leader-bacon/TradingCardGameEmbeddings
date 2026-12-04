@@ -28,6 +28,8 @@ from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
+    ContrastiveTemperature,
+    UnitCentering,
     check_item_embeddings,
     require_card_aligned_identities,
 )
@@ -272,6 +274,10 @@ class CardInContextsStyle:
             staple_subsampling=staple_subsampling,
         )
 
-    def contrastive_loss(self) -> ContrastiveLoss:
+    def contrastive_loss(
+        self,
+        temperature: float | ContrastiveTemperature = 0.07,
+        centering: UnitCentering | None = None,
+    ) -> ContrastiveLoss:
         """See ContrastiveStyle.contrastive_loss."""
-        return AnchorCardLoss(SingleCardInfoNCELoss())
+        return AnchorCardLoss(SingleCardInfoNCELoss(temperature, centering))

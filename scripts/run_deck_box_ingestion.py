@@ -37,26 +37,59 @@ from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.build import build_or_update_deck_box
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.deck_box.extraction import DeckExtractionStage
+from src.data_refinement.deck_box.archidekt_decks.extraction_stage import (
+    ArchidektDeckExtractionStage,
+)
+from src.data_refinement.deck_box.deckstats_decks.extraction_stage import (
+    DeckstatsDeckExtractionStage,
+)
 from src.data_refinement.deck_box.fabtcg_decklists.extraction_stage import (
     FabtcgDecklistsExtractionStage,
 )
-from src.data_refinement.deck_box.play_gwent.extraction_stage import (
-    PlayGwentDeckExtractionStage,
+from src.data_refinement.deck_box.fabtcgmeta_online_decks.extraction_stage import (
+    FabtcgmetaOnlineDecksExtractionStage,
+)
+from src.data_refinement.deck_box.hearthstonetopdecks.extraction_stage import (
+    HearthstoneTopDecksDeckExtractionStage,
 )
 from src.data_refinement.deck_box.isotropic.extraction_stage import (
     IsotropicDeckExtractionStage,
 )
+from src.data_refinement.deck_box.limitless_play.extraction_stage import (
+    LimitlessPlayDeckExtractionStage,
+)
+from src.data_refinement.deck_box.mtgtop8_decks.extraction_stage import (
+    MtgTop8DeckExtractionStage,
+)
+from src.data_refinement.deck_box.limitless_play.tcg_extraction_stages import (
+    ALL_TCG_STAGES,
+)
+from src.data_refinement.deck_box.moxfield_decks.extraction_stage import (
+    MoxfieldDeckExtractionStage,
+)
+from src.data_refinement.deck_box.mtgjson_decks.extraction_stage import (
+    MtgjsonDeckExtractionStage,
+)
+from src.data_refinement.deck_box.play_gwent.extraction_stage import (
+    PlayGwentDeckExtractionStage,
+)
 from src.data_refinement.deck_box.pokemon_tcg.extraction_stage import (
     PokemonTcgDeckExtractionStage,
-)
-from src.data_refinement.deck_box.spire_codex_runs.extraction_stage import (
-    SpireCodexRunsDeckExtractionStage,
 )
 from src.data_refinement.deck_box.seventeenlands_game_data.extraction_stage import (
     SeventeenLandsGameDataDeckExtractionStage,
 )
+from src.data_refinement.deck_box.spire_codex_runs.extraction_stage import (
+    SpireCodexRunsDeckExtractionStage,
+)
 from src.data_refinement.deck_box.sts_gg.extraction_stage import (
     StsGgDeckExtractionStage,
+)
+from src.data_refinement.deck_box.ygoprodeck_decks.extraction_stage import (
+    YgoprodeckDecksExtractionStage,
+)
+from src.data_refinement.deck_box.zenodo_hearthstone_decks.extraction_stage import (
+    ZenodoHearthstoneDecksExtractionStage,
 )
 from src.run_logging import (
     add_logging_arguments,
@@ -69,7 +102,8 @@ from src.run_logging import (
 _logger = script_logger(__file__)
 
 # One (extraction_stage, default raw_path) pair per source — the
-# default raw_path is each concrete stage's own DEFAULT_RAW_PATH.
+# default raw_path is each concrete stage's own DEFAULT_RAW_PATH (or, for
+# mtgjson_decks, its default_raw_path()).
 _STAGES: dict[str, tuple[DeckExtractionStage, Callable[[], Path]]] = {
     "sts_gg": (
         StsGgDeckExtractionStage(),
@@ -79,6 +113,10 @@ _STAGES: dict[str, tuple[DeckExtractionStage, Callable[[], Path]]] = {
         FabtcgDecklistsExtractionStage(),
         lambda: FabtcgDecklistsExtractionStage.DEFAULT_RAW_PATH,
     ),
+    "fabtcgmeta_online_decks": (
+        FabtcgmetaOnlineDecksExtractionStage(),
+        lambda: FabtcgmetaOnlineDecksExtractionStage.DEFAULT_RAW_PATH,
+    ),
     "play_gwent": (
         PlayGwentDeckExtractionStage(),
         lambda: PlayGwentDeckExtractionStage.DEFAULT_RAW_PATH,
@@ -86,6 +124,22 @@ _STAGES: dict[str, tuple[DeckExtractionStage, Callable[[], Path]]] = {
     "isotropic": (
         IsotropicDeckExtractionStage(),
         lambda: IsotropicDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "hearthstonetopdecks": (
+        HearthstoneTopDecksDeckExtractionStage(),
+        lambda: HearthstoneTopDecksDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "zenodo_hearthstone_decks": (
+        ZenodoHearthstoneDecksExtractionStage(),
+        lambda: ZenodoHearthstoneDecksExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "limitless_play": (
+        LimitlessPlayDeckExtractionStage(),
+        lambda: LimitlessPlayDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "ygoprodeck_decks": (
+        YgoprodeckDecksExtractionStage(),
+        lambda: YgoprodeckDecksExtractionStage.DEFAULT_RAW_PATH,
     ),
     "pokemon_tcg": (
         PokemonTcgDeckExtractionStage(),
@@ -95,10 +149,40 @@ _STAGES: dict[str, tuple[DeckExtractionStage, Callable[[], Path]]] = {
         SpireCodexRunsDeckExtractionStage(),
         lambda: SpireCodexRunsDeckExtractionStage.DEFAULT_RAW_PATH,
     ),
+    # MTGJSON lands one dated build per day: the default is picked at call time
+    "mtgjson_decks": (
+        MtgjsonDeckExtractionStage(),
+        MtgjsonDeckExtractionStage.default_raw_path,
+    ),
     "seventeenlands_game_data": (
         SeventeenLandsGameDataDeckExtractionStage(),
         lambda: SeventeenLandsGameDataDeckExtractionStage.DEFAULT_RAW_PATH,
     ),
+    # MTG deck-site crawls (Archidekt unlisted decks excluded by default)
+    "archidekt_decks": (
+        ArchidektDeckExtractionStage(),
+        lambda: ArchidektDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "moxfield_decks": (
+        MoxfieldDeckExtractionStage(),
+        lambda: MoxfieldDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "deckstats_decks": (
+        DeckstatsDeckExtractionStage(),
+        lambda: DeckstatsDeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    "mtgtop8_decks": (
+        MtgTop8DeckExtractionStage(),
+        lambda: MtgTop8DeckExtractionStage.DEFAULT_RAW_PATH,
+    ),
+    # Limitless's other card games: limitless_one_piece, limitless_lorcana, ...
+    **{
+        f"limitless_{stage_class.SOURCE_GAME.value}": (
+            stage_class(),
+            (lambda path=stage_class.DEFAULT_RAW_PATH: path),
+        )
+        for stage_class in ALL_TCG_STAGES
+    },
 }
 
 

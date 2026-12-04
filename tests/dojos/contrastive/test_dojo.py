@@ -1,7 +1,6 @@
 import math
 import dataclasses
 import logging
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -10,9 +9,10 @@ import pytest
 import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
-from src.data_refinement.deck_box.deck_box import DeckBox
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
+from src.dojos.contrastive.contrastive_loss import ContrastiveTemperature
 from src.dojos.contrastive.styles.missing_card import MissingCardInfoNCELoss
+from src.dojos.contrastive.styles.single_card import SingleCardInfoNCELoss
 from src.dojos.contrastive.dojo import ContrastiveDojo
 from src.dojos.dojo import BatchBudget, Dojo
 from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
@@ -25,6 +25,7 @@ from src.schema.card import GenericCard, GenericDeck, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
 from tests.dojos.padding import padded
+from tests.snapshot_fixtures import binder_with_cards, dealer_over
 
 
 def _card(name: str = "card") -> GenericCard:
@@ -118,15 +119,14 @@ def _deck_holdout(
 def _dealer_with_decks(
     count: int, deck_split_ratios: tuple[float, float, float] = (1, 0, 0)
 ) -> DeckBoxDealer:
-    box = DeckBox()
-    for _ in range(count):
-        box.create(_deck())
-    # A throwaway index file - these tests don't care about a dealer's
-    # persisted index location, only its dealt-decks behavior, so a
-    # fresh tempdir per call avoids threading a tmp_path fixture
-    # through every one of this module's test methods.
-    index_path = Path(tempfile.mkdtemp()) / "dealer.db"
-    return DeckBoxDealer(box, GameId.MTG, index_path, _deck_holdout(deck_split_ratios))
+    """A dealer over count decks, minted against a one-card binder, so its
+    card_binder_version differs from an empty CardBinder()'s (the tests
+    that pass CardBinder() opt out with strict_version_check=False)."""
+    return dealer_over(
+        [_deck() for _ in range(count)],
+        _deck_holdout(deck_split_ratios),
+        binder_with_cards(1),
+    )
 
 
 # Two decks per batch (the test pair constructor costs 2 cards a deck)
@@ -166,7 +166,9 @@ class TestBatches:
         with caplog.at_level(logging.WARNING):
             batches = list(dojo.batches(Split.TRAIN, _BUDGET))
 
-        assert batches == [good_batch, good_batch]
+        # The good batch twice, each carrying its baseline (2 negatives: ln 3)
+        carried = dataclasses.replace(good_batch, baseline=pytest.approx(math.log(3)))
+        assert batches == [carried, carried]
         assert "degenerate" in caplog.text
 
 
@@ -335,29 +337,60 @@ class TestBudget:
         assert dojo.example_count(Split.TRAIN) == 6
         assert list(dojo.trainable_parameters()) == []
 
+    def test_a_learnable_temperature_is_the_dojo_s_head(self) -> None:
+        temperature = ContrastiveTemperature(0.07, learnable=True)
+        dojo = ContrastiveDojo(
+            dealer=_dealer_with_decks(6),
+            pair_constructor=_ScriptedPairConstructor([]),
+            card_lookup=CardBinder(),
+            holdout=_deck_holdout(),
+            contrastive_loss=SingleCardInfoNCELoss(temperature),
+            strict_version_check=False,
+            loss_modules=(temperature,),
+        )
+        with torch.no_grad():
+            temperature.log_scale.add_(1.0)
+
+        assert list(dojo.trainable_parameters()) == [temperature.log_scale]
+        dojo.move_head_to(torch.device("cpu"))
+        dojo.reset_head()
+        assert float(torch.as_tensor(temperature.current()).detach()) == pytest.approx(
+            0.07
+        )
+
+    def test_a_fixed_temperature_has_no_trainable_parameters(self) -> None:
+        temperature = ContrastiveTemperature(0.07)
+        dojo = ContrastiveDojo(
+            dealer=_dealer_with_decks(6),
+            pair_constructor=_ScriptedPairConstructor([]),
+            card_lookup=CardBinder(),
+            holdout=_deck_holdout(),
+            strict_version_check=False,
+            loss_modules=(temperature,),
+        )
+
+        assert list(dojo.trainable_parameters()) == []
+
 
 class TestVersionCheck:
-    def test_raises_when_dealer_has_no_recorded_card_binder_version(self) -> None:
+    def test_raises_when_dealer_has_no_recorded_card_binder_version(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        dealer = _dealer_with_decks(2)
+        monkeypatch.setattr(
+            DeckBoxDealer, "card_binder_version", property(lambda self: None)
+        )
         with pytest.raises(ValueError, match="CardBinder"):
             ContrastiveDojo(
-                dealer=_dealer_with_decks(2),
+                dealer=dealer,
                 pair_constructor=_ScriptedPairConstructor([]),
                 card_lookup=CardBinder(),
                 holdout=_deck_holdout(),
             )
 
     def test_passes_when_dealers_recorded_version_matches(self, tmp_path: Path) -> None:
-        binder = CardBinder()
-        box = DeckBox()
-        box.create(_deck())
-        path = tmp_path / "mtg.db"
-        box.save(path, GameId.MTG, binder.version_for(GameId.MTG))
-        dealer = DeckBoxDealer(
-            DeckBox.load([path]),
-            GameId.MTG,
-            tmp_path / "dealer.db",
-            _deck_holdout(),
-        )
+        binder = binder_with_cards(1)
+        dealer = dealer_over([_deck()], _deck_holdout(), binder, tmp_path)
 
         dojo = ContrastiveDojo(
             dealer=dealer,
@@ -371,17 +404,9 @@ class TestVersionCheck:
     def test_raises_when_dealers_recorded_version_is_stale(
         self, tmp_path: Path
     ) -> None:
-        binder = CardBinder()
-        box = DeckBox()
-        box.create(_deck())
-        path = tmp_path / "mtg.db"
-        box.save(path, GameId.MTG, "stale-version")
-        dealer = DeckBoxDealer(
-            DeckBox.load([path]),
-            GameId.MTG,
-            tmp_path / "dealer.db",
-            _deck_holdout(),
-        )
+        binder = binder_with_cards(1)
+        dealer = dealer_over([_deck()], _deck_holdout(), binder, tmp_path)
+        binder.create(_card("added after the snapshot"))
 
         with pytest.raises(ValueError, match="CardBinder"):
             ContrastiveDojo(
@@ -467,11 +492,20 @@ class TestMods:
         batch = next(dojo.batches(Split.TEST, _BUDGET))
         assert batch.inputs == original.inputs
 
-    def test_no_mods_yields_the_batch_itself(self) -> None:
+    def test_no_mods_yields_the_batch_cards_unchanged(self) -> None:
         original = self._batch()
         dojo = self._dojo(original, [])
-        assert next(dojo.batches(Split.TRAIN, _BUDGET)) is original
+        batch = next(dojo.batches(Split.TRAIN, _BUDGET))
+        assert batch.inputs is original.inputs
         assert dojo.mod_tallies() == {}
+
+    def test_yielded_batches_carry_their_baseline(self) -> None:
+        dojo = self._dojo(self._batch(), [RandomKeyMaskMod(rng_seed=0)])
+
+        batch = next(dojo.batches(Split.TRAIN, _BUDGET))
+
+        # 4 single cards in cliques of 2: each anchor has 2 negatives
+        assert batch.baseline == pytest.approx(math.log(3))
 
 
 class TestBaselineLoss:
@@ -489,6 +523,22 @@ class TestBaselineLoss:
             positive_cliques=[[0, 1], [2, 3], [4, 5]],
         )
         assert dojo.baseline_loss(batch) == pytest.approx(math.log(5))
+
+    def test_reads_a_carried_baseline_without_recomputing(self) -> None:
+        dojo = ContrastiveDojo(
+            dealer=_dealer_with_decks(1),
+            pair_constructor=_ScriptedPairConstructor([]),
+            card_lookup=CardBinder(),
+            holdout=_deck_holdout(),
+            strict_version_check=False,
+        )
+        batch = ContrastiveBatch(
+            inputs=[_card() for _ in range(6)],
+            identities=[(uuid4(),) for _ in range(6)],
+            positive_cliques=[[0, 1], [2, 3], [4, 5]],
+            baseline=1.25,
+        )
+        assert dojo.baseline_loss(batch) == 1.25
 
     def test_rejects_a_foreign_batch(self) -> None:
         dojo = ContrastiveDojo(

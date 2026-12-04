@@ -37,3 +37,21 @@ class GameId(str, Enum):
     DOMINION = "dominion"  # Dominion, the board/deckbuilding game (see
     # src/data_retrieval/dominiontabs/downloader.py and
     # src/data_refinement/card_binder/dominiontabs/ingestion_stage.py).
+    LORCANA = "lorcana"  # Disney Lorcana (see
+    # src/data_retrieval/tcgjson/downloader.py and
+    # src/data_refinement/card_binder/tcgjson/ingestion_stage.py).
+    # The tcgjson games, like LORCANA (cards from
+    # src/data_refinement/card_binder/tcgjson/; YUGIOH above is one too).
+    DIGIMON = "digimon"
+    ONE_PIECE = "one_piece"
+    STAR_WARS_UNLIMITED = "star_wars_unlimited"
+    UNION_ARENA = "union_arena"
+    RIFTBOUND = "riftbound"
+    # The tcgcsv games, cards from src/data_refinement/card_binder/tcgcsv/
+    # (TCGplayer's catalog via tcgcsv.com; src/data_retrieval/tcgcsv/).
+    GUNDAM = "gundam"  # the Gundam Card Game (Bandai, 2025)
+    DRAGON_BALL_FUSION_WORLD = "dragon_ball_fusion_world"  # Dragon Ball
+    # Super Card Game Fusion World
+    DRAGON_BALL_MASTERS = "dragon_ball_masters"  # Dragon Ball Super Card
+    # Game, called Masters since Fusion World launched
+    BATTLE_SPIRITS_SAGA = "battle_spirits_saga"

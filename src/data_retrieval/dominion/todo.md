@@ -1,35 +1,14 @@
 # TODO — Dominion data sources
 
-Research dump for onboarding Dominion (base set + expansions). Nothing
-here is implemented yet — this is leads only, gathered by combining
-the human's own digging with web research. Organized by the two flows
+Research dump for onboarding Dominion (base set + expansions), gathered
+by combining the human's own digging with web research. Two leads are
+built and their sections removed: card data (`../dominiontabs/`) and
+the Isotropic summary archive via the Wayback CDX API
+(`../isotropic/`). The rest is leads only. Organized by the two flows
 this project cares about (card ingestion, deck/metric data), plus a
 catch-all for stats sources. Once any one of these turns into real
 work, split it into its own subdirectory (mirroring
 `sts2runs/`, `scryfall/`, etc.) and delete its section here.
-
-## Card data (solved — just needs picking one + validating currency)
-
-- [robinzigmond/Dominion-app](https://github.com/robinzigmond/Dominion-app)
-  — `dominion_cards.csv`, 463 cards through Nocturne, richest field
-  set of the options below (types, cost, setup/mat requirements,
-  called cards). Best starting candidate.
-- [quailman2101/dominion](https://github.com/quailman2101/dominion) — Not useful for this project (we want text of the card)
-- [cypressf/dominion cards.json](https://github.com/cypressf/dominion/blob/master/cards.json) - Better but last updated 14 years ago :sad:
-  — clean JSON, but stale: only 283 cards / 9 expansions, missing
-  Adventures onward. Good schema reference, bad as the actual source.
-- [wesbuck/DominionCardAPI](https://github.com/wesbuck/DominionCardAPI)
-  ([Postman docs](https://documenter.getpostman.com/view/5603098/RWguxcDR))
-  - Seems promising
-  — live REST API wrapper over kingdom card data.
-- Authoritative/current reference for validating whichever dump we
-  pick: [dominionstrategy.com/all-cards](https://dominionstrategy.com/all-cards/)
-  and its wiki mirror `dominionstrategy.miraheze.org` (standard
-  MediaWiki, `api.php` export available; robots.txt only does routine
-  bot-etiquette blocking, no AI/scrape prohibition).
-- None of the GitHub dumps is verified current through the newest
-  expansion — cross-check against the wiki before treating one as
-  ground truth.
 
 ## Recommended kingdoms / card pools (not decks, but curated combos)
 
@@ -51,23 +30,10 @@ work, split it into its own subdirectory (mirroring
 ## Real played decks / game logs (the hard one)
 
 Confirmed dead ends first (per the human's own follow-up digging —
-these were the three "obvious" places to look, all gone):
+these were the "obvious" places to look, all gone; the third, the
+Isotropic archive, survives only on the Wayback Machine and is built
+as `../isotropic/`):
 
-- **Isotropic archive.** `dominion.isotropic.org` itself is still up
-  "down towards the bottom" of the page, but the actual
-  `-summary.tar.bz2` / daily-tarball download links now 404 on the
-  live site. The human only ever downloaded the *summary* logs
-  historically, never the full game logs. The Wayback Machine URL
-  found earlier (`web.archive.org/web/.../201303-summary.tar.bz2`)
-  was only confirmed to resolve as a page reference, not verified to
-  actually serve the binary — Wayback often archives a linking HTML
-  page without archiving every large binary it links to. **Still
-  worth a real check** (query the Wayback CDX API for
-  `dominion.isotropic.org/gamelog/*` to see what was actually
-  snapshotted, as opposed to just fetching one guessed URL), but treat
-  as unconfirmed, not "found," until that's done with a plain HTTP
-  client (my WebFetch tool refuses `web.archive.org` outright, so this
-  needs a script, not agent tooling).
 - **councilroom.com** went down in **mid-2022** (per the human,
   correcting my earlier vaguer "seems dead"). Example per-game URL
   pattern it used to serve, for reference if it ever turns up in an
@@ -77,7 +43,7 @@ these were the three "obvious" places to look, all gone):
   had bookmarked) no longer resolves, consistent with the domain being
   NXDOMAIN (found earlier this session).
 
-None of the three public mirrors anyone used to point to survived.
+None of the public mirrors anyone used to point to survived.
 
 ### The live path: two-browser Selenium replay scraper (prototype, working)
 
@@ -232,11 +198,6 @@ documented lead, not something to build or run.
   any real build: how many accounts, what volume, and how to source
   game IDs to feed it (the `loggedgames` tab mentioned under Metrics,
   or hand-picked ones like `183560550`).
-- Isotropic tarball fetching needs a plain HTTP client through the
-  Wayback CDX API to confirm anything was actually archived, before
-  assuming the one guessed snapshot URL works — figure out the right
-  tool/script for that outside of agent WebFetch, which refuses
-  `web.archive.org` directly.
 - Decide whether pursuing `dominion.lauxnet.com` further is worth it
   (retry when it's back up) vs. going straight to asking on Discord
   for a data dump.

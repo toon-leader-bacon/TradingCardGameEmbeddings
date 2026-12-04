@@ -347,7 +347,11 @@ class TestPhase2:
 
         # 3 failed attempts for 407608, then 1 successful attempt for 999.
         assert mock_get.call_count == 4
-        [written_message] = [record.getMessage() for record in caplog.records]
+        [written_message] = [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == "src.data_retrieval.play_gwent.downloader"
+        ]
         assert "407608" in written_message
 
         manifest_ids = (
@@ -358,14 +362,14 @@ class TestPhase2:
         assert len(written_lines) == 1
 
 
-class TestGetWithRetries:
+class TestGet:
     def test_returns_immediately_on_first_success(self, tmp_path: Path) -> None:
         downloader = _make_downloader(tmp_path)
         response = _mock_text_response("ok")
 
         with patch("requests.get", return_value=response) as mock_get:
             with patch("src.data_retrieval.download_utils.time.sleep") as mock_sleep:
-                result = downloader._get_with_retries("https://example.test/x")
+                result = downloader._get("https://example.test/x")
 
         assert result is response
         mock_get.assert_called_once()
@@ -383,7 +387,7 @@ class TestGetWithRetries:
             "requests.get", side_effect=[failing_response, succeeding_response]
         ) as mock_get:
             with patch("src.data_retrieval.download_utils.time.sleep") as mock_sleep:
-                result = downloader._get_with_retries("https://example.test/x")
+                result = downloader._get("https://example.test/x")
 
         assert result is succeeding_response
         assert mock_get.call_count == 2
@@ -399,8 +403,25 @@ class TestGetWithRetries:
         with patch("requests.get", return_value=response) as mock_get:
             with patch("src.data_retrieval.download_utils.time.sleep") as mock_sleep:
                 with pytest.raises(requests.HTTPError):
-                    downloader._get_with_retries("https://example.test/x")
+                    downloader._get("https://example.test/x")
 
         assert mock_get.call_count == 3
         # No sleep after the final, non-retried attempt.
         assert mock_sleep.call_count == 2
+
+    def test_waits_out_a_429_by_retry_after(self, tmp_path: Path) -> None:
+        downloader = _make_downloader(tmp_path)
+        rate_limited = _mock_text_response("")
+        rate_limited.status_code = 429
+        rate_limited.headers = {"Retry-After": "7"}
+        succeeding_response = _mock_text_response("ok")
+
+        with patch(
+            "requests.get", side_effect=[rate_limited, succeeding_response]
+        ) as mock_get:
+            with patch("src.data_retrieval.download_utils.time.sleep") as mock_sleep:
+                result = downloader._get("https://example.test/x")
+
+        assert result is succeeding_response
+        assert mock_get.call_count == 2
+        mock_sleep.assert_called_once_with(7.0)

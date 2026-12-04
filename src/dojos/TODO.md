@@ -1,5 +1,10 @@
 # TODO (dojos)
 
+- Reorganize and clean up the dojos module. At time of writing, the dojos directory contains 10+ sub directories. The majority of these are metric specific organizational structure and largely mirrors data_refinement/metrics.
+  However, mixed in are common shared utilities and the `contrastive` dojos. Here's what I'm envisioning for the dojos module:
+  - A dedicated sub directory that maps similarly to the data_refinement/metrics directory and hide/ organize the bulk of these directories (and clearly illustrate the coupling with the data_refinement/metrics code). I'm not sure of the name, but maybe `dojos/dojos/*` is fine?
+  - The `dojos/dojos/` directory is a top level module, that is comparable to the `dojos/contrastive` module. I see these two types of dojos, contrastive and regular? standard? decoder-head? (the name for these dojos is not clear to me) as the two main splits and we should represent that in our dojos module directory layout.
+  - The dojos/dojos directory (Ok we've got to come up with a better name than that) should also separate the common infrastructure from the metrics mirror. So we'll want to separate out the loss, mods, generic, file_managers, etc from the scryfall, 17 lands, sts_gg etc. directories.
 - **Other deck-derived dojos should use the holdout's deck split.**
   Contrastive dojos take each deck's split from
   `HoldoutSpec.deck_split_of`. Other data built from decks still splits
@@ -50,17 +55,11 @@
     waits on the next batch, and single-card metric dojos over whole
     games wait 0.9-2.3 s per step. The prefetch depth of 2 no longer
     hides building; profile those dojos' builders first.
-- **Padded heads for multi-group dojos.** Multi-group dojos still receive
-  nested lists (`ModelEmbeddings`' second arm); their heads pack each group
-  with `generic/group_batching.py`. Two follow-ups:
-  - A padded multi-group type (`(examples, groups, max_cards, d)` or
-    groups flattened with an example index), so the heads skip the
-    per-card `from_nested` pack.
-  - Budget: `group_by_budget` charges examples x the costliest example's
-    total cards, but the encoder pads every group to the longest group in
-    the batch. A deck-pair batch can then hold up to (groups per example)
-    times more attention slots than the budget assumes. Charge
-    (examples x groups) x longest group for multi-group inputs.
+- **A padded multi-group type.** Multi-group dojos still receive nested
+  lists (`ModelEmbeddings`' second arm); their heads pack each group with
+  `generic/group_batching.py`. A padded type (`(examples, groups,
+  max_cards, d)` or groups flattened with an example index) would let the
+  heads skip the per-card `from_nested` pack.
 - **Bounded mod variants: follow-ups.** `variants:` is built for the
   three card-field mods (`mods/variant_seeds.py`, `{kind: ..., variants:
   N}`); every default is still unbounded (-1). Open:
@@ -79,3 +78,17 @@
   - **Cost.** Seeding a `random.Random` per card is about 7 us; a keyed
     hash turned straight into a choice would be about 1 us, if a
     batch-building profile ever shows it.
+- **More content style mods** (`mods/content_style_mods.py`).
+  - *Wrap scalars:* put each scalar value in a one-element list
+    (`"hp": 60` -> `"hp": [60]`), all or nothing like the others.
+  - *Text formats:* write a card as YAML, CSV, XML or plain
+    `key: value` text instead of JSON. A mod cannot do this alone: mods
+    edit `raw_content` (a dict) and `serialize_card_to_json`
+    (`src/encoder_model/card_serialization.py`) always writes JSON.
+    Planned design: a `text_format` field on `GenericCard` (default JSON,
+    ignored by equality and kept by `dataclasses.replace`, like
+    `cacheable`) that a format mod sets and the serializer dispatches on.
+    The feature cache keys on the text, so it needs no change. Possibly
+    too hard a task early on (the model may learn formatting before card
+    content); maybe pair it with passing raw tokens, not just the pooled
+    vector, into the card embedding model.

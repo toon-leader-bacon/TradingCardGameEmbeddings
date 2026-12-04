@@ -11,7 +11,7 @@ numbers across three copies risk silently drifting apart. See
 src/data_retrieval/README.md.
 
 Retries (added once a second source needed the same retry-on-failure
-loop as PlayGwentDownloader's private _get_with_retries) are built in
+loop as PlayGwentDownloader's old private _get_with_retries) are built in
 here rather than left to each caller. download_to_string() was added
 alongside it once a two-phase downloader (sts_gg) needed to inspect a
 paginated list endpoint's parsed body before deciding whether to keep
@@ -47,11 +47,18 @@ every existing caller keeps passing nothing, which still means
 existed.
 """
 
+import hashlib
+import logging
+import re
 import time
 from pathlib import Path
-from typing import Callable, TypeVar
+from typing import Any, Callable, TypeVar
 
 import requests
+
+from src.data_retrieval.rate_limiter import RateLimiter
+
+_logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT_SECONDS = 60
 _DEFAULT_CHUNK_SIZE_BYTES = (
@@ -59,8 +66,39 @@ _DEFAULT_CHUNK_SIZE_BYTES = (
 )  # 1 MiB, so large responses never sit fully in memory
 _DEFAULT_MAX_ATTEMPTS = 3  # 1 initial try + up to 2 retries
 _RETRY_BACKOFF_SECONDS = 2.0
+_DEFAULT_MAX_RATE_LIMITED_WAITS = 5
+_DEFAULT_RATE_LIMITED_WAIT_SECONDS = 60.0  # a 429 without Retry-After
+_MAX_RATE_LIMITED_WAIT_SECONDS = 900.0  # caps a huge Retry-After
+# A RateLimit header's seconds until its window resets: '"50-in-5min"; r=0; t=212'
+_RATE_LIMIT_RESET_PATTERN = re.compile(r"\bt=(\d+)")
 
 _AttemptResult = TypeVar("_AttemptResult")
+
+
+# The User-Agent this project's own downloaders send: honest, no contact
+# address (the user's email never goes to an external service)
+RESEARCH_USER_AGENT = "TradingCardGameEmbeddings-research/0.1 (non-commercial)"
+
+
+def use_ipv4_only() -> None:
+    """Make every requests/urllib3 connection in this process resolve
+    IPv4 addresses only.
+
+    For a host whose network drops IPv6 silently: urllib3 tries a site's
+    addresses in order, without Happy Eyeballs, so each unreachable AAAA
+    address costs a full connect timeout before IPv4 is tried. Seen
+    2026-11-11 on Moxfield and Deckstats (Cloudflare, AAAA first): about
+    60 s per request, with no error logged because IPv4 then succeeded.
+
+    Inputs: none. Output: none.
+    Side effects: patches urllib3.util.connection.allowed_gai_family for
+        the whole process. Exceptions: none.
+    """
+    import socket
+
+    import urllib3.util.connection
+
+    urllib3.util.connection.allowed_gai_family = lambda: socket.AF_INET
 
 
 def call_with_retries(
@@ -107,6 +145,10 @@ def call_with_retries(
             return attempt()
         except requests.RequestException as error:
             last_error = error
+            # Logged so a crawl's throttling (5xx, resets) shows in its log
+            _logger.warning(
+                "Attempt %d/%d failed: %s", attempt_index + 1, max_attempts, error
+            )
             if attempt_index < max_attempts - 1:
                 time.sleep(_RETRY_BACKOFF_SECONDS)
 
@@ -309,3 +351,208 @@ def download_to_string(
         return response.text
 
     return call_with_retries(_attempt, max_attempts=max_attempts)
+
+
+def paced_get(
+    url: str,
+    *,
+    rate_limiter: RateLimiter,
+    headers: dict[str, str] | None = None,
+    params: dict[str, str | int] | None = None,
+    timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS,
+    tolerated_statuses: frozenset[int] = frozenset(),
+    max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
+    max_rate_limited_waits: int = _DEFAULT_MAX_RATE_LIMITED_WAITS,
+    default_rate_limited_wait_seconds: float = _DEFAULT_RATE_LIMITED_WAIT_SECONDS,
+    follow_redirects: bool = True,
+) -> requests.Response:
+    """GET url, paced, returning the response when its status is 2xx or
+    in tolerated_statuses; retrying network errors and every other
+    non-2xx status (call_with_retries; a 5xx, but also an untolerated
+    4xx); waiting out a 429 by its Retry-After or RateLimit header.
+
+    For a crawl where a "not found" is an ordinary answer (Archidekt:
+    about half of all deck ids are 404s), so it must not be raised into
+    call_with_retries and retried. A 429 is not retried through
+    call_with_retries either: its fixed backoff falls inside the
+    server's rate-limit window (the reason limitless_play waits 429s
+    out).
+
+    Inputs:
+        url: URL to GET.
+        rate_limiter: waited on before every request, retries included.
+        headers, timeout_seconds: as download_to_string.
+        params: query parameters for requests.get (None: none).
+        tolerated_statuses: non-2xx statuses returned, not raised
+            (empty by default). Must not hold 429, which is waited out.
+            A caller that tolerates every permanent answer (Archidekt:
+            all 4xx but 429) knows anything raised is transient.
+        max_attempts: total attempts against network errors and 5xx.
+        max_rate_limited_waits: 429s waited out for this one GET before
+            raising (>= 0). A Retry-After is capped at
+            _MAX_RATE_LIMITED_WAIT_SECONDS.
+        default_rate_limited_wait_seconds: the wait after a 429 that
+            names none (a minute by default; a server with a known,
+            longer window, such as Limitless's 5 minutes, passes it).
+        follow_redirects: False returns a 3xx as it is (raise_for_status
+            passes 3xx), so a caller can pace the redirect's GET itself;
+            True lets requests follow it, unpaced.
+    Output: the requests.Response (2xx, a tolerated status, or a 3xx
+        when not following redirects).
+    Side effects: one or more paced requests; sleeps on a 429 (see
+        _rate_limited_wait_seconds) and between retries.
+    Exceptions: ValueError if tolerated_statuses holds 429 or
+        max_rate_limited_waits < 0;
+        requests.HTTPError for any other status, or a 429 past
+        max_rate_limited_waits; requests.RequestException once
+        max_attempts attempts have failed.
+
+    Example:
+        >>> response = paced_get(url, rate_limiter=RateLimiter(60),
+        ...                      tolerated_statuses=frozenset({404}))
+        >>> response.status_code
+        404
+    """
+    if 429 in tolerated_statuses:
+        raise ValueError("tolerated_statuses must not hold 429; it is waited out")
+    if max_rate_limited_waits < 0:
+        raise ValueError(
+            f"max_rate_limited_waits must be >= 0, got {max_rate_limited_waits}"
+        )
+
+    def _attempt() -> requests.Response:
+        rate_limiter.wait()
+        response = requests.get(
+            url,
+            params=params,
+            timeout=timeout_seconds,
+            headers=headers,
+            allow_redirects=follow_redirects,
+        )
+        # A 429 is returned, not raised: call_with_retries would retry it
+        # after a fixed backoff, inside the server's window
+        if (
+            response.status_code != 429
+            and response.status_code not in tolerated_statuses
+        ):
+            response.raise_for_status()
+        return response
+
+    # Request, waiting out each 429 except the last
+    for waits_so_far in range(max_rate_limited_waits + 1):
+        response = call_with_retries(_attempt, max_attempts=max_attempts)
+        if response.status_code != 429:
+            return response
+        if waits_so_far == max_rate_limited_waits:
+            break
+        wait_seconds = _rate_limited_wait_seconds(
+            response, default_rate_limited_wait_seconds
+        )
+        _logger.warning("Rate limited by %s; waiting %.0f s", url, wait_seconds)
+        time.sleep(wait_seconds)
+    raise requests.HTTPError(
+        f"still rate limited after {max_rate_limited_waits} waits: {url}",
+        response=response,
+    )
+
+
+def _rate_limited_wait_seconds(
+    response: requests.Response, default_seconds: float
+) -> float:
+    """Seconds to wait after a 429: its Retry-After header in seconds,
+    else its RateLimit header's t=<seconds until reset> plus one (so the
+    next request lands after the reset), else default_seconds. A header's
+    value is capped at _MAX_RATE_LIMITED_WAIT_SECONDS.
+
+    Inputs: response (a 429), default_seconds.
+    Output: seconds. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> # RateLimit: '"50-in-5min"; r=0; t=212'
+        >>> _rate_limited_wait_seconds(response, 60.0)
+        213.0
+    """
+    retry_after = response.headers.get("Retry-After", "").strip()
+    if retry_after.isdigit():
+        return min(float(retry_after), _MAX_RATE_LIMITED_WAIT_SECONDS)
+    reset_match = _RATE_LIMIT_RESET_PATTERN.search(
+        response.headers.get("RateLimit", "")
+    )
+    if reset_match is not None:
+        return min(float(reset_match.group(1)) + 1, _MAX_RATE_LIMITED_WAIT_SECONDS)
+    return default_seconds
+
+
+def pick_keys(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+    """The entries of source under keys, in keys' order, skipping absent
+    ones: the pruning step API crawls use to unwrap a payload.
+
+    Inputs: source, keys. Output: a new dict. Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> pick_keys({"a": 1, "b": 2}, ("b", "c"))
+        {'b': 2}
+    """
+    return {key: source[key] for key in keys if key in source}
+
+
+def check_sha256(path: Path, expected_sha256: str) -> None:
+    """Delete path and raise if its SHA-256 isn't expected_sha256 (for a
+    source that publishes a digest per file: MTGJSON, tcgjson).
+
+    Inputs: path, expected_sha256 (lowercase hex). Output: none.
+    Side effects: reads path; deletes it on a mismatch.
+    Exceptions: ValueError on a mismatch; OSError if path can't be read.
+
+    Example:
+        >>> check_sha256(Path("data/raw/tcgjson/r/lorcana.full.json.gz"), "b54d...")
+    """
+    actual_sha256 = sha256_of(path)
+    if actual_sha256 != expected_sha256:
+        path.unlink()
+        raise ValueError(
+            f"{path.name}: SHA-256 {actual_sha256}, expected {expected_sha256}; deleted"
+        )
+
+
+def sha256_of(path: Path) -> str:
+    """path's lowercase hex SHA-256, read in chunks.
+
+    Inputs: path. Output: str. Side effects: reads path.
+    Exceptions: OSError if path can't be read.
+
+    Example:
+        >>> sha256_of(Path("data/raw/tcgjson/r/lorcana.full.json.gz"))
+        'b54d0a...'
+    """
+    with open(path, "rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def latest_complete_dir(root: Path, name_pattern: re.Pattern[str], marker: str) -> Path:
+    """The newest complete snapshot directory under root: one whose name
+    fully matches name_pattern and that holds marker (the file a
+    downloader writes last). For a name format that sorts by date as a
+    string ("20261106T200528Z"); the greatest name wins.
+
+    Inputs: root, name_pattern, marker (a file name).
+    Output: <root>/<newest complete name>.
+    Side effects: lists root.
+    Exceptions: FileNotFoundError if root holds no complete directory.
+
+    Example:
+        >>> latest_complete_dir(Path("data/raw/tcgcsv"),
+        ...                     re.compile("[0-9]{8}T[0-9]{6}Z"), "last-updated.txt")
+        PosixPath('data/raw/tcgcsv/20261106T200528Z')
+    """
+    result: list[Path] = []
+    if root.is_dir():
+        result = sorted(
+            path
+            for path in root.iterdir()
+            if name_pattern.fullmatch(path.name) and (path / marker).is_file()
+        )
+    if not result:
+        raise FileNotFoundError(f"no complete snapshot directory under {root}")
+    return result[-1]

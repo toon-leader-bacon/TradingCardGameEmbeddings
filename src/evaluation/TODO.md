@@ -40,25 +40,24 @@ Ideas:
 Card in contexts stays out of every training diet; see the dojo's
 docstring.
 
-## Deck AUC as an intrinsic analysis
+## Deck retrieval AUC follow-ups
 
-Add same-deck retrieval AUC to `analyses/` as an `EmbeddingAnalysis`.
-For a card in a sampled deck: P(cos to a random deck-mate > cos to a
-random same-game card outside the deck), 0.5 = chance. It is the
-contrastive dojos' task with no training, and the main signal they add,
-but today it exists only in experiment scripts
-(`experiments/2026-10-10_pooling_probe/analysis/probe.py`, wrapped by
-`experiments/2026-10-11_model_by_diet_r2/analysis/probe_cells.py`).
+`DeckRetrievalAuc` (`intrinsic/deck_retrieval/deck_retrieval_auc.py`) is built and runs in
+`scripts/run_evaluation.py`. Still open:
 
-Needs, beyond what the other analyses take:
-
-- a deck source (decks from the deck boxes, sampled with a seed), since
-  `EmbeddingTable` holds cards only; a card missing from the table is
-  skipped and counted;
-- scalars: overall AUC, AUC per game, and AUC split by the anchor card's
-  holdout tier (TRAIN vs VALIDATION/TEST), so in-sample and out-of-sample
-  readings are separate;
-- a 95% bootstrap interval over decks, as `probe_cells.py` reports.
+- **Retire the experiment copies**: `deck_auc` in
+  `experiments/2026-10-10_pooling_probe/analysis/probe.py` and its wrapper
+  `experiments/2026-10-11_model_by_diet_r2/analysis/probe_cells.py`, once
+  their runs are re-scored here. Numbers differ slightly from theirs:
+  VALIDATION decks only, every same-game negative instead of a small
+  pool, and ties counted 1/2.
+- **Write per-game centered deck AUC from `run_evaluation.py`.** The
+  view is built (`CenteredEmbeddingTable(table, per_game=True)`, which
+  subtracts each card's own game mean). `run_evaluation.py` still writes
+  only the global centered variant, under `intrinsic/<encoder>.centered/`;
+  add deck AUC on the per-game view (e.g. `<encoder>.game_centered/`). Not
+  the game-label analyses: per-game centering erases what separates games.
+  Waits on the dojo refactor, since that script builds dojos.
 
 ## run_evaluation.py: held-out dojos, cards and games
 
@@ -107,8 +106,7 @@ report 1 in its `reviews/`):
   half the held-out heads (51 of 104) and a fifth of the Gwent heads (32
   of 156) hit their best TEST in the last round. Either stop on plateau, or
   flag dojos whose best round is the last, so a learning-speed difference
-  isn't read as a ceiling.
-- **Centered-cosine variants** of the cosine-based analyses
-  (nearest-centroid, cluster agreement, deck AUC). Encoders differ in
-  mean cosine from 0.53 to 0.99, which confounds the cross-encoder
-  comparisons.
+  isn't read as a ceiling. `run_evaluation.py`'s own extrinsic budget
+  already stops on plateau (patience 3, up to 60 rounds of 50 steps); the
+  experiment scripts' fixed budgets do not, and nothing flags a head
+  whose best round is its last.

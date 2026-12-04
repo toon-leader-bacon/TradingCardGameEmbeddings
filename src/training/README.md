@@ -1,7 +1,7 @@
 # training
 
 Trains the card-embedding encoder (`../encoder_model/`) against a suite of
-dojos (`../dojos/`). The encoder is the product; dojos are the teachers.
+dojos (`../dojos/`). The encoder is the product; dojos are its coaches.
 Status: implemented and tested; run end to end on CPU and on the RX 6800
 against real Gwent dojos. Runs are launched from a YAML config by
 `scripts/run_training.py` (see "How to run").
@@ -81,12 +81,14 @@ Top level:
   (`HoldoutSpec.card_tier_key`; the deck split does not matter) before any
   dojo is built, and copies the stats file into the run directory as
   `whitening_stats.pt`; the recorded `run_config.yaml` points at that
-  copy. An optional `model.feature_cache:` caches each card text's
-  pooled vector, so the frozen stages run once per distinct text
-  (`../encoder_model/README.md`):
+  copy. An optional `model.feature_cache:` caches what the frozen stages
+  make of each card text, so they run once per distinct text
+  (`../encoder_model/feature_cache/README.md`):
 
   ```yaml
   feature_cache:
+    cut: pooled                               # pooled (default) | tokens
+    cut_layer: 20                             # tokens only; absent = the encoder's output
     storage_dtype: fp16                       # fp32 (default) | fp16 | bf16
     vram: {capacity_mib: 512, policy: lru}    # lru | fifo | lfu | fill_until_full
     ram:  {capacity_mib: 4096, admission: first_offer}  # | second_offer
@@ -96,8 +98,14 @@ Top level:
 
   - An empty section means a single 512 MiB VRAM tier. Naming any tier
     gives exactly the tiers named.
-  - It needs `pooling: {kind: mean}`, because attention and transformer
-    pooling are trainable.
+  - `cut: pooled` caches the pooled vector and needs `pooling: {kind:
+    mean}`, because attention and transformer pooling are trainable.
+  - `cut: tokens` caches token states (one row per token, so tier
+    budgets hold far fewer cards); everything after the cut runs live,
+    so any pooling works. With `cut_layer: k` (ModernBERT only) the
+    encoder's layers above k run live too, and
+    `model.trainable_text_layers: n` (n <= layer_count - k; default 0)
+    trains its top n layers.
   - A disk tier needs a Hugging Face checkpoint (one with a commit
     hash). The disk stores only warm-ups unless `write: all`.
   - The top-level `warm_feature_cache: [gwent, mtg]` (it requires the
@@ -120,27 +128,56 @@ Top level:
   the `model:` section above. `pooling_label(spec)` gives a pooling's
   stable name for a feature cache fingerprint.
 - [feature_cache_assembly.py](feature_cache_assembly.py): a
-  `FeatureCacheSpec` -> the `PooledFeatureCache` it describes.
+  `FeatureCacheSpec` -> the `FrozenFeatureCache` it describes.
   `build_fingerprint` names the frozen stages' rows, and
   `assemble_feature_cache` chains the VRAM, RAM and disk tiers it sets.
   `scripts/run_training.py`'s `build_card_pipeline` calls both.
+- [teacher_assembly.py](teacher_assembly.py): `teacher_for(game, shelf,
+  holdout, settings)`, the composition root for `../teacher/`: opens the
+  game's deck snapshot and split index through the `CardShelf`, hands
+  them over as `TeacherInputs`, and loads or builds the game's
+  `Teacher`. `teachers_for(game, shelf, holdout, views)` does that per
+  view of a `TeacherViews`. `scripts/build_teachers.py` and
+  `dojo_recipes/teacher_contrastive_dojo_recipe.py` call it.
+- [binder_mods.py](binder_mods.py) and
+  [binder_mods_spec.py](binder_mods_spec.py): the optional `binder_mods:`
+  section (`BinderModsSpec`), a card-field mod pipeline applied once to
+  every card of each game before any dojo is built. `modded_binder(game,
+  spec)` returns a `ModdedCardBinder` whose `version_for(game)` answers
+  the clean binder's version, so card snapshots, metric dojos and the
+  contrastive dojo accept it unchanged. See "Binder mods" under How to run.
 - [config_parsing/](config_parsing/): the parsers `run_config.py` delegates
   to. `config_section.py` holds `ConfigSection`, the typed, key-checked
   reader of one mapping (every getter records its key, so unread keys
   raise) and the shared scalar checks; `diet_parsing.py`,
-  `model_parsing.py` and `mod_parsing.py` parse the `diet:`, `model:` and
-  `mods:` sections.
+  `model_parsing.py`, `mod_parsing.py`, `teacher_parsing.py` and
+  `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
+  `binder_mods:`, `teacher:` and `student:` sections. The optional
+  `teacher:` section becomes `RunConfig.teacher` (`TeacherViews`, one
+  teacher per student split, see `../teacher/README.md`): none of its
+  games may be held out, and no view may keep card tiers its split cannot
+  see. The optional `student:` section (`StudentSettings`, how
+  teacher-sourced dojos deal pseudo-decks) needs `teacher:`. The
+  optional `contrastive:` section (`ContrastiveSettings`, see
+  `../dojos/contrastive/contrastive_settings.py`) sets every contrastive
+  dojo's temperature: `{temperature: 0.07, learnable_temperature: true,
+  min_temperature: 0.01}` learns one per dojo, CLIP-style, at the head
+  learning rate. Its `centering:` (`none`, `batch` or `running`, with
+  `centering_momentum`) subtracts a mean from the InfoNCE units before
+  the cosine.
 - [dojo_catalog.py](dojo_catalog.py): `DOJO_CATALOG`, every dojo a config
   can name, keyed `"<metric source>.<metric stem>"` (e.g.
   `gwent_one.color_mask`). The key becomes the dojo's `name`, so same-stem
   metrics from different games cannot collide. `build_dojos()` loads each
-  game's binder (and deck box) once, through a `CardShelf`. The 17lands
+  game's binder (and deck box, card and deck snapshots, and deck split
+  index) once, through a `CardShelf`. The 17lands
   keys (`seventeenlands_<family>.<stem>`) each train on their metric's
   all-sets, all-formats slice file. Contrastive
   entries (`contrastive.gwent`, `contrastive.flesh_and_blood`,
-  `contrastive.slay_the_spire_2`) read the game's final deck box directly
-  (positives: two cards from the same deck; split index under
-  `data/splits/contrastive/`). Every dojo, contrastive or metric, takes
+  `contrastive.slay_the_spire_2`) read the game's deck snapshot, checked
+  against its final deck box when the dojo is built (positives: two cards
+  from the same deck; split index under `data/splits/contrastive/`). Run
+  `scripts/build_training_snapshots.py` after deck box ingestion. Every dojo, contrastive or metric, takes
   the game's default augmentation mods, or a run config's per-dojo
   replacement (`mods:`); a metric dojo runs them after its own task mods.
   Deck mods are opt-in, for the dojos and groups in `DECK_MOD_GROUPS`.
@@ -148,7 +185,8 @@ Top level:
   sampling.
 - [dojo_recipes/](dojo_recipes/): what the catalog is built from. One
   recipe class per file (`CardDojoRecipe`, `DeckDojoRecipe`,
-  `MultiGameCardDojoRecipe`, `ContrastiveDojoRecipe`), the constructor
+  `MultiGameCardDojoRecipe`, `ContrastiveDojoRecipe`,
+  `TeacherContrastiveDojoRecipe`), the constructor
   Protocols they accept (`dojo_constructors.py`, which also binds the
   run's regression objective onto regression dojos), `CardShelf`,
   `DojoBuildContext`, and the augmentation helpers (`augmentations.py`).
@@ -226,13 +264,18 @@ cells take the objective; the catalog binds it in `_constructor_for`.
 **Learning-rate schedule:** a phase's optional `lr_schedule:` section
 (`LearningRateSchedule`, `learning_rate_schedule.py`) scales its
 `encoder_lr` and `head_lr` alike: `warmup_steps` (linear from near 0,
-default 0), then `decay: constant` (the default) or `cosine`, which
+default 0), then `decay: constant` (the default), `cosine`, which
 falls to `min_lr_fraction` of the base rate at the phase's last possible
 step (`max_rounds × steps_per_round`; saturation can end the phase
-before the decay finishes). The step count includes skipped and failed
+before the decay finishes), or `wsd` (warmup-stable-decay), which holds
+the full rate and then falls linearly to `min_lr_fraction` over the last
+`decay_fraction` (default 0.1) of the steps after the warmup, ending at
+that same last step. With `wsd` a plateau in the TEST loss is not the
+schedule's doing until the decay starts. The step count includes skipped and failed
 steps, so the schedule follows the budget. A phase with a schedule logs
 its multiplier at the end of each round. Example:
-`lr_schedule: {warmup_steps: 500, decay: cosine, min_lr_fraction: 0.1}`.
+`lr_schedule: {warmup_steps: 500, decay: cosine, min_lr_fraction: 0.1}`, or
+`lr_schedule: {warmup_steps: 500, decay: wsd, decay_fraction: 0.2}`.
 
 **Saturation:** a dojo whose normalized TEST loss has stopped improving
 (no gain larger than `epsilon` for `patience_rounds` rounds) leaves the
@@ -289,6 +332,10 @@ Points worth knowing:
   quarantine mid-round redraws the rest of the round.
 - Batches come from a `BatchFeed` (`diet/batch_feed.py`), one per phase,
   in schedule order (see `diet/README.md`, "Prefetch").
+  - `hardware.torch_cpu_threads` (default 1) sets torch's intra-op CPU
+    threads at startup. A step's CPU side is many small tensor operations;
+    one thread per core spent the CPU spinning idle threads (2026-10-29
+    throughput shake-out).
   - With `hardware.prefetch_depth: N` (default 0), a worker thread builds
     the next N scheduled steps while the GPU trains.
     `scripts/run_training.py` passes a `batch_warmer` that pins and warms
@@ -390,6 +437,45 @@ is one per card, for preflight and training alike (`card_cost`).
 built (their heads, dropout) and, separately, the model's initial weights:
 `build_model(spec, seed=plan.seed)` rebuilds a run's starting weights
 exactly, which is what an untrained control needs.
+
+### Binder mods
+
+An optional top-level `binder_mods:` section changes every card once,
+before any dojo is built, so TRAIN, VALIDATION and TEST all see the
+changed cards. Dojo `mods:` still run on top, per draw.
+
+```yaml
+binder_mods:
+  pipeline:                    # card-field entries, as in mods:; non-empty
+    - {kind: shuffle_keys}
+  seed: 0                      # optional; the bake's own seed, not the run's
+  save_directory: data/cache/binder_mods/shuffled   # optional; "" = don't save
+```
+
+- **What a card goes through.** Every card but the game's Unknown sentinel,
+  in `nocab_uuid` order with a fixed seed, so even an unbounded mod gives
+  the same binder every time. `train_only` is ignored and
+  `default_augmentation` never rewrites this pipeline. A baked card is
+  cacheable: it is the one text for its uuid for the whole run.
+- **Saved bakes.** With `save_directory`, each game is written as
+  `<game>.jsonl`, its alias ledger and `<game>.stamp.json` (format
+  version, clean binder version, a sha256 of `repr(pipeline)`, seed). The
+  stamp is moved into place last and marks the bake complete. A later run
+  whose spec matches loads the file without loading the clean binder; a
+  different pipeline or seed aborts with `BinderModsMismatchError`. The
+  stamp does not cover mod code or a re-ingested clean binder: delete the
+  directory after changing either.
+- **When it runs.** `run_training.py` checks the save directory is writable
+  right after parsing the config. The bake happens lazily inside
+  `build_dojos`, on the first dojo of each game, so `--check` is the cheap
+  way to bake ahead of an experiment's arms. `warm_feature_cache.py`
+  passes the same spec, so it warms the baked texts.
+- **Order.** The bake runs before every dojo mod and before label
+  extraction, so a binder mod that renames or moves keys (`key_case`,
+  `flatten_keys`) stops a dojo's field masks from matching (see the note
+  in `../dojos/mods/mod_pipeline.py`).
+- **Not covered.** `fit_whitening.py`, `survey_dojo_baselines.py` and
+  `run_evaluation.py` take no run config and always use the clean cards.
 
 Directly from code, assuming `model` is a `SingleCardModel`/`MultiCardModel`
 and `dojos` is a list of constructed `Dojo`s:

@@ -277,6 +277,11 @@ good worked examples. Measure a stage with `scripts/report_card_content.py
   `existing.nocab_uuid`: these decide content, never identity.
 - `lean_content.py` — source-independent helpers that keep a card's
   `raw_content` lean (see "What goes in `raw_content`" above).
+- `pool_mirror.py` — the shared steps of a stage whose source is a
+  game's whole card pool: `store_mirrored_card` (create, or merge with
+  `keep_incoming_if_content_differs`) and `delete_cards_except` (drop
+  the game's cards no row took, never the Unknown sentinel). Used by
+  `ygoprodeck/`, `hearthstonejson/` and `tcgjson/`.
 - `card_lookup.py` — `CardLookup`, described above, plus
   `uuid_for_name_or_front_face()`.
 - `visible_card_lookup.py` — `VisibleCardLookup`, a `CardLookup` that
@@ -303,13 +308,119 @@ collision policy):
 
 | Directory | Stage | Game | Identity key |
 |---|---|---|---|
-| `scryfall/` | `ScryfallCardIngestionStage` | MTG | Scryfall `oracle_id` (+ Arena/MTGO/multiverse aliases) |
+| `scryfall/` | `ScryfallCardIngestionStage` | MTG | Scryfall `oracle_id` (+ Arena/MTGO/multiverse aliases, and every printing's Scryfall id from the default-cards dump as a `SCRYFALL_PRINTING` alias) |
 | `pokemon_tcg/` | `PokemonTcgCardIngestionStage` | Pokemon | heuristic: (name, set code) |
 | `gwent_one/` | `GwentOneCardIngestionStage` | Gwent | gwent.one `data-id` |
 | `spire_codex/` | `SpireCodexCardIngestionStage` | Slay the Spire 2 | spire-codex card `id` |
 | `cardvault_fabtcg/` | `CardVaultFabtcgCardIngestionStage` | Flesh and Blood | cardvault `card_id` (+ `print_id` aliases) |
 | `dominiontabs/` | `DominionTabsCardIngestionStage` | Dominion | dominiontabs `card_tag` |
 | `hearthstonejson/` | `HearthstoneJsonCardIngestionStage` | Hearthstone | content-derived: lean content minus set/rarity, so reprints collapse (+ every `dbfId` as an alias); the binder mirrors one build |
+| `ygoprodeck/` | `YgoprodeckCardIngestionStage` | Yu-Gi-Oh | YGOPRODeck `id`, the passcode (+ alternate-artwork passcodes as `YGOPRODECK` aliases); the binder mirrors one card table |
+| `tcgjson/` | one subclass of `TcgjsonCardIngestionStage` per game: `Lorcana…`, `Digimon…`, `OnePiece…`, `StarWarsUnlimited…`, `UnionArena…`, `RiftboundTcgjsonCardIngestionStage` | Lorcana, Digimon, One Piece, Star Wars: Unlimited, Union Arena, Riftbound | base name (the TCGplayer product name without its trailing `(...)`/`[...]` printing tags), or the card number for Digimon, One Piece and Union Arena (+ each card number, the identity and every full printed form, as a `PRINTED_NUMBER` alias, the ids their deck lists use); + every `productId` as an alias; the binder mirrors one catalog |
+| `tcgcsv/` | one subclass of `TcgjsonCardIngestionStage` per game: `Gundam…`, `DragonBallFusionWorld…`, `DragonBallMasters…`, `BattleSpiritsSagaTcgcsvCardIngestionStage` | Gundam, Dragon Ball Super Fusion World, Dragon Ball Super Masters, Battle Spirits Saga | the tcgjson pipeline over tcgcsv's catalogs: the card number (+ `PRINTED_NUMBER` aliases), a Gundam Resource its name; + every `productId` as a `TCGCSV` alias; the binder mirrors one catalog |
+
+### `tcgjson/`: one pipeline, one spec per game
+
+tcgjson republishes TCGplayer's catalog with the same layout for nine
+games; only `customAttributes`' keys differ. So the stage is generic
+and a game is data: `game_spec.py` holds one `TcgjsonGameSpec` per game
+(which attributes to keep, under which of the game's own key names, of
+which `FieldKind`: TEXT, INT, LIST, FLAG, RULES; the rarity ladder; the
+set-name prefixes and card types that are not deck cards; optionally
+the attribute holding the type, a card-number pattern that makes the
+number the card's identity, and a name suffix to strip), and
+`ingestion_stage.py` one two-line subclass per game setting `SPEC`
+(`__init_subclass__` derives `SOURCE_GAME` from it, since the Protocol
+needs a ClassVar). MTG, Pokemon and Yu-Gi-Oh are tcgjson games too but
+have better sources here (Scryfall, pokemon-tcg-data, YGOPRODeck).
+
+The pipeline runs on TCGplayer's catalog, whichever site republishes
+it: a spec's `catalog_format` (`catalog.CatalogFormat`: file suffix,
+reader, `DataSource`) says which. tcgjson's specs use `TCGJSON_FORMAT`;
+`tcgcsv/` adds `TCGCSV_FORMAT` (below). A spec can also exclude
+products by card number (`excluded_numbers`: tokens) and keep untyped
+products that have a card number (`untyped_cards`). The shared parts
+still carry the `Tcgjson` name; moving them to a source-neutral
+package is a follow-up.
+
+| Game | Cards (weekly-20260831) | Identity | Notes |
+|---|---|---|---|
+| Lorcana | 2,475 | name | Illumineer's Quest (co-op) sets excluded |
+| Digimon | 4,386 | card number ("BT5-086", rarity suffix dropped) | text only in `description`; inherited and security effects are RULES fields |
+| One Piece | 2,818 | card number ("OP01-024") | DON!! cards excluded |
+| Star Wars: Unlimited | 2,200 | name (it carries the subtitle) | a base's token back (" // Shield") stripped; `epic_action` a RULES field |
+| Union Arena | 2,914 | card number after "/" (shared by reprints) | Action Point cards excluded; `series` kept (deck building is bound to it) |
+| Riftbound | 944 | name (", " and " - " subtitle separators alike) | |
+
+- `catalog.py`: `read_catalog(path) -> TcgjsonCatalog` (sets by id,
+  products as `TcgjsonProduct`), the parse boundary.
+- `printing_groups.py`: `group_printings` (card products only, grouped
+  by base name, compared ignoring case and the subtitle separator, or by
+  card number; the card's name is its printings' most common base
+  name), `representative_printing` (its rarity and set are
+  the card's: lowest on the ladder, then earliest set, then lowest id)
+  and `build_card_content`. TCGplayer types each product's text by hand,
+  so printings of one card disagree (Lorcana: 2,826 distinct contents
+  for 2,548 names); each field is the majority of the printings'
+  normalized values, a tie going to the newest printing, and
+  `(Errata Version)` printings, when present, are the only voters.
+- `rules_text.py`: `clean_rules_text`, TCGplayer's HTML (typo tags
+  included) removed without gluing words, quotes and spacing
+  normalized; `[Exert]` and ability-name brackets kept. Store notes
+  ("Disclaimer: ...", "This product comes in ... serializations") are
+  dropped, whether in a red span or on a line of their own; a red span
+  that highlights errata'd card text keeps its text.
+
+Errata: an `(Errata Version)` printing outvotes the rest (above), so a
+card has its current text; nothing records which version a given deck
+played. Known gaps in TCGplayer's data (weekly-20260831): some Lorcana
+Locations have no rules text in any printing; Bucky - Squirrel Squeak
+Tutor's errata printing omits Ward. A card with the same name and text
+as another under a new number stays two cards (Union Arena: 1 pair).
+
+### `tcgcsv/`: four Bandai games from tcgcsv.com
+
+tcgcsv mirrors the same TCGplayer catalog daily, in TCGplayer's own
+shape (an `extendedData` list per product), for every category,
+including games tcgjson doesn't publish. `catalog.py` reads it into a
+`TcgjsonCatalog` (`read_tcgcsv_catalog`, `TCGCSV_FORMAT`); `game_spec.py`
+holds the four specs, keyed by extendedData names ("Attack Points");
+`ingestion_stage.py` one subclass per game. Every card is its card
+number: names repeat ("Giblet" is a Battle card and a Leader).
+
+Only cards in a deck at the start of a game are cards: tokens made
+mid-game, and the pieces every player gets at setup whatever their deck
+(Gundam's EX Base and EX Resource, Dragon Ball's Energy Markers), are
+left out.
+
+| Game | Cards (2026-11-06) | Identity | Notes |
+|---|---|---|---|
+| Gundam | 1,087 | card number ("GD01-001"); a Resource its name | every Resource prints the same text under its own number per artwork, so they are one card; tokens (`T-` numbers), EX Base and EX Resource excluded; AP/HP are text (a Pilot prints "+1") |
+| Dragon Ball Super Fusion World | 1,883 | card number ("FB01-001") | Energy Markers (untyped) excluded; Cost ("2(Y)") and Power ("15000/20000") are text |
+| Dragon Ball Super Masters | 6,480 | card number, a pre-release `_PR` suffix dropped | untyped numbered products kept (12 real cards lack CardType on every printing); Energy Markers, merit cards and Token cards excluded |
+| Battle Spirits Saga | 1,100 | card number ("BSS01-001") | cost and BP per level kept |
+
+### `ygoprodeck/`: Yu-Gi-Oh from YGOPRODeck's card table
+
+The Yu-Gi-Oh binder is built from feregrino's `yugioh-cards` dataset
+(`cards.csv`, `cards_variants.csv`; YGOPRODeck's API, rebuilt weekly,
+CC-BY-SA-3.0). Its id is the passcode, the id every Yu-Gi-Oh deck
+source names cards by, so decks link with no name matching.
+
+- One card per `cards.csv` row (the table already holds one row per
+  card), minus Tokens and Speed Duel Skill Cards. TCG, OCG-only and
+  undated cards are all kept. 14,423 cards (data of 2026-11-02).
+- Aliases: the passcode as `passcode.py`'s `passcode_id()` (digits
+  without leading zeros, which the deck stage also uses), and each
+  alternate-artwork passcode to its original's card. A variant that is
+  also a row's own id, or whose original is not a card, is skipped.
+- Content: name, type, attribute, `monster_type` or (Spell/Trap)
+  `property`, `level` or (Xyz) `rank`, Link rating and arrows (no
+  level), scale, ATK/DEF (`"?"` for -1), text. Archetype, set, rarity,
+  ban lists, formats, dates and popularity are left out. Median 118
+  tokens, p99 228; no two cards serialize identically.
+- The binder mirrors the table through `pool_mirror.py`'s
+  `store_mirrored_card` and `delete_cards_except`.
 
 ## How it works
 
@@ -343,7 +454,9 @@ PYTHONPATH=. python3 scripts/run_card_binder_ingestion.py --source scryfall
 The script knows each source's default raw path (a single file for
 Scryfall, spire-codex and cardvault; a directory for pokemon_tcg,
 gwent.one and dominiontabs; for hearthstonejson, the newest
-`<build id>.json` under `data/raw/hearthstonejson/`). From Python:
+`<build id>.json` under `data/raw/hearthstonejson/`; for each
+`tcgjson_<game>`, the newest complete release directory under
+`data/raw/tcgjson/`). From Python:
 
 ```python
 from pathlib import Path

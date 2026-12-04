@@ -6,12 +6,13 @@ one ContrastiveBatch built from a sample of decks, an "example" is one
 source deck, and the batch budget is translated into a deck count (a
 contrastive batch only makes sense whole - its negatives are the other
 decks' items - so it is never split by card cost). It has no decoder
-head: the loss reads the encoder's embeddings directly.
+head: the loss reads the encoder's embeddings directly. Its only head is
+the loss's own modules (a learnable temperature), when it has any.
 """
 
 import dataclasses
 import logging
-from typing import Iterable, Iterator, Mapping, cast
+from typing import Iterable, Iterator, Mapping, Sequence, cast
 
 import torch
 from torch import nn
@@ -21,12 +22,13 @@ from src.data_refinement.card_binder.visible_card_lookup import VisibleCardLooku
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
 from src.dojos.contrastive.contrastive_loss import (
     ContrastiveLoss,
+    ContrastiveLossModule,
     DegenerateBatchError,
 )
 from src.dojos.contrastive.styles.single_card import SingleCardInfoNCELoss
 from src.dojos.contrastive.pair_constructor import ContrastivePairConstructor
 from src.dojos.dojo import BatchBudget, DojoBatch
-from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
+from src.dojos.file_managers.deck_source import DeckSource
 from src.dojos.mods.mod import ModTally
 from src.dojos.mods.mod_pipeline import ModPipeline
 from src.schema.holdout import HoldoutSpec
@@ -41,14 +43,14 @@ _MIN_DECKS_PER_SAMPLE = 2
 
 
 class ContrastiveDojo:
-    """Wires a DeckBoxDealer, a ContrastivePairConstructor, and a
+    """Wires a DeckSource, a ContrastivePairConstructor, and a
     CardLookup into the `Dojo` contract. Owns its ContrastiveLoss
     internally (an injected collaborator with a sensible default) - same
     convention as every generic dojo cell."""
 
     def __init__(
         self,
-        dealer: DeckBoxDealer,
+        dealer: DeckSource,
         pair_constructor: ContrastivePairConstructor,
         card_lookup: CardLookup,
         holdout: HoldoutSpec,
@@ -56,6 +58,7 @@ class ContrastiveDojo:
         name: str = "contrastive",
         strict_version_check: bool = True,
         mod_pipeline: ModPipeline | None = None,
+        loss_modules: Sequence[ContrastiveLossModule] = (),
     ) -> None:
         """
         Inputs:
@@ -79,6 +82,11 @@ class ContrastiveDojo:
                 positive cliques unchanged: a modded card is still the
                 same card). Train-only mods run on TRAIN only. None means
                 no mods.
+            loss_modules: the modules contrastive_loss was built with
+                (e.g. its ContrastiveTemperature); together they are this
+                dojo's head: their trainable parameters are its
+                trainable_parameters, and move_head_to and reset_head act
+                on them. Empty (default) for a loss with nothing to learn.
             strict_version_check: when True (default), dealer's
                 recorded CardBinder version (dealer.card_binder_version)
                 is checked against
@@ -101,6 +109,7 @@ class ContrastiveDojo:
         self._pair_constructor = pair_constructor
         self._contrastive_loss = contrastive_loss or SingleCardInfoNCELoss()
         self._mod_pipeline = mod_pipeline or ModPipeline([])
+        self._loss_modules = tuple(loss_modules)
         self._require_dealer_split_matches(dealer, holdout)
         self._check_deck_box_version(dealer, card_lookup, strict_version_check)
         self._lookups = {
@@ -150,13 +159,16 @@ class ContrastiveDojo:
             if len(deck_sample) < _MIN_DECKS_PER_SAMPLE:
                 return
             batch = self._pair_constructor.build(deck_sample, self._lookups[split])
-            if not self._has_usable_baseline(batch):
+            baseline = self._usable_baseline(batch)
+            if baseline is None:
                 _logger.warning(
                     "Skipping a degenerate ContrastiveBatch (no anchor with "
                     "both a positive and a negative) built from %d deck(s)",
                     len(deck_sample),
                 )
                 continue
+            # Carried, so the training step does not compute it again
+            batch = dataclasses.replace(batch, baseline=baseline)
             # Mod first, so the budget check sees the batch actually yielded
             batch = self._modded(batch, is_training=split == Split.TRAIN)
             self._check_within(batch, budget)
@@ -209,7 +221,8 @@ class ContrastiveDojo:
         duplicate cards shrink its negatives, so no single number fits
         every batch.
         Inputs: batch, a ContrastiveBatch this dojo yielded.
-        Output: float > 0.
+        Output: float > 0: batch.baseline when batches() set it, otherwise
+            computed from the batch's identities and cliques.
         Side effects: none.
         Exceptions: TypeError if batch isn't a ContrastiveBatch; ValueError
             from the loss if the batch has no anchor or no negative.
@@ -220,20 +233,32 @@ class ContrastiveDojo:
         """
         if not isinstance(batch, ContrastiveBatch):
             raise TypeError(f"{self.name} needs a ContrastiveBatch")
+        if batch.baseline is not None:
+            return batch.baseline
         return self._contrastive_loss.constant_logit_loss(
             identities=batch.identities,
             positive_cliques=batch.positive_cliques,
         )
 
     def trainable_parameters(self) -> Iterable[nn.Parameter]:
-        """None: the contrastive loss has no learned head."""
-        return []
+        """The loss modules' parameters that require a gradient (e.g. a
+        learnable temperature); none for a fixed-temperature loss."""
+        return [
+            parameter
+            for module in self._loss_modules
+            for parameter in module.parameters()
+            if parameter.requires_grad
+        ]
 
     def move_head_to(self, device: torch.device) -> None:
-        """No head to move."""
+        """Move the loss modules to device (a no-op without any)."""
+        for module in self._loss_modules:
+            module.to(device)
 
     def reset_head(self) -> None:
-        """No head to reset."""
+        """Reset every loss module to its as-built state."""
+        for module in self._loss_modules:
+            module.reset()
 
     def mod_tallies(self) -> Mapping[str, ModTally]:
         """See Dojo.mod_tallies: its mod pipeline's tallies."""
@@ -257,25 +282,25 @@ class ContrastiveDojo:
         inputs = cast(BatchedTrainingInput, [item for item, _ in data])
         return dataclasses.replace(batch, inputs=inputs)
 
-    def _has_usable_baseline(self, batch: ContrastiveBatch) -> bool:
-        """Whether batch has an anchor with a positive and a negative, i.e.
-        its loss and baseline are defined. False e.g. when every deck but
-        one was skipped, or (missing card) every deck misses the same card.
+    def _usable_baseline(self, batch: ContrastiveBatch) -> float | None:
+        """batch's baseline when it has an anchor with a positive and a
+        negative, i.e. its loss and baseline are defined; None otherwise,
+        e.g. when every deck but one was skipped, or (missing card) every
+        deck misses the same card.
 
         Private helper - single caller is batches().
         Inputs: batch, as the pair constructor built it.
-        Output: bool.
+        Output: float > 0, or None.
         Side effects: none.
         Exceptions: whatever the loss raises for a malformed batch (a
-            pair-constructor bug); DegenerateBatchError means False.
+            pair-constructor bug); DegenerateBatchError means None.
         """
         try:
-            self._contrastive_loss.constant_logit_loss(
+            return self._contrastive_loss.constant_logit_loss(
                 batch.identities, batch.positive_cliques
             )
         except DegenerateBatchError:
-            return False
-        return True
+            return None
 
     def _decks_within(self, budget: BatchBudget) -> int:
         """Decks per batch: as many as fit budget, assuming unit card cost.
@@ -308,7 +333,7 @@ class ContrastiveDojo:
             )
 
     def _require_dealer_split_matches(
-        self, dealer: DeckBoxDealer, holdout: HoldoutSpec
+        self, dealer: DeckSource, holdout: HoldoutSpec
     ) -> None:
         """Raise unless dealer splits decks by holdout: the dojo hides cards
         by holdout and deals decks by the dealer's split, and the two must
@@ -327,7 +352,7 @@ class ContrastiveDojo:
             )
 
     def _check_deck_box_version(
-        self, dealer: DeckBoxDealer, card_lookup: CardLookup, strict_version_check: bool
+        self, dealer: DeckSource, card_lookup: CardLookup, strict_version_check: bool
     ) -> None:
         """Raise if dealer's recorded CardBinder version doesn't match
         card_lookup - see __init__'s own docstring for the exact

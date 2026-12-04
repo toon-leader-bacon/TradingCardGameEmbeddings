@@ -50,8 +50,9 @@ rows never straddle TRAIN and TEST.
   batches within a `BatchBudget`, charging each batch its
   `padded_cost`: example count times the costliest example, since every
   example is padded to the longest. An outlier deck therefore keeps its
-  batch small instead of padding a crowd of small decks. Generic dojos
-  batch through it.
+  batch small instead of padding a crowd of small decks. A multi-group
+  example counts one row per group, every row padded to the longest group
+  in the batch. Generic dojos batch through it.
 
 ## Subdirectories
 
@@ -114,6 +115,31 @@ rows never straddle TRAIN and TEST.
   unchanged and training continues; constructor arguments are validated.
   Each such mod keeps a `ModTally` (cards seen, changed, failed, and the
   first failure) so a mod that never fires or keeps failing is visible.
+  `content_style_mods.py` holds more card-field mods (same `variants`,
+  `probability`, best effort and tally). These change how a card is
+  written, not what it says, aimed at transfer to games whose schemas
+  differ from ours. Each applies one style to the whole card at every
+  depth, picked per card from its `styles` (a `DEFAULT_STYLES` ClassVar
+  when not given):
+  - `KeyCaseMod` re-cases every key (snake, upper_snake, camel, pascal,
+    kebab or title). A key with other characters (`{R}`) is kept, and a
+    card whose keys collide after renaming passes through.
+  - `FlattenKeysMod` joins nested object paths into top-level keys with a
+    separator. Lists stay lists, with their objects flattened in place.
+  - `ValueCaseMod` upper- or lower-cases string values, skipping
+    `MASK_TOKEN`.
+  - `BoolToStringMod`, `ListToStringMod` (joins lists of scalars with a
+    separator) and `NumberToStringMod` turn values into strings.
+  A mod with one style draws nothing, so its cards are deterministic,
+  never stamped, whatever `variants` says. With probability below 1 such
+  a card has two texts: the original and the restyle. `NumberToStringMod`
+  has no styles and is always deterministic. The tree walks are in
+  `content_rewrite.py` (a `ContentRewrite` Strategy: one rule each for
+  keys, scalars and whole lists).
+  **Order matters.** These mods rename keys or change value types, so
+  anything that finds fields by name or path (`MaskTargetKeyMod`,
+  `WeightedFieldMaskMod`, label extraction) must run before them. Run
+  after, it finds nothing and the label leaks silently (see `ModPipeline`).
   `deck_mods.py` holds train-only deck mods that thin the card lists of a
   multi-card or multi-group input (a `DeckThinningMod` Template Method
   base): `CardDropoutMod` drops each card with a probability,
@@ -143,11 +169,14 @@ rows never straddle TRAIN and TEST.
   none). **The do-not-cache stamp.** Every mod that builds a card passes
   it through `Mod.stamped_if_random`, which sets `GenericCard.cacheable`
   to False (`GenericCardFactory.stamp_do_not_cache`) unless the mod's
-  `deterministic_cards` is True. Only `MaskTargetKeyMod` sets it; the
-  card-field augmentations draw at random, so `CardFieldMod` stamps every
-  card it changes. Later mods keep the stamp, and a feature cache
-  encodes a stamped card's text without storing it. Mods that build no
-  card (deck mods, `ShuffleDeckMod`, `GroupSwapMod`) never stamp. `mod_specs.py` holds `ModSpec`s: frozen, shareable recipes, one
+  `deterministic_cards` is True: always for `MaskTargetKeyMod` and
+  `NumberToStringMod`, for a card-field mod with `variants` > 0, and for
+  a content style mod with one style. Otherwise a card-field mod draws
+  at random and stamps every card it changes. Later mods keep the stamp,
+  and a feature cache encodes a stamped card's text without storing it.
+  Mods that build no card (deck mods, `ShuffleDeckMod`, `GroupSwapMod`)
+  never stamp.
+  `mod_specs.py` holds `ModSpec`s: frozen, shareable recipes, one
   per card-field or deck mod (`DeckModSpec` for the latter, carrying its
   `groups`), that each dojo builds into its own mods (a mod's
   random state and tally are per dojo, so mod objects are never shared).
@@ -168,14 +197,20 @@ rows never straddle TRAIN and TEST.
   metadata `nocab_split_order: uniform_shuffle`; `splits_exist()` treats
   a file without it as missing, so splits written before this rule are
   rebuilt on the next construction.
-  `DeckBoxDealer` does the same for a `DeckBox`: each deck's split is the
-  `HoldoutSpec`'s (`deck_split_of`, a hash, so approximate ratios and
-  stable as the box grows), cached in its own small SQLite index that is
-  rebuilt when the spec's deck split or the box's deck set changes (the
-  contrastive recipe names it `data/splits/contrastive/<dojo>.<split
-  tag>.db`, so runs under different holdouts keep separate files), and
-  fixed-size deck samples per split read straight from SQLite (fixed order:
-  by deck uuid).
+  `DeckBoxDealer` does the same for a deck box, read through its
+  level-2 `DeckSnapshot` (`../data_refinement/snapshots/`). Each deck's
+  split is the `HoldoutSpec`'s (`deck_split_of`, a hash, so approximate
+  ratios and stable as the box grows), held by a `DeckSplitIndex`: a
+  uint8 code per snapshot row, cached as
+  `<cache dir>/<game>.<split tag>.deck_splits.arrow` with the snapshot
+  stamp it numbers and rebuilt when that stamp or the deck split changes.
+  Decks are dealt as fixed-size samples per split, rebuilt from the
+  snapshot's arrays (name `""`, no provenance): TEST and VALIDATION in
+  deck uuid order, TRAIN in a fresh permutation per pass from a generator
+  seeded at construction, so a run's epochs are reproducible.
+  `NeighbourDealer` deals teacher-neighbour pseudo-decks instead (see
+  "Teacher-sourced contrastive dojos" below). Both satisfy `DeckSource`
+  (`deck_source.py`), the surface `ContrastiveDojo` deals from.
   `GameBalancedChunkReader` reads one split file as a pass of rows drawn
   evenly across the values of a column (a game), optionally dropping rows
   first (`keep_row`); a dojo returns it from `GenericDojo._chunks` to
@@ -224,8 +259,8 @@ rows never straddle TRAIN and TEST.
 ## `contrastive/` - InfoNCE over deck co-occurrence
 
 Trains embeddings directly on how cards sit together in decks, sourced
-from a `DeckBox` through a `DeckBoxDealer`: no metric, no parquet file, no
-learned decoder head. It doesn't fit the generic cells because InfoNCE
+from a deck snapshot through a `DeckBoxDealer` (or from a teacher, below):
+no metric, no parquet file, no learned decoder head. It doesn't fit the generic cells because InfoNCE
 needs every item's embedding in a batch jointly, not a row-independent
 `(output, label) -> loss`.
 
@@ -389,6 +424,17 @@ Files:
   `ComparisonMasks` (which pairs are positives, which are valid
   negatives) on the CPU from identities and cliques, with
   `same_key_mask`, `clique_positive_mask` and `info_nce_masks`.
+  `ContrastiveTemperature` is every style's softmax temperature: fixed
+  (0.07 by default), or learned as CLIP's `logit_scale` (log of the
+  inverse temperature, clamped at a floor, 0.01). A learned one is a
+  `ContrastiveLossModule`, which its dojo trains, moves and resets as its
+  head. `UnitCentering` subtracts a mean from an InfoNCE style's
+  comparison units before the cosine, so a shared offset cannot hide
+  their differences: none (default), the batch's mean, or a running
+  (DINO-style EMA) center, a buffer updated only while gradients are on.
+  Odd one out takes neither centering kind. `contrastive_settings.py`'s
+  `ContrastiveSettings` (the run config's `contrastive:` section) builds
+  both modules once per dojo.
   `info_nce_loss(units, masks, temperature)` scores every anchor and
   positive in a few kernels with no device sync (an anchor without
   negatives contributes 0 with a finite gradient), and
@@ -407,8 +453,9 @@ Files:
   contract, as in the generic dojos). A batch whose loss is undefined (the
   loss raises `DegenerateBatchError`, e.g. one surviving deck) is skipped
   and logged, so training and evaluation never see one; a malformed batch
-  (any other error from the loss) still raises. It has no trainable
-  parameters. Defaults to `SingleCardInfoNCELoss`. An optional
+  (any other error from the loss) still raises. Its only head is its
+  `loss_modules` (a learnable temperature, a running center): no
+  trainable parameters by default. Defaults to `SingleCardInfoNCELoss`. An optional
   `ModPipeline` runs over every item card after the pair constructor
   builds a batch (identities and positive cliques are kept: a modded card
   is still the same card); train-only mods run on TRAIN batches only.
@@ -439,6 +486,42 @@ config's `mods:` replaces a dojo's defaults (an empty list turns them off).
 
 Not built yet: multi-positive SupCon, and mixed contrastive + label-based
 training in one step.
+
+
+### Teacher-sourced contrastive dojos
+
+`teacher_contrastive.<game>` (single-card style, one per game with a deck
+box) trains the same way on pseudo-decks dealt by `NeighbourDealer`
+(`file_managers/neighbour_dealer.py`) from the game's teachers
+(`../teacher/`), one teacher per split (the run config's `teacher.views`):
+
+- **Anchors.** Split S deals one pseudo-deck per row of S's teacher whose
+  card tier is S and that has at least `student.min_neighbours_per_deck`
+  neighbours. With the default views, TRAIN anchors are TRAIN cards of a
+  TRAIN-only teacher, and TEST anchors are TEST cards of a TRAIN + TEST
+  teacher: cards the student never trains on. TRAIN and TEST teachers are
+  required, each must have anchors, and each must have been built under
+  the run's holdout; VALIDATION has no teacher by default and deals
+  nothing.
+- **Pseudo-decks.** The anchor plus `min(student.max_neighbours_per_deck,
+  its neighbour count)` of its neighbours, re-drawn on every deal. The
+  default of 1 makes a 2-card pseudo-deck, so the single-card style's
+  2-card draw always pairs the anchor with a neighbour. TRAIN reshuffles
+  anchors and re-draws neighbours each pass; TEST and VALIDATION deal the
+  same pseudo-decks every pass.
+- **Not offered:** staple subsampling (`build_dojos` refuses a threshold
+  on these dojos).
+
+```yaml
+dojos: [teacher_contrastive.mtg, teacher_contrastive.flesh_and_blood]
+teacher:
+  games: [mtg, flesh_and_blood]
+  method: {kind: ppmi_svd, dim: 128}
+  neighbours: {kind: top_k, k: 32}
+student:                     # optional; these are the defaults
+  min_neighbours_per_deck: 1
+  max_neighbours_per_deck: 1
+```
 
 ## How to run
 

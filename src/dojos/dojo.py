@@ -81,8 +81,9 @@ class Dojo(Protocol):
         """Yield batches of one split.
 
         What a batch's cost is bounded by depends on the dojo. Generic
-        dojos bound the padded cost: example count times the costliest
-        example's summed budget.cost_of (see budgeted_batching). Contrastive
+        dojos bound the padded cost: row count (one per example, one per
+        group for multi-group) times the costliest row's summed
+        budget.cost_of (see budgeted_batching). Contrastive
         dojos bound the summed budget.cost_of over real cards; their
         padding overhead is fixed by each style's item layout (under 2x for
         missing card, 1x for the others), not by the data.

@@ -19,16 +19,11 @@ this list is about runs and comparisons.
 
 ## Series
 
-- [ ] **1. Model × diet (first real series).** Single-card and multi-card
-  models, each trained on three diets: contrastive only, metric dojos
-  only, and 50/50 (per-dojo diet weights, so the contrastive keys
-  together are drawn half the time in expectation). ModernBERT frozen,
-  `residual_mlp` head, both models about 2.9M trainable parameters (sizes
-  in the series notebook). Both models get the same
-  contrastive dojos: all five training styles, each style equally often
-  (series 2 then separates them). Configs and notebook: [2026-10-09_model_by_diet](2026-10-09_model_by_diet/NOTEBOOK.md). 6 runs
-  plus 2 controls, evaluated together (8 encoders fit the learning-curve
-  plots).
+- **1. Model × diet** ran as
+  [2026-10-11_model_by_diet_r2](2026-10-11_model_by_diet_r2/NOTEBOOK.md)
+  (concluded 2026-10-14; the first attempt,
+  [2026-10-09_model_by_diet](2026-10-09_model_by_diet/NOTEBOOK.md), was
+  halted). Its follow-ups are under "From model_by_diet_r2" below.
 - [ ] **2. Contrastive styles against each other.** Single-card,
   cross-slice card match, slice match, missing card, odd one out
   (`plans/multi_card_contrastive_dojos.md`). Card in contexts is not an
@@ -117,8 +112,13 @@ Proposed experiments:
   start, at equal steps.
 - [ ] **C. Why metric training collapses.** Smaller heads; per-card
   against run- and deck-level metric dojos, trained separately.
-- [ ] **D. Train from cached frozen features**, for throughput. Check the
-  results match an uncached run.
+- [ ] **D. Train from cached frozen features**, for throughput. The
+  cache is built and its cheap half measured in
+  [2026-10-21_cache_shakeout](2026-10-21_cache_shakeout/NOTEBOOK.md)
+  (awaiting review): cached vs uncached TEST losses differ by a median
+  0.032, under the 0.056 seed-only gap; TEST passes run 10-12x faster,
+  steps only 1.21x (default mods leave most texts uncacheable). Open:
+  the review, and a full-length cached run against an uncached one.
 - [ ] **E. Seeds** of `single_contrastive`, `multi_contrastive` and
   `single_mixed`, before any model or diet ranking is trusted.
 - [ ] **F. A finite pool of augmentations (offline augmentation).**
@@ -128,14 +128,18 @@ Proposed experiments:
   (`plans/frozen_feature_cache.md`). The question: how small can K be
   before the regularization benefit is lost? Arms: K = 1, 2, 4, 8, 16
   against fresh-per-draw and against mods off, same diet and steps.
-  Needs D's cache, plus a per-card seed pool in the mods
-  (`src/dojos/mods/`).
+  The code is built: D's cache, and bounded variants in the three
+  card-field mods (`{kind: ..., variants: N}`,
+  `src/dojos/mods/variant_seeds.py`); `src/dojos/TODO.md` has the
+  follow-ups.
 - [ ] Contrastive-only at 10k steps, to separate "metric hurts" from
   "mixed gets half the contrastive steps".
 - [ ] Probe the per-round checkpoints: is the trade between deck AUC and
   linear-cls monotone over training?
 - [ ] Centered-cosine deck AUC and nearest-centroid, to separate offset
-  from collapse.
+  from collapse. The code is built (2026-12-03): `run_evaluation.py`
+  writes them under `intrinsic/<encoder>.centered/`, and
+  `CenteredEmbeddingTable` centers any table for a script of its own.
 - [ ] How deck splits interact across dojos built from the same source
   (contrastive decks against FaB hero-from-deck VALIDATION decks), before
   deck-level results are read as transfer.
@@ -204,10 +208,6 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 
 ### The shared offset and the contrastive dojos
 
-- **Contrastive-only control first** (config-only). `multi_contrastive`
-  with the LayerNorm, 2-3 rounds. If contrastive cannot leave chance
-  even alone, mixing is not the cause; if it can, the mixed diet is
-  starving it (20 steps per contrastive dojo per round today).
 - **Center the frozen features** (code, small). ModernBERT is frozen, so
   its mean pooled vector over the card binder is a constant: compute it
   once and subtract it (optionally whiten, "all-but-the-top") before the
@@ -215,15 +215,23 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
   whitening (`model.enrichment`, before pooling) and measured in the
   pooling pilot; whitening the pooled vector instead is still open
   (`src/encoder_model/TODO.md`).
-- **Center before the cosine** (code, small). Subtract the batch mean
-  (or a running mean, as DINO does) from the embeddings inside the
+- **Center before the cosine** (config-only now: built 2026-12-03,
+  `contrastive: {centering: batch}` or `running`). Subtract the batch
+  mean (or a running mean, as DINO does) from the embeddings inside the
   contrastive losses, so a shared offset added later (the attention
-  stack's) cannot hide card differences from them.
-- **Learnable contrastive temperature** (code, small). CLIP's
+  stack's) cannot hide card differences from them. InfoNCE styles only
+  (not odd one out). Not yet tried in a run.
+- **Learnable contrastive temperature** (config-only now: built
+  2026-12-03, `contrastive: {learnable_temperature: true}`). CLIP's
   `logit_scale`: the loss can sharpen itself when cosines are bunched.
+  One per contrastive dojo, trained at the head learning rate. Not yet
+  tried in a run.
 - **Track geometry every round** (code, small). Log raw and centered
-  cos, same-game vs. cross-game, over a fixed card set at each TEST pass
-  (`2026-10-09_model_by_diet/analysis/embedding_scale.py` does it offline).
+  cos, same-game vs. cross-game, over a fixed card set at each TEST pass.
+  The measurement is built as `EmbeddingGeometry`
+  (`src/evaluation/intrinsic/embedding_geometry.py`, on an embedding
+  table); calling it from the trainer each round waits on the dojo
+  refactor.
 
 ### Getting more steps to each head
 
@@ -306,14 +314,53 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 
 ### Architecture
 
-- **Remove the shared direction** (code). The LayerNorm fixes the scale
-  but does not stop all cards sharing one direction. One fix: center
-  the pooled ModernBERT features with a running mean before the head,
-  as in whitening / "all-but-the-top". Track it with mean pairwise cos
-  (`2026-10-09_model_by_diet/analysis/embedding_scale.py`). Token
-  whitening is built; see "Center the frozen features" above.
+- **Remove the shared direction**: see "The shared offset and the
+  contrastive dojos" above (token whitening and centering before the
+  cosine are built; whitening the pooled vector is open).
 - **Token-level head; thawing ModernBERT's top layers**: see
   `src/encoder_model/TODO.md` and series 3.
+
+### Teacher-student
+
+- **Teacher leakage vs student validation** (to discuss after the
+  teacher-student smoke test, `plans/teacher_student_training.md`). How
+  do SotA systems handle it (transductive vs inductive graph embedding,
+  cold-start evaluation in recommenders)? Arms, all config changes:
+  (1) teacher on TRAIN cards only, student validates on a sub-sample of
+  teacher rows; (2) teacher on TRAIN + TEST cards, where TEST cards'
+  deck statistics leak into TRAIN cards' targets; (3) two teachers per
+  card, TRAIN-only and TRAIN + TEST, with TEST cards' rows as held-out
+  student targets.
+
+- **Next: teacher-to-student signal, text input and head** (from
+  [2026-11-11_teacher_vs_real_pairs](2026-11-11_teacher_vs_real_pairs/NOTEBOOK.md),
+  Conclusions and Open questions, where the options and references are
+  listed). Rank offline first on cached features: signals (in-batch KL,
+  the current best at 0.897 with a 2048-wide head; per-game adapter
+  regression; a queue of anchors; ranking distillation; CRD), then text
+  inputs by probe C (token embeddings, one vector per card field, an
+  embedding-tuned frozen model, mixed layers), then head width and depth
+  on the chosen input. Then one real-trainer run of the winner, masking
+  on, against R. Code: a distillation dojo or loss (design-recipe).
+- **R without augmentation** (config-only): does T beat R when neither
+  arm is masked? Only T was ablated.
+- **Seeds** (config-only) for whichever arm wins next; the 0.02 margin
+  has never been measured against seed spread.
+- **Warmup-stable-decay schedule** (config-only now: built 2026-12-03 as
+  `lr_schedule: {decay: wsd, decay_fraction: 0.1}`,
+  `src/training/learning_rate_schedule.py`; MiniCPM, arXiv:2404.06395),
+  so a plateau can be told apart from the decay. Not yet tried in a run.
+- **Dominion's deck AUC** (analysis): several unrelated encoders score
+  below chance on it, including a near-exact fit of the teacher; check
+  the metric before trusting per-game Dominion numbers.
+- **Gwent kNN and fresh heads** (`src/evaluation`): the transfer
+  measures planned in teacher_vs_real_pairs. kNN is built
+  (`KnnLabelAccuracy`, leave-one-out or `query_games` transfer, intrinsic
+  `label_agreement/`); Gwent fresh heads are not, and wait on the dojo
+  refactor.
+- **Throughput gap** (engineering, an `architect` session): the real
+  trainer runs 10k steps in 7-30 min where an offline loop on the same
+  cached features takes 25-70 s.
 
 ### Measuring training
 
