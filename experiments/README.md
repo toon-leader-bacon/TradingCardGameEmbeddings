@@ -87,6 +87,13 @@ measured run times.
   - **full mixed diet** (149 trained dojos), measured 2026-10-10: about
     37 min per round, of which about 14 min is TEST. Startup
     (calibration and preflight) takes about 28 min.
+  - **full mixed diet with the feature cache** (162 dojos, `max_batch_cost`
+    512, `prefetch_depth` 4), measured 2026-10-24 (scale_profile):
+    startup about 16 min (build_dojos 10, warm-up 5); about 8.6 min per
+    5,500-step round with augmentation off, and 11.3 min at
+    `probability 0.1, variants 4`; TEST about 22 s per pass.
+  - **`contrastive.mtg` alone**, same settings, measured 2026-10-24:
+    startup about 4 min, then 4.0-4.7 min per 1,000 steps.
 
   At the reduced-diet figure, the ~24 h gate allows about 20 runs.
 - **Time per run** (single-card model, frozen ModernBERT, contrastive
