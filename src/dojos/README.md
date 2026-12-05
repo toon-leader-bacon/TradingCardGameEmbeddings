@@ -455,18 +455,17 @@ Files:
 
 Augmentation defaults: `augmentation_defaults.py` (at the top of
 `dojos/`) holds each game's default train-only augmentations as
-`ModSpec`s (`mods/mod_specs.py`): a `DropTable` of `FieldMask`s and a
-small random-key mask, all unbounded (`variants` -1). The key shuffle is
+`ModSpec`s (`mods/mod_specs.py`): a `DropTable` of `FieldMask`s (each
+game's deck mask table from `src/utils/chunk_inputs/deck_masks.py`, its
+outcomes wrapped in `FieldMask`s) and a small random-key mask, all unbounded (`variants` -1). The key shuffle is
 no longer a default: each shuffle is a new, uncacheable text, which
 defeated the feature cache (2026-10-21); a run config can still add
 `{kind: shuffle_keys}`, bounded with `variants: N` to keep it cacheable. The tables name each game's
 `raw_content` keys, so they follow the game's card-binder ingestion stage;
 each mainly masks the field that nearly identifies a card's deck (Gwent
 `faction`, STS2 `color`), so same-deck positives cannot be matched on that
-field alone. `deck_key_groups_for(game)` gives the same tables to the
-chunk mods (`src/training/chunk_inputs/`) as top-level key groups and
-their chances: a nested path masks its whole top-level key, and outcomes
-that collapse to one group add their chances. A `ModSpec` is a frozen recipe; each dojo builds its own mods
+field alone. The chunk mods read the same tables as top-level key groups
+(`deck_key_groups_for`, in `deck_masks.py`). A `ModSpec` is a frozen recipe; each dojo builds its own mods
 from it, with its own seed and tally. Every catalog dojo takes its game's
 defaults (`src/training/dojo_recipes/augmentations.py`): a contrastive dojo as its whole
 pipeline, a metric dojo after its own task mods (`GenericDojo.append_mods`),

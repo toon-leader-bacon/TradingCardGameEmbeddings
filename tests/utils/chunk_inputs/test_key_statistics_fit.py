@@ -11,13 +11,13 @@ import torch
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.key_statistics_fit import (
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_statistics_fit import (
     fit_key_statistics,
     statistics_stamp_of,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.training.chunk_inputs.chunk_input_fakes import (
+from tests.utils.chunk_inputs.chunk_input_fakes import (
     GameFiles,
     game_files,
     two_games,

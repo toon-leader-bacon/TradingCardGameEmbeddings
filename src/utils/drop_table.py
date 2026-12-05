@@ -15,6 +15,8 @@ Differences from the C# original:
   from that sub-table ("roll on another table").
 - filtered() builds a new table of only the outcomes a predicate accepts,
   renormalizing weights, with emptied sub-tables dropped.
+- mapped() builds a new table of the same shape with every outcome
+  converted.
 - Float rounding that runs a draw past the last entry returns the last
   entry with a positive weight, not a random one.
 """
@@ -25,6 +27,7 @@ from dataclasses import dataclass
 from typing import Callable, Generic, Iterable, TypeVar, Union, cast
 
 T = TypeVar("T")
+U = TypeVar("U")
 
 
 @dataclass(frozen=True)
@@ -206,6 +209,33 @@ class DropTable(Generic[T]):
         if not any(row.weight > 0 for row in result_rows):
             return None
         return DropTable(tuple(result_rows))
+
+    def mapped(self, convert: Callable[[T], U]) -> "DropTable[U]":
+        """A new table of the same shape and weights, each plain outcome
+        replaced by convert(outcome); sub-tables are mapped the same way.
+        Recursive over sub-tables, as filtered().
+
+        Inputs: convert (plain outcome -> new outcome).
+        Output: DropTable[U].
+        Side effects: none (self is unchanged); calls convert once per
+            plain outcome.
+        Exceptions: whatever convert raises.
+
+        Example:
+            >>> DropTable.of([(3, 1), (1, 2)]).mapped(str).outcome_probabilities()
+            {'1': 0.75, '2': 0.25}
+        """
+        rows: list[DropTableEntry[U]] = []
+
+        # Each row keeps its weight; its outcome (or sub-table) is mapped
+        for entry in self.entries:
+            if isinstance(entry.outcome, DropTable):
+                rows.append(DropTableEntry(entry.weight, entry.outcome.mapped(convert)))
+            else:
+                rows.append(
+                    DropTableEntry(entry.weight, convert(cast(T, entry.outcome)))
+                )
+        return DropTable(tuple(rows))
 
     def _entry_at(self, point: float) -> DropTableEntry[T]:
         """The entry whose weight span contains point in [0, total_weight).

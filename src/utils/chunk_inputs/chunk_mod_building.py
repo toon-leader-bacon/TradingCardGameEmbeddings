@@ -20,9 +20,9 @@ from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.encoder_model.chunked.key_statistics import KeyStatistics
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.chunk_inputs.card_assembler import ChunkMod
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.key_statistics_fit import statistics_stamp_of
+from src.utils.chunk_inputs.card_assembler import ChunkMod
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_statistics_fit import statistics_stamp_of
 
 _BuiltT_co = TypeVar("_BuiltT_co", covariant=True)
 

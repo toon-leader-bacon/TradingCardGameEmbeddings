@@ -13,11 +13,11 @@ from src.encoder_model.chunked.chunk_readers import QueryChunkReader
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.embedding_head import LinearEmbeddingHead
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.card_assembler import CardAssembler
-from src.training.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.encoder_model.fakes import HIDDEN
-from tests.training.chunk_inputs.chunk_input_fakes import GameFiles, two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import GameFiles, two_games
 
 
 def _tables(files: dict[GameId, GameFiles]) -> ChunkTables:
@@ -67,6 +67,9 @@ class TestAssemble:
         calls: list[tuple[str, GameId]] = []
 
         class _Halve:
+            draws_randomly = False
+            added_slots = 0
+
             def __init__(self, name: str) -> None:
                 self.name = name
 
@@ -115,6 +118,9 @@ class TestAssemble:
         seen: list[tuple[ChunkBatch, ChunkBatch]] = []
 
         class _Recorder:
+            draws_randomly = False
+            added_slots = 0
+
             def applied_to(self, batch, game, tables, generator):  # type: ignore[no-untyped-def]
                 copy = ChunkBatch(
                     batch.vectors.clone(), batch.weights.clone(), batch.key_ids.clone()
@@ -135,6 +141,29 @@ class TestAssemble:
     def test_negative_extra_slots_are_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="extra_slots"):
             CardAssembler(_tables(two_games(tmp_path)), -1)
+
+    def test_extra_slots_is_what_it_was_built_with(self, tmp_path: Path) -> None:
+        assert CardAssembler(_tables(two_games(tmp_path)), 3).extra_slots == 3
+
+    def test_a_mod_cannot_make_the_unknown_row_real(self, tmp_path: Path) -> None:
+        tables = _tables(two_games(tmp_path))
+        unknown = tables.chunks_of(GameId.MTG).unknown_row
+        real = 1 if unknown != 1 else 2
+
+        class _FillEverySlot:
+            draws_randomly = False
+            added_slots = 0
+
+            def applied_to(self, batch, game, tables, generator):  # type: ignore[no-untyped-def]
+                weights = torch.ones_like(batch.weights)
+                return ChunkBatch(batch.vectors, weights, batch.key_ids)
+
+        batch = CardAssembler(tables, 2).assemble(
+            GameId.MTG, torch.tensor([unknown, real]), (_FillEverySlot(),), _generator()
+        )
+
+        assert torch.equal(batch.weights[0], torch.zeros(batch.weights.shape[1]))
+        assert torch.equal(batch.weights[1], torch.ones(batch.weights.shape[1]))
 
 
 class TestResidentMatchesLive:

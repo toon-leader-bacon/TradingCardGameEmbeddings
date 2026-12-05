@@ -39,6 +39,8 @@ class GameChunks:
     masked_chunk_ids: int32 [K] (K = the registry's length), registry id
         -> this game's masked chunk of that key (pad_row where the game
         lacks the key, and for NO_KEY).
+    unknown_row: the card row of the game's Unknown sentinel
+        (CardSnapshot.unknown_index); its chunk list is empty.
     """
 
     game: GameId
@@ -47,11 +49,13 @@ class GameChunks:
     card_chunks: torch.Tensor
     chunk_key_ids: torch.Tensor
     masked_chunk_ids: torch.Tensor
+    unknown_row: int
 
     def __post_init__(self) -> None:
         """Refuse parts that disagree (metadata only: no device read):
         dtypes, a 2-D table, card_chunks [n, C_max >= 1], chunk_key_ids one
-        per table row, every part on the table's device.
+        per table row, every part on the table's device, unknown_row a
+        card row.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming every disagreement.
@@ -74,6 +78,11 @@ class GameChunks:
         ):
             if part.dtype != torch.int32 or part.device != table.device:
                 problems.append(f"{name} is {part.dtype} on {part.device}")
+        if not 0 <= self.unknown_row < card_chunks.shape[0]:
+            problems.append(
+                f"unknown_row {self.unknown_row} is not one of "
+                f"{card_chunks.shape[0]} card rows"
+            )
         if problems:
             raise ValueError(
                 f"{self.game.value} chunks disagree: {'; '.join(problems)}"
@@ -178,6 +187,7 @@ def build_game_chunks(
         card_chunks=torch.from_numpy(card_chunks).to(device),
         chunk_key_ids=torch.from_numpy(chunk_key_ids).to(device),
         masked_chunk_ids=torch.from_numpy(masked_chunk_ids).to(device),
+        unknown_row=snapshot.card_snapshot.unknown_index,
     )
 
 

@@ -10,6 +10,11 @@ The model never gathers from X and never applies mods: a dojo or the
 trainer asks the assembler for "these card rows of this game, with these
 mods" and hands the batch to the model.
 
+It lives in `src/utils/` because both the resident dojos (each segment's
+chain, their task chains) and the trainer (assembling batches, building
+the config's chains) use it. It imports `data_refinement`,
+`encoder_model` and `schema`, so those three must never import it.
+
 ## Files
 
 - `game_chunks.py`: `GameChunks`, one game's X: `table` (fp16 `[N + 1,
@@ -17,7 +22,8 @@ mods" and hands the batch to the model.
   snapshot row -> chunk ids, padded with `pad_row`), `chunk_key_ids`
   (int32 `[N + 1]`, registry ids; `NO_KEY` for whole-card chunks and the
   pad) and `masked_chunk_ids` (int32 `[K]`, registry id -> the game's
-  masked chunk, `pad_row` where it lacks the key). `key_registry_of
+  masked chunk, `pad_row` where it lacks the key) and `unknown_row` (the
+  card snapshot's Unknown sentinel row, whose chunk list is empty). `key_registry_of
   (snapshots)` (every game's keys, sorted by game then key) and
   `build_game_chunks(snapshot, encoder, registry, device)`, which encodes
   the chunk texts durably (through the encoder's cache to its disk tier).
@@ -27,11 +33,14 @@ mods" and hands the batch to the model.
   device)` is the way to make one; `chunks_of(game)`, `chunker`, `device`.
 - `card_assembler.py`: the `ChunkMod` Strategy (`applied_to(batch, game,
   tables, generator)` returns a new batch, draws only from the generator,
-  reads no device value) and `CardAssembler(tables, extra_slots)
-  .assemble(game, rows, mods, generator)`: rows' chunks gathered from X as
-  float32, weight 1 per real chunk and 0 per pad, `extra_slots` empty
-  slots after `C_max` for mods that add chunks, then each mod in order.
-  No mods: the canonical cards.
+  reads no device value; `draws_randomly`, False when the output is the
+  same for any generator; `added_slots`, the most chunks it can add to one
+  card) and `CardAssembler(tables, extra_slots).assemble(game, rows, mods,
+  generator)`: rows' chunks gathered from X as float32, weight 1 per real
+  chunk and 0 per pad, `extra_slots` (a property) empty slots after
+  `C_max` for mods that add chunks, then each mod in order, then every
+  Unknown-row card's weights reset to 0 (so no mod makes an absent card
+  look real). No mods: the canonical cards.
 - `key_statistics_fit.py`: `fit_key_statistics(tables, card_snapshots,
   holdout, scale_floor)` and `statistics_stamp_of(tables, holdout,
   games)`. The fit covers the TRAIN-tier cards (`CardSnapshot.tier_mask`)
@@ -54,8 +63,10 @@ mods" and hands the batch to the model.
   `RateSelection(rate)` per chunk; `CountSelection(low, high)` per card;
   `KeyGroupSelection.of(registry, groups_by_game, device)`, one key group
   per card drawn by its chance; `DeckKeyGroupsSpec` builds that from
-  `deck_key_groups_for` (`src/dojos/augmentation_defaults.py`) for every
-  game of the tables. A non-empty group naming none of its game's keys is
+  `deck_key_groups_for` (`deck_masks.py`) for every game of the tables.
+  Each selection and edit says whether it `draws_randomly` (a rate of 0
+  or 1, a count of 0, a game with one key group, drop, mask, and a dim or
+  blend with low == high do not). A non-empty group naming none of its game's keys is
   refused (so deck groups refuse a whole-card run).
 - `chunk_edits.py`: `SelectedEdit(selection, edit)`, the ChunkMod, and
   its spec. Edits: `DropEdit` (weight 0), `DimEdit(low=0.25, high=0.75)`
@@ -69,10 +80,17 @@ mods" and hands the batch to the model.
   and `BorrowSpec(low=1, high=2, source=SAME_GAME)` -> `BorrowChunks`:
   per card, up to `high` free slots (weight 0, in slot order) each get a
   chunk of a random lending card, at weight 1; `ANY_GAME` draws a lending
-  game per slot. A batch of a game that lends nothing is refused with
-  SAME_GAME.
+  game per slot (`added_slots` = `high`). A batch of a game that lends
+  nothing is refused with SAME_GAME.
 - `chunk_draws.py`: the draws the mods share (`counts_per_card`,
   `uniform_between`).
+- `deck_masks.py`: each game's deck-defining mask table (`DECK_MASKS`,
+  game -> `DropTable` of field-path tuples, with the measurements behind
+  the weights) and `deck_key_groups_for(game)`, the table as top-level key
+  groups and their chances (a nested path masks its whole top-level
+  key). The object path's `DEFAULT_AUGMENTATIONS`
+  (`src/dojos/augmentation_defaults.py`) wraps each outcome in a
+  `FieldMask`; the tables have no other home.
 
 ## How it works
 
@@ -96,7 +114,7 @@ flowchart LR
 - **Mods on the device.** Every mod returns a new batch, draws only from
   the caller's generator and reads no device value (checked on ROCm under
   `torch.cuda.set_sync_debug_mode("error")`). A config names chains of
-  specs (`config_parsing/chunk_mod_parsing.py`); `chain_of` builds them
+  specs (`src/training/config_parsing/chunk_mod_parsing.py`); `chain_of` builds them
   once per run.
 - **No leak through statistics.** Only TRAIN-tier cards of training games
   are fitted; held-out games are neither fitted nor stamped, and their
@@ -106,9 +124,9 @@ flowchart LR
 ## How to run
 
 ```python
-from src.training.chunk_inputs.card_assembler import CardAssembler
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.key_statistics_fit import fit_key_statistics
+from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
 
 tables = ChunkTables.build({GameId.MTG: mtg_chunks, GameId.GUNDAM: gundam_chunks},
                            encoder, torch.device("cuda"))

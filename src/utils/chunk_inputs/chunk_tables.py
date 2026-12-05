@@ -23,7 +23,7 @@ from src.encoder_model.feature_cache.frozen_stage_fingerprint import (
 )
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
-from src.training.chunk_inputs.game_chunks import (
+from src.utils.chunk_inputs.game_chunks import (
     GameChunks,
     build_game_chunks,
     key_registry_of,

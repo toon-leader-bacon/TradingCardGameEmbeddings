@@ -27,7 +27,7 @@ from src.encoder_model.chunked.key_statistics import (
 )
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.training.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 
 class _KeyMoments(NamedTuple):

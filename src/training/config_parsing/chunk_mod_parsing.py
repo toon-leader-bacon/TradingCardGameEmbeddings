@@ -1,5 +1,5 @@
 """A run config's `chunk_mods:` section -> named chunk-mod chains (specs
-for src/training/chunk_inputs/, built per run by chain_of).
+for src/utils/chunk_inputs/, built per run by chain_of).
 
     chunk_mods:
       deck_masked:
@@ -22,7 +22,7 @@ high).
 from functools import partial
 from typing import Any, Callable
 
-from src.training.chunk_inputs.chunk_edits import (
+from src.utils.chunk_inputs.chunk_edits import (
     ChunkEditSpec,
     DimEdit,
     DropEdit,
@@ -31,14 +31,14 @@ from src.training.chunk_inputs.chunk_edits import (
     MaskEdit,
     SelectedEditSpec,
 )
-from src.training.chunk_inputs.chunk_mod_building import ChunkModSpec
-from src.training.chunk_inputs.chunk_selections import (
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_inputs.chunk_selections import (
     ChunkSelectionSpec,
     CountSelection,
     DeckKeyGroupsSpec,
     RateSelection,
 )
-from src.training.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_inputs.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,

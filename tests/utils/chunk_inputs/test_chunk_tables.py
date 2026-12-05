@@ -10,14 +10,14 @@ import torch
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.game_chunks import (
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.game_chunks import (
     GameChunks,
     build_game_chunks,
     key_registry_of,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.training.chunk_inputs.chunk_input_fakes import (
+from tests.utils.chunk_inputs.chunk_input_fakes import (
     GUNDAM_CARDS,
     MTG_CARDS,
     game_files,
@@ -61,6 +61,16 @@ class TestBuildGameChunks:
             chunks.table[-1],
             torch.zeros(chunks.table.shape[1], dtype=chunks.table.dtype),
         )
+
+    def test_unknown_row_is_the_card_snapshots_sentinel(self, tmp_path: Path) -> None:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        registry = key_registry_of({GameId.GUNDAM: snapshot})
+
+        chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+
+        assert chunks.unknown_row == snapshot.card_snapshot.unknown_index
+        unknown_chunks = chunks.card_chunks[chunks.unknown_row]
+        assert bool((unknown_chunks == chunks.pad_row).all())
 
     def test_card_rows_are_the_snapshots_padded(self, tmp_path: Path) -> None:
         snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
@@ -185,6 +195,12 @@ class TestGameChunksRefuses:
         chunks = self._parts(tmp_path)
         with pytest.raises(ValueError, match=message):
             dataclasses.replace(chunks, **{field: change(getattr(chunks, field))})
+
+    @pytest.mark.parametrize("row", [-1, 4])
+    def test_an_unknown_row_outside_the_cards(self, tmp_path: Path, row: int) -> None:
+        chunks = self._parts(tmp_path)
+        with pytest.raises(ValueError, match="unknown_row"):
+            dataclasses.replace(chunks, unknown_row=row)
 
 
 class TestChunkTablesRefuses:

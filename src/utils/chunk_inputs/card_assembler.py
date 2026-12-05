@@ -4,7 +4,9 @@ mods -> the ChunkBatch the chunked model reads, over a run's ChunkTables.
 The model never gathers from X and never applies mods: a dojo or the
 trainer asks the assembler for "these card rows of this game, with these
 mods" and hands the batch to the model. With no mods the batch is the
-canonical card (what scoring and evaluation use).
+canonical card (what scoring and evaluation use). After any mods, the
+game's Unknown sentinel rows are reset to all-zero weights, so no mod
+turns an absent card into a real-looking one.
 """
 
 from typing import Protocol, Sequence
@@ -13,8 +15,8 @@ import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.game_chunks import GameChunks
 
 
 class ChunkMod(Protocol):
@@ -22,6 +24,20 @@ class ChunkMod(Protocol):
     made on the device. A frozen, configured object: applied_to returns a
     new ChunkBatch (never mutating its input), draws only from generator
     and never reads a device value."""
+
+    @property
+    def draws_randomly(self) -> bool:
+        """False when applied_to gives the same output for any generator
+        (a fixed edit); a run refuses such a mod where variety is the task.
+        Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def added_slots(self) -> int:
+        """The most chunks it can add to one card (0 for most mods): what
+        it needs of the assembler's extra_slots.
+        Inputs: none. Output: int >= 0. Side effects: none. Exceptions: none."""
+        ...
 
     def applied_to(
         self,
@@ -60,6 +76,12 @@ class CardAssembler:
         Side effects: none. Exceptions: none."""
         return self._tables
 
+    @property
+    def extra_slots(self) -> int:
+        """The zero-weight slots after each game's C_max. Inputs: none.
+        Output: int >= 0. Side effects: none. Exceptions: none."""
+        return self._extra_slots
+
     def assemble(
         self,
         game: GameId,
@@ -69,7 +91,9 @@ class CardAssembler:
     ) -> ChunkBatch:
         """The batch of rows' cards: their chunks gathered from game's X
         (float32, weight 1 per real chunk, 0 per pad and extra slot, key
-        ids from the registry), then each mod applied in order.
+        ids from the registry), then each mod applied in order, then the
+        weights of every row equal to the game's Unknown row reset to 0
+        (a device torch.where, no read).
 
         Inputs: game; rows (int64 [B] card snapshot rows of game, on the
             tables' device; not range-checked, since that would read the
@@ -100,6 +124,10 @@ class CardAssembler:
         # Each mod, in order
         for mod in mods:
             result = mod.applied_to(result, game, self._tables, generator)
+
+        # Absent cards stay absent whatever the mods did
+        if mods:
+            result = _unknown_rows_zeroed(result, rows, chunks.unknown_row)
         return result
 
 
@@ -122,6 +150,21 @@ def _require_rows_and_generator(
         raise ValueError(
             f"the generator draws on {generator.device}, the tables are on {device}"
         )
+
+
+def _unknown_rows_zeroed(
+    batch: ChunkBatch, rows: torch.Tensor, unknown_row: int
+) -> ChunkBatch:
+    """batch with every chunk weight of the cards whose row is unknown_row
+    set to 0 (vectors and keys unchanged; weight 0 reads as absent).
+
+    Private helper - single consumer is CardAssembler.assemble.
+    Inputs: batch, rows (int64 [B], the batch's card rows), unknown_row.
+    Output: ChunkBatch. Side effects: none. Exceptions: none.
+    """
+    unknown = (rows == unknown_row).unsqueeze(1)
+    weights = batch.weights.masked_fill(unknown, 0.0)
+    return ChunkBatch(batch.vectors, weights, batch.key_ids)
 
 
 def _gathered_batch(

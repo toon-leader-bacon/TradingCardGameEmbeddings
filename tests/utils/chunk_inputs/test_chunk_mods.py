@@ -7,15 +7,15 @@ import pytest
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
-from src.dojos.augmentation_defaults import deck_key_groups_for
+from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
-from src.training.chunk_inputs.card_assembler import CardAssembler
-from src.training.chunk_inputs.chunk_edits import (
+from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_edits import (
     DimEdit,
     DropEdit,
     KeyMeanBlendSpec,
@@ -24,22 +24,22 @@ from src.training.chunk_inputs.chunk_edits import (
     SelectedEdit,
     SelectedEditSpec,
 )
-from src.training.chunk_inputs.chunk_mod_building import ChunkModContext, chain_of
-from src.training.chunk_inputs.chunk_selections import (
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, chain_of
+from src.utils.chunk_inputs.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
     KeyGroupSelection,
     RateSelection,
 )
-from src.training.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_inputs.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,
 )
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.key_statistics_fit import fit_key_statistics
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.training.chunk_inputs.chunk_input_fakes import GameFiles, two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import GameFiles, two_games
 
 # Gundam held out; MTG's twelve cards split over the three tiers
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
@@ -500,3 +500,52 @@ def _lent_vectors(run: _Run, game: GameId) -> torch.Tensor:
     ids = chunks.card_chunks[rows].reshape(-1).long()
     ids = ids[ids != chunks.pad_row]
     return chunks.table[ids].float()
+
+
+class TestDrawsRandomlyAndAddedSlots:
+    @pytest.mark.parametrize(
+        "selection, edit, expected",
+        [
+            (RateSelection(1.0), DropEdit(), False),
+            (RateSelection(1.0), MaskEdit(), False),
+            (RateSelection(0.0), DimEdit(), True),
+            (RateSelection(1.0), DimEdit(0.5, 0.5), False),
+            (RateSelection(0.5), DropEdit(), True),
+            (CountSelection(0, 0), MaskEdit(), False),
+            (CountSelection(1, 1), MaskEdit(), True),
+        ],
+    )
+    def test_a_selected_edit_is_random_if_either_part_is(
+        self, selection: RateSelection | CountSelection, edit: object, expected: bool
+    ) -> None:
+        mod = SelectedEdit(selection, edit)  # type: ignore[arg-type]
+        assert mod.draws_randomly is expected
+        assert mod.added_slots == 0
+
+    def test_key_groups_are_random_only_with_a_choice(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        registry = run.tables.registry
+        certain = KeyGroupSelection.of(
+            registry, {GameId.MTG: {frozenset({"cost"}): 1.0}}, CPU
+        )
+        choice = KeyGroupSelection.of(
+            registry,
+            {GameId.MTG: {frozenset({"cost"}): 0.5, frozenset(): 0.5}},
+            CPU,
+        )
+        assert not certain.draws_randomly
+        assert choice.draws_randomly
+
+    def test_blend_and_noise(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        assert not KeyMeanBlendSpec(1.0, 1.0).built(run.context).draws_randomly
+        assert KeyMeanBlendSpec(0.0, 1.0).built(run.context).draws_randomly
+        assert KeyScaledNoiseSpec(0.1).built(run.context).draws_randomly
+
+    def test_slot_mods(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        borrow = BorrowSpec(1, 3).built(run.context)
+        assert ShuffleChunks().draws_randomly
+        assert ShuffleChunks().added_slots == 0
+        assert borrow.draws_randomly
+        assert borrow.added_slots == 3

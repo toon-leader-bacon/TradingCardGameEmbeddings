@@ -14,10 +14,10 @@ import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.chunk_draws import counts_per_card
-from src.training.chunk_inputs.chunk_mod_building import BuiltAsIs, ChunkModContext
-from src.training.chunk_inputs.chunk_tables import ChunkTables
-from src.training.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_inputs.chunk_draws import counts_per_card
+from src.utils.chunk_inputs.chunk_mod_building import BuiltAsIs, ChunkModContext
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.game_chunks import GameChunks
 
 
 class _Lender(NamedTuple):
@@ -43,6 +43,16 @@ class BorrowSource(StrEnum):
 @dataclass(frozen=True)
 class ShuffleChunks(BuiltAsIs):
     """ChunkMod: each card's chunk slots in a random order."""
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkMod.draws_randomly."""
+        return True
+
+    @property
+    def added_slots(self) -> int:
+        """As ChunkMod.added_slots: reorders, adds nothing."""
+        return 0
 
     def applied_to(
         self,
@@ -114,6 +124,16 @@ class BorrowChunks:
 
     spec: BorrowSpec
     lending_rows: Mapping[GameId, torch.Tensor]
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkMod.draws_randomly."""
+        return True
+
+    @property
+    def added_slots(self) -> int:
+        """As ChunkMod.added_slots: up to spec.high borrowed chunks."""
+        return self.spec.high
 
     def applied_to(
         self,

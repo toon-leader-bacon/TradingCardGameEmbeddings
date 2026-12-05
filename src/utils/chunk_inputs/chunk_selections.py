@@ -1,7 +1,7 @@
 """Chunk selections: which of a batch's real chunks (weight > 0) an edit
 touches. A rate per chunk, a count per card, or a key group per card
 drawn from its game's deck-defining key groups
-(src/dojos/augmentation_defaults.py, deck_key_groups_for).
+(deck_masks.py, deck_key_groups_for).
 
 Every selection draws only from the caller's generator and reads no
 device value; RateSelection and CountSelection are their own specs.
@@ -14,12 +14,12 @@ from typing import Mapping, Protocol
 
 import torch
 
-from src.dojos.augmentation_defaults import deck_key_groups_for
+from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.chunk_draws import counts_per_card
-from src.training.chunk_inputs.chunk_mod_building import (
+from src.utils.chunk_inputs.chunk_draws import counts_per_card
+from src.utils.chunk_inputs.chunk_mod_building import (
     BuiltAsIs,
     ChunkModContext,
     SpecOf,
@@ -32,6 +32,12 @@ _CHANCE_TOLERANCE = 1e-6
 
 class ChunkSelection(Protocol):
     """Strategy: which of a batch's real chunks an edit touches."""
+
+    @property
+    def draws_randomly(self) -> bool:
+        """False when chosen() gives the same result for any generator.
+        Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
+        ...
 
     def chosen(
         self, batch: ChunkBatch, game: GameId, generator: torch.Generator
@@ -60,6 +66,12 @@ class RateSelection(BuiltAsIs):
         if not 0.0 <= self.rate <= 1.0:
             raise ValueError(f"rate must be in [0, 1], got {self.rate}")
 
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkSelection.draws_randomly: a rate of 0 or 1 chooses
+        nothing or everything."""
+        return 0.0 < self.rate < 1.0
+
     def chosen(
         self, batch: ChunkBatch, game: GameId, generator: torch.Generator
     ) -> torch.Tensor:
@@ -87,6 +99,11 @@ class CountSelection(BuiltAsIs):
         Exceptions: ValueError unless 0 <= low <= high."""
         if not 0 <= self.low <= self.high:
             raise ValueError(f"need 0 <= low <= high, got {self.low}, {self.high}")
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkSelection.draws_randomly: a count of 0 chooses nothing."""
+        return self.high > 0
 
     def chosen(
         self, batch: ChunkBatch, game: GameId, generator: torch.Generator
@@ -150,6 +167,12 @@ class KeyGroupSelection:
     """
 
     groups: Mapping[GameId, GameKeyGroups]
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkSelection.draws_randomly: a game with one group always
+        draws it (shapes only, no device read)."""
+        return any(game.cumulative.shape[0] > 1 for game in self.groups.values())
 
     @classmethod
     def of(

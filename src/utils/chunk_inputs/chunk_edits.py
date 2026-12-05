@@ -21,21 +21,27 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
-from src.training.chunk_inputs.chunk_draws import uniform_between
-from src.training.chunk_inputs.chunk_mod_building import (
+from src.utils.chunk_inputs.chunk_draws import uniform_between
+from src.utils.chunk_inputs.chunk_mod_building import (
     BuiltAsIs,
     ChunkModContext,
     SpecOf,
 )
-from src.training.chunk_inputs.chunk_selections import (
+from src.utils.chunk_inputs.chunk_selections import (
     ChunkSelection,
     ChunkSelectionSpec,
 )
-from src.training.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 
 class ChunkEdit(Protocol):
     """Strategy: one edit of the chosen chunks of a batch."""
+
+    @property
+    def draws_randomly(self) -> bool:
+        """False when edited() gives the same result for any generator.
+        Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
+        ...
 
     def edited(
         self,
@@ -62,6 +68,16 @@ class SelectedEdit:
 
     selection: ChunkSelection
     edit: ChunkEdit
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkMod.draws_randomly: random if either part is."""
+        return self.selection.draws_randomly or self.edit.draws_randomly
+
+    @property
+    def added_slots(self) -> int:
+        """As ChunkMod.added_slots: an edit adds no chunks."""
+        return 0
 
     def applied_to(
         self,
@@ -103,6 +119,11 @@ class SelectedEditSpec:
 class DropEdit(BuiltAsIs):
     """Chosen chunks' weights become 0."""
 
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly."""
+        return False
+
     def edited(
         self,
         batch: ChunkBatch,
@@ -136,6 +157,11 @@ class DimEdit(BuiltAsIs):
                 f"dim needs 0 < low <= high < 1, got {self.low}, {self.high}"
             )
 
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly: a fixed factor when low == high."""
+        return self.low < self.high
+
     def edited(
         self,
         batch: ChunkBatch,
@@ -163,6 +189,11 @@ class MaskEdit(BuiltAsIs):
     weight and key). A chunk whose key game has no masked chunk for (a
     whole-card chunk, or one borrowed from another game) is left as it is.
     """
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly."""
+        return False
 
     def edited(
         self,
@@ -233,6 +264,11 @@ class KeyMeanBlend:
 
     spec: KeyMeanBlendSpec
     centres: torch.Tensor
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly: a fixed amount when low == high."""
+        return self.spec.low < self.spec.high
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
@@ -307,6 +343,11 @@ class KeyScaledNoise:
 
     spec: KeyScaledNoiseSpec
     scales: torch.Tensor
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly."""
+        return True
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
