@@ -2,8 +2,11 @@
 
 The resident trainer's parts: training the chunked card model
 (`../../encoder_model/chunked/`) with every card's chunk vectors resident
-on the device. So far: the model's settings, how they build a model, and
-its checkpoint files. The trainer itself is not built yet.
+on the device. So far: the model's settings, how they build a model, its
+checkpoint files, and the trainer's parts below the step loop (order
+composition, head optimizers, the StageManager). The trainer loop, run
+config and dojo catalog are not built yet. The dojo contract they serve
+is `../../dojos/resident/`.
 
 ## Files
 
@@ -44,6 +47,40 @@ its checkpoint files. The trainer itself is not built yet.
   build differently (e.g. a text encoder the Hub serves at another
   revision), another chunker version, and normalization buffers that
   differ from the copied statistics file (which is authoritative).
+
+- `order_composition.py`: `OrderComposer(assembler)` turns a step's
+  orders (`DojoOrder(dojo, order)`) into one model input,
+  `ComposedBatch(batch, groups, layout)`. Each segment is assembled
+  under its chain, widened to the run-wide `chunk_width` (the largest
+  `C_max` over the run's games plus the assembler's `extra_slots`;
+  empty slots are zero vectors, weight 0, `NO_KEY`) and concatenated, so
+  every step has one shape as long as every order fills the budget. Group
+  ids run consecutively across segments (built on the host, one copy),
+  copies default to 1, and the layout gives each order's dojo and
+  `[start, stop)` rows (`OrderSlice`).
+- `head_optimizers.py`: `HeadOptimizers`, one fused AdamW per dojo head
+  by dojo name (fused, so a non-finite step can be skipped on the device
+  through the optimizer's `found_inf`). `register(dojo, head | None)` at
+  assembly, `optimizer_of`, `renew(dojo, head)` after a head reset (the
+  moments do not carry over), `set_learning_rate` (every head, and heads
+  registered later), `move_state_with_head(dojo)` (the optimizer state
+  onto its parameters' devices after a move), `state_multiplier()` (2)
+  and `state_dict()` (headed dojos only).
+- `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
+  heads)` keeps the device within a VRAM budget. Always resident and not
+  units: X, the model, the encoder optimizer and an activation reserve
+  (`fixed_bytes`; refused at construction if over budget). Units
+  (`StageUnit(dojo, DojoPart)`): each dojo's TRAIN tables, scoring tables
+  and head (parameters x 4 bytes x (parameter, gradient and optimizer
+  state); headless dojos have none), sized from `footprint()`.
+  `windows(phase, held_out)` plans a phase's windows (`StageWindow(
+  trained, scored)`: the diet dojos with every part, the held-out dojos
+  with scoring tables and head); this version plans exactly one and
+  refuses a phase that does not fit. `enter(window)` benches every unit
+  leaving the device, across all dojos, before loading any, moving a
+  head's optimizer state with it; `tiers()` says where each unit is.
+  Several windows, staging on a side stream and deck tables as units
+  come later behind the same interface.
 
 The `model:` section's shape is read and written in one place,
 `../config_parsing/chunked_model_parsing.py`: `parse_chunked_model`

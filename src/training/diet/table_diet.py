@@ -11,7 +11,7 @@ import random
 from dataclasses import dataclass
 from typing import Mapping, Sequence
 
-from src.dojos.dojo import Dojo
+from src.training.diet.diet_member import DietMember, MemberT
 from src.training.diet.count_weighting import TrainCountCache, alpha_of, count_weight
 from src.training.plan import (
     DietRule,
@@ -74,10 +74,10 @@ class TableDietSampler:
         self._table: DropTable[str] | None = None
         self._logged_empty_rows: set[EmptiedRow] = set()
 
-    def next_dojo(self, active: Sequence[Dojo], rng: random.Random) -> Dojo:
+    def next_dojo(self, active: Sequence[MemberT], rng: random.Random) -> MemberT:
         """Pull one dojo from the table, restricted to active.
 
-        Inputs: active (non-empty Sequence[Dojo], each in the table),
+        Inputs: active (non-empty Sequence of DietMember, each in the table),
             rng (random.Random).
         Output: one member of active.
         Side effects: advances rng; on a changed active set, reads TRAIN
@@ -105,7 +105,7 @@ class TableDietSampler:
         assert self._table is not None  # set above with self._active_names
         return by_name[self._table.pull(rng)]
 
-    def _table_for(self, active: Sequence[Dojo]) -> DropTable[str]:
+    def _table_for(self, active: Sequence[DietMember]) -> DropTable[str]:
         """The DropTable over active's dojos, logging rows newly emptied.
 
         Private helper - single caller is next_dojo().

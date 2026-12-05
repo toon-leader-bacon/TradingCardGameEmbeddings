@@ -1,0 +1,223 @@
+"""OrderComposer: a step's orders -> one model input.
+
+Per segment it assembles the cards (CardAssembler: rows, chain), widens
+the batch to the run-wide chunk width (the largest C_max over the run's
+games plus the assembler's extra_slots) and concatenates; it builds the
+CardGroups from the segments' groupings and copies, every segment's
+group ids after the previous segment's (no two segments, so no two
+orders, share a group); and it records the BatchLayout, each order's
+dojo and [start, stop) rows. Every step's tensors have one shape for the
+whole run, as long as every order fills the step's budget (the
+trainer's check).
+"""
+
+from typing import Any, NamedTuple, Sequence, assert_never
+
+import numpy as np
+import torch
+
+from src.dojos.resident.orders import CardOrder, CardSegment, Groups, Singletons
+from src.encoder_model.chunked.card_groups import CardGroups
+from src.encoder_model.chunked.chunk_batch import ChunkBatch
+from src.encoder_model.chunked.key_registry import KeyRegistry
+from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.device_copy import to_device
+
+
+class DojoOrder(NamedTuple):
+    """One order of a step and the dojo that placed it."""
+
+    dojo: str
+    order: CardOrder[Any]
+
+
+class OrderSlice(NamedTuple):
+    """One order's rows of the batch: [start, stop), host ints."""
+
+    dojo: str
+    start: int
+    stop: int
+
+
+BatchLayout = tuple[OrderSlice, ...]
+
+
+class ComposedBatch(NamedTuple):
+    """The model's input for one step, and where each order sits in it."""
+
+    batch: ChunkBatch
+    groups: CardGroups
+    layout: BatchLayout
+
+
+class OrderComposer:
+    """Orders -> ComposedBatch, over one run's CardAssembler."""
+
+    def __init__(self, assembler: CardAssembler) -> None:
+        """Inputs: assembler (the run's tables and extra_slots).
+        Output: none (constructor). Side effects: none. Exceptions: none.
+
+        Example:
+            >>> composer = OrderComposer(CardAssembler(tables, extra_slots=4))
+        """
+        self._assembler = assembler
+        self._width = _chunk_width(assembler.tables) + assembler.extra_slots
+
+    @property
+    def chunk_width(self) -> int:
+        """C, every composed batch's chunk slots. Inputs: none.
+        Output: int. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> OrderComposer(CardAssembler(tables, extra_slots=4)).chunk_width
+            15
+        """
+        return self._width
+
+    def composed(
+        self, orders: Sequence[DojoOrder], generator: torch.Generator
+    ) -> ComposedBatch:
+        """orders' cards as one batch, in order: each segment assembled
+        under its chain, widened to chunk_width, concatenated; its groups;
+        and the layout.
+
+        Inputs: orders (at least one; their segments' rows on the tables'
+            device), generator (on the tables' device; the mods draw from
+            it).
+        Output: ComposedBatch of sum(order.size) cards.
+        Side effects: advances generator; one host-to-device copy of the
+            group ids.
+        Exceptions: ValueError if orders is empty, a segment's game is not
+            in the tables, or its rows are not on the tables' device;
+            whatever a mod raises.
+
+        Example:
+            >>> step = composer.composed([DojoOrder("decks.mtg", order)], generator)
+            >>> step.layout
+            (OrderSlice(dojo='decks.mtg', start=0, stop=1024),)
+        """
+        if not orders:
+            raise ValueError("a step needs at least one order")
+        device = self._assembler.tables.device
+        batches: list[ChunkBatch] = []
+        segments: list[CardSegment] = []
+        copies: list[torch.Tensor] = []
+        layout: list[OrderSlice] = []
+
+        # Each order's segments, assembled and widened, in batch order
+        start = 0
+        for dojo, order in orders:
+            for segment in order.segments:
+                batch = self._assembler.assemble(
+                    segment.game, segment.rows, segment.chain, generator
+                )
+                batches.append(_widened(batch, self._width))
+                segments.append(segment)
+                copies.append(_copies_of(segment))
+            layout.append(OrderSlice(dojo, start, start + order.size))
+            start += order.size
+
+        # One batch, its groups (ids built on the host, one copy) and layout
+        groups = CardGroups(
+            to_device(torch.from_numpy(_group_ids(segments)), device),
+            torch.cat(copies),
+        )
+        return ComposedBatch(_concatenated(batches), groups, tuple(layout))
+
+
+def _chunk_width(tables: ChunkTables) -> int:
+    """The largest C_max over tables' games.
+
+    Private helper - single caller is OrderComposer.__init__.
+    Inputs: tables. Output: int >= 1. Side effects: none. Exceptions: none.
+    """
+    return max(int(chunks.card_chunks.shape[1]) for chunks in tables.games.values())
+
+
+def _widened(batch: ChunkBatch, width: int) -> ChunkBatch:
+    """batch with empty chunk slots appended up to width (zero vectors,
+    weight 0, NO_KEY: what a gathered pad slot holds); batch itself when
+    already that wide.
+
+    Private helper - single caller is OrderComposer.composed.
+    Inputs: batch (C <= width), width. Output: ChunkBatch [B, width, d].
+    Side effects: allocates on batch's device. Exceptions: none.
+    """
+    cards, slots, dim = batch.vectors.shape
+    missing = width - slots
+    if missing == 0:
+        return batch
+    device = batch.vectors.device
+    return ChunkBatch(
+        torch.cat(
+            [batch.vectors, batch.vectors.new_zeros((cards, missing, dim))], dim=1
+        ),
+        torch.cat([batch.weights, batch.weights.new_zeros((cards, missing))], dim=1),
+        torch.cat(
+            [
+                batch.key_ids,
+                torch.full(
+                    (cards, missing),
+                    KeyRegistry.NO_KEY,
+                    dtype=torch.int32,
+                    device=device,
+                ),
+            ],
+            dim=1,
+        ),
+    )
+
+
+def _copies_of(segment: CardSegment) -> torch.Tensor:
+    """segment's copies, ones when None.
+
+    Private helper - single caller is OrderComposer.composed.
+    Inputs: segment. Output: float32 [segment.size] on its rows' device.
+    Side effects: allocates when None. Exceptions: none.
+    """
+    if segment.copies is not None:
+        return segment.copies
+    return torch.ones(segment.size, dtype=torch.float32, device=segment.rows.device)
+
+
+def _group_ids(segments: Sequence[CardSegment]) -> np.ndarray:
+    """Every segment's group ids, consecutive across segments: Singletons
+    takes one id per row, Groups one per group repeated over its rows.
+
+    Private helper - single caller is OrderComposer.composed.
+    Inputs: segments (in batch order).
+    Output: int32 [total rows], host. Side effects: none. Exceptions: none.
+    """
+    parts: list[np.ndarray] = []
+    first = 0
+    for segment in segments:
+        grouping = segment.grouping
+        match grouping:
+            case Groups(sizes=sizes):
+                count = len(sizes)
+                ids = np.repeat(np.arange(first, first + count), sizes)
+            case Singletons():
+                count = segment.size
+                ids = np.arange(first, first + count)
+            case _:
+                assert_never(grouping)
+        parts.append(ids)
+        first += count
+    return np.concatenate(parts).astype(np.int32)
+
+
+def _concatenated(batches: Sequence[ChunkBatch]) -> ChunkBatch:
+    """batches stacked along the card axis (one width).
+
+    Private helper - single caller is OrderComposer.composed.
+    Inputs: batches (non-empty). Output: ChunkBatch.
+    Side effects: allocates. Exceptions: none.
+    """
+    if len(batches) == 1:
+        return batches[0]
+    return ChunkBatch(
+        torch.cat([batch.vectors for batch in batches]),
+        torch.cat([batch.weights for batch in batches]),
+        torch.cat([batch.key_ids for batch in batches]),
+    )

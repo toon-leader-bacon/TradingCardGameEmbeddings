@@ -1,0 +1,67 @@
+# resident
+
+The resident dojo contract: what the resident trainer
+(`../../training/resident/`) asks of a dojo whose every step is tensors
+already on the device. A dojo decides which cards a step needs; the
+trainer decides when and how many, assembles them, runs the model and
+hands each dojo its slice of the embeddings back for its loss. A dojo
+never sees another dojo's cards, and the trainer never sees a dojo's
+task data. No dojo implements it yet.
+
+## Files
+
+- `orders.py`: what a dojo hands the trainer.
+  - `CardSegment(game, rows, chain, grouping, copies=None)`: one game's
+    card rows (int64 on the device) under one mod chain (applied by
+    `CardAssembler.assemble`) and one grouping, `Singletons()` or
+    `Groups(sizes)` (consecutive runs of rows, host ints summing to the
+    rows). `copies` (float32, each >= 1) is how many copies of its card
+    a row stands for; None is all 1. A group never spans two segments.
+    Shapes, dtypes and devices are checked from metadata.
+  - `CardOrder(segments, examples, task)`: one step's (or one scoring
+    batch's) request. Its `size` (the segments' rows) is the budget it
+    was asked for, exactly; `examples` is the host count of real
+    examples, for example-weighted scoring means; `task` is the dojo's
+    own per-step data, opaque to the trainer.
+  - `absent_segment(chunks, count)`: `count` absent cards (the game's
+    Unknown sentinel row, no mods, each alone), which fill an order's
+    unused positions. `CardAssembler` keeps Unknown rows at zero weight
+    whatever a chain does.
+  - `StepDraws(host, device)`: a numpy generator for sizes and
+    structure, a torch generator for which rows fill the positions and
+    for the mods.
+  - `ChainPair(task, augmentation)`: `for_split(split)` is the task
+    chain, followed on TRAIN by the config's augmentation chain.
+  - `DojoLoss(value, baseline)`: device scalars; the baseline is
+    detached and > 0.
+- `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
+  `train_order(budget, draws)`, `scoring_orders(split, budget,
+  max_examples, draws)` (draws fixed per run seed, dojo and split, so
+  every round scores the same inputs), `loss(embeddings, order)`,
+  `head()` (one module for life, or None), `reset_head()` (in place;
+  nothing when headless), `footprint()` (`ResidentFootprint`: TRAIN
+  table bytes, scoring table bytes, head parameters, from shapes),
+  `move_to(tier, parts)`, `example_count(split)` and
+  `card_rows_used(split)` (per game, the rows its task data covers; what
+  derived dojos leave out).
+- `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
+  (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves.
+- `head_reset_policy.py`: `HeadResetPolicy` (Strategy) with
+  `resets_now(round_index, newly_saturated)`: `NeverReset`,
+  `ResetEveryRounds(every)` (after rounds `every - 1`, `2 * every - 1`,
+  ... of a phase) and `ResetOnSaturation` (on the round the dojo turns
+  SATURATED, not again while it stays so).
+
+## Rules every resident dojo keeps
+
+- **Card visibility:** per split, only card rows whose tier is in
+  `holdout.visible_tiers(split)`; anchors (the card an example is about)
+  from the split's own tier. Nothing leaks from a higher tier (TEST
+  above VALIDATION above TRAIN) into a lower one.
+- **Sizes on the host:** every size in an order comes from a host
+  generator or host arrays; only which rows fill the positions may be
+  drawn on the device. No device value is read while building an order.
+- **Residency:** a built dojo's parts start in host memory; the
+  StageManager moves them. A head keeps its `Parameter` objects for life
+  (moves and resets change their data in place), so the optimizer
+  registered over them stays bound.

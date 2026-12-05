@@ -5,6 +5,11 @@ phase) is finished.
 
 ## Files
 
+- [diet_member.py](diet_member.py): `DietMember`, what the diet reads
+  of a dojo (`name`, `example_count`). Both the object `Dojo` and the
+  resident `ResidentDojo` satisfy it, so the samplers, round schedule and
+  share plan below serve both trainers; a sampler returns the member it
+  was given, typed as given.
 - [diet_sampler.py](diet_sampler.py): `DietSampler` Protocol and the
   temperature-weighted sampler that covers proportional, uniform and
   temperature diets. `diet_sampler_for(rule)` builds the right sampler

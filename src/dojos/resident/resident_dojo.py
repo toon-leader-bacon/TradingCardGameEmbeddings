@@ -1,0 +1,176 @@
+"""The resident dojo contract: what the resident trainer and the
+StageManager ask of a dojo.
+
+A dojo decides which cards a step needs (an order); the trainer decides
+when and how many, assembles them, runs the model and hands the dojo its
+slice of the embeddings back for its loss. A dojo never sees another
+dojo's cards, and the trainer never sees a dojo's task data.
+
+Card visibility, every dojo: per split, only card rows whose tier is in
+holdout.visible_tiers(split); anchors from the split's own tier. Nothing
+leaks from a higher tier into a lower one.
+
+Residency: a built dojo's parts (DojoPart) start in host memory
+(StageTier.PINNED); the StageManager moves them with move_to. Its head
+keeps its Parameter objects for life (moves and resets change their
+data in place), so an optimizer registered over them stays bound.
+"""
+
+from typing import Iterator, Mapping, NamedTuple, Protocol
+
+import numpy as np
+from torch import Tensor, nn
+
+from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
+from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.schema.game_id import GameId
+from src.schema.holdout import HoldoutSpec
+from src.schema.splits import Split
+
+
+class ResidentFootprint(NamedTuple):
+    """A built dojo's sizes, from shapes (never measured).
+
+    train_table_bytes: its TRAIN tables.
+    scoring_table_bytes: its VALIDATION and TEST tables.
+    head_parameters: its head's parameter count (0 for no head).
+    """
+
+    train_table_bytes: int
+    scoring_table_bytes: int
+    head_parameters: int
+
+
+class ResidentDojo(Protocol[TaskT]):
+    """A dojo whose every step is device tensors. TaskT is the dojo's own
+    per-order task data (CardOrder.task)."""
+
+    @property
+    def name(self) -> str:
+        """The dojo's unique run name. Inputs: none. Output: str.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def holdout(self) -> HoldoutSpec:
+        """The holdout it was built under. Inputs: none.
+        Output: HoldoutSpec. Side effects: none. Exceptions: none."""
+        ...
+
+    def train_order(self, budget: int, draws: StepDraws) -> CardOrder[TaskT]:
+        """One TRAIN step's order (augmentation chain included).
+
+        Inputs: budget (rows the order fills exactly), draws.
+        Output: CardOrder with size == budget.
+        Side effects: advances draws' generators; host-to-device copies.
+        Exceptions: ValueError if the budget cannot hold one example.
+
+        Example:
+            >>> dojo.train_order(1024, draws).size
+            1024
+        """
+        ...
+
+    def scoring_orders(
+        self, split: Split, budget: int, max_examples: int, draws: StepDraws
+    ) -> Iterator[CardOrder[TaskT]]:
+        """A split's scoring orders, at most max_examples examples in all,
+        each of size budget; task chain only. draws are fixed per (run
+        seed, dojo, split), so every round scores the same inputs.
+
+        Inputs: split (not TRAIN), budget, max_examples (>= 1), draws.
+        Output: iterator of CardOrder (none if the split has no examples).
+        Side effects: advances draws' generators.
+        Exceptions: ValueError for TRAIN.
+
+        Example:
+            >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
+            500
+        """
+        ...
+
+    def loss(self, embeddings: Tensor, order: CardOrder[TaskT]) -> DojoLoss:
+        """The order's loss and baseline.
+
+        Inputs: embeddings (float32 [order.size, D], the order's slice of
+            the batch, in its rows' order), order.
+        Output: DojoLoss. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.loss(embeddings[start:stop], order).value.shape
+            torch.Size([])
+        """
+        ...
+
+    def head(self) -> nn.Module | None:
+        """Its trained head, the same module for life (None for a
+        headless dojo). Inputs: none. Output: nn.Module | None.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.head() is None
+            True
+        """
+        ...
+
+    def reset_head(self) -> None:
+        """Reinitialize its head's parameters in place (same Parameter
+        objects, same device); nothing for a headless dojo. The trainer
+        then renews the head's optimizer.
+
+        Inputs: none. Output: none. Side effects: overwrites head weights.
+        Exceptions: none.
+
+        Example:
+            >>> dojo.reset_head()
+        """
+        ...
+
+    def footprint(self) -> ResidentFootprint:
+        """Its sizes. Inputs: none. Output: ResidentFootprint.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.footprint().head_parameters
+            0
+        """
+        ...
+
+    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+        """Move parts to tier. Idempotent (a part already there stays); a
+        head moves its parameters' data in place (Module.to), keeping
+        their identity. A headless dojo ignores HEAD. The caller sets the
+        stream and moves the head's optimizer state.
+
+        Inputs: tier, parts. Output: none.
+        Side effects: copies tensors between host and device.
+        Exceptions: torch.OutOfMemoryError if the device is full.
+
+        Example:
+            >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart))
+        """
+        ...
+
+    def example_count(self, split: Split) -> int:
+        """Examples on split (the diet's weights use TRAIN's).
+        Inputs: split. Output: int >= 0. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> dojo.example_count(Split.TRAIN)
+            48213
+        """
+        ...
+
+    def card_rows_used(self, split: Split) -> Mapping[GameId, np.ndarray]:
+        """Per game it reads, which card snapshot rows its task data
+        covers on split (host bool [rows of the game's card snapshot]);
+        what derived dojos (misfits) leave out.
+        Inputs: split. Output: Mapping game -> bool array.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.card_rows_used(Split.TRAIN)[GameId.MTG].sum()
+            8021
+        """
+        ...

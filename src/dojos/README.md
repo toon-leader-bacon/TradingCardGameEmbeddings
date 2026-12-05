@@ -55,6 +55,9 @@ rows never straddle TRAIN and VALIDATION.
 
 ## Subdirectories
 
+- **[`resident/`](resident/README.md)** - the resident dojo contract
+  (`ResidentDojo`, orders, residency units, head reset policies) for the
+  resident trainer; no resident dojo is built yet.
 - **[`generic/`](generic/README.md)** - the reusable dojo cells, one per
   `(input shape, task shape)`, plus the `DataConstructor`s that feed
   them and the bases per-metric wrappers build on.
