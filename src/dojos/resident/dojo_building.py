@@ -1,0 +1,140 @@
+"""Building resident dojos: what a dojo's spec is built against
+(DojoBuildContext) and the spec contract (ResidentDojoSpec).
+
+A run builds every dojo once at assembly, on the host: first the dojos
+that are not derived, then the derived ones (misfits), whose context
+carries the rows the others cover. The context's deck tables, tensorizer
+and table store come with the deck tables (step 5 of the resident
+plan).
+"""
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Protocol
+
+import numpy as np
+
+from src.data_refinement.snapshots.card_snapshot import CardSnapshot
+from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.head_reset_policy import HeadResetPolicy
+from src.dojos.resident.orders import ChainPair
+from src.dojos.resident.resident_dojo import ResidentDojo
+from src.schema.game_id import GameId
+from src.schema.holdout import HoldoutSpec
+from src.schema.splits import Split
+from src.utils.chunk_inputs.card_assembler import ChunkMod
+from src.utils.chunk_inputs.chunk_mod_building import (
+    ChunkModContext,
+    ChunkModSpec,
+    chain_of,
+)
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+
+
+@dataclass(frozen=True, eq=False)
+class DojoBuildContext:
+    """What every resident dojo spec is built against.
+
+    tables: the run's X. card_snapshots: every run game's.
+    extra_slots: the assembler's free chunk slots per card; assembly
+        refuses a dojo whose TRAIN chain can add more (chain_pairs).
+    regression_loss: the run's regression loss (metric dojos).
+    holdout: the run's. mod_context: what chunk mod specs build against.
+    chains: the config's named chunk_mods chains, as specs.
+    covered_rows: for derived dojos only (None otherwise): per game and
+        split, the rows the other dojos' task data covers (host bool
+        [rows of the game's card snapshot]).
+    """
+
+    tables: ChunkTables
+    card_snapshots: Mapping[GameId, CardSnapshot]
+    extra_slots: int
+    regression_loss: RegressionLossKind
+    holdout: HoldoutSpec
+    mod_context: ChunkModContext
+    chains: Mapping[str, tuple[ChunkModSpec, ...]]
+    covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
+
+    def chain_pair(
+        self, dojo: str, task: tuple[ChunkMod, ...], augmentation: str | None
+    ) -> ChainPair:
+        """A dojo's ChainPair: its task chain and the named augmentation
+        chain built in the run's mod context (none when augmentation is
+        None). Whether it fits extra_slots is checked at assembly, on
+        every built dojo's chain_pairs.
+
+        Inputs: dojo (its name, for errors), task (built), augmentation
+            (a chains name, or None).
+        Output: ChainPair.
+        Side effects: none.
+        Exceptions: ValueError naming the dojo and the chain, for an
+            unknown chain or a spec that cannot be built in mod_context.
+
+        Example:
+            >>> context.chain_pair("decks.mtg", (), "jittered").for_split(Split.TRAIN)
+        """
+        if augmentation is None:
+            return ChainPair(task, ())
+        specs = self.chains.get(augmentation)
+        if specs is None:
+            raise ValueError(
+                f"dojo {dojo!r}: augmentation chain {augmentation!r} is not in "
+                f"chunk_mods {sorted(self.chains)}"
+            )
+        try:
+            built = chain_of(specs, self.mod_context)
+        except ValueError as error:
+            raise ValueError(
+                f"dojo {dojo!r}, chain {augmentation!r}: {error}"
+            ) from error
+        return ChainPair(task, built)
+
+
+class ResidentDojoSpec(Protocol):
+    """A dojo's parsed config entry: what it is called, which games it
+    reads, how its head resets, and how it is built."""
+
+    @property
+    def name(self) -> str:
+        """The dojo's unique run name. Inputs: none. Output: str.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def games(self) -> frozenset[GameId]:
+        """Every game whose cards it reads (the run builds X for the union).
+        Inputs: none. Output: frozenset. Side effects: none.
+        Exceptions: none."""
+        ...
+
+    @property
+    def derived(self) -> bool:
+        """True for a dojo built after the others, from covered_rows
+        (misfits). Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        ...
+
+    @property
+    def augmentation(self) -> str | None:
+        """Its augmentation chain's name in chunk_mods, or None.
+        Inputs: none. Output: str | None. Side effects: none.
+        Exceptions: none."""
+        ...
+
+    @property
+    def head_reset(self) -> HeadResetPolicy:
+        """When its head resets. Inputs: none. Output: HeadResetPolicy.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+        """The dojo, its parts in host memory.
+
+        Inputs: context (covered_rows set exactly when derived).
+        Output: ResidentDojo named self.name.
+        Side effects: reads its data; may build and store tables.
+        Exceptions: the kind's (ValueError for unusable data).
+
+        Example:
+            >>> dojo = spec.built(context)
+        """
+        ...

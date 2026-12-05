@@ -21,7 +21,13 @@ from typing import Iterator, Mapping, NamedTuple, Protocol
 import numpy as np
 from torch import Tensor, nn
 
-from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
+from src.dojos.resident.orders import (
+    CardOrder,
+    ChainPair,
+    DojoLoss,
+    StepDraws,
+    TaskT,
+)
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -123,6 +129,18 @@ class ResidentDojo(Protocol[TaskT]):
 
         Example:
             >>> dojo.reset_head()
+        """
+        ...
+
+    def chain_pairs(self) -> tuple[ChainPair, ...]:
+        """Every ChainPair its orders' segments use (assembly refuses a
+        TRAIN chain that adds more chunks to a card than the run's
+        extra_slots). Inputs: none. Output: tuple (empty: no mods).
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.chain_pairs()[0].for_split(Split.TRAIN)
+            (mask, dropout)
         """
         ...
 

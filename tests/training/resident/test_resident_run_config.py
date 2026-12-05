@@ -1,0 +1,214 @@
+"""Tests for the resident run config: the run: section, the dojos: list
+(shared keys, kinds' parsers), the plan over those dojos, and the
+refusals the config alone can show."""
+
+import copy
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+
+from src.dojos.resident.dojo_building import DojoBuildContext
+from src.dojos.resident.head_reset_policy import (
+    HeadResetPolicy,
+    NeverReset,
+    ResetEveryRounds,
+    ResetOnSaturation,
+)
+from src.dojos.resident.resident_dojo import ResidentDojo
+from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.schema.game_id import GameId
+from src.training.config_parsing.config_section import ConfigSection
+from src.training.config_parsing.resident_dojo_parsing import (
+    DojoEntry,
+    DojoSpecParser,
+    parse_head_reset,
+)
+from src.training.resident.resident_run_config import (
+    ResidentRunConfig,
+    parse_resident_run_config,
+)
+
+
+@dataclass(frozen=True)
+class _Spec:
+    """A kind's spec: one game; never built here."""
+
+    name: str
+    game: GameId
+    augmentation: str | None
+    head_reset: HeadResetPolicy
+    derived: bool = False
+
+    @property
+    def games(self) -> frozenset[GameId]:
+        return frozenset({self.game})
+
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+        raise AssertionError("never built in these tests")
+
+
+def _parse_fake(section: ConfigSection, entry: DojoEntry) -> _Spec:
+    game = GameId(section.required("game", str))
+    return _Spec(entry.name, game, entry.augmentation, entry.head_reset)
+
+
+def _parse_misnamed(section: ConfigSection, entry: DojoEntry) -> _Spec:
+    return _Spec("other", GameId.MTG, None, entry.head_reset)
+
+
+KINDS: dict[str, DojoSpecParser] = {"fake": _parse_fake, "misnamed": _parse_misnamed}
+
+DOCUMENT: dict[str, Any] = {
+    "run": {
+        "run_directory": "data/runs/r",
+        "device": "cpu",
+        "step_budget": 64,
+        "log_every": 10,
+        "vram_budget_mib": 1000,
+        "activation_reserve_mib": 100,
+        "extra_slots": 2,
+    },
+    "seed": 0,
+    "eval_examples_per_dojo": 50,
+    "holdout": {"seed": 0, "tier_ratios": [8, 1, 1], "held_out_games": ["gwent"]},
+    "model": {
+        "chunker": "field",
+        "frozen": {"text_encoder": "fake/encoder", "compute_precision": "fp32"},
+        "reader": {"kind": "mean"},
+        "head": {"kind": "linear_projection", "size": 8},
+        "context": {"kind": "none"},
+    },
+    "chunk_mods": {
+        "jittered": [{"kind": "shuffle"}],
+        "borrowing": [{"kind": "borrow", "source": "same_game"}],
+    },
+    "dojos": [
+        {
+            "name": "decks.mtg",
+            "kind": "fake",
+            "game": "mtg",
+            "augmentation": "jittered",
+            "head_reset": {"kind": "every_rounds", "every": 3},
+        },
+        {"name": "decks.gundam", "kind": "fake", "game": "gundam"},
+        {"name": "decks.gwent", "kind": "fake", "game": "gwent"},
+    ],
+    "held_out_dojos": ["decks.gwent"],
+    "phases": [
+        {
+            "name": "warm",
+            "diet": {"rule": "uniform"},
+            "encoder_trainable": False,
+            "encoder_lr": 0.0,
+            "head_lr": 1e-3,
+            "steps_per_round": 10,
+            "max_rounds": 2,
+            "saturation": {
+                "epsilon": 0.01,
+                "patience_rounds": 2,
+                "reactivation_delta": 0.05,
+                "target_saturated_fraction": 1.0,
+            },
+        }
+    ],
+}
+
+
+def _parse(document: dict[str, Any]) -> ResidentRunConfig:
+    return parse_resident_run_config(document, KINDS)
+
+
+def _with(path: list[Any], value: Any) -> dict[str, Any]:
+    document = copy.deepcopy(DOCUMENT)
+    target = document
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return document
+
+
+def _without(path: list[Any]) -> dict[str, Any]:
+    document = copy.deepcopy(DOCUMENT)
+    target = document
+    for key in path[:-1]:
+        target = target[key]
+    del target[path[-1]]
+    return document
+
+
+class TestParses:
+    def test_the_example_document(self) -> None:
+        config = _parse(DOCUMENT)
+
+        assert config.run.step_budget == 64
+        assert config.run.vram_budget_bytes == 1000 * 2**20
+        assert [spec.name for spec in config.dojos] == [
+            "decks.mtg",
+            "decks.gundam",
+            "decks.gwent",
+        ]
+        assert config.dojos[0].head_reset == ResetEveryRounds(3)
+        assert config.dojos[1].head_reset == NeverReset()
+        assert config.dojos[0].augmentation == "jittered"
+        assert set(config.chunk_mods) == {"jittered", "borrowing"}
+        assert config.feature_cache is None
+
+    def test_a_phase_without_dojos_trains_every_dojo_not_held_out(self) -> None:
+        plan = _parse(DOCUMENT).plan
+
+        assert plan.phases[0].dojo_names == ("decks.mtg", "decks.gundam")
+        assert plan.held_out_dojos == frozenset({"decks.gwent"})
+
+    def test_a_feature_cache_is_pooled_fp16(self) -> None:
+        config = _parse(_with(["feature_cache"], {"ram": {"capacity_mib": 64}}))
+
+        assert config.feature_cache is not None
+        assert config.feature_cache.storage_dtype is FeatureStorageDtype.FP16
+
+
+class TestRefuses:
+    @pytest.mark.parametrize(
+        "document, match",
+        [
+            (_with(["run", "step_budget"], 0), "step_budget"),
+            (_with(["run", "extra_slots"], -1), "extra_slots"),
+            (_with(["run", "surprise"], 1), "surprise"),
+            (_with(["surprise"], 1), "surprise"),
+            (_with(["held_out_dojos"], ["ghost"]), "ghost"),
+            (_with(["phases", 0, "dojos"], ["decks.mtg", "ghost"]), "ghost"),
+            (_with(["dojos", 1, "kind"], "unknown"), "want one of"),
+            (_with(["dojos", 1, "name"], "decks.mtg"), "repeated"),
+            (_with(["dojos", 1, "kind"], "misnamed"), "not the entry's"),
+            (_with(["dojos", 1, "surprise"], 1), "surprise"),
+            (_with(["dojos", 1, "augmentation"], "missing"), "not in chunk_mods"),
+            (_with(["dojos", 2, "augmentation"], "borrowing"), "held-out"),
+        ],
+    )
+    def test_a_bad_document(self, document: dict[str, Any], match: str) -> None:
+        with pytest.raises(ValueError, match=match):
+            _parse(document)
+
+    def test_a_missing_run_section(self) -> None:
+        with pytest.raises(ValueError, match="run"):
+            _parse(_without(["run"]))
+
+
+class TestHeadReset:
+    @pytest.mark.parametrize(
+        "raw, policy",
+        [
+            ({"kind": "never"}, NeverReset()),
+            ({"kind": "every_rounds", "every": 2}, ResetEveryRounds(2)),
+            ({"kind": "on_saturation"}, ResetOnSaturation()),
+        ],
+    )
+    def test_each_kind(self, raw: dict[str, Any], policy: HeadResetPolicy) -> None:
+        assert parse_head_reset(ConfigSection(raw, "h")) == policy
+
+    @pytest.mark.parametrize(
+        "raw", [{"kind": "every_rounds", "every": 0}, {"kind": "never", "every": 2}]
+    )
+    def test_bad_entries(self, raw: dict[str, Any]) -> None:
+        with pytest.raises(ValueError):
+            parse_head_reset(ConfigSection(raw, "h"))

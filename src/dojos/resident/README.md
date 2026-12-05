@@ -6,7 +6,8 @@ already on the device. A dojo decides which cards a step needs; the
 trainer decides when and how many, assembles them, runs the model and
 hands each dojo its slice of the embeddings back for its loss. A dojo
 never sees another dojo's cards, and the trainer never sees a dojo's
-task data. No dojo implements it yet.
+task data. No dojo kind implements it yet (the first come with the deck
+tables, step 5 of `plans/resident_training.md`).
 
 ## Files
 
@@ -41,9 +42,27 @@ task data. No dojo implements it yet.
   `head()` (one module for life, or None), `reset_head()` (in place;
   nothing when headless), `footprint()` (`ResidentFootprint`: TRAIN
   table bytes, scoring table bytes, head parameters, from shapes),
-  `move_to(tier, parts)`, `example_count(split)` and
+  `move_to(tier, parts)`, `chain_pairs()` (every `ChainPair` its
+  segments use; assembly refuses a TRAIN chain that can add more chunks
+  to a card than the run's `extra_slots`), `example_count(split)` and
   `card_rows_used(split)` (per game, the rows its task data covers; what
   derived dojos leave out).
+- `dojo_building.py`: what a dojo is built from.
+  - `DojoBuildContext(tables, card_snapshots, extra_slots,
+    regression_loss, holdout, mod_context, chains, covered_rows=None)`:
+    the run's X and card snapshots, the assembler's free slots, the
+    run's regression loss and holdout, what chunk mods build against,
+    and the config's named `chunk_mods:` chains. `covered_rows` (per
+    game and split, host bool over the game's card rows) is set only
+    for derived dojos (misfits), built after the others.
+    `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
+    from its task chain and a named augmentation chain (none when
+    `None`); an unknown or unbuildable chain is a `ValueError` naming
+    the dojo. Its deck tables, tensorizer and table store come with the
+    deck tables.
+  - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
+    `name`, `games` (the run builds X for their union), `derived`,
+    `augmentation`, `head_reset` and `built(context)`.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
   (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves.
 - `head_reset_policy.py`: `HeadResetPolicy` (Strategy) with

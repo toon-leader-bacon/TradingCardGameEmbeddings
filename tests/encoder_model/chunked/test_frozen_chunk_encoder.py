@@ -197,3 +197,22 @@ class TestRefuses:
         stages = fingerprint(HIDDEN, FeatureStorageDtype.FP16, "fp32", source=None)
         with pytest.raises(ValueError):
             FrozenChunkEncoder(text_encoder, None, MeanPooling(HIDDEN), stages, None)
+
+
+class _WeightedEncoder(FakeTextEncoder):
+    """FakeTextEncoder holding a frozen parameter and a buffer."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = torch.nn.Parameter(torch.zeros(3, 4), requires_grad=False)
+        self.register_buffer("scale", torch.zeros(5, dtype=torch.float16))
+
+
+def test_stage_bytes_count_every_frozen_parameter_and_buffer() -> None:
+    stages = fingerprint(HIDDEN, FeatureStorageDtype.FP16, "fp32", source=None)
+    encoder = FrozenChunkEncoder(
+        _WeightedEncoder(), None, MeanPooling(HIDDEN), stages, None
+    )
+
+    assert encoder.stage_bytes == 3 * 4 * 4 + 5 * 2
+    assert frozen_encoder().stage_bytes == 0

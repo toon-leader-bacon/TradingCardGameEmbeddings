@@ -41,8 +41,7 @@ from src.training.recording.reports import (
     CheckpointRecord,
     RoundReport,
     TrainingResult,
-    is_better_round,
-    mean_normalized_validation_loss_over,
+    is_new_best,
 )
 from src.training.recording.run_listener import RunListener
 from src.training.round_evaluation import evaluate_split_losses
@@ -737,11 +736,8 @@ class Trainer:
         if self._checkpointer is None:
             return None
         names = phase_run.phase.dojo_names
-        if best is None:
-            # Never checkpoint a round in which no diet dojo was scored
-            if mean_normalized_validation_loss_over(report, names) == float("inf"):
-                return None
-        elif not is_better_round(report, best.report, names):
+        # A round in which no diet dojo was scored never becomes the best
+        if not is_new_best(report, None if best is None else best.report, names):
             return best
         try:
             record = self._checkpointer.save(

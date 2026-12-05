@@ -55,12 +55,12 @@ from src.training.model_spec import (
     TokenWhiteningSpec,
     TransformerPoolingSpec,
 )
-from src.training.run_config import (
+from src.training.config_parsing.config_document import (
     ConfigDocument,
     apply_overrides,
-    parse_run_config,
     read_config_document,
 )
+from src.training.run_config import parse_run_config
 from src.utils.drop_table import DropTable
 
 _SMOKE_CONFIG = Path("configs/training/gpu_smoke.yaml")

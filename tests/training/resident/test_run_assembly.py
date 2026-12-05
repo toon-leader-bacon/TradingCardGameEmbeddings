@@ -1,0 +1,137 @@
+"""Tests for run assembly's parts that need no data on disk: the fixed
+bytes, the built-dojo checks, derived dojos' covered rows,
+and DojoBuildContext.chain_pair."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.dojo_building import DojoBuildContext
+from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
+from src.dojos.resident.orders import ChainPair
+from src.dojos.resident.resident_dojo import ResidentDojo
+from src.schema.game_id import GameId
+from src.schema.holdout import HoldoutSpec
+from src.schema.splits import Split
+from src.training.resident import run_assembly
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
+from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
+from tests.training.resident.resident_fakes import (
+    HOLDOUT,
+    MTG_ROWS,
+    FakeDojo,
+    chunked_model,
+    run_tables,
+)
+from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+
+
+def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
+    files = two_games(tmp_path)
+    tables = ChunkTables.build(
+        {game: f.chunk_snapshot for game, f in files.items()}, frozen_encoder(), CPU
+    )
+    snapshots = {game: f.card_snapshot for game, f in files.items()}
+    return DojoBuildContext(
+        tables,
+        snapshots,
+        extra_slots,
+        RegressionLossKind.MSE,
+        HOLDOUT,
+        ChunkModContext.of(tables, snapshots, HOLDOUT, None),
+        {"shuffled": (ShuffleChunks(),), "borrowing": (BorrowSpec(1, 2),)},
+    )
+
+
+class _Spec:
+    def __init__(
+        self, dojo: FakeDojo, derived: bool = False, name: str | None = None
+    ) -> None:
+        self.name = name or dojo.name
+        self.games = frozenset({GameId.MTG})
+        self.derived = derived
+        self.augmentation: str | None = None
+        self.head_reset: HeadResetPolicy = NeverReset()
+        self._dojo = dojo
+        self.contexts: list[DojoBuildContext] = []
+
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+        self.contexts.append(context)
+        return self._dojo
+
+
+class TestChainPair:
+    def test_no_augmentation_is_the_task_alone(self, tmp_path: Path) -> None:
+        pair = _context(tmp_path).chain_pair("d", (), None)
+
+        assert pair == ChainPair((), ())
+
+    def test_the_named_chain_is_built(self, tmp_path: Path) -> None:
+        pair = _context(tmp_path).chain_pair("d", (), "borrowing")
+
+        assert [mod.added_slots for mod in pair.for_split(Split.TRAIN)] == [2]
+        assert pair.for_split(Split.VALIDATION) == ()
+
+    def test_an_unknown_chain_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="'d'.*'missing'"):
+            _context(tmp_path).chain_pair("d", (), "missing")
+
+
+class TestBuiltDojos:
+    def test_derived_dojos_see_the_others_rows(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        plain, derived = _Spec(FakeDojo("a", 4)), _Spec(FakeDojo("m", 4), derived=True)
+
+        built = run_assembly._built_dojos((derived, plain), context)  # type: ignore[arg-type]
+
+        assert list(built) == ["m", "a"]
+        assert plain.contexts[0].covered_rows is None
+        covered = derived.contexts[0].covered_rows
+        assert covered is not None
+        assert covered[GameId.MTG][Split.TRAIN].sum() == MTG_ROWS // 2
+        assert not covered[GameId.MTG][Split.TEST].any()
+        assert not covered[GameId.GUNDAM][Split.TRAIN].any()
+
+    def test_a_dojo_not_named_as_its_spec_is_refused(self, tmp_path: Path) -> None:
+        spec = _Spec(FakeDojo("a", 4), name="b")
+        with pytest.raises(ValueError, match="built a dojo named"):
+            run_assembly._built_dojos((spec,), _context(tmp_path))  # type: ignore[arg-type]
+
+    def test_a_dojo_under_another_holdout_is_refused(self, tmp_path: Path) -> None:
+        other = HoldoutSpec(9, (8, 1, 1), frozenset())
+        spec = _Spec(FakeDojo("a", 4, holdout=other))
+        with pytest.raises(ValueError, match="holdout"):
+            run_assembly._built_dojos((spec,), _context(tmp_path))  # type: ignore[arg-type]
+
+    def test_a_train_chain_beyond_the_extra_slots_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        context = _context(tmp_path, extra_slots=1)
+        dojo = FakeDojo("a", 4)
+        dojo.pairs = (context.chain_pair("a", (), "borrowing"),)
+        with pytest.raises(ValueError, match="add 2 chunks.*extra_slots is 1"):
+            run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
+
+
+def test_fixed_bytes_count_x_the_model_its_training_state_and_the_reserve(
+    tmp_path: Path,
+) -> None:
+    tables = run_tables(tmp_path)
+    model = chunked_model(tables)
+    encoder = frozen_encoder()
+
+    fixed = run_assembly.fixed_bytes_of(tables, model, encoder, 1000)
+
+    x_bytes = sum(
+        t.numel() * t.element_size()
+        for c in tables.games.values()
+        for t in (c.table, c.card_chunks, c.chunk_key_ids, c.masked_chunk_ids)
+    )
+    parameter_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    buffer_bytes = sum(b.numel() * b.element_size() for b in model.buffers())
+    expected = 1000 + x_bytes + 4 * parameter_bytes + buffer_bytes + encoder.stage_bytes
+    assert fixed == expected

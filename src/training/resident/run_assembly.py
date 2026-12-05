@@ -1,0 +1,373 @@
+"""Resident run assembly: a parsed config -> the trainer's parts, once,
+on the host.
+
+1. Refuse whitening stats fitted under other card tiers; open every run
+   game's card and chunk snapshots; build the frozen encoder and X
+   (resident from here on).
+2. Load the key statistics (checked against the run); build the model,
+   its trained stages seeded from the plan's seed.
+3. Build the dojos against a DojoBuildContext: those not derived first,
+   then the derived ones, with the rows the others cover. Refuse a
+   dojo whose TRAIN chains need more chunk slots than extra_slots.
+4. Register every head; size the fixed part; build the StageManager and check every phase's
+   window fits.
+
+The run's games are every game its dojos read. Deck tables, the card row
+index and the tensorizer join assembly with the deck tables (step 5).
+"""
+
+import dataclasses
+from typing import Any, Mapping, NamedTuple
+
+import numpy as np
+import torch
+
+from src.data_refinement.card_chunking.chunkers import chunker_of
+from src.data_refinement.snapshots.card_snapshot import CardSnapshot
+from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
+from src.dojos.resident.dojo_building import DojoBuildContext, ResidentDojoSpec
+from src.dojos.resident.resident_dojo import ResidentDojo
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
+from src.encoder_model.chunked.key_statistics import KeyStatistics
+from src.schema.game_id import GameId
+from src.schema.splits import Split
+from src.training.dojo_recipes.card_shelf import CardShelf
+from src.training.resident.chunked_model_spec import (
+    build_chunked_model,
+    build_frozen_chunk_encoder,
+)
+from src.training.resident.head_optimizers import HeadOptimizers
+from src.training.resident.order_composition import OrderComposer
+from src.training.resident.resident_run_config import ResidentRunConfig
+from src.training.resident.resident_trainer import TrainerParts
+from src.training.resident.stage_manager import StageManager
+from src.training.whitening_check import require_whitening_fits
+from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+
+
+class RunTables(NamedTuple):
+    """A run's X and what it was built from.
+
+    card_snapshots: every run game's. encoder: the frozen stages.
+    tables: X on the run's device.
+    """
+
+    card_snapshots: Mapping[GameId, CardSnapshot]
+    encoder: FrozenChunkEncoder
+    tables: ChunkTables
+
+
+class AssembledRun(NamedTuple):
+    """Everything a run trains with: the trainer's parts and the run's X."""
+
+    parts: TrainerParts
+    tables: RunTables
+
+
+def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
+    """Step 1 of assembly: the whitening check, the snapshots of every
+    game the config's dojos read, the frozen encoder and X. Shared with
+    scripts/fit_key_statistics.py.
+
+    Inputs: config, shelf (opens binders and card snapshots once).
+    Output: RunTables on config.run.device.
+    Side effects: reads binders and snapshots; loads the text encoder;
+        encodes every chunk text not already cached.
+    Exceptions: ValueError for whitening stats fitted under other card
+        tiers or another text encoder; StaleSnapshotError for a missing
+        or stale snapshot; FileNotFoundError.
+
+    Example:
+        >>> run_tables = open_run_tables(config, CardShelf())
+    """
+    model = config.model
+
+    # Validate: whitening stats fitted for this run's card tiers
+    if model.frozen.whitening_stats is not None:
+        require_whitening_fits(
+            model.frozen.whitening_stats, model.frozen.text_encoder, config.plan.holdout
+        )
+
+    # The run's games, their snapshots, and X
+    games = _run_games(config.dojos)
+    card_snapshots = {game: shelf.card_snapshot(game) for game in games}
+    chunk_snapshots = _chunk_snapshots(config, card_snapshots)
+    encoder = build_frozen_chunk_encoder(
+        model.frozen, config.run.device, config.feature_cache
+    )
+    tables = ChunkTables.build(chunk_snapshots, encoder, config.run.device)
+    return RunTables(card_snapshots, encoder, tables)
+
+
+def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> AssembledRun:
+    """Every step of assembly (module docstring).
+
+    Inputs: config, shelf.
+    Output: AssembledRun, the dojos' parts still in host memory (the
+        trainer enters each phase's window).
+    Side effects: as open_run_tables; seeds torch's global RNG from the
+        plan's seed (model and head initialization); builds dojos.
+    Exceptions: as open_run_tables; ValueError for key statistics that do
+        not fit the run, a built dojo another than its spec's or with a
+        TRAIN chain needing more than extra_slots, a fixed part or a
+        phase's window over the VRAM budget; whatever a dojo's build
+        raises.
+
+    Example:
+        >>> run = assemble_resident_run(config, CardShelf())
+        >>> trainer = ResidentTrainer(config.plan, run.parts, settings, checkpointer, listeners)
+    """
+    run_tables = open_run_tables(config, shelf)
+    tables = run_tables.tables
+
+    # The model, over checked statistics
+    statistics = _key_statistics(config)
+    mod_context = ChunkModContext.of(
+        tables, run_tables.card_snapshots, config.plan.holdout, statistics
+    )
+    torch.manual_seed(config.plan.seed)
+    model = build_chunked_model(
+        config.model, run_tables.encoder, tables.registry, statistics, config.run.device
+    )
+
+    # The dojos, derived ones last
+    context = DojoBuildContext(
+        tables,
+        run_tables.card_snapshots,
+        config.run.extra_slots,
+        config.regression_loss,
+        config.plan.holdout,
+        mod_context,
+        config.chunk_mods,
+    )
+    dojos = _built_dojos(config.dojos, context)
+
+    # Heads, the StageManager, and every phase's window checked
+    parts = _trainer_parts(config, model, dojos, run_tables)
+    return AssembledRun(parts, run_tables)
+
+
+def fixed_bytes_of(
+    tables: ChunkTables,
+    model: ChunkedCardModel,
+    encoder: FrozenChunkEncoder,
+    activation_reserve: int,
+) -> int:
+    """The always-resident bytes: X's tensors, the model's parameters and
+    buffers, a gradient and two AdamW state tensors per trainable
+    parameter, the frozen stages on the device, and the activation
+    reserve. From shapes, never measured.
+
+    Inputs: tables, model, encoder, activation_reserve (bytes >= 0).
+    Output: int. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> fixed_bytes_of(tables, model, encoder, 2 * 2**30)
+    """
+    # X, then the model with a gradient and two AdamW states per parameter
+    total = activation_reserve
+    for chunks in tables.games.values():
+        total += sum(
+            _tensor_bytes(tensor)
+            for tensor in (
+                chunks.table,
+                chunks.card_chunks,
+                chunks.chunk_key_ids,
+                chunks.masked_chunk_ids,
+            )
+        )
+    total += sum(_tensor_bytes(buffer) for buffer in model.buffers())
+    total += sum(_tensor_bytes(parameter) * 4 for parameter in model.parameters())
+
+    # The frozen stages, when they run on the run's device
+    if encoder.stage_device.type == tables.device.type:
+        total += encoder.stage_bytes
+    return total
+
+
+def _run_games(specs: tuple[ResidentDojoSpec, ...]) -> frozenset[GameId]:
+    """Every game a dojo reads.
+
+    Private helper - single caller is open_run_tables.
+    Inputs: specs. Output: frozenset (non-empty for a parsed config).
+    Side effects: none. Exceptions: none.
+    """
+    return frozenset(game for spec in specs for game in spec.games)
+
+
+def _chunk_snapshots(
+    config: ResidentRunConfig, card_snapshots: Mapping[GameId, CardSnapshot]
+) -> dict[GameId, ChunkSnapshot]:
+    """Each game's chunk snapshot under the config's chunker, opened from
+    its default directory against its card snapshot.
+
+    Private helper - single caller is open_run_tables.
+    Inputs: config, card_snapshots. Output: dict by game.
+    Side effects: maps files. Exceptions: StaleSnapshotError.
+    """
+    kind = config.model.chunker
+    return {
+        game: ChunkSnapshot.open(
+            ChunkSnapshot.default_directory(game, kind), snapshot, chunker_of(kind)
+        )
+        for game, snapshot in card_snapshots.items()
+    }
+
+
+def _key_statistics(config: ResidentRunConfig) -> KeyStatistics | None:
+    """The key statistics file the model names, loaded; None without key
+    normalization. (Checked against the run by ChunkModContext.of.)
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: config. Output: KeyStatistics or None.
+    Side effects: reads the file. Exceptions: FileNotFoundError,
+        ValueError for a malformed file.
+    """
+    normalization = config.model.key_normalization
+    if normalization is None:
+        return None
+    return KeyStatistics.load(normalization.statistics)
+
+
+def _built_dojos(
+    specs: tuple[ResidentDojoSpec, ...], context: DojoBuildContext
+) -> dict[str, ResidentDojo[Any]]:
+    """Every spec built: the specs not derived against context, then the
+    derived ones against context with covered_rows (the union of the
+    others' card_rows_used per game and split); each checked as built.
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: specs, context (covered_rows None). Output: dict by name.
+    Side effects: builds dojos. Exceptions: ValueError from
+        _require_built_fits; whatever a build raises.
+    """
+    plain: dict[str, ResidentDojo[Any]] = {}
+    for spec in specs:
+        if not spec.derived:
+            plain[spec.name] = _checked_build(spec, context)
+
+    # Derived dojos see the rows every other dojo covers
+    derived: dict[str, ResidentDojo[Any]] = {}
+    derived_specs = [spec for spec in specs if spec.derived]
+    if derived_specs:
+        covered = _covered_rows(plain, context.tables)
+        derived_context = dataclasses.replace(context, covered_rows=covered)
+        for spec in derived_specs:
+            derived[spec.name] = _checked_build(spec, derived_context)
+
+    # In config order
+    built = {**plain, **derived}
+    return {spec.name: built[spec.name] for spec in specs}
+
+
+def _require_built_fits(
+    spec: ResidentDojoSpec, dojo: ResidentDojo[Any], context: DojoBuildContext
+) -> None:
+    """Refuse a built dojo that is not its spec's (another name, another
+    holdout than the run's) or whose TRAIN chains can add more chunks to a
+    card than context.extra_slots (the sum of added_slots over each
+    chain pair's TRAIN chain), since a mod would then silently do less.
+
+    Private helper - single caller is _built_dojos.
+    Inputs: spec, dojo, context. Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo and the problem.
+    """
+    if dojo.name != spec.name:
+        raise ValueError(f"dojo spec {spec.name!r} built a dojo named {dojo.name!r}")
+    if dojo.holdout != context.holdout:
+        raise ValueError(
+            f"dojo {spec.name!r} was built under another holdout than the run's"
+        )
+    for pair in dojo.chain_pairs():
+        added = sum(mod.added_slots for mod in pair.for_split(Split.TRAIN))
+        if added > context.extra_slots:
+            raise ValueError(
+                f"dojo {spec.name!r}: its TRAIN chain can add {added} chunks to a "
+                f"card, but run.extra_slots is {context.extra_slots}; raise "
+                "extra_slots or shorten the chain"
+            )
+
+
+def _covered_rows(
+    dojos: Mapping[str, ResidentDojo[Any]], tables: ChunkTables
+) -> dict[GameId, dict[Split, np.ndarray]]:
+    """Per game and split, the union of dojos' card_rows_used (host bool
+    over the game's card rows; all False where no dojo covers any).
+
+    Private helper - single caller is _built_dojos.
+    Inputs: dojos (the ones not derived), tables (row counts).
+    Output: dict. Side effects: none. Exceptions: none.
+    """
+    result: dict[GameId, dict[Split, np.ndarray]] = {}
+    for game, chunks in tables.games.items():
+        rows = chunks.card_chunks.shape[0]
+        result[game] = {split: np.zeros(rows, dtype=bool) for split in Split}
+    for dojo in dojos.values():
+        for split in Split:
+            for game, used in dojo.card_rows_used(split).items():
+                result[game][split] |= used
+    return result
+
+
+def _trainer_parts(
+    config: ResidentRunConfig,
+    model: ChunkedCardModel,
+    dojos: dict[str, ResidentDojo[Any]],
+    run_tables: RunTables,
+) -> TrainerParts:
+    """Register every head, build the composer and the StageManager, and
+    check every phase's window (head reset policies are checked by
+    ResidentTrainer, which every run builds).
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: config, model, dojos, run_tables. Output: TrainerParts.
+    Side effects: creates optimizers. Exceptions: ValueError for a fixed
+        part or a phase's window over the VRAM budget.
+    """
+    heads = HeadOptimizers()
+    for name, dojo in dojos.items():
+        heads.register(name, dojo.head())
+
+    # The StageManager, every phase's window checked now rather than mid-run
+    tables = run_tables.tables
+    fixed = fixed_bytes_of(
+        tables, model, run_tables.encoder, config.run.activation_reserve_bytes
+    )
+    stage = StageManager(config.run.vram_budget_bytes, fixed, dojos, heads)
+    for phase in config.plan.phases:
+        stage.windows(phase, config.plan.held_out_dojos)
+    return TrainerParts(
+        model=model,
+        dojos=dojos,
+        composer=OrderComposer(CardAssembler(tables, config.run.extra_slots)),
+        stage=stage,
+        heads=heads,
+        head_resets={spec.name: spec.head_reset for spec in config.dojos},
+    )
+
+
+def _checked_build(
+    spec: ResidentDojoSpec, context: DojoBuildContext
+) -> ResidentDojo[Any]:
+    """spec built against context, then checked (_require_built_fits).
+
+    Private helper - single caller is _built_dojos.
+    Inputs: spec, context. Output: the dojo.
+    Side effects: builds the dojo. Exceptions: as _require_built_fits;
+        whatever the build raises.
+    """
+    dojo = spec.built(context)
+    _require_built_fits(spec, dojo, context)
+    return dojo
+
+
+def _tensor_bytes(tensor: torch.Tensor) -> int:
+    """tensor's storage in bytes, from its shape and dtype.
+
+    Private helper - single caller is fixed_bytes_of.
+    Inputs: tensor. Output: int. Side effects: none. Exceptions: none.
+    """
+    return tensor.numel() * tensor.element_size()

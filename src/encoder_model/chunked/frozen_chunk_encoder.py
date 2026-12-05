@@ -79,6 +79,9 @@ class FrozenChunkEncoder:
         # Validate: frozen stages that match the fingerprint and the cache
         _require_matching_parts(text_encoder, enrichment, pooling, fingerprint, cache)
         self._text_encoder = text_encoder
+        self._stages = tuple(
+            stage for stage in (text_encoder, enrichment, pooling) if stage is not None
+        )
         self._cut = PooledCut(text_encoder, enrichment, pooling)
         self._cut.check_frozen()
         self._cut.keep_cached_stages_in_eval()
@@ -99,6 +102,23 @@ class FrozenChunkEncoder:
         parameters). Inputs: none. Output: torch.device.
         Side effects: none. Exceptions: none."""
         return parameter_device(self._text_encoder)
+
+    @property
+    def stage_bytes(self) -> int:
+        """The frozen stages' parameter and buffer bytes, wherever they
+        are (the run counts them against its budget when they are on its
+        device). Inputs: none. Output: int >= 0. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> encoder.stage_bytes // 2**20
+            285
+        """
+        return sum(
+            tensor.numel() * tensor.element_size()
+            for stage in self._stages
+            for tensor in (*stage.parameters(), *stage.buffers())
+        )
 
     @property
     def output_dim(self) -> int:

@@ -194,12 +194,7 @@ def _parse_feature_cache(section: ConfigSection) -> FeatureCacheSpec:
     storage_dtype = section.optional_choice(
         "storage_dtype", FeatureStorageDtype, defaults.storage_dtype
     )
-    # No tier named: the default; otherwise only the tiers named
-    vram, ram, disk = defaults.vram, defaults.ram, defaults.disk
-    if any(section.has(tier) for tier in ("vram", "ram", "disk")):
-        vram = _optional_memory_tier(section, "vram")
-        ram = _optional_memory_tier(section, "ram")
-        disk = _optional_disk_tier(section)
+    vram, ram, disk = _cache_tiers(section)
     section.reject_unread_keys()
     return construct_at(
         section.where,
@@ -207,11 +202,63 @@ def _parse_feature_cache(section: ConfigSection) -> FeatureCacheSpec:
     )
 
 
+def parse_pooled_feature_cache(section: ConfigSection) -> FeatureCacheSpec:
+    """A resident run's `feature_cache: {[vram], [ram], [disk]}` ->
+    FeatureCacheSpec cut at the pooling and stored as fp16 (the only cache
+    the chunked model's frozen stages take), so the section names its
+    tiers only. With no tier key at all, the default VRAM tier.
+
+        feature_cache:
+          ram: {capacity_mib: 4096}
+          disk: {path: data/feature_cache/chunks.sqlite, capacity_mib: 20480}
+
+    Inputs: section. Output: FeatureCacheSpec (pooled, fp16).
+    Side effects: none.
+    Exceptions: ValueError, naming the key's location, for an unknown key
+        (cut and storage_dtype included), policy or write mode, a missing
+        disk path, or capacity_mib < 1.
+
+    Example:
+        >>> parse_pooled_feature_cache(top.required_section("feature_cache")).storage_dtype
+        <FeatureStorageDtype.FP16: 'fp16'>
+    """
+    vram, ram, disk = _cache_tiers(section)
+    section.reject_unread_keys()
+    return construct_at(
+        section.where,
+        lambda: FeatureCacheSpec(
+            FeatureCut.POOLED, FeatureStorageDtype.FP16, vram, ram, disk
+        ),
+    )
+
+
+def _cache_tiers(
+    section: ConfigSection,
+) -> tuple[MemoryTierSpec | None, MemoryTierSpec | None, DiskTierSpec | None]:
+    """A feature_cache section's tiers: FeatureCacheSpec's default when no
+    tier key is present, otherwise exactly the tiers named.
+
+    Private helper - consumers are _parse_feature_cache and
+    parse_pooled_feature_cache.
+    Inputs: section. Output: (vram, ram, disk).
+    Side effects: marks the tier keys read.
+    Exceptions: ValueError as _optional_memory_tier, _optional_disk_tier.
+    """
+    defaults = FeatureCacheSpec()
+    if not any(section.has(tier) for tier in ("vram", "ram", "disk")):
+        return defaults.vram, defaults.ram, defaults.disk
+    return (
+        _optional_memory_tier(section, "vram"),
+        _optional_memory_tier(section, "ram"),
+        _optional_disk_tier(section),
+    )
+
+
 def _optional_memory_tier(section: ConfigSection, key: str) -> MemoryTierSpec | None:
     """`{capacity_mib, [policy], [admission]}` at key -> MemoryTierSpec, or None when
     the key is absent.
 
-    Private helper - single caller is _parse_feature_cache (vram, ram).
+    Private helper - single caller is _cache_tiers (vram, ram).
     Inputs: section (the feature_cache section), key. Output:
         MemoryTierSpec or None. Side effects: marks the keys read.
     Exceptions: ValueError for a missing capacity_mib, an unknown policy,
@@ -235,7 +282,7 @@ def _optional_disk_tier(section: ConfigSection) -> DiskTierSpec | None:
     """`disk: {path, capacity_mib, [write]}` -> DiskTierSpec, or None when
     absent.
 
-    Private helper - single caller is _parse_feature_cache.
+    Private helper - single caller is _cache_tiers.
     Inputs: section (the feature_cache section). Output: DiskTierSpec or
         None. Side effects: marks the keys read.
     Exceptions: ValueError for a missing path or capacity_mib, an unknown

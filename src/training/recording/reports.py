@@ -77,7 +77,9 @@ class RoundReport:
 
 @dataclass(frozen=True)
 class CheckpointRecord:
-    """Where a checkpoint landed: full resumable state and encoder-only weights."""
+    """Where a checkpoint landed. path: the checkpoint itself (the object
+    trainer's state.pt, the resident trainer's checkpoint directory);
+    encoder_path: its encoder-only weights; report: the round it saved."""
 
     path: Path
     encoder_path: Path
@@ -122,6 +124,29 @@ def mean_normalized_validation_loss_over(
     if not losses:
         return float("inf")
     return sum(losses) / len(losses)
+
+
+def is_new_best(
+    candidate: RoundReport, best: RoundReport | None, dojo_names: tuple[str, ...]
+) -> bool:
+    """Whether candidate becomes its phase's best checkpoint: it beats
+    best (is_better_round), or there is no best yet and candidate scored
+    at least one of dojo_names (a round scoring none is never the best).
+    Both trainers' rule.
+
+    Inputs: candidate, best (the phase's best round so far, or None),
+        dojo_names (the phase's diet dojos).
+    Output: bool. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> is_new_best(report, None, ("pick", "deck"))
+        True
+    """
+    if best is None:
+        return mean_normalized_validation_loss_over(candidate, dojo_names) != float(
+            "inf"
+        )
+    return is_better_round(candidate, best, dojo_names)
 
 
 def is_better_round(

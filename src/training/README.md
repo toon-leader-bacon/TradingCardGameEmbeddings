@@ -52,8 +52,9 @@ Top level:
   extrinsic runs call it once on TEST after training.
 - [trainable_encoder.py](trainable_encoder.py): the slice of the model the
   trainer needs.
-- [run_config.py](run_config.py): reads a YAML run config, applies
-  `--set key.path=value` overrides, and parses it into a `RunConfig`: the
+- [run_config.py](run_config.py): parses a YAML run config (read and
+  overridden with `--set key.path=value` by
+  `config_parsing/config_document.py`) into a `RunConfig`: the
   `TrainingPlan`, `HardwareLimits`, device, `ModelSpec` and dojo list.
   Unknown keys raise, with their dotted location. `dojos:` and
   `held_out_dojos:` entries are names or fnmatch patterns
@@ -147,22 +148,43 @@ Top level:
   spec)` returns a `ModdedCardBinder` whose `version_for(game)` answers
   the clean binder's version, so card snapshots, metric dojos and the
   contrastive dojo accept it unchanged. See "Binder mods" under How to run.
-- [config_parsing/](config_parsing/): the parsers `run_config.py` delegates
-  to. `config_section.py` holds `ConfigSection`, the typed, key-checked
-  reader of one mapping (every getter records its key, so unread keys
-  raise) and the shared scalar checks; `diet_parsing.py`,
+- [config_parsing/](config_parsing/): the parsers both run configs
+  (`run_config.py`, `resident/resident_run_config.py`) delegate to.
+  `config_document.py` reads a config file's raw mapping
+  (`read_config_document`) and applies `--set` overrides
+  (`apply_overrides`). `config_section.py` holds `ConfigSection`, the
+  typed, key-checked reader of one mapping (every getter records its
+  key, so unread keys raise) and the shared scalar checks.
+  `plan_parsing.py` parses what both configs read the same way:
+  `parse_phase`, `parse_holdout`, `parse_loss_weighting` (the
+  `loss_weights:`, `baseline_floor:` and `weight_by_baseline:` keys),
+  `parse_regression_loss`, `parse_device`, `parse_game` and
+  `read_positive_finite`. `resident_dojo_parsing.py` parses the
+  resident config's `dojos:` list (`resident/README.md`); `diet_parsing.py`,
   `model_parsing.py`, `mod_parsing.py`, `teacher_parsing.py` and
   `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
   `binder_mods:`, `teacher:` and `student:` sections. `chunk_mod_parsing.py`
   parses a `chunk_mods:` section into named chunk-mod chains for the
   chunked model (`../utils/chunk_inputs/README.md`), and
   `chunked_model_parsing.py` the chunked model's `model:` section
-  (`resident/README.md`); no run config reads either yet. The optional
+  (`resident/README.md`); the resident run config reads both.
+  `model_parsing.py`'s `parse_pooled_feature_cache` reads the resident
+  config's `feature_cache:` (its tiers only: a resident cache is always
+  the pooled cut stored as fp16). The optional
   `teacher:` section becomes `RunConfig.teacher` (`TeacherViews`, one
   teacher per student split, see `../teacher/README.md`): none of its
   games may be held out, and no view may keep card tiers its split cannot
   see. The optional `student:` section (`StudentSettings`, how
   teacher-sourced dojos deal pseudo-decks) needs `teacher:`.
+- [run_directory.py](run_directory.py): what both trainers' scripts do
+  before and as a run starts: `require_device` (a CUDA device with no
+  GPU fails before anything loads), `require_new_run_directory` (a run
+  never mixes its files with another's) and `create_run_directory`
+  (the directory and the config as run, `run_config.yaml`).
+- [whitening_check.py](whitening_check.py): `require_whitening_fits(
+  stats_path, text_encoder, holdout)`, refusing token-whitening stats
+  fitted on another text encoder or under other card tiers than the
+  run's (`HoldoutSpec.card_tier_key`), before anything is built.
 - [dojo_catalog.py](dojo_catalog.py): `DOJO_CATALOG`, every dojo a config
   can name, keyed `"<metric source>.<metric stem>"` (e.g.
   `gwent_one.color_mask`). The key becomes the dojo's `name`, so same-stem
@@ -207,8 +229,9 @@ Subdirectories:
   tracker, batch stream).
 - [recording/](recording/README.md): what comes out of training (reports,
   checkpointer, listeners).
-- [resident/](resident/README.md): the resident trainer's parts, so far
-  the chunked model's spec, builders and checkpoint files.
+- [resident/](resident/README.md): the resident trainer: the chunked
+  model's spec and checkpoints, its run config and assembly, and the
+  step loop over resident dojos.
 
 ## Vocabulary
 

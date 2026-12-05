@@ -39,7 +39,8 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.training.dojo_catalog import DOJO_CATALOG
 from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.run_config import RunConfig, parse_run_config, read_config_document
+from src.training.config_parsing.config_document import read_config_document
+from src.training.run_config import RunConfig, parse_run_config
 
 _logger = script_logger(__file__)
 
@@ -88,7 +89,9 @@ def parse_command_line() -> CommandLine:
     parser.add_argument(
         "--components", type=int, help="dimensions to keep (default: all)"
     )
-    parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
+    parser.add_argument(
+        "--device", default="cuda" if torch.cuda.is_available() else "cpu"
+    )
     parser.add_argument("--out", type=Path, required=True)
     add_logging_arguments(parser)
     args = parser.parse_args()

@@ -17,6 +17,19 @@ hooks for observers.
   same module reads a checkpoint back: `load_encoder_weights` (strict load
   of `encoder.pt` into a caller-built model) and `load_checkpoint_holdout`
   (`FileNotFoundError` for checkpoints written before `holdout.json`).
+- [checkpoint_directories.py](checkpoint_directories.py): what both
+  trainers' checkpointers share. `round_directory(run_directory, report)`
+  is `<phase>_round<NNNN>/` (the phase name made filename-safe);
+  `replace_directory(directory, write)` has `write` fill a staging
+  directory beside it, then swaps it in, so a crash mid-write never
+  leaves a half-written checkpoint under the final name (a failed write
+  keeps the old directory); `PhaseBests.replace(phase, directory)` keeps
+  one best per phase on disk, deleting the previous one once the new one
+  is complete.
+- [run_summary.py](run_summary.py): `log_run_summary(result, rounds_csv,
+  run_log)`, the closing log lines of either trainer's run: why it
+  stopped, each dojo's final VALIDATION loss and its multiple of the
+  baseline, the best checkpoint, the CSV and the log.
 - [run_listener.py](run_listener.py): `RunListener` Observer Protocol,
   `LoggingRunListener` (one line per round, each dojo's raw loss and its
   multiple of the baseline), and `CsvRunListener` (appends per-round,

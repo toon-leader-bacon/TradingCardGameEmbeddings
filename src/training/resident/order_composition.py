@@ -16,9 +16,17 @@ from typing import Any, NamedTuple, Sequence, assert_never
 import numpy as np
 import torch
 
-from src.dojos.resident.orders import CardOrder, CardSegment, Groups, Singletons
+from src.dojos.resident.orders import (
+    CardOrder,
+    CardSegment,
+    DojoLoss,
+    Groups,
+    Singletons,
+)
+from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
@@ -30,6 +38,24 @@ class DojoOrder(NamedTuple):
 
     dojo: str
     order: CardOrder[Any]
+
+
+def require_fills(order: CardOrder[Any], budget: int, dojo: str) -> None:
+    """Refuse an order that does not fill the step budget: every training
+    and scoring batch has one shape, so one compiled graph serves them.
+
+    Inputs: order, budget (B), dojo (its name, for the error).
+    Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo and both sizes.
+
+    Example:
+        >>> require_fills(dojo.train_order(1024, draws), 1024, "decks.mtg")
+    """
+    if order.size != budget:
+        raise ValueError(
+            f"dojo {dojo!r} placed an order of {order.size} cards; "
+            f"every order must fill the budget of {budget}"
+        )
 
 
 class OrderSlice(NamedTuple):
@@ -221,3 +247,53 @@ def _concatenated(batches: Sequence[ChunkBatch]) -> ChunkBatch:
         torch.cat([batch.weights for batch in batches]),
         torch.cat([batch.key_ids for batch in batches]),
     )
+
+
+class OrderRunner:
+    """One dojo order through the model: the part a training step and a
+    scoring pass share (the budget check, composition, the forward pass,
+    the dojo's loss on its slice)."""
+
+    def __init__(
+        self, model: ChunkedCardModel, composer: OrderComposer, budget: int
+    ) -> None:
+        """Inputs: model, composer, budget (B, >= 1; every order fills it).
+        Output: none (constructor). Side effects: none.
+        Exceptions: ValueError if budget < 1.
+
+        Example:
+            >>> runner = OrderRunner(model, composer, 1024)
+        """
+        if budget < 1:
+            raise ValueError(f"budget must be >= 1, got {budget}")
+        self._model = model
+        self._composer = composer
+        self._budget = budget
+
+    @property
+    def budget(self) -> int:
+        """B, the cards every order fills. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        return self._budget
+
+    def loss_of(
+        self, dojo: ResidentDojo[Any], order: CardOrder[Any], generator: torch.Generator
+    ) -> DojoLoss:
+        """dojo's loss on order: checked against the budget on the host,
+        composed, embedded, sliced. Gradients flow unless the caller
+        disables them; the model's mode is the caller's.
+
+        Inputs: dojo, order (dojo's), generator (the mods draw from it, on
+            the tables' device).
+        Output: DojoLoss. Side effects: advances generator; autograd.
+        Exceptions: ValueError if order does not fill the budget;
+            whatever the composer, model or dojo raises.
+
+        Example:
+            >>> runner.loss_of(dojo, dojo.train_order(1024, draws), draws.device)
+        """
+        require_fills(order, self._budget, dojo.name)
+        composed = self._composer.composed([DojoOrder(dojo.name, order)], generator)
+        embeddings = self._model(composed.batch, composed.groups)
+        slice_ = composed.layout[0]
+        return dojo.loss(embeddings[slice_.start : slice_.stop], order)

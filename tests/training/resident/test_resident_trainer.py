@@ -1,0 +1,305 @@
+"""Tests for ResidentTrainer over real small parts and fake dojos: a run
+trains, scores, checkpoints and notifies; failing dojos are quarantined;
+heads reset by policy after the round is saved; bad parts are refused."""
+
+import dataclasses
+from pathlib import Path
+from typing import Any, Mapping
+
+import pytest
+import torch
+
+from src.dojos.resident.head_reset_policy import (
+    HeadResetPolicy,
+    NeverReset,
+    ResetEveryRounds,
+    ResetOnSaturation,
+)
+from src.dojos.resident.resident_dojo import ResidentDojo
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.schema.holdout import HoldoutSpec
+from src.training.learning_rate_schedule import LearningRateSchedule
+from src.training.plan import FaultPolicy, Phase, TrainingPlan
+from src.training.recording.reports import CheckpointRecord, DojoStatus, RoundReport
+from src.training.recording.run_listener import RunListener
+from src.training.resident.head_optimizers import HeadOptimizers
+from src.training.resident.resident_records import ResidentRoundRecord
+from src.training.resident.resident_trainer import (
+    ResidentTrainer,
+    TrainerParts,
+    TrainerSettings,
+)
+from src.training.resident.stage_manager import StageManager
+from tests.training.resident.resident_fakes import (
+    HOLDOUT,
+    FakeDojo,
+    chunked_model,
+    composer,
+    phase,
+    run_tables,
+    typed,
+)
+
+SETTINGS = TrainerSettings(budget=4, log_every=2)
+
+
+class _Checkpointer:
+    """Records saves: (kind, phase, round, head resets of every dojo at save time)."""
+
+    def __init__(self, dojos: Mapping[str, FakeDojo]) -> None:
+        self._dojos = dojos
+        self.saves: list[tuple[str, str, int, dict[str, int]]] = []
+
+    def _record(self, kind: str, report: RoundReport) -> CheckpointRecord:
+        resets = {name: dojo.resets for name, dojo in self._dojos.items()}
+        self.saves.append((kind, report.phase, report.round_index, resets))
+        path = Path(f"{kind}{report.round_index}")
+        return CheckpointRecord(path, path / "encoder.pt", report)
+
+    def save(
+        self,
+        model: ChunkedCardModel,
+        heads: HeadOptimizers,
+        dojos: Mapping[str, ResidentDojo[Any]],
+        optimizer: torch.optim.Optimizer | None,
+        plan: TrainingPlan,
+        report: RoundReport,
+    ) -> CheckpointRecord:
+        return self._record("best", report)
+
+    def save_latest(
+        self,
+        model: ChunkedCardModel,
+        heads: HeadOptimizers,
+        dojos: Mapping[str, ResidentDojo[Any]],
+        optimizer: torch.optim.Optimizer | None,
+        plan: TrainingPlan,
+        report: RoundReport,
+    ) -> CheckpointRecord:
+        return self._record("latest", report)
+
+
+class _Listener:
+    def __init__(self) -> None:
+        self.reports: list[RoundReport] = []
+        self.checkpoints: list[CheckpointRecord] = []
+        self.records: list[ResidentRoundRecord] = []
+
+    def on_round_end(self, report: RoundReport) -> None:
+        self.reports.append(report)
+
+    def on_checkpoint(self, record: CheckpointRecord) -> None:
+        self.checkpoints.append(record)
+
+    def on_resident_round(self, record: ResidentRoundRecord) -> None:
+        self.records.append(record)
+
+
+class _Run:
+    """A trainer over fake dojos named in dojos; the plan's phases given."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        phases: tuple[Phase, ...],
+        dojos: dict[str, FakeDojo] | None = None,
+        resets: dict[str, HeadResetPolicy] | None = None,
+        held_out: frozenset[str] = frozenset(),
+        faults: FaultPolicy = FaultPolicy(),
+    ) -> None:
+        tables = run_tables(tmp_path)
+        self.model = chunked_model(tables)
+        width = self.model.output_dim
+        self.dojos = dojos if dojos is not None else {"a": FakeDojo("a", width)}
+        heads = HeadOptimizers()
+        for name, dojo in self.dojos.items():
+            heads.register(name, dojo.head())
+        policies = {name: NeverReset() for name in self.dojos}
+        policies.update(resets or {})
+        self.parts = TrainerParts(
+            model=self.model,
+            dojos=typed(self.dojos),
+            composer=composer(tables),
+            stage=StageManager(10**9, 0, typed(self.dojos), heads),
+            heads=heads,
+            head_resets=policies,
+        )
+        self.plan = TrainingPlan(
+            phases=phases,
+            holdout=HOLDOUT,
+            held_out_dojos=held_out,
+            eval_examples_per_dojo=4,
+            seed=0,
+            faults=faults,
+        )
+        self.checkpointer = _Checkpointer(self.dojos)
+        self.listener = _Listener()
+
+    def trainer(self) -> ResidentTrainer:
+        listeners: list[RunListener] = [self.listener]
+        return ResidentTrainer(
+            self.plan, self.parts, SETTINGS, self.checkpointer, listeners
+        )
+
+
+class TestRun:
+    def test_a_round_trains_scores_saves_and_notifies(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a"),))
+        before = [p.detach().clone() for p in run.model.parameters()]
+
+        result = run.trainer().run()
+
+        assert result.stopped_early_reason is None
+        assert result.final_report is not None
+        assert set(result.final_report.per_dojo_validation_loss) == {"a"}
+        assert result.final_report.step == 3
+        assert result.best_checkpoint is not None
+        assert [kind for kind, *_ in run.checkpointer.saves] == ["best", "latest"]
+        assert len(run.listener.reports) == 1
+        assert run.listener.checkpoints == [result.best_checkpoint]
+        assert run.listener.records[0].window.trained == frozenset({"a"})
+        after = list(run.model.parameters())
+        assert any(not torch.equal(b, a) for b, a in zip(before, after))
+
+    def test_a_held_out_dojo_is_scored_never_trained(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4), "held": FakeDojo("held", 4)}
+        run = _Run(tmp_path, (phase("a"),), dojos, held_out=frozenset({"held"}))
+        head = dojos["held"].head()
+        assert head is not None
+        before = [p.detach().clone() for p in head.parameters()]
+
+        result = run.trainer().run()
+
+        assert result.final_report is not None
+        assert "held" in result.final_report.per_dojo_validation_loss
+        assert all(torch.equal(b, a) for b, a in zip(before, head.parameters()))
+
+    def test_a_frozen_phase_leaves_the_encoder_alone(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a", encoder_trainable=False),))
+        before = [p.detach().clone() for p in run.model.parameters()]
+
+        run.trainer().run()
+
+        assert all(torch.equal(b, a) for b, a in zip(before, run.model.parameters()))
+
+    def test_a_dojo_that_always_fails_is_quarantined(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4), "bad": FakeDojo("bad", 4, raising=True)}
+        faults = FaultPolicy(
+            max_consecutive_dojo_failures=1,
+            max_consecutive_failures=100,
+            max_total_dojo_failures=100,
+        )
+        steps = phase("a", "bad", steps_per_round=8, max_rounds=2)
+        run = _Run(tmp_path, (steps,), dojos, faults=faults)
+
+        result = run.trainer().run()
+
+        assert result.stopped_early_reason is None
+        assert run.listener.reports[0].quarantined == frozenset({"bad"})
+
+    def test_every_dojo_failing_gives_up_without_saving(self, tmp_path: Path) -> None:
+        dojos = {"bad": FakeDojo("bad", 4, non_finite=True)}
+        faults = FaultPolicy(
+            max_consecutive_dojo_failures=100,
+            max_consecutive_failures=2,
+            max_total_dojo_failures=100,
+        )
+        run = _Run(tmp_path, (phase("bad"),), dojos, faults=faults)
+
+        result = run.trainer().run()
+
+        assert result.stopped_early_reason is not None
+        assert "too many failures" in result.stopped_early_reason
+        assert run.checkpointer.saves == []
+
+    def test_heads_reset_after_the_round_is_saved(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4)}
+        run = _Run(
+            tmp_path,
+            (phase("a", max_rounds=2),),
+            dojos,
+            resets={"a": ResetEveryRounds(1)},
+        )
+
+        run.trainer().run()
+
+        assert dojos["a"].resets == 2
+        # Each round's saves see the heads that round scored
+        resets_at_save = [resets["a"] for _, _, _, resets in run.checkpointer.saves]
+        assert resets_at_save[0] == 0
+        assert resets_at_save[-1] == 1
+
+    def test_learning_rates_follow_the_schedule_per_step(self, tmp_path: Path) -> None:
+        schedule = LearningRateSchedule(warmup_steps=4)
+        steps = phase("a", steps_per_round=3, max_rounds=2, lr_schedule=schedule)
+        run = _Run(tmp_path, (steps,))
+        trainer = run.trainer()
+        state = trainer._opened_phase(steps)
+
+        trainer._train_round(state)
+
+        # The third step (attempt 2) set the rates last
+        multiplier = schedule.multiplier(2, steps.max_steps)
+        head = run.parts.heads.optimizer_of("a")
+        assert head is not None and state.optimizers.encoder is not None
+        assert head.param_groups[0]["lr"] == pytest.approx(steps.head_lr * multiplier)
+        encoder_lr = state.optimizers.encoder.param_groups[0]["lr"]
+        assert encoder_lr == pytest.approx(steps.encoder_lr * multiplier)
+        assert multiplier < 1.0
+
+    def test_an_on_saturation_head_resets_once_when_it_saturates(
+        self, tmp_path: Path
+    ) -> None:
+        dojos = {"a": FakeDojo("a", 4)}
+        run = _Run(tmp_path, (phase("a"),), dojos, resets={"a": ResetOnSaturation()})
+        trainer = run.trainer()
+        state = trainer._opened_phase(run.plan.phases[0])
+
+        for round_index, status in enumerate(
+            [DojoStatus.ACTIVE, DojoStatus.SATURATED, DojoStatus.SATURATED]
+        ):
+            report = RoundReport(
+                "p", round_index, 0, 0.0, {}, {"a": status}, frozenset()
+            )
+            trainer._reset_heads(state, report, round_index)
+
+        assert dojos["a"].resets == 1
+
+
+class TestRefuses:
+    def test_head_resets_for_other_dojos(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a"),))
+        parts = dataclasses.replace(run.parts, head_resets={"b": NeverReset()})
+        with pytest.raises(ValueError, match="head_resets"):
+            ResidentTrainer(run.plan, parts, SETTINGS, None, [])
+
+    def _trainer(self, run: _Run) -> None:
+        run.trainer()
+
+    def test_a_dojo_built_under_another_holdout(self, tmp_path: Path) -> None:
+        other = HoldoutSpec(4, (8, 1, 1), frozenset())
+        run = _Run(tmp_path, (phase("a"),), {"a": FakeDojo("a", 4, holdout=other)})
+        with pytest.raises(ValueError, match="holdout"):
+            self._trainer(run)
+
+    def test_a_phase_naming_no_dojo(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a", "ghost"),))
+        with pytest.raises(ValueError, match="ghost"):
+            self._trainer(run)
+
+    def test_a_head_reset_on_a_headless_dojo(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4, headless=True)}
+        run = _Run(tmp_path, (phase("a"),), dojos, resets={"a": ResetEveryRounds(1)})
+        with pytest.raises(ValueError, match="no head"):
+            self._trainer(run)
+
+    def test_a_frozen_phase_with_a_headless_dojo(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4, headless=True)}
+        run = _Run(tmp_path, (phase("a", encoder_trainable=False),), dojos)
+        with pytest.raises(ValueError, match="train nothing"):
+            self._trainer(run)
+
+    def test_settings_out_of_range(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a"),))
+        with pytest.raises(ValueError, match="log_every"):
+            ResidentTrainer(run.plan, run.parts, TrainerSettings(4, 0), None, [])
