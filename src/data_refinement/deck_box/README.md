@@ -73,6 +73,12 @@ metrics too.
 
 ## Files
 
+- `deck_box_catalog.py` — the deck box catalog: `MAIN_BOX` and
+  `deck_box_path(game, box)`, a box's name to its live path (`KeyError`
+  for a name it does not know). Consumers (the resident deck tables,
+  `../../dojos/tensor_tables/`) name a box and never build its path.
+  Today it knows each game's main box, `DeckBox.default_output_path`;
+  the private boxes below join it when a resident dojo first reads one.
 - `deck_box.py` — `DeckBox`, the multi-game deck store: one SQLite file
   per game (e.g. `data/final/decks/mtg.db`) with `decks`, `deck_cards`
   (the multiset as `(deck_uuid, card_uuid, count)` rows) and `metadata`

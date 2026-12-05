@@ -68,19 +68,24 @@ deck tables (step 5 of `plans/resident_training.md`).
   onto its parameters' devices after a move), `state_multiplier()` (2)
   and `state_dict()` (headed dojos only).
 - `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
-  heads)` keeps the device within a VRAM budget. Always resident and not
-  units: X, the model, the encoder optimizer and an activation reserve
-  (`fixed_bytes`; refused at construction if over budget). Units
-  (`StageUnit(dojo, DojoPart)`): each dojo's TRAIN tables, scoring tables
-  and head (parameters x 4 bytes x (parameter, gradient and optimizer
-  state); headless dojos have none), sized from `footprint()`.
+  heads, deck_tables)` keeps the device within a VRAM budget. Always
+  resident and not units: X, the model, the encoder optimizer and an
+  activation reserve (`fixed_bytes`; refused at construction if over
+  budget). Units (`StageUnit`): `DojoUnit(dojo, DojoPart)`, each dojo's
+  TRAIN tables, scoring tables and head (parameters x 4 bytes x
+  (parameter, gradient and optimizer state); headless dojos have none),
+  sized from `footprint()`; and `DeckTableUnit(source)`, each shared deck
+  table (`DeckTable.nbytes()`), on the device whenever a dojo of the
+  window reads it, counted once however many do. It refuses a dojo
+  reading a deck table not in `deck_tables`, and a table no dojo reports
+  reading (it would never be made resident).
   `windows(phase, held_out)` plans a phase's windows (`StageWindow(
   trained, scored)`: the diet dojos with every part, the held-out dojos
   with scoring tables and head); this version plans exactly one and
   refuses a phase that does not fit. `enter(window)` benches every unit
   leaving the device, across all dojos, before loading any, moving a
-  head's optimizer state with it; `tiers()` says where each unit is.
-  Several windows, staging on a side stream and deck tables as units
+  head's optimizer state with it, and deck tables likewise; `tiers()`
+  says where each unit is. Several windows and staging on a side stream
   come later behind the same interface.
 
 - `resident_run_config.py`: `parse_resident_run_config(document,
@@ -107,13 +112,16 @@ deck tables (step 5 of `plans/resident_training.md`).
   `assemble_resident_run(config, shelf)` then loads the key statistics
   (`ChunkModContext.of` checks them against the run), seeds torch from
   the plan and builds the model, builds the dojos (those not derived
-  first, then the derived ones with the rows the others cover), refuses
+  first, then the derived ones with the rows the others cover) against
+  one `DeckTables` registry, so each deck table is built once on its
+  first request, refuses
   a built dojo not named as its spec, built under another holdout, or
   whose TRAIN chain can add more chunks than `extra_slots`, registers
   every head,
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
-  device, the activation reserve) and checks every phase's window
+  device, the activation reserve), builds the StageManager over the
+  dojos and `DeckTables.built()`, and checks every phase's window
   against the VRAM budget. Everything that can be refused is refused
   here, before a run directory exists.
 - `resident_step.py`: `TrainingStep(runner, loss_weighting,

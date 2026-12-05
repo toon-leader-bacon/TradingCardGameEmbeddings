@@ -29,6 +29,7 @@ from src.dojos.resident.orders import (
     TaskT,
 )
 from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -144,8 +145,22 @@ class ResidentDojo(Protocol[TaskT]):
         """
         ...
 
+    def deck_sources(self) -> frozenset[DeckSourceId]:
+        """The shared deck tables it reads (DojoBuildContext.deck_tables),
+        a fact about the built dojo: each is a StageManager unit of its own,
+        resident whenever the dojo is, and never in its footprint.
+        Inputs: none. Output: frozenset (empty: it reads no decks).
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> dojo.deck_sources()
+            frozenset({DeckSourceId(game=<GameId.MTG: 'mtg'>, box='main')})
+        """
+        ...
+
     def footprint(self) -> ResidentFootprint:
-        """Its sizes. Inputs: none. Output: ResidentFootprint.
+        """Its sizes (its own tables only; deck tables are units of
+        their own). Inputs: none. Output: ResidentFootprint.
         Side effects: none. Exceptions: none.
 
         Example:

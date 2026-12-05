@@ -39,11 +39,12 @@ class CardTier(StrEnum):
     TEST = "test"
 
 
-# Position i of tier_ratios is _TIER_ORDER[i]: (train, validation, test).
+# Position i of tier_ratios is TIER_ORDER[i]: (train, validation, test),
+# also the order in which the splits' visible tiers nest (visible_tiers).
 # Positional, so a holdout written under the old split naming (where
 # position 1 was called TEST and position 2 VALIDATION) assigns every card
 # to the same position, now under its literature name
-_TIER_ORDER = (CardTier.TRAIN, CardTier.VALIDATION, CardTier.TEST)
+TIER_ORDER = (CardTier.TRAIN, CardTier.VALIDATION, CardTier.TEST)
 
 # Position i of deck_split_ratios is _DECK_SPLIT_ORDER[i], as for tiers
 _DECK_SPLIT_ORDER = (Split.TRAIN, Split.VALIDATION, Split.TEST)
@@ -155,7 +156,7 @@ class HoldoutSpec:
         if source_game in self.held_out_games:
             return CardTier.TEST
         position = self._hash_position(f"{self.seed}:{nocab_uuid}")
-        return _TIER_ORDER[_bucket_of(position, self._tier_boundaries)]
+        return TIER_ORDER[_bucket_of(position, self._tier_boundaries)]
 
     def deck_split_of(self, deck_uuid: UUID, source_game: GameId) -> Split:
         """Return the split of one deck.

@@ -120,7 +120,7 @@ class _Run:
             model=self.model,
             dojos=typed(self.dojos),
             composer=composer(tables),
-            stage=StageManager(10**9, 0, typed(self.dojos), heads),
+            stage=StageManager(10**9, 0, typed(self.dojos), heads, {}),
             heads=heads,
             head_resets=policies,
         )

@@ -58,6 +58,9 @@ rows never straddle TRAIN and VALIDATION.
 - **[`resident/`](resident/README.md)** - the resident dojo contract
   (`ResidentDojo`, orders, residency units, head reset policies) for the
   resident trainer; no resident dojo is built yet.
+- **[`tensor_tables/`](tensor_tables/README.md)** - refined data as
+  tensors for the resident dojos: the shared deck tables (`DeckTable`,
+  `DeckTables`, `DeckSourceId`).
 - **[`generic/`](generic/README.md)** - the reusable dojo cells, one per
   `(input shape, task shape)`, plus the `DataConstructor`s that feed
   them and the bases per-metric wrappers build on.

@@ -3,9 +3,10 @@
 
 A run builds every dojo once at assembly, on the host: first the dojos
 that are not derived, then the derived ones (misfits), whose context
-carries the rows the others cover. The context's deck tables, tensorizer
-and table store come with the deck tables (step 5 of the resident
-plan).
+carries the rows the others cover. Deck tables are shared: a dojo asks
+the context's DeckTables for the sources it reads (built on the first
+request) and reports them in deck_sources(). The tensorizer and table
+store join the context with the metric dojos.
 """
 
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.head_reset_policy import HeadResetPolicy
 from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.resident_dojo import ResidentDojo
+from src.dojos.tensor_tables.deck_table import DeckTables
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -40,6 +42,8 @@ class DojoBuildContext:
     regression_loss: the run's regression loss (metric dojos).
     holdout: the run's. mod_context: what chunk mod specs build against.
     chains: the config's named chunk_mods chains, as specs.
+    deck_tables: the run's shared deck tables (builds a source's table
+        on its first request).
     covered_rows: for derived dojos only (None otherwise): per game and
         split, the rows the other dojos' task data covers (host bool
         [rows of the game's card snapshot]).
@@ -52,6 +56,7 @@ class DojoBuildContext:
     holdout: HoldoutSpec
     mod_context: ChunkModContext
     chains: Mapping[str, tuple[ChunkModSpec, ...]]
+    deck_tables: DeckTables
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
 
     def chain_pair(

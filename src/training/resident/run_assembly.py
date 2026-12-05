@@ -6,14 +6,18 @@ on the host.
    (resident from here on).
 2. Load the key statistics (checked against the run); build the model,
    its trained stages seeded from the plan's seed.
-3. Build the dojos against a DojoBuildContext: those not derived first,
-   then the derived ones, with the rows the others cover. Refuse a
-   dojo whose TRAIN chains need more chunk slots than extra_slots.
-4. Register every head; size the fixed part; build the StageManager and check every phase's
+3. Build the dojos against a DojoBuildContext holding the run's (empty)
+   DeckTables: those not derived first, then the derived ones, with the
+   rows the others cover. Each dojo's deck tables are built on its first
+   request. Refuse a dojo whose TRAIN chains need more chunk slots than
+   extra_slots.
+4. Register every head; size the fixed part; build the StageManager
+   over the dojos and the deck tables they asked for (refusing a dojo
+   that reads a table it never asked for) and check every phase's
    window fits.
 
-The run's games are every game its dojos read. Deck tables, the card row
-index and the tensorizer join assembly with the deck tables (step 5).
+The run's games are every game its dojos read. The card row index and
+the tensorizer join assembly with the metric dojos.
 """
 
 import dataclasses
@@ -27,6 +31,8 @@ from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.dojos.resident.dojo_building import DojoBuildContext, ResidentDojoSpec
 from src.dojos.resident.resident_dojo import ResidentDojo
+from src.dojos.tensor_tables.deck_source import DeckSourceId
+from src.dojos.tensor_tables.deck_table import DeckTable, DeckTables
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
 from src.encoder_model.chunked.key_statistics import KeyStatistics
@@ -133,7 +139,10 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         config.model, run_tables.encoder, tables.registry, statistics, config.run.device
     )
 
-    # The dojos, derived ones last
+    # The dojos, derived ones last, over the run's shared deck tables
+    deck_tables = DeckTables(
+        shelf, run_tables.card_snapshots, config.plan.holdout, config.run.device
+    )
     context = DojoBuildContext(
         tables,
         run_tables.card_snapshots,
@@ -142,11 +151,12 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         config.plan.holdout,
         mod_context,
         config.chunk_mods,
+        deck_tables,
     )
     dojos = _built_dojos(config.dojos, context)
 
     # Heads, the StageManager, and every phase's window checked
-    parts = _trainer_parts(config, model, dojos, run_tables)
+    parts = _trainer_parts(config, model, dojos, run_tables, deck_tables.built())
     return AssembledRun(parts, run_tables)
 
 
@@ -317,15 +327,18 @@ def _trainer_parts(
     model: ChunkedCardModel,
     dojos: dict[str, ResidentDojo[Any]],
     run_tables: RunTables,
+    deck_tables: Mapping[DeckSourceId, DeckTable],
 ) -> TrainerParts:
     """Register every head, build the composer and the StageManager, and
     check every phase's window (head reset policies are checked by
     ResidentTrainer, which every run builds).
 
     Private helper - single caller is assemble_resident_run.
-    Inputs: config, model, dojos, run_tables. Output: TrainerParts.
+    Inputs: config, model, dojos, run_tables, deck_tables (every table
+        the dojos asked for). Output: TrainerParts.
     Side effects: creates optimizers. Exceptions: ValueError for a fixed
-        part or a phase's window over the VRAM budget.
+        part or a phase's window over the VRAM budget, or a dojo reading
+        a deck table it never asked for.
     """
     heads = HeadOptimizers()
     for name, dojo in dojos.items():
@@ -336,7 +349,7 @@ def _trainer_parts(
     fixed = fixed_bytes_of(
         tables, model, run_tables.encoder, config.run.activation_reserve_bytes
     )
-    stage = StageManager(config.run.vram_budget_bytes, fixed, dojos, heads)
+    stage = StageManager(config.run.vram_budget_bytes, fixed, dojos, heads, deck_tables)
     for phase in config.plan.phases:
         stage.windows(phase, config.plan.held_out_dojos)
     return TrainerParts(

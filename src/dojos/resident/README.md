@@ -40,8 +40,11 @@ tables, step 5 of `plans/resident_training.md`).
   max_examples, draws)` (draws fixed per run seed, dojo and split, so
   every round scores the same inputs), `loss(embeddings, order)`,
   `head()` (one module for life, or None), `reset_head()` (in place;
-  nothing when headless), `footprint()` (`ResidentFootprint`: TRAIN
-  table bytes, scoring table bytes, head parameters, from shapes),
+  nothing when headless), `deck_sources()` (the shared deck tables it
+  reads, `../tensor_tables/`: each a StageManager unit of its own,
+  resident whenever the dojo is), `footprint()` (`ResidentFootprint`:
+  its own TRAIN table bytes, scoring table bytes, head parameters, from
+  shapes; never the deck tables),
   `move_to(tier, parts)`, `chain_pairs()` (every `ChainPair` its
   segments use; assembly refuses a TRAIN chain that can add more chunks
   to a card than the run's `extra_slots`), `example_count(split)` and
@@ -49,17 +52,19 @@ tables, step 5 of `plans/resident_training.md`).
   derived dojos leave out).
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
-    regression_loss, holdout, mod_context, chains, covered_rows=None)`:
-    the run's X and card snapshots, the assembler's free slots, the
-    run's regression loss and holdout, what chunk mods build against,
-    and the config's named `chunk_mods:` chains. `covered_rows` (per
+    regression_loss, holdout, mod_context, chains, deck_tables,
+    covered_rows=None)`: the run's X and card snapshots, the
+    assembler's free slots, the run's regression loss and holdout, what
+    chunk mods build against, the config's named `chunk_mods:` chains,
+    and the run's `DeckTables` (a dojo asks it for every deck source it
+    reads while it is built, and reports them in `deck_sources()`).
+    `covered_rows` (per
     game and split, host bool over the game's card rows) is set only
     for derived dojos (misfits), built after the others.
     `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
     from its task chain and a named augmentation chain (none when
     `None`); an unknown or unbuildable chain is a `ValueError` naming
-    the dojo. Its deck tables, tensorizer and table store come with the
-    deck tables.
+    the dojo.
   - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
     `name`, `games` (the run builds X for their union), `derived`,
     `augmentation`, `head_reset` and `built(context)`.

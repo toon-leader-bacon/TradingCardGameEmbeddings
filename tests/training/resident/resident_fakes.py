@@ -19,6 +19,7 @@ from src.dojos.resident.orders import (
 )
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
 from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -157,6 +158,9 @@ class FakeDojo:
 
     def chain_pairs(self) -> tuple[ChainPair, ...]:
         return self.pairs
+
+    def deck_sources(self) -> frozenset[DeckSourceId]:
+        return frozenset()
 
     def footprint(self) -> ResidentFootprint:
         head = (
