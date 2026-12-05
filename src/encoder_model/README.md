@@ -53,7 +53,8 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
   in float32 with autocast off (the projection's large scales would
   otherwise run through an fp16 matmul, amplifying its rounding); mean
   and projection are non-trainable buffers, so they are saved in
-  `encoder.pt`.
+  `encoder.pt`. `TokenWhitening.from_stats_file(path, checkpoint)` loads
+  a stats file and refuses one fitted on another text encoder.
 - `whitening/` - fitting a token whitening, in three reusable parts:
   `sample_calibration_cards(card_lookup, CalibrationSampleOptions)` picks
   up to `cards_per_game` TRAIN-tier cards per game under a `HoldoutSpec`
@@ -153,7 +154,9 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
   over every padded sequence, with a key padding mask; an empty sequence
   gets one unmasked dummy slot (a fully masked row would give NaN), which
   `forward` zeroes.
-- `precision.py` - `Precision` (`"fp32"`/`"fp16"`/`"bf16"`),
+- `precision.py` - `Precision` (`"fp32"`/`"fp16"`/`"bf16"`) and
+  `precision_of(value)` (text from a file or config -> `Precision`, or
+  `ValueError`),
   `autocast_for(model, precision)`, `autocast_on(device, precision)`
   (exactly that precision even inside an outer autocast: fp32 turns
   autocast off), and `inference_context(model,

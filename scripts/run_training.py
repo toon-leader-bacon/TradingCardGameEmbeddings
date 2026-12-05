@@ -490,9 +490,7 @@ def _build_token_whitening(spec: TokenWhiteningSpec, checkpoint: str) -> TokenWh
     Exceptions: FileNotFoundError; ValueError if the stats were fitted on
         another checkpoint.
     """
-    stats = WhiteningStats.load(spec.stats_path)
-    stats.require_fitted_on(checkpoint)
-    return TokenWhitening(stats)
+    return TokenWhitening.from_stats_file(spec.stats_path, checkpoint)
 
 
 def _build_pooling(spec: PoolingSpec, token_width: int) -> TokenPooling:

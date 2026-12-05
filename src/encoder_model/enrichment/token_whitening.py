@@ -1,6 +1,8 @@
 """TokenWhitening: every token mapped through a fitted whitening, before
 pooling."""
 
+from pathlib import Path
+
 import torch
 
 from src.encoder_model.enrichment.token_enrichment import TokenEnrichment
@@ -32,6 +34,25 @@ class TokenWhitening(TokenEnrichment):
         super().__init__(input_dim=stats.input_dim, output_dim=stats.output_dim)
         self.register_buffer("mean", stats.mean.clone())
         self.register_buffer("projection", stats.projection.clone())
+
+    @classmethod
+    def from_stats_file(cls, path: Path, checkpoint: str) -> "TokenWhitening":
+        """The whitening a WhiteningStats file holds, for a text encoder
+        loaded from checkpoint.
+
+        Inputs: path (a WhiteningStats file), checkpoint (the text encoder
+            the whitening will follow).
+        Output: TokenWhitening (CPU buffers).
+        Side effects: reads path.
+        Exceptions: FileNotFoundError; ValueError if the file is not
+            whitening stats or they were fitted on another checkpoint.
+
+        Example:
+            >>> TokenWhitening.from_stats_file(path, "answerdotai/ModernBERT-base")
+        """
+        stats = WhiteningStats.load(path)
+        stats.require_fitted_on(checkpoint)
+        return cls(stats)
 
     def forward(self, encoding: TokenEncoding) -> TokenEncoding:
         """See TokenEnrichment.forward.

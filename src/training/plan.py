@@ -9,9 +9,8 @@ affect results but are not yet written to the checkpoint manifest).
 import math
 import re
 from dataclasses import dataclass
-from typing import get_args
 
-from src.encoder_model.precision import Precision
+from src.encoder_model.precision import Precision, precision_of
 from src.schema.holdout import HoldoutSpec
 from src.training.learning_rate_schedule import LearningRateSchedule
 from src.training.loss_weighting import LossWeighting
@@ -400,8 +399,7 @@ class HardwareLimits:
     def __post_init__(self) -> None:
         if self.max_batch_cost < 1:
             raise ValueError("max_batch_cost must be >= 1")
-        if self.precision not in get_args(Precision):
-            raise ValueError(f"precision must be one of {get_args(Precision)}")
+        precision_of(self.precision)
         if self.prefetch_depth < 0:
             raise ValueError("prefetch_depth must be >= 0")
         if self.torch_cpu_threads < 1:

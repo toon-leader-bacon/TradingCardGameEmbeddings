@@ -5,6 +5,7 @@ import torch
 from torch import nn
 
 from src.encoder_model.precision import (
+    precision_of,
     autocast_for,
     device_type_of,
     inference_context,
@@ -81,3 +82,16 @@ class TestInferenceContext:
         with inference_context(layer, "bf16"):
             output = layer(torch.randn(2, 3, 8))
         assert output.shape == (2, 3, 8)
+
+
+def test_precision_of_reads_each_precision() -> None:
+    assert [precision_of(text) for text in ("fp32", "fp16", "bf16")] == [
+        "fp32",
+        "fp16",
+        "bf16",
+    ]
+
+
+def test_precision_of_refuses_anything_else() -> None:
+    with pytest.raises(ValueError, match="'fp8' is not a precision"):
+        precision_of("fp8")

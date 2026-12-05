@@ -83,6 +83,13 @@ class ChunkedCardModel(nn.Module):
         return self._chunker
 
     @property
+    def encoder(self) -> FrozenChunkEncoder:
+        """The live path's frozen encoder (its fingerprint names the
+        frozen stages). Inputs: none. Output: FrozenChunkEncoder.
+        Side effects: none. Exceptions: none."""
+        return self._encoder
+
+    @property
     def registry(self) -> KeyRegistry:
         """The key ids this model reads. Inputs: none. Output: KeyRegistry.
         Side effects: none. Exceptions: none."""

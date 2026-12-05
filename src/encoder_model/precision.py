@@ -9,7 +9,7 @@ precision is about the model; training is one of its callers.
 """
 
 import contextlib
-from typing import Any, ContextManager, Iterator, Literal, Protocol
+from typing import Any, ContextManager, Iterator, Literal, Protocol, cast, get_args
 
 import torch
 from torch import nn
@@ -20,6 +20,24 @@ _AUTOCAST_DTYPES: dict[Precision, torch.dtype] = {
     "fp16": torch.float16,
     "bf16": torch.bfloat16,
 }
+
+
+def precision_of(value: object) -> Precision:
+    """value as a Precision, for text read from a file or config.
+
+    Inputs: value. Output: Precision. Side effects: none.
+    Exceptions: ValueError naming the valid precisions for any other
+        value.
+
+    Example:
+        >>> precision_of("fp16")
+        'fp16'
+    """
+    if value not in get_args(Precision):
+        raise ValueError(
+            f"{value!r} is not a precision; want one of {get_args(Precision)}"
+        )
+    return cast(Precision, value)
 
 
 class ParameterOwner(Protocol):

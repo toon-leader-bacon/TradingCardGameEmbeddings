@@ -1,5 +1,8 @@
 """TokenWhitening: the fitted map on every token, in float32, as buffers."""
 
+from pathlib import Path
+
+import pytest
 import torch
 
 from src.encoder_model.enrichment.token_whitening import TokenWhitening
@@ -51,3 +54,20 @@ def test_the_fit_is_saved_with_the_model_and_never_trained() -> None:
     whitening = TokenWhitening(_stats())
     assert set(whitening.state_dict()) == {"mean", "projection"}
     assert list(whitening.parameters()) == []
+
+
+def test_a_stats_file_loads_for_the_encoder_it_was_fitted_on(tmp_path: Path) -> None:
+    path = tmp_path / "stats.pt"
+    _stats().save(path)
+
+    whitening = TokenWhitening.from_stats_file(path, "ckpt")
+
+    assert torch.equal(whitening.projection, _stats().projection)
+
+
+def test_a_stats_file_fitted_on_another_encoder_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "stats.pt"
+    _stats().save(path)
+
+    with pytest.raises(ValueError, match="fitted on"):
+        TokenWhitening.from_stats_file(path, "other")

@@ -25,7 +25,10 @@ X, or which `embed(cards)` builds from any card JSON.
 - `key_registry.py`: `KeyRegistry(names)`: a run's one key-id space;
   id i + 1 is `names[i]`, a `KeyName` `(GameId, key)`; id 0 is `NO_KEY`
   (whole-card chunks, padding, unknown names). `names()` is what a
-  checkpoint records, so ids are run-local.
+  checkpoint records, so ids are run-local. `key_name_pairs(names)` /
+  `key_names_of(pairs, where)` are the plain `[[game, key], ...]` form
+  files record names in (a checkpoint's registry, a key statistics
+  file).
 - `frozen_chunk_encoder.py`: `FrozenChunkEncoder(text_encoder,
   enrichment, pooling, fingerprint, cache)`: chunk texts -> fp16 pooled
   vectors, `encode(texts, device, cacheable=None, durable=None)`. A plain
@@ -37,7 +40,11 @@ X, or which `embed(cards)` builds from any card JSON.
   optional per-dimension scale; the global mean and scale), its
   `KeyStatisticsStamp` (holdout, frozen stages, chunker and version, the
   fitted games' chunk snapshot stamps) and `UnseenKeyPolicy`
-  (`global_fallback`, `raw`).
+  (`global_fallback`, `raw`). `save(path)` / `load(path)`: one `.pt` file
+  of plain values and tensors (loadable with `weights_only=True`), tagged
+  `key_statistics/1`: the names, one stacked `[K, d]` tensor per field,
+  and the stamp (holdout and frozen stages as their JSON, each snapshot
+  stamp as its schema metadata).
 - `key_normalization.py`: `KeyNormalization`, `(vector - centre[key]) /
   scale[key]` from fixed buffers `[K, d]` indexed by registry id, built by
   `from_statistics(statistics, registry, policy)`. Buffers, not
@@ -59,7 +66,7 @@ X, or which `embed(cards)` builds from any card JSON.
   normalization, reader, head, context)`: `forward(batch, groups)` and
   `embed(cards)`. Its state is the normalization's buffers, the reader,
   the head and the context stage; the chunker, encoder and registry are
-  plain attributes. The constructor checks that every width chains, the
+  plain attributes (read-only properties). The constructor checks that every width chains, the
   context stage's included; `forward` refuses groups whose card count or
   device differs from the batch's (from metadata, no device read).
 

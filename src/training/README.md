@@ -155,7 +155,9 @@ Top level:
   `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
   `binder_mods:`, `teacher:` and `student:` sections. `chunk_mod_parsing.py`
   parses a `chunk_mods:` section into named chunk-mod chains for the
-  chunked model (`../utils/chunk_inputs/README.md`); no run config reads it yet. The optional
+  chunked model (`../utils/chunk_inputs/README.md`), and
+  `chunked_model_parsing.py` the chunked model's `model:` section
+  (`resident/README.md`); no run config reads either yet. The optional
   `teacher:` section becomes `RunConfig.teacher` (`TeacherViews`, one
   teacher per student split, see `../teacher/README.md`): none of its
   games may be held out, and no view may keep card tiers its split cannot
@@ -205,6 +207,8 @@ Subdirectories:
   tracker, batch stream).
 - [recording/](recording/README.md): what comes out of training (reports,
   checkpointer, listeners).
+- [resident/](resident/README.md): the resident trainer's parts, so far
+  the chunked model's spec, builders and checkpoint files.
 
 ## Vocabulary
 

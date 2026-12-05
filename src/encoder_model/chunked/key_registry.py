@@ -80,3 +80,51 @@ class KeyRegistry:
         """Hash of the names. Inputs: none. Output: int.
         Side effects: none. Exceptions: none."""
         return hash(self._names)
+
+
+def key_name_pairs(names: Sequence[KeyName]) -> list[list[str]]:
+    """names as plain [game, key] pairs, in order: how files record key
+    names (a checkpoint's registry, a key statistics file).
+
+    Inputs: names. Output: list of [GameId value, key].
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> key_name_pairs([(GameId.MTG, "cost")])
+        [['mtg', 'cost']]
+    """
+    return [[game.value, key] for game, key in names]
+
+
+def key_names_of(pairs: object, where: str) -> list[KeyName]:
+    """The key names key_name_pairs wrote.
+
+    Inputs: pairs (a list of [game, key] string pairs), where (for
+        messages, e.g. a file path).
+    Output: list[KeyName], in order.
+    Side effects: none.
+    Exceptions: ValueError naming where for a value that is not a list
+        of two-string pairs, or an unknown game.
+
+    Example:
+        >>> key_names_of([["mtg", "cost"]], "key_registry.json")
+        [(<GameId.MTG: 'mtg'>, 'cost')]
+    """
+    if not isinstance(pairs, list):
+        raise ValueError(f"{where}: key names must be a list of [game, key] pairs")
+    result: list[KeyName] = []
+
+    # Each pair is two strings, the first a known game
+    for pair in pairs:
+        if not (
+            isinstance(pair, list)
+            and len(pair) == 2
+            and all(isinstance(part, str) for part in pair)
+        ):
+            raise ValueError(f"{where}: {pair!r} is not a [game, key] pair")
+        try:
+            game = GameId(pair[0])
+        except ValueError as error:
+            raise ValueError(f"{where}: {pair[0]!r} is not a game") from error
+        result.append((game, pair[1]))
+    return result
