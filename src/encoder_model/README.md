@@ -17,9 +17,9 @@ The chunked model (`chunked/`) reads a card as a weighted set of frozen
 chunk vectors instead (one per field, or the whole card as one chunk):
 
 ```
-card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding head
-(card_chunking)  one vector       (optional)              one vector     one embedding
-                 per chunk                                per card       per card
+card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding head -> context stage
+(card_chunking)  one vector       (optional)              one vector     one embedding     one embedding,
+                 per chunk                                per card       per card          seeing its group
 ```
 
 ## Files
@@ -88,12 +88,21 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
   variance 1 across the coordinates, L2 norm sqrt(`output_dim`)), so the
   embedding scale cannot drift; the multi-card model's self-attention
   stack ends in the same norm.
-- `chunked/` - the chunked single-card model: `ChunkBatch` (its whole
-  input: chunk vectors, weights in [0, 1], key ids), `KeyRegistry`,
+- `group_attention_spec.py` - `GroupAttentionSpec(num_layers=2,
+  num_heads=4, ffn_dim=1024, dropout=0.1, norm_first=True)`: the settings
+  of a self-attention stack over a group's cards, the one source of its
+  defaults (read by training's `ModelSpec.group_attention` for
+  `MultiCardModel`, and by the chunked model's context stages). It does
+  not know the width; whoever pairs the two checks that `num_heads`
+  divides it.
+- `chunked/` - the chunked card model: `ChunkBatch` (its whole
+  input: chunk vectors, weights in [0, 1], key ids), `CardGroups` (which
+  cards attend to each other), `KeyRegistry`,
   `FrozenChunkEncoder` (chunk texts -> frozen pooled vectors, through the
   feature cache), `KeyStatistics` and `KeyNormalization`, the
-  `ChunkReader`s and `ChunkedCardModel` (`forward(batch)`, and
-  `embed(cards)` for any card). See its README.
+  `ChunkReader`s, the `ContextStage`s and `ChunkedCardModel`
+  (`forward(batch, groups)`, and `embed(cards)` for any card). See its
+  README.
 - `card_embedding_pipeline.py` - `CardEmbeddingPipeline(text_encoder,
   enrichment, pooling, embedding_head, feature_cache=None)`: the one
   place the stages are chained. `embed(cards)` serializes, encodes,

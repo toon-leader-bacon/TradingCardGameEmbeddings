@@ -1,5 +1,7 @@
 """The encoder a training run builds, as frozen specs: ModelSpec and the
-pooling, enrichment and group-attention specs inside it.
+pooling, enrichment and feature cache specs inside it (the
+group-attention spec is the model's own:
+src/encoder_model/group_attention_spec.py).
 
 Parsed from a run config's `model:` section by
 config_parsing/model_parsing.py; read by scripts/run_training.py when it
@@ -19,6 +21,7 @@ from src.encoder_model.feature_cache.cut_point import (
     TokenCutPoint,
 )
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 
 
 class EmbeddingHeadKind(StrEnum):
@@ -120,33 +123,6 @@ def pooling_label(spec: PoolingSpec) -> str:
     if not fields:
         return spec.KIND
     return spec.KIND + json.dumps(fields, sort_keys=True, separators=(",", ":"))
-
-
-@dataclass(frozen=True)
-class GroupAttentionSpec:
-    """The self-attention layers a multi-card model stacks on the
-    embedding head (MultiCardModel), so cards in a group see each other.
-
-    num_layers, num_heads: Transformer encoder layers and attention heads
-        per layer (num_heads must divide card_embedding_size).
-    ffn_dim: each layer's feed-forward width.
-    dropout: dropout inside each layer.
-    norm_first: pre-norm (LayerNorm before attention and feed-forward)
-        rather than torch's default post-norm.
-    """
-
-    num_layers: int = 2
-    num_heads: int = 4
-    ffn_dim: int = 1024
-    dropout: float = 0.1
-    norm_first: bool = True
-
-    def __post_init__(self) -> None:
-        for name in ("num_layers", "num_heads", "ffn_dim"):
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be >= 1")
-        if not 0 <= self.dropout < 1:
-            raise ValueError(f"dropout must be in [0, 1), got {self.dropout}")
 
 
 class FeatureCut(StrEnum):

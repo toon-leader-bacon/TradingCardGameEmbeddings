@@ -9,7 +9,9 @@ from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunk_readers import MeanChunkReader, QueryChunkReader
+from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.encoder_model.chunked.context_stages import NoContext
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
@@ -43,6 +45,7 @@ def _model(
         normalization,
         QueryChunkReader(HIDDEN, num_queries=2),
         LinearEmbeddingHead(2 * HIDDEN, 4),
+        NoContext(4),
     )
 
 
@@ -62,7 +65,9 @@ class TestEmbed:
             torch.tensor([[2, 1]], dtype=torch.int32),
         )
 
-        assert torch.allclose(model.embed([bolt]), model(batch))
+        assert torch.allclose(
+            model.embed([bolt]), model(batch, CardGroups.singletons(1, CPU))
+        )
 
     def test_each_card_is_embedded_independently(self) -> None:
         model = _model()
@@ -80,6 +85,7 @@ class TestEmbed:
             None,
             MeanChunkReader(HIDDEN),
             LinearEmbeddingHead(HIDDEN, 4),
+            NoContext(4),
         )
 
         result = model.embed([card({}), card({"name": "Bolt"})])
@@ -137,6 +143,7 @@ class TestResidentAndLiveAgree:
             normalization,
             QueryChunkReader(reader_width, num_queries=2),
             LinearEmbeddingHead(2 * reader_width, 4),
+            NoContext(4),
         )
 
     def _resident_batch(
@@ -165,7 +172,8 @@ class TestResidentAndLiveAgree:
         ]
 
         live = model.embed(cards)
-        resident = model(self._resident_batch(model, cards, extra_slots=3))
+        batch = self._resident_batch(model, cards, extra_slots=3)
+        resident = model(batch, CardGroups.singletons(len(cards), CPU))
 
         assert torch.allclose(live, resident, atol=1e-5)
 
@@ -182,6 +190,7 @@ class TestResidentAndLiveAgree:
             raw,
             model.reader,
             model.head,
+            model.context,
         )
 
         assert not torch.allclose(model.embed(held_out), unnormalized.embed(held_out))
@@ -203,6 +212,7 @@ class TestCaching:
             None,
             MeanChunkReader(HIDDEN),
             LinearEmbeddingHead(HIDDEN, 4),
+            NoContext(4),
         )
         stamped = dataclasses.replace(
             card({"name": "Bolt", "cost": 1}), cacheable=False
@@ -215,7 +225,7 @@ class TestCaching:
 
 
 class TestState:
-    def test_only_the_normalization_reader_and_head_are_state(self) -> None:
+    def test_frozen_parts_are_not_state_and_no_context_adds_none(self) -> None:
         stats = statistics({(GameId.MTG, "cost"): torch.zeros(HIDDEN)})
         model = _model(
             normalization=KeyNormalization.from_statistics(
@@ -237,6 +247,7 @@ class TestRefuses:
                 None,
                 QueryChunkReader(HIDDEN, num_queries=2),
                 LinearEmbeddingHead(HIDDEN, 4),
+                NoContext(4),
             )
 
     def test_a_reader_for_another_chunk_width(self) -> None:
@@ -248,6 +259,7 @@ class TestRefuses:
                 None,
                 MeanChunkReader(HIDDEN + 1),
                 LinearEmbeddingHead(HIDDEN + 1, 4),
+                NoContext(4),
             )
 
     def test_a_normalization_of_another_width(self) -> None:
@@ -262,3 +274,43 @@ class TestRefuses:
         normalization = KeyNormalization(torch.zeros(9, HIDDEN), torch.ones(9, HIDDEN))
         with pytest.raises(ValueError, match="key rows"):
             _model(normalization=normalization)
+
+    def test_a_context_stage_of_another_width(self) -> None:
+        with pytest.raises(ValueError, match="context stage reads"):
+            ChunkedCardModel(
+                chunker_of(ChunkerKind.FIELD),
+                frozen_encoder(),
+                _REGISTRY,
+                None,
+                MeanChunkReader(HIDDEN),
+                LinearEmbeddingHead(HIDDEN, 4),
+                NoContext(5),
+            )
+
+    def test_groups_for_another_card_count(self) -> None:
+        batch = ChunkBatch(
+            torch.zeros(2, 1, HIDDEN),
+            torch.ones(2, 1),
+            torch.zeros(2, 1, dtype=torch.int32),
+        )
+
+        with pytest.raises(ValueError, match="groups cover 3 cards"):
+            _model()(batch, CardGroups.singletons(3, CPU))
+
+
+class TestGroups:
+    def test_no_context_ignores_the_grouping(self) -> None:
+        model = _model()
+        batch = ChunkBatch(
+            torch.randn(3, 2, HIDDEN, generator=torch.Generator().manual_seed(0)),
+            torch.ones(3, 2),
+            torch.zeros(3, 2, dtype=torch.int32),
+        )
+        one_group = CardGroups(torch.zeros(3, dtype=torch.int32), torch.ones(3) * 2)
+
+        assert torch.equal(
+            model(batch, one_group), model(batch, CardGroups.singletons(3, CPU))
+        )
+
+    def test_output_dim_is_the_context_stages(self) -> None:
+        assert _model().output_dim == 4

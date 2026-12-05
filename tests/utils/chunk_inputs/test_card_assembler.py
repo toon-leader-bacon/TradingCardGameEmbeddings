@@ -10,7 +10,9 @@ from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunk_readers import QueryChunkReader
+from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.encoder_model.chunked.context_stages import NoContext
 from src.encoder_model.embedding_head import LinearEmbeddingHead
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.card_assembler import CardAssembler
@@ -181,6 +183,7 @@ class TestResidentMatchesLive:
             None,
             QueryChunkReader(HIDDEN, 2),
             LinearEmbeddingHead(2 * HIDDEN, 4),
+            NoContext(4),
         )
         game_files = files[GameId.GUNDAM]
         snapshot = game_files.card_snapshot
@@ -191,4 +194,6 @@ class TestResidentMatchesLive:
             GameId.GUNDAM, torch.tensor(rows), (), _generator()
         )
 
-        assert torch.allclose(model(batch), model.embed(cards), atol=1e-5)  # type: ignore[arg-type]
+        groups = CardGroups.singletons(len(rows), torch.device("cpu"))
+        live = model.embed(cards)  # type: ignore[arg-type]
+        assert torch.allclose(model(batch, groups), live, atol=1e-5)

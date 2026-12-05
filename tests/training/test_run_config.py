@@ -40,6 +40,7 @@ from src.training.plan import (
 )
 from src.encoder_model.feature_cache.cut_point import TokenCutPoint
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 from src.training.model_spec import (
     AdmissionKind,
     AttentionPoolingSpec,
@@ -48,7 +49,6 @@ from src.training.model_spec import (
     DiskWrite,
     FeatureCacheSpec,
     FeatureCut,
-    GroupAttentionSpec,
     MeanPoolingSpec,
     MemoryTierSpec,
     SlotPolicyKind,

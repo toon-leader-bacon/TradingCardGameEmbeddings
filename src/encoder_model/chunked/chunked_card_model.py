@@ -1,28 +1,31 @@
 """ChunkedCardModel: a card as a weighted set of frozen chunk vectors ->
 one embedding.
 
-KeyNormalization (optional) -> ChunkReader -> EmbeddingHead. Two entry
-points:
+KeyNormalization (optional) -> ChunkReader -> EmbeddingHead ->
+ContextStage. Two entry points:
 
-- forward(batch): the resident path; the batch comes from training's
-  card assembler (X gathered, mods applied). The model never sees X,
-  uuids or mods.
+- forward(batch, groups): the resident path; the batch comes from
+  training's card assembler (X gathered, mods applied) and the groups
+  from its order composer. The model never sees X, uuids or mods.
 - embed(cards): the live path, for any card JSON: chunker -> texts ->
-  FrozenChunkEncoder -> a ChunkBatch -> forward. Same contract as
+  FrozenChunkEncoder -> a ChunkBatch -> forward, every card a group of
+  its own (the isolated view). Same contract as
   CardEmbeddingPipeline.embed (cards in, one embedding each out).
 
 The chunker, the frozen encoder and the key registry are plain
 attributes: never trained, not in state_dict (a checkpoint rebuilds them
-from its spec). The normalization's buffers, the reader and the head
-are the model's state.
+from its spec). The normalization's buffers, the reader, the head and
+the context stage are the model's state.
 """
 
 import torch
 import torch.nn as nn
 
 from src.data_refinement.card_chunking.chunkers import CardChunk, Chunker
+from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunk_readers import ChunkReader
+from src.encoder_model.chunked.context_stages import ContextStage
 from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_normalization import KeyNormalization
@@ -32,8 +35,8 @@ from src.schema.card import GenericCard
 
 
 class ChunkedCardModel(nn.Module):
-    """The chunked single-card model. Every card on its own: no card sees
-    another."""
+    """The chunked card model. A card sees the other cards of its group
+    only through the context stage (none with NoContext)."""
 
     def __init__(
         self,
@@ -43,28 +46,31 @@ class ChunkedCardModel(nn.Module):
         normalization: KeyNormalization | None,
         reader: ChunkReader,
         head: EmbeddingHead,
+        context: ContextStage,
     ) -> None:
         """Inputs: chunker and encoder (the live path's frozen input),
             registry (the run's key ids), normalization (None: none),
-            reader, head.
+            reader, head, context (NoContext for the single-card model).
         Output: none (constructor).
-        Side effects: registers normalization, reader and head as
-            submodules.
+        Side effects: registers normalization, reader, head and context
+            as submodules.
         Exceptions: ValueError if the widths do not chain (encoder.output_dim
             -> normalization's width -> reader.input_dim, reader.output_dim
-            -> head.input_dim) or the normalization's rows are not the
-            registry's length.
+            -> head.input_dim, head.output_dim -> context.input_dim) or the
+            normalization's rows are not the registry's length.
 
         Example:
             >>> model = ChunkedCardModel(chunker_of(ChunkerKind.FIELD), encoder, registry,
-            ...                          None, QueryChunkReader(768, 8), head)
+            ...                          None, QueryChunkReader(768, 8), head,
+            ...                          NoContext(head.output_dim))
         """
         super().__init__()
         # Validate: widths chain and the normalization covers the registry
-        _require_chained(encoder, registry, normalization, reader, head)
+        _require_chained(encoder, registry, normalization, reader, head, context)
         self.normalization = normalization
         self.reader = reader
         self.head = head
+        self.context = context
         # Plain attributes: frozen, not part of the trained state
         self._chunker = chunker
         self._encoder = encoder
@@ -84,26 +90,36 @@ class ChunkedCardModel(nn.Module):
 
     @property
     def output_dim(self) -> int:
-        """The embedding width D (the head's). Inputs: none. Output: int.
-        Side effects: none. Exceptions: none."""
-        return self.head.output_dim
+        """The embedding width D (the context stage's, equal to the
+        head's). Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return self.context.output_dim
 
-    def forward(self, batch: ChunkBatch) -> torch.Tensor:
-        """One embedding per card of batch.
+    def forward(self, batch: ChunkBatch, groups: CardGroups) -> torch.Tensor:
+        """One embedding per card of batch, each depending only on the
+        cards of its own group.
 
         Inputs: batch (on the model's device; width encoder.output_dim;
-            key ids from this model's registry).
+            key ids from this model's registry), groups (one row per
+            card of batch, on its device).
         Output: float32 [batch.card_count, output_dim].
         Side effects: autograd only.
-        Exceptions: whatever the stages raise.
+        Exceptions: ValueError if groups' card count or device differs
+            from batch's (from metadata, no device read); whatever the
+            stages raise.
 
         Example:
-            >>> model(batch).shape
+            >>> model(batch, CardGroups.singletons(1024, device)).shape
             torch.Size([1024, 256])
         """
+        # Validate inputs: one group row per card
+        _require_groups_fit(batch, groups)
+
+        # Per-card stages, then the one stage that mixes rows
         if self.normalization is not None:
             batch = self.normalization(batch)
-        return self.head(self.reader(batch))
+        embeddings = self.head(self.reader(batch))
+        return self.context(embeddings, groups)
 
     def embed(self, cards: list[GenericCard]) -> torch.Tensor:
         """One embedding per card, same order, each independent of the
@@ -139,8 +155,9 @@ class ChunkedCardModel(nn.Module):
         vectors = self._encoder.encode(texts, device, cacheable=cacheable)
 
         # Lay the vectors out as a padded batch, then the resident path
+        # with every card a group of its own
         batch = _padded_batch(cards, chunks, vectors, self._registry)
-        return self.forward(batch)
+        return self.forward(batch, CardGroups.singletons(len(cards), device))
 
 
 def _require_chained(
@@ -149,6 +166,7 @@ def _require_chained(
     normalization: KeyNormalization | None,
     reader: ChunkReader,
     head: EmbeddingHead,
+    context: ContextStage,
 ) -> None:
     """Raise unless the widths chain and the normalization has one row per
     registry id.
@@ -167,6 +185,11 @@ def _require_chained(
         problems.append(
             f"the head reads {head.input_dim}, the reader gives {reader.output_dim}"
         )
+    if context.input_dim != head.output_dim:
+        problems.append(
+            f"the context stage reads {context.input_dim}, the head gives "
+            f"{head.output_dim}"
+        )
     if normalization is not None:
         if normalization.width != encoder.output_dim:
             problems.append(
@@ -181,6 +204,22 @@ def _require_chained(
     if problems:
         raise ValueError(
             "the chunked model's parts do not chain: " + "; ".join(problems)
+        )
+
+
+def _require_groups_fit(batch: ChunkBatch, groups: CardGroups) -> None:
+    """Raise unless groups has one row per card of batch, on batch's
+    device (metadata only, no device read).
+
+    Private helper - single caller is ChunkedCardModel.forward.
+    Inputs: batch, groups. Output: none. Side effects: none.
+    Exceptions: ValueError naming the mismatch.
+    """
+    device = batch.vectors.device
+    if groups.card_count != batch.card_count or groups.group_ids.device != device:
+        raise ValueError(
+            f"groups cover {groups.card_count} cards on {groups.group_ids.device}, "
+            f"the batch has {batch.card_count} on {device}"
         )
 
 

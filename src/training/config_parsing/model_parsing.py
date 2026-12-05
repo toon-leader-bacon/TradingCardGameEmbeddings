@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Callable
 
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 from src.training.config_parsing.config_section import (
     ConfigSection,
     construct_at,
@@ -16,7 +17,6 @@ from src.training.model_spec import (
     EmbeddingHeadKind,
     FeatureCacheSpec,
     FeatureCut,
-    GroupAttentionSpec,
     MeanPoolingSpec,
     AdmissionKind,
     MemoryTierSpec,
@@ -62,7 +62,7 @@ def parse_model(section: ConfigSection) -> ModelSpec:
     mlp_num_blocks = section.optional("mlp_num_blocks", int, ModelSpec.mlp_num_blocks)
     group_attention = None
     if section.has("group_attention"):
-        group_attention = _parse_group_attention(
+        group_attention = parse_group_attention(
             section.required_section("group_attention")
         )
 
@@ -146,13 +146,21 @@ _ENRICHMENT_PARSERS: dict[str, Callable[[ConfigSection], TokenWhiteningSpec]] = 
 }
 
 
-def _parse_group_attention(section: ConfigSection) -> GroupAttentionSpec:
-    """`model.group_attention` -> GroupAttentionSpec; an absent key keeps
-    the dataclass default.
+def parse_group_attention(section: ConfigSection) -> GroupAttentionSpec:
+    """A group-attention section's fields ({[num_layers], [num_heads],
+    [ffn_dim], [dropout], [norm_first]}) -> GroupAttentionSpec; an absent
+    key keeps the dataclass default. Read by the object path's
+    `model.group_attention`; public so the chunked model's context
+    section can share it.
 
-    Private helper - single caller is parse_model().
-    Inputs: section. Output: GroupAttentionSpec. Side effects: none.
+    Inputs: section (every key read; a `kind` key, if the caller has one,
+        must be read by the caller first). Output: GroupAttentionSpec.
+    Side effects: none.
     Exceptions: ValueError for a wrongly typed, unknown or invalid value.
+
+    Example:
+        >>> parse_group_attention(ConfigSection({"num_heads": 8}, "model.context"))
+        GroupAttentionSpec(num_layers=2, num_heads=8, ffn_dim=1024, ...)
     """
     defaults = GroupAttentionSpec()
     num_layers = section.optional("num_layers", int, defaults.num_layers)

@@ -1,11 +1,12 @@
 # chunked
 
-The chunked single-card model: a card read as a weighted set of frozen
-chunk vectors (one per field, or the whole card as one chunk; see
+The chunked card model: a card read as a weighted set of frozen chunk
+vectors (one per field, or the whole card as one chunk; see
 `src/data_refinement/card_chunking/`) instead of one vector for its
-whole text. The model never sees training's X, uuids or mods: its whole
-input is a `ChunkBatch`, which training's card assembler builds from X,
-or which `embed(cards)` builds from any card JSON.
+whole text, then optionally contextualized by the other cards of its
+group. The model never sees training's X, uuids or mods: its whole
+input is a `ChunkBatch` and its `CardGroups`, which training builds from
+X, or which `embed(cards)` builds from any card JSON.
 
 ## Files
 
@@ -14,6 +15,13 @@ or which `embed(cards)` builds from any card JSON.
   [0, 1] (0 absent or dropped, 1 full, between dimmed) and int32 key ids
   `[B, C]`. It checks shapes, dtypes and devices once, from metadata
   (no device read). The chunk axis is a set.
+- `card_groups.py`: `CardGroups(group_ids, copies)`: int32 group ids
+  `[B]` (rows with equal ids attend to each other, no other rows do) and
+  float32 copy counts `[B]` (one row with copies n stands for n
+  identical cards; `>= 1` is the producer's contract, unchecked).
+  Grouping is explicit data, never inferred from nesting. It checks
+  shapes, dtypes and devices from metadata. `singletons(count, device)`
+  puts every card in a group of its own, copies 1 (the isolated view).
 - `key_registry.py`: `KeyRegistry(names)`: a run's one key-id space;
   id i + 1 is `names[i]`, a `KeyName` `(GameId, key)`; id 0 is `NO_KEY`
   (whole-card chunks, padding, unknown names). `names()` is what a
@@ -39,10 +47,21 @@ or which `embed(cards)` builds from any card JSON.
   `QueryChunkReader(input_dim, num_queries)` (PMA-K: K learned queries
   over the chunks with `log(weight)` added to the scores, outputs
   concatenated; `../pooling/query_pooling.py`).
+- `context_stages.py`: the `ContextStage` Strategy, the step after the
+  head that lets a card depend on its group: `forward(embeddings,
+  groups)`, `[B, D] -> [B, D]` (input and output width equal), where a
+  row may mix only with rows of its own group. `NoContext(width)` is the
+  identity (the single-card model). `ContextStageSpec` is the union of
+  every stage's settings (`NoContextSpec`, `GroupAttentionSpec`);
+  `context_stage_of(spec, width)` builds the stage, and refuses
+  `GroupAttentionSpec` with `ValueError` while its stage is not built.
 - `chunked_card_model.py`: `ChunkedCardModel(chunker, encoder, registry,
-  normalization, reader, head)`: `forward(batch)` and `embed(cards)`. Its
-  state is the normalization's buffers, the reader and the head; the
-  chunker, encoder and registry are plain attributes.
+  normalization, reader, head, context)`: `forward(batch, groups)` and
+  `embed(cards)`. Its state is the normalization's buffers, the reader,
+  the head and the context stage; the chunker, encoder and registry are
+  plain attributes. The constructor checks that every width chains, the
+  context stage's included; `forward` refuses groups whose card count or
+  device differs from the batch's (from metadata, no device read).
 
 ## How it works
 
@@ -52,10 +71,10 @@ Two ways in, one way out:
 flowchart LR
     Cards[cards] --> Chunker[chunker.chunks_of] --> Encoder[FrozenChunkEncoder.encode]
     Encoder --> Padded[padded ChunkBatch, key ids from KeyRegistry]
-    Assembler[training's card assembler: X + mods] --> Batch[ChunkBatch]
+    Assembler[training's card assembler: X + mods] --> Batch[ChunkBatch + CardGroups]
     Padded --> Forward
     Batch --> Forward[forward]
-    Forward --> Norm[KeyNormalization, optional] --> Reader[ChunkReader] --> Head[EmbeddingHead]
+    Forward --> Norm[KeyNormalization, optional] --> Reader[ChunkReader] --> Head[EmbeddingHead] --> Context[ContextStage]
 ```
 
 - **Same text, same vector, through the cache.** X's build and
@@ -76,6 +95,10 @@ flowchart LR
   chunks and gives zeros for a card with no weight (the query reader
   gives such a card finite log weights first, so its gradient is finite
   too).
+- **The live path is the isolated view.** `embed(cards)` puts every card
+  in a group of its own (`CardGroups.singletons`), so a card's embedding
+  never depends on the other cards passed with it, whatever the context
+  stage.
 - **Do-not-cache cards.** `embed` passes `GenericCard.cacheable` per
   chunk text, so a stamped card's texts are encoded but never stored.
 
@@ -85,7 +108,9 @@ flowchart LR
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.chunk_readers import QueryChunkReader
+from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.encoder_model.chunked.context_stages import NoContextSpec, context_stage_of
 from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.embedding_head import ResidualMlpEmbeddingHead
@@ -93,7 +118,9 @@ from src.encoder_model.embedding_head import ResidualMlpEmbeddingHead
 encoder = FrozenChunkEncoder(text_encoder, whitening, MeanPooling(768), fingerprint, cache)
 model = ChunkedCardModel(
     chunker_of(ChunkerKind.FIELD), encoder, KeyRegistry(names), None,
-    QueryChunkReader(768, num_queries=8), head)
-model.embed([card])          # float32 [1, D], any card JSON
-model(batch)                 # a ChunkBatch from training's assembler
+    QueryChunkReader(768, num_queries=8), head,
+    context_stage_of(NoContextSpec(), head.output_dim))
+model.embed([card])          # float32 [1, D], any card JSON, isolated
+model(batch, groups)         # a ChunkBatch and its CardGroups from training
+model(batch, CardGroups.singletons(batch.card_count, device))  # every card alone
 ```

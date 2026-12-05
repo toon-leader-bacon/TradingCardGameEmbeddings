@@ -72,7 +72,8 @@ Top level:
   `mlp_hidden_dim` / `mlp_num_blocks`) producing
   `card_embedding_size`-wide embeddings; and for a multi-card model a
   `group_attention:` block (`num_layers`, `num_heads`, `ffn_dim`,
-  `dropout`, `norm_first`; defaults 2, 4, 1024, 0.1, true) of
+  `dropout`, `norm_first`; defaults 2, 4, 1024, 0.1, true; a
+  `GroupAttentionSpec`, `../encoder_model/group_attention_spec.py`) of
   self-attention over each group. Without `group_attention` it is a
   single-card model. The driver logs the trainable parameter count, so
   arms meant to be the same size can be checked under `--check`. With
