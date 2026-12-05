@@ -19,13 +19,14 @@ Odd one out's loss is not InfoNCE (its candidates are positions within
 one item) and uses only check_item_embeddings and DegenerateBatchError.
 """
 
-import math
 from dataclasses import dataclass
 from typing import Hashable, Protocol, Sequence
 from uuid import UUID
 
 import torch
 
+from src.dojos.loss.info_nce import constant_logit_baseline as core_baseline
+from src.dojos.loss.info_nce import info_nce
 from src.schema.padded_embeddings import PaddedEmbeddings
 from src.schema.type_hints import InputShape
 from src.utils.device_copy import to_device
@@ -232,15 +233,9 @@ def info_nce_loss(
     positive = to_device(masks.positive, units.device)
     negative = to_device(masks.negative, units.device)
 
-    # Scaled cosine logits, and each anchor's log-sum-exp over its negatives
-    logits = _cosine_logits(units, temperature)
-    negative_lse = _negative_log_sum_exp(logits, negative)  # (N,), finite
-
-    # Per (anchor, positive) loss; anchors without negatives give exactly 0
-    pair_losses = _pair_losses(logits, negative_lse, negative.any(dim=1))
-
-    # Mean over each anchor's positives, then over anchors with positives
-    return _mean_over_anchors(pair_losses, positive)
+    # The shared device core (src/dojos/loss/info_nce.py): every pair not
+    # a valid negative is ignored there (positives are kept apart anyway)
+    return info_nce(units, positive.to(units.dtype), ~negative, temperature)
 
 
 def constant_logit_baseline(masks: ComparisonMasks) -> float:
@@ -267,12 +262,9 @@ def constant_logit_baseline(masks: ComparisonMasks) -> float:
     # Validate: some anchor exists
     masks.require_some_anchor()
 
-    # ln(1 + negative count) per anchor that has a positive
-    anchors = masks.positive.any(dim=1)
-    negative_counts = masks.negative[anchors].sum(dim=1).tolist()
-    result = math.fsum(math.log1p(count) for count in negative_counts) / len(
-        negative_counts
-    )
+    # ln(1 + negative count) per anchor that has a positive: the shared
+    # core's baseline, with every pair not a valid negative ignored
+    result = float(core_baseline(masks.positive.to(torch.float32), ~masks.negative))
 
     # A zero baseline means no anchor had a negative
     if result <= 0.0:
@@ -357,79 +349,6 @@ def _require_unit_count(units: torch.Tensor, masks: ComparisonMasks) -> None:
         raise ValueError(
             f"units has shape {tuple(units.shape)}, want ({masks.unit_count}, d)"
         )
-
-
-def _cosine_logits(units: torch.Tensor, temperature: float) -> torch.Tensor:
-    """Private helper - single caller is info_nce_loss.
-    Inputs: units (N, d), temperature.
-    Output: (N, N) cosine similarity / temperature.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    normalized = torch.nn.functional.normalize(units, dim=1)
-    return (normalized @ normalized.T) / temperature
-
-
-def _negative_log_sum_exp(logits: torch.Tensor, negative: torch.Tensor) -> torch.Tensor:
-    """Each anchor's logsumexp over its valid negatives.
-
-    Private helper - single caller is info_nce_loss.
-    Inputs: logits (N, N), negative (N, N) bool on the same device.
-    Output: (N,). A row with no negative holds a finite placeholder, never
-        the result of a logsumexp over an all -inf row: the masked logits
-        are filled with a finite value in such rows before the reduction
-        (torch.where), and _pair_losses selects those rows away.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    has_negative = negative.any(dim=1, keepdim=True)
-    masked = logits.masked_fill(~negative, float("-inf"))
-    # Rows with no negative get finite zeros, so logsumexp never sees an
-    # all -inf row; _pair_losses discards those rows
-    finite = torch.where(has_negative, masked, torch.zeros_like(logits))
-    return torch.logsumexp(finite, dim=1)
-
-
-def _pair_losses(
-    logits: torch.Tensor, negative_lse: torch.Tensor, has_negative: torch.Tensor
-) -> torch.Tensor:
-    """Every (anchor, candidate) pair's InfoNCE term.
-
-    Private helper - single caller is info_nce_loss.
-    Inputs: logits (N, N); negative_lse (N,), finite; has_negative (N,)
-        bool.
-    Output: (N, N): logaddexp(l[i, j], negative_lse[i]) - l[i, j] where
-        anchor i has a negative, exactly 0 (torch.where, zero gradient)
-        where it has none. Only positive pairs are read later.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    terms = torch.logaddexp(logits, negative_lse.unsqueeze(1)) - logits
-    return torch.where(has_negative.unsqueeze(1), terms, torch.zeros_like(terms))
-
-
-def _mean_over_anchors(
-    pair_losses: torch.Tensor, positive: torch.Tensor
-) -> torch.Tensor:
-    """Mean over each anchor's positives, then over anchors with one.
-
-    Private helper - single caller is info_nce_loss.
-    Inputs: pair_losses (N, N), positive (N, N) bool on the same device.
-    Output: scalar. Non-positive pairs are excluded with torch.where (not
-        multiplication), so their values cannot leak NaN; the anchor count
-        is clamped to 1 on the device, so no sync.
-    Side effects: none beyond autograd. Exceptions: none.
-    """
-    # Each anchor's mean over its positives
-    positive_sums = torch.where(
-        positive, pair_losses, torch.zeros_like(pair_losses)
-    ).sum(dim=1)
-    positive_counts = positive.sum(dim=1)
-    anchor_means = positive_sums / positive_counts.clamp(min=1)
-
-    # Mean over the anchors that have a positive
-    is_anchor = positive_counts > 0
-    anchor_total = torch.where(
-        is_anchor, anchor_means, torch.zeros_like(anchor_means)
-    ).sum()
-    return anchor_total / is_anchor.sum().clamp(min=1)
 
 
 class ContrastiveLoss(Protocol):

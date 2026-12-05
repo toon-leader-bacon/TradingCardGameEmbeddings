@@ -6,8 +6,9 @@ already on the device. A dojo decides which cards a step needs; the
 trainer decides when and how many, assembles them, runs the model and
 hands each dojo its slice of the embeddings back for its loss. A dojo
 never sees another dojo's cards, and the trainer never sees a dojo's
-task data. No dojo kind implements it yet (the first come with the deck
-tables, step 5 of `plans/resident_training.md`).
+task data. The contrastive dojos implement it
+([`contrastive/`](contrastive/README.md)); the metric dojos come later
+(`plans/resident_metric_dojos.md`).
 
 ## Files
 
@@ -63,13 +64,16 @@ tables, step 5 of `plans/resident_training.md`).
     for derived dojos (misfits), built after the others.
     `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
     from its task chain and a named augmentation chain (none when
-    `None`); an unknown or unbuildable chain is a `ValueError` naming
-    the dojo.
+    `None`); `named_chain(dojo, name)` builds one named chain (an
+    augmentation, or a self-pair dojo's variants). An unknown or
+    unbuildable chain is a `ValueError` naming the dojo.
   - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
     `name`, `games` (the run builds X for their union), `derived`,
     `augmentation`, `head_reset` and `built(context)`.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
-  (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves.
+  (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves;
+  `DojoPart.splits` names the splits whose tables a part holds (none for
+  `HEAD`).
 - `head_reset_policy.py`: `HeadResetPolicy` (Strategy) with
   `resets_now(round_index, newly_saturated)`: `NeverReset`,
   `ResetEveryRounds(every)` (after rounds `every - 1`, `2 * every - 1`,

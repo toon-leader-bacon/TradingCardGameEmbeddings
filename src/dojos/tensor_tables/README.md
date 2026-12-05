@@ -19,7 +19,8 @@ the resident metric dojos (`plans/resident_metric_dojos.md`).
   - `DeckTable`: one source's decks in CSR form. Host, read-only:
     `host_offsets` (int64 `[decks + 1]`), `split_decks` (per split, the
     deck ids in it, ascending), `host_visible_counts` (per split, int32
-    `[decks]`). On the current tier: `offsets`, `card_rows` (int32
+    `[decks]`), and `host_card_rows` (a view of the pinned card rows,
+    for build-time host work). On the current tier: `offsets`, `card_rows` (int32
     `[entries]`; widen when gathering) and `visible_counts(split)`.
     `nbytes()` (from shapes) and `move_to(tier)` (idempotent; DEVICE
     copies the pinned tensors non-blocking, PINNED drops the device

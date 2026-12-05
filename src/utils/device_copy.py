@@ -9,6 +9,7 @@ non_blocking=True stages pageable memory without that wait.
 
 from typing import Sequence
 
+import numpy as np
 import torch
 
 
@@ -40,3 +41,27 @@ def to_device(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
         tensor([1., 1.])
     """
     return tensor.to(device, non_blocking=True)
+
+
+def pinned_host_tensor(array: np.ndarray, device: torch.device) -> torch.Tensor:
+    """array as a host tensor, pinned when device is a GPU (so a later
+    copy to it can be non-blocking): what a resident table keeps on the
+    host for life.
+
+    from_numpy warns on a read-only array (the tensor could write it),
+    so such an array is copied. A writeable one is shared when nothing
+    is pinned (a CPU device): the tensor aliases it, so neither side may
+    be written afterwards.
+
+    Inputs: array, device (where the table's DEVICE tier is).
+    Output: CPU tensor (pinned when device is a GPU).
+    Side effects: copies the array when pinning, when read-only or when
+        not contiguous. Exceptions: none.
+
+    Example:
+        >>> pinned_host_tensor(np.arange(3), torch.device("cpu"))
+        tensor([0, 1, 2])
+    """
+    owned = array if array.flags.writeable else array.copy()
+    tensor = torch.from_numpy(np.ascontiguousarray(owned))
+    return tensor.pin_memory() if device.type == "cuda" else tensor

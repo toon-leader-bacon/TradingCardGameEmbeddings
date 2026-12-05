@@ -70,6 +70,27 @@ _VISIBLE_TIERS: dict[Split, frozenset[CardTier]] = {
     Split.TEST: frozenset(CardTier),
 }
 
+# Each split's own tier: its anchors' (cards first seen on that split)
+_OWN_TIER: dict[Split, CardTier] = {
+    Split.TRAIN: CardTier.TRAIN,
+    Split.VALIDATION: CardTier.VALIDATION,
+    Split.TEST: CardTier.TEST,
+}
+
+
+def own_tier(split: Split) -> CardTier:
+    """The tier whose cards are split's anchors: the cards split sees
+    that no lower split does.
+
+    Inputs: split. Output: CardTier. Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> own_tier(Split.VALIDATION)
+        <CardTier.VALIDATION: 'validation'>
+    """
+    return _OWN_TIER[split]
+
 
 class UnknownDeckSplitError(ValueError):
     """A deck split was asked of a HoldoutSpec that has none: one read from

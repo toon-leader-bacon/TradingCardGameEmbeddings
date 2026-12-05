@@ -100,7 +100,7 @@ class TestFit:
 
     def test_another_card_snapshot_is_refused(self, tmp_path: Path) -> None:
         files, tables = _setup(tmp_path)
-        other = two_games(tmp_path / "other")
+        other = two_games(tmp_path / "other", id_salt="other")
         with pytest.raises(ValueError, match="not the one its X used"):
             fit_key_statistics(tables, _card_snapshots(other), _HOLDOUT, None)
 
@@ -142,7 +142,7 @@ class TestRequireFits:
         files, tables = _setup(tmp_path)
         statistics = fit_key_statistics(tables, _card_snapshots(files), _HOLDOUT, None)
         # Re-ingested: same contents, new cards, so a new binder version
-        rebuilt = two_games(tmp_path / "rebuilt")
+        rebuilt = two_games(tmp_path / "rebuilt", id_salt="rebuilt")
         newer = ChunkTables.build(
             {g: f.chunk_snapshot for g, f in rebuilt.items()}, frozen_encoder(), CPU
         )

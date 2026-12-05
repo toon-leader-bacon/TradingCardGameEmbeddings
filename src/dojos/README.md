@@ -57,14 +57,20 @@ rows never straddle TRAIN and VALIDATION.
 
 - **[`resident/`](resident/README.md)** - the resident dojo contract
   (`ResidentDojo`, orders, residency units, head reset policies) for the
-  resident trainer; no resident dojo is built yet.
+  resident trainer, and its first dojos, the contrastive ones
+  ([`resident/contrastive/`](resident/contrastive/README.md):
+  `decks.single_card`, `self_pairs.single_card`).
 - **[`tensor_tables/`](tensor_tables/README.md)** - refined data as
   tensors for the resident dojos: the shared deck tables (`DeckTable`,
   `DeckTables`, `DeckSourceId`).
 - **[`generic/`](generic/README.md)** - the reusable dojo cells, one per
   `(input shape, task shape)`, plus the `DataConstructor`s that feed
   them and the bases per-metric wrappers build on.
-- **`loss/`** - the `NocabLoss` Protocol and the row-wise losses the
+- **`loss/`** - the InfoNCE core shared by both contrastive paths
+  (`info_nce.py`: `info_nce(embeddings, positives, ignored,
+  temperature)` with weighted positives and `constant_logit_baseline`,
+  device in and out, no host read; the object path's `info_nce_loss`
+  keeps its host checks and calls it). The `NocabLoss` Protocol and the row-wise losses the
   cells use (`MseLoss`, `HuberLoss`, `BceLoss`, `FixedClassificationLoss`,
   `SoftClassificationLoss`, `MaskedVectorRegressionLoss`,
   `PickPredictionCrossEntropyLoss`). A cell builds its own loss; callers

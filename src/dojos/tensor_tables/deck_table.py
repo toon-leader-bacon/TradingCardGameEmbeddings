@@ -40,6 +40,7 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import TIER_ORDER, HoldoutSpec
 from src.schema.splits import Split
+from src.utils.device_copy import pinned_host_tensor
 
 # A deck's entries are kept in TIER_ORDER; the Unknown sentinel ranks
 # after every tier
@@ -228,6 +229,19 @@ class DeckTable:
             >>> starts = table.offsets[deck_ids]
         """
         return self._current.offsets
+
+    @property
+    def host_card_rows(self) -> np.ndarray:
+        """int32 [entries] on the host whatever the tier (a view of the
+        pinned copy, kept for life; never write it). For build-time host
+        work, such as which rows a dojo's decks cover.
+        Inputs: none. Output: ndarray. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> table.host_card_rows[table.host_offsets[0]:table.host_offsets[1]]
+        """
+        return self._pinned.card_rows.numpy()
 
     @property
     def card_rows(self) -> torch.Tensor:
@@ -579,29 +593,20 @@ def _pinned_tensors(
     host_visible_counts: Mapping[Split, np.ndarray],
     device: torch.device,
 ) -> _DeckTensors:
-    """The arrays as host tensors, pinned when device is a GPU (so a
-    move to it can be non-blocking).
+    """The arrays as host tensors, pinned when device is a GPU
+    (device_copy.pinned_host_tensor).
 
     Private helper - single caller is DeckTable.__init__.
     Inputs: the arrays, device. Output: _DeckTensors on the host.
-    Side effects: copies the arrays when pinning or when read-only;
-        otherwise the tensors share them. Exceptions: none.
+    Side effects: as pinned_host_tensor. Exceptions: none.
     """
-    pin = device.type == "cuda"
-
-    def host(array: np.ndarray) -> torch.Tensor:
-        # from_numpy warns on a read-only array (the tensor could write
-        # it), so such an array is copied. A writeable one is shared: on a
-        # CPU device the tensor aliases it, which is safe because neither
-        # the table nor a reader writes the tensors
-        owned = array if array.flags.writeable else array.copy()
-        tensor = torch.from_numpy(np.ascontiguousarray(owned))
-        return tensor.pin_memory() if pin else tensor
-
     return _DeckTensors(
-        host(host_offsets),
-        host(card_rows),
-        {split: host(counts) for split, counts in host_visible_counts.items()},
+        pinned_host_tensor(host_offsets, device),
+        pinned_host_tensor(card_rows, device),
+        {
+            split: pinned_host_tensor(counts, device)
+            for split, counts in host_visible_counts.items()
+        },
     )
 
 

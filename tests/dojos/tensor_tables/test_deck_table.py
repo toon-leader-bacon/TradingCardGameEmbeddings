@@ -3,7 +3,6 @@ DeckTable's tier-ordered entries and visible prefixes, its moves, and the
 DeckTables registry."""
 
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -12,7 +11,6 @@ import torch
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX, deck_box_path
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
-from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import (
     DECK_SNAPSHOT_FORMAT_VERSION,
     DeckSnapshotStamp,
@@ -23,51 +21,19 @@ from src.dojos.tensor_tables import deck_table
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable, DeckTables
 from src.schema.game_id import GameId
-from src.schema.holdout import TIER_ORDER, HoldoutSpec
 from src.schema.splits import Split
+from tests.dojos.tensor_tables.deck_table_fakes import (
+    DECKS,
+    HOLDOUT,
+    FakeShelf,
+    deck_snapshot,
+    deck_splits,
+    tier_ranks,
+)
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 CPU = torch.device("cpu")
 MTG = DeckSourceId.main(GameId.MTG)
-
-# Seed 2 puts the twelve MTG cards in every tier
-HOLDOUT = HoldoutSpec(2, (1, 1, 1), frozenset())
-
-# Decks as card indices (the snapshot keeps them ascending); 8 is MTG's
-# Unknown sentinel; deck 2 is empty
-DECKS = [[0, 1, 2, 3, 8, 9], [4, 5], [], [6, 7, 10, 11]]
-DECK_SPLITS = [Split.TRAIN, Split.VALIDATION, Split.TRAIN, Split.TEST]
-SPLIT_CODES = {Split.TRAIN: 0, Split.VALIDATION: 1, Split.TEST: 2}
-
-
-def _ranks(cards: CardSnapshot) -> list[int]:
-    """Each row's tier rank under HOLDOUT, the sentinel ranking last."""
-    return [
-        (
-            len(TIER_ORDER)
-            if row == cards.unknown_index
-            else TIER_ORDER.index(HOLDOUT.tier_of(uuid, GameId.MTG))
-        )
-        for row, uuid in enumerate(cards.card_uuids)
-    ]
-
-
-def _snapshot(cards: CardSnapshot, decks: list[list[int]] = DECKS) -> DeckSnapshot:
-    lengths = [len(deck) for deck in decks]
-    offsets = np.concatenate(([0], np.cumsum(lengths))).astype(np.int32)
-    indices = np.array([i for deck in decks for i in deck], dtype=np.uint16)
-    stamp = DeckSnapshotStamp(cards.stamp, "box v1", DECK_SNAPSHOT_FORMAT_VERSION)
-    uuids = np.zeros((len(decks), 16), dtype=np.uint8)
-    counts = np.ones(len(indices), dtype=np.uint8)
-    table: Any = None
-    return DeckSnapshot(stamp, cards, uuids, offsets, indices, counts, table)
-
-
-def _splits(
-    snapshot: DeckSnapshot, splits: list[Split] = DECK_SPLITS
-) -> DeckSplitIndex:
-    codes = np.array([SPLIT_CODES[split] for split in splits], dtype=np.uint8)
-    return DeckSplitIndex("key", snapshot.stamp, codes)
 
 
 @pytest.fixture
@@ -77,8 +43,8 @@ def cards(tmp_path: Path) -> CardSnapshot:
 
 @pytest.fixture
 def table(cards: CardSnapshot) -> DeckTable:
-    snapshot = _snapshot(cards)
-    return DeckTable.of(MTG, snapshot, _splits(snapshot), HOLDOUT, CPU)
+    snapshot = deck_snapshot(cards)
+    return DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, CPU)
 
 
 class TestCatalog:
@@ -101,7 +67,7 @@ class TestDeckTable:
     def test_each_split_sees_a_prefix_of_visible_cards(
         self, cards: CardSnapshot, table: DeckTable
     ) -> None:
-        ranks = _ranks(cards)
+        ranks = tier_ranks(cards)
         rows = table.card_rows.numpy()
         limits = {Split.TRAIN: 0, Split.VALIDATION: 1, Split.TEST: 2}
         for deck, original in enumerate(DECKS):
@@ -131,11 +97,11 @@ class TestDeckTable:
     def test_blocks_give_the_same_order(
         self, cards: CardSnapshot, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        snapshot = _snapshot(cards)
-        whole = DeckTable.of(MTG, snapshot, _splits(snapshot), HOLDOUT, CPU)
+        snapshot = deck_snapshot(cards)
+        whole = DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, CPU)
         monkeypatch.setattr(deck_table, "_BLOCK_ENTRIES", 3)
 
-        blocked = DeckTable.of(MTG, snapshot, _splits(snapshot), HOLDOUT, CPU)
+        blocked = DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, CPU)
 
         assert torch.equal(whole.card_rows, blocked.card_rows)
         for split in Split:
@@ -158,12 +124,12 @@ class TestDeckTable:
         decks: list[list[int]],
     ) -> None:
         monkeypatch.setattr(deck_table, "_BLOCK_ENTRIES", 1)
-        snapshot = _snapshot(cards, decks)
-        splits = _splits(snapshot, [Split.TRAIN] * len(decks))
+        snapshot = deck_snapshot(cards, decks)
+        splits = deck_splits(snapshot, [Split.TRAIN] * len(decks))
 
         table = DeckTable.of(MTG, snapshot, splits, HOLDOUT, CPU)
 
-        ranks = _ranks(cards)
+        ranks = tier_ranks(cards)
         expected = [
             row
             for deck in decks
@@ -191,7 +157,7 @@ class TestDeckTable:
         assert table.tier is StageTier.PINNED
 
     def test_a_split_of_another_snapshot_is_refused(self, cards: CardSnapshot) -> None:
-        snapshot = _snapshot(cards)
+        snapshot = deck_snapshot(cards)
         other = DeckSplitIndex(
             "key",
             DeckSnapshotStamp(cards.stamp, "box v2", DECK_SNAPSHOT_FORMAT_VERSION),
@@ -233,9 +199,9 @@ class TestDeckTable:
     def test_a_gpu_table_is_pinned_and_moves_to_the_device(
         self, cards: CardSnapshot
     ) -> None:
-        snapshot = _snapshot(cards)
+        snapshot = deck_snapshot(cards)
         device = torch.device("cuda")
-        table = DeckTable.of(MTG, snapshot, _splits(snapshot), HOLDOUT, device)
+        table = DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, device)
         assert table.card_rows.is_pinned()
 
         table.move_to(StageTier.DEVICE)
@@ -244,26 +210,9 @@ class TestDeckTable:
         assert table.visible_counts(Split.TEST).device.type == "cuda"
 
 
-class _Shelf:
-    """Hands out one deck snapshot per game; counts its calls."""
-
-    def __init__(self, snapshot: DeckSnapshot) -> None:
-        self._snapshot = snapshot
-        self.calls = 0
-
-    def deck_snapshot(self, game: GameId, path: Path) -> DeckSnapshot:
-        self.calls += 1
-        return self._snapshot
-
-    def deck_split_index(
-        self, snapshot: DeckSnapshot, holdout: HoldoutSpec
-    ) -> DeckSplitIndex:
-        return _splits(snapshot)
-
-
 class TestDeckTables:
-    def _tables(self, cards: CardSnapshot) -> tuple[DeckTables, _Shelf]:
-        shelf = _Shelf(_snapshot(cards))
+    def _tables(self, cards: CardSnapshot) -> tuple[DeckTables, FakeShelf]:
+        shelf = FakeShelf(deck_snapshot(cards))
         return DeckTables(shelf, {GameId.MTG: cards}, HOLDOUT, CPU), shelf
 
     def test_a_table_is_built_once(self, cards: CardSnapshot) -> None:
@@ -296,7 +245,7 @@ class TestDeckTables:
         self, cards: CardSnapshot, tmp_path: Path
     ) -> None:
         other = two_games(tmp_path / "other")[GameId.GUNDAM].card_snapshot
-        shelf = _Shelf(_snapshot(cards))
+        shelf = FakeShelf(deck_snapshot(cards))
         tables = DeckTables(shelf, {GameId.MTG: other}, HOLDOUT, CPU)
         with pytest.raises(ValueError, match="another\\s+card snapshot"):
             tables.table_of(MTG)

@@ -3,7 +3,7 @@ over the fake text encoder, cards, and small key statistics."""
 
 from datetime import datetime, timezone
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import torch
 
@@ -46,10 +46,15 @@ def frozen_encoder(
     )
 
 
-def card(raw_content: dict[str, Any], game: GameId = GameId.MTG) -> GenericCard:
-    """A card of game holding raw_content."""
+def card(
+    raw_content: dict[str, Any],
+    game: GameId = GameId.MTG,
+    nocab_uuid: UUID | None = None,
+) -> GenericCard:
+    """A card of game holding raw_content; nocab_uuid fixes its id (and so
+    its holdout tier), a fresh uuid4 otherwise."""
     return GenericCard(
-        nocab_uuid=uuid4(),
+        nocab_uuid=nocab_uuid or uuid4(),
         source_game=game,
         name="card",
         raw_content=raw_content,

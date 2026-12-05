@@ -1,0 +1,146 @@
+"""SelfPairPositives: a game's cards as their own positives. A block row
+is one anchor card repeated k times; the dojo's task chain (its variant
+mods, drawn per row) makes the copies differ, so recognising a card
+under mods is the task.
+
+Anchors on split S are the cards of S's own tier (holdout.own_tier:
+VALIDATION anchors are cards never trained on), never the Unknown
+sentinel; drawn uniformly with replacement. Self pairs cover no rows
+(card_rows_used is all False), so a self-pair dojo never empties a
+misfit one.
+"""
+
+import numpy as np
+import torch
+
+from src.data_refinement.snapshots.card_snapshot import CardSnapshot
+from src.dojos.resident.contrastive.positive_source import BlockDraw
+from src.dojos.resident.contrastive.split_ids import SplitIds
+from src.dojos.resident.orders import StepDraws
+from src.dojos.resident.resident_dojo import ResidentFootprint
+from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.tensor_tables.deck_source import DeckSourceId
+from src.schema.game_id import GameId
+from src.schema.holdout import HoldoutSpec, own_tier
+from src.schema.splits import Split
+
+
+class SelfPairPositives:
+    """Satisfies PositiveSource: each split's own-tier cards."""
+
+    def __init__(
+        self,
+        card_snapshot: CardSnapshot,
+        holdout: HoldoutSpec,
+        per_group: int,
+        device: torch.device,
+    ) -> None:
+        """Inputs: card_snapshot (the game's, X's rows), holdout,
+            per_group (k >= 1), device.
+        Output: none. Side effects: one tier lookup per card and tier
+            (tier_mask).
+        Exceptions: ValueError for k < 1.
+
+        Example:
+            >>> SelfPairPositives(cards, holdout, 2, device)
+        """
+        if per_group < 1:
+            raise ValueError(f"per_group must be >= 1, got {per_group}")
+        self._game = card_snapshot.source_game
+        self._per_group = per_group
+        self._card_count = card_snapshot.card_count
+        self._anchors = SplitIds(
+            {split: _anchor_rows(card_snapshot, holdout, split) for split in Split},
+            device,
+        )
+
+    @property
+    def game(self) -> GameId:
+        """See PositiveSource.
+
+        Example:
+            >>> source.game
+            <GameId.MTG: 'mtg'>
+        """
+        return self._game
+
+    @property
+    def per_group(self) -> int:
+        """See PositiveSource.
+
+        Example:
+            >>> source.per_group
+            2
+        """
+        return self._per_group
+
+    def draw(self, split: Split, groups: int, draws: StepDraws) -> BlockDraw:
+        """See PositiveSource: G anchors with replacement, each k times.
+
+        Example:
+            >>> rows = source.draw(Split.VALIDATION, 4, draws).rows
+            >>> bool((rows[:, 0] == rows[:, 1]).all())
+            True
+        """
+        # G anchors, uniformly with replacement, each repeated k times
+        anchors = self._anchors.drawn(split, groups, draws.device)
+        rows = anchors.unsqueeze(1).expand(groups, self._per_group)
+        return BlockDraw(rows.contiguous())
+
+    def example_count(self, split: Split) -> int:
+        """See PositiveSource: anchor cards of split's own tier.
+
+        Example:
+            >>> source.example_count(Split.VALIDATION)
+            3466
+        """
+        return self._anchors.count(split)
+
+    def card_rows_used(self, split: Split) -> np.ndarray:
+        """See PositiveSource: all False.
+
+        Example:
+            >>> source.card_rows_used(Split.TRAIN).any()
+            False
+        """
+        return np.zeros(self._card_count, dtype=bool)
+
+    def deck_sources(self) -> frozenset[DeckSourceId]:
+        """See PositiveSource: none.
+
+        Example:
+            >>> source.deck_sources()
+            frozenset()
+        """
+        return frozenset()
+
+    def footprint(self) -> ResidentFootprint:
+        """See PositiveSource: its anchor rows.
+
+        Example:
+            >>> source.footprint().train_table_bytes
+            221864
+        """
+        return self._anchors.footprint()
+
+    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+        """See PositiveSource.
+
+        Example:
+            >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
+        """
+        self._anchors.move_to(tier, parts)
+
+
+def _anchor_rows(
+    card_snapshot: CardSnapshot, holdout: HoldoutSpec, split: Split
+) -> np.ndarray:
+    """The rows of split's own tier, never the Unknown sentinel
+    (tier_mask excludes it).
+
+    Private helper - single caller is SelfPairPositives.__init__.
+    Inputs: card_snapshot, holdout, split. Output: int64 [n] ascending.
+    Side effects: none. Exceptions: none.
+    """
+    mask = card_snapshot.tier_mask(holdout, frozenset({own_tier(split)}))
+    return np.flatnonzero(mask).astype(np.int64)

@@ -3,6 +3,7 @@ directory, for the chunk_inputs tests."""
 
 from dataclasses import dataclass
 from pathlib import Path
+from uuid import NAMESPACE_URL, uuid5
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
@@ -37,11 +38,16 @@ def game_files(
     game: GameId,
     contents: list[dict],
     kind: ChunkerKind = ChunkerKind.FIELD,
+    id_salt: str = "",
 ) -> GameFiles:
-    """Build game's snapshots from contents under root."""
+    """Build game's snapshots from contents under root. Each card's id is
+    fixed by id_salt, its game and its index, so holdout tiers are the
+    same every run; another salt stands for a re-ingest (new ids)."""
     binder = CardBinder()
-    for raw in contents:
-        binder.create(card(raw, game))
+    for index, raw in enumerate(contents):
+        binder.create(
+            card(raw, game, uuid5(NAMESPACE_URL, f"{id_salt}{game.value}/{index}"))
+        )
     card_directory = root / game.value / "cards"
     build_card_snapshot(binder, game, card_directory)
     card_snapshot = CardSnapshot.open(card_directory, binder, game)
@@ -53,10 +59,10 @@ def game_files(
 
 
 def two_games(
-    root: Path, kind: ChunkerKind = ChunkerKind.FIELD
+    root: Path, kind: ChunkerKind = ChunkerKind.FIELD, id_salt: str = ""
 ) -> dict[GameId, GameFiles]:
-    """MTG and Gundam's files."""
+    """MTG and Gundam's files (id_salt as game_files)."""
     return {
-        GameId.MTG: game_files(root, GameId.MTG, MTG_CARDS, kind),
-        GameId.GUNDAM: game_files(root, GameId.GUNDAM, GUNDAM_CARDS, kind),
+        GameId.MTG: game_files(root, GameId.MTG, MTG_CARDS, kind, id_salt),
+        GameId.GUNDAM: game_files(root, GameId.GUNDAM, GUNDAM_CARDS, kind, id_salt),
     }

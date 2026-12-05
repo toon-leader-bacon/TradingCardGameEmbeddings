@@ -71,27 +71,40 @@ class DojoBuildContext:
             (a chains name, or None).
         Output: ChainPair.
         Side effects: none.
-        Exceptions: ValueError naming the dojo and the chain, for an
-            unknown chain or a spec that cannot be built in mod_context.
+        Exceptions: ValueError as named_chain.
 
         Example:
             >>> context.chain_pair("decks.mtg", (), "jittered").for_split(Split.TRAIN)
         """
         if augmentation is None:
             return ChainPair(task, ())
-        specs = self.chains.get(augmentation)
+        return ChainPair(task, self.named_chain(dojo, augmentation))
+
+    def named_chain(self, dojo: str, name: str) -> tuple[ChunkMod, ...]:
+        """The config's chunk_mods chain called name, built in the run's
+        mod context (an augmentation chain, or a self-pair dojo's
+        variants).
+
+        Inputs: dojo (its name, for errors), name (a chains name).
+        Output: tuple of ChunkMod.
+        Side effects: none.
+        Exceptions: ValueError naming the dojo and the chain, for an
+            unknown chain or a spec that cannot be built in mod_context.
+
+        Example:
+            >>> context.named_chain("self_pairs.mtg", "jittered")
+            (mask, dropout)
+        """
+        specs = self.chains.get(name)
         if specs is None:
             raise ValueError(
-                f"dojo {dojo!r}: augmentation chain {augmentation!r} is not in "
-                f"chunk_mods {sorted(self.chains)}"
+                f"dojo {dojo!r}: chain {name!r} is not in chunk_mods "
+                f"{sorted(self.chains)}"
             )
         try:
-            built = chain_of(specs, self.mod_context)
+            return chain_of(specs, self.mod_context)
         except ValueError as error:
-            raise ValueError(
-                f"dojo {dojo!r}, chain {augmentation!r}: {error}"
-            ) from error
-        return ChainPair(task, built)
+            raise ValueError(f"dojo {dojo!r}, chain {name!r}: {error}") from error
 
 
 class ResidentDojoSpec(Protocol):

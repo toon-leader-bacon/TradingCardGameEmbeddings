@@ -2,14 +2,21 @@
 name -> the parser of its spec (resident_dojo_parsing.DojoSpecParser).
 
 Contrastive kinds are `<source>.<style>` (decks.single_card,
-self_pairs.single_card, ...); metric kinds are metric declaration names.
-No kind is registered yet: the first ones (decks.single_card,
-self_pairs.single_card) come with the deck tables.
+self_pairs.single_card, ...); metric kinds are metric declaration names (with the metric dojos).
 """
 
 from types import MappingProxyType
 from typing import Mapping
 
+from src.training.config_parsing.contrastive_dojo_parsing import (
+    parse_decks_single_card,
+    parse_self_pairs_single_card,
+)
 from src.training.config_parsing.resident_dojo_parsing import DojoSpecParser
 
-RESIDENT_DOJO_KINDS: Mapping[str, DojoSpecParser] = MappingProxyType({})
+RESIDENT_DOJO_KINDS: Mapping[str, DojoSpecParser] = MappingProxyType(
+    {
+        "decks.single_card": parse_decks_single_card,
+        "self_pairs.single_card": parse_self_pairs_single_card,
+    }
+)

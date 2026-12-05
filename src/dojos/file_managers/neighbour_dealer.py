@@ -38,7 +38,7 @@ import numpy as np
 
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import HoldoutSpec, own_tier
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
 
@@ -52,13 +52,6 @@ _PASS_STREAMS: Mapping[Split, int] = {
     Split.TRAIN: 0,
     Split.TEST: 1,
     Split.VALIDATION: 2,
-}
-
-# Each split's anchors are the cards of this tier
-_ANCHOR_TIERS: Mapping[Split, CardTier] = {
-    Split.TRAIN: CardTier.TRAIN,
-    Split.VALIDATION: CardTier.VALIDATION,
-    Split.TEST: CardTier.TEST,
 }
 
 
@@ -299,7 +292,7 @@ def _dealt_anchors(
     """teacher's rows that anchor split: at least
     settings.min_neighbours_per_deck neighbours (so confident; filtered
     first, from the neighbour offsets), then card tier
-    _ANCHOR_TIERS[split] by holdout.tier_of, ascending.
+    own_tier(split) by holdout.tier_of, ascending.
 
     Private helper - single caller is NeighbourDealer.__init__.
     Inputs: teacher, split, holdout, settings.
@@ -312,7 +305,7 @@ def _dealt_anchors(
     # Then the split's tier, one hash per surviving row
     game = teacher.table.source_game
     card_uuids = teacher.table.card_uuids
-    wanted = _ANCHOR_TIERS[split]
+    wanted = own_tier(split)
     keep = [holdout.tier_of(card_uuids[row], game) == wanted for row in rows.tolist()]
     return rows[np.asarray(keep, dtype=bool)].astype(np.int64)
 

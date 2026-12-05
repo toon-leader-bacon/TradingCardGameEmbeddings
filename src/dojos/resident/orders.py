@@ -168,8 +168,9 @@ class ChainPair(NamedTuple):
 
 class DojoLoss(NamedTuple):
     """value: scalar on the device, differentiable. baseline: scalar on
-    the device, detached, > 0 (an input-ignoring predictor's loss on the
-    same examples)."""
+    the device, detached, >= 0 (an input-ignoring predictor's loss on the
+    same examples; 0 when the order has nothing to compare, and the
+    trainer floors it)."""
 
     value: torch.Tensor
     baseline: torch.Tensor
