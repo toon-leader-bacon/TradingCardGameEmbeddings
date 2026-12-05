@@ -2,7 +2,7 @@ import math
 
 import pandas as pd
 
-from src.dojos.isotropic.card_groups import CardColumnGroup, DeckColumnGroup
+from src.dojos.isotropic.group_columns import CardColumn, DeckColumn
 from src.dojos.isotropic.group_label_data_constructor import GroupLabelDataConstructor
 from src.dojos.isotropic.group_pick_data_constructor import GroupPickDataConstructor
 from tests.dojos.isotropic._group_fixtures import HidingLookup, group_world, names
@@ -19,7 +19,7 @@ class TestGroupLabelDataConstructor:
             }
         )
         constructor = GroupLabelDataConstructor(
-            DeckColumnGroup(world.box, "lo"), DeckColumnGroup(world.box, "hi"), "lo_won"
+            DeckColumn(world.box, "lo"), DeckColumn(world.box, "hi"), "lo_won"
         )
 
         [(groups, label)] = constructor.build(chunk, world.binder)
@@ -37,8 +37,8 @@ class TestGroupLabelDataConstructor:
             }
         )
         constructor = GroupLabelDataConstructor(
-            CardColumnGroup("card_uuid"),
-            DeckColumnGroup(world.box, "kingdom_uuid"),
+            CardColumn("card_uuid"),
+            DeckColumn(world.box, "kingdom_uuid"),
             "count",
         )
 
@@ -63,8 +63,8 @@ class TestGroupLabelDataConstructor:
         )
         chunk.loc[len(chunk)] = [world.uuid("Moat"), kingdom, math.nan]
         constructor = GroupLabelDataConstructor(
-            CardColumnGroup("card_uuid"),
-            DeckColumnGroup(world.box, "kingdom_uuid"),
+            CardColumn("card_uuid"),
+            DeckColumn(world.box, "kingdom_uuid"),
             "label",
         )
         lookup = HidingLookup(world.binder, {world.uuid_of("Witch")})
@@ -78,8 +78,8 @@ class TestGroupLabelDataConstructor:
         )
         chunk["y"] = [7]
         constructor = GroupLabelDataConstructor(
-            DeckColumnGroup(world.box, "a"),
-            DeckColumnGroup(world.box, "b"),
+            DeckColumn(world.box, "a"),
+            DeckColumn(world.box, "b"),
             "y",
             label_caster=lambda raw: 0.5,
         )
@@ -96,9 +96,7 @@ class TestGroupPickDataConstructor:
                 "picks": [[world.uuid("Witch"), world.uuid("Moat")]],
             }
         )
-        constructor = GroupPickDataConstructor(
-            DeckColumnGroup(world.box, "pool"), "picks"
-        )
+        constructor = GroupPickDataConstructor(DeckColumn(world.box, "pool"), "picks")
 
         result = constructor.build(chunk, world.binder)
 
@@ -115,14 +113,14 @@ class TestGroupPickDataConstructor:
             }
         )
         constructor = GroupPickDataConstructor(
-            DeckColumnGroup(
+            DeckColumn(
                 world.box,
                 "kingdom",
                 distinct=True,
                 always_included=(world.uuid_of("Copper"), world.uuid_of("Silver")),
             ),
             "picks",
-            context=DeckColumnGroup(world.box, "deck"),
+            context=DeckColumn(world.box, "deck"),
         )
 
         [([options, context], index)] = constructor.build(chunk, world.binder)
@@ -139,9 +137,7 @@ class TestGroupPickDataConstructor:
                 "picks": [[world.uuid("Gold"), "garbage", world.uuid("Chapel")]],
             }
         )
-        constructor = GroupPickDataConstructor(
-            DeckColumnGroup(world.box, "pool"), "picks"
-        )
+        constructor = GroupPickDataConstructor(DeckColumn(world.box, "pool"), "picks")
 
         assert [index for _, index in constructor.build(chunk, world.binder)] == [0]
 
@@ -153,9 +149,7 @@ class TestGroupPickDataConstructor:
                 "picks": [[world.uuid("Moat"), world.uuid("Chapel")]],
             }
         )
-        constructor = GroupPickDataConstructor(
-            DeckColumnGroup(world.box, "pool"), "picks"
-        )
+        constructor = GroupPickDataConstructor(DeckColumn(world.box, "pool"), "picks")
         lookup = HidingLookup(world.binder, {world.uuid_of("Chapel")})
 
         [(options, index)] = constructor.build(chunk, lookup)
@@ -167,8 +161,6 @@ class TestGroupPickDataConstructor:
         chunk = pd.DataFrame(
             {"pool": [world.add_group(["Chapel"])], "picks": [[world.uuid("Chapel")]]}
         )
-        constructor = GroupPickDataConstructor(
-            DeckColumnGroup(world.box, "pool"), "picks"
-        )
+        constructor = GroupPickDataConstructor(DeckColumn(world.box, "pool"), "picks")
 
         assert constructor.build(chunk, world.binder) == []

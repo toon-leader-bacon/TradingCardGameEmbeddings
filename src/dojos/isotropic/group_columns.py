@@ -1,8 +1,8 @@
-"""CardGroup - how one isotropic metric column becomes a list of cards.
+"""GroupColumn - how one isotropic metric column becomes a list of cards.
 
 The isotropic multi-group and pick metrics name their card groups by
 column: a DeckBox group uuid (kingdom_uuid, partial_deck_uuid,
-deck_uuid_lo, ...) or a single card uuid (card_uuid). A CardGroup is a
+deck_uuid_lo, ...) or a single card uuid (card_uuid). A GroupColumn is a
 Strategy that reads one such column of a row and returns the cards the
 split may see, so GroupLabelDataConstructor and GroupPickDataConstructor
 can assemble any [group_0, group_1] input from plain configuration.
@@ -26,7 +26,7 @@ from src.dojos.generic.data_constructors.row_values import (
 from src.schema.card import GenericCard
 
 
-class CardGroup(Protocol):
+class GroupColumn(Protocol):
     """One row column -> the visible cards it names."""
 
     def cards(self, row: pd.Series, lookup: CardLookup) -> List[GenericCard]:
@@ -41,7 +41,7 @@ class CardGroup(Protocol):
 
 
 @dataclass(frozen=True)
-class DeckColumnGroup:
+class DeckColumn:
     """The DeckBox group named by row[column].
 
     deck_box: the box the column's uuids point into; only read.
@@ -59,12 +59,12 @@ class DeckColumnGroup:
     always_included: tuple[UUID, ...] = field(default_factory=tuple)
 
     def cards(self, row: pd.Series, lookup: CardLookup) -> List[GenericCard]:
-        """See CardGroup.cards. Order: the group's own order, then
+        """See GroupColumn.cards. Order: the group's own order, then
         always_included; with distinct (or for always_included) a uuid
         already listed is skipped.
 
         Example:
-            >>> DeckColumnGroup(box, "kingdom_uuid").cards(row, lookup)
+            >>> DeckColumn(box, "kingdom_uuid").cards(row, lookup)
             [<GenericCard Witch>, ...]
         """
         result: List[GenericCard] = []
@@ -88,16 +88,16 @@ class DeckColumnGroup:
 
 
 @dataclass(frozen=True)
-class CardColumnGroup:
+class CardColumn:
     """A one-card group: the card named by row[column]."""
 
     column: str
 
     def cards(self, row: pd.Series, lookup: CardLookup) -> List[GenericCard]:
-        """See CardGroup.cards: [the card], or [] if hidden/unparseable.
+        """See GroupColumn.cards: [the card], or [] if hidden/unparseable.
 
         Example:
-            >>> CardColumnGroup("card_uuid").cards(row, lookup)
+            >>> CardColumn("card_uuid").cards(row, lookup)
             [<GenericCard Witch>]
         """
         card = card_for_uuid(lookup, row[self.column])

@@ -48,7 +48,7 @@ from src.dojos.generic.multi_card_option_selection.dojo import (
 from src.dojos.generic.multi_group_option_selection.dojo import (
     MultiGroupOptionSelectionDojo,
 )
-from src.dojos.isotropic.card_groups import DeckColumnGroup
+from src.dojos.isotropic.group_columns import DeckColumn
 from src.dojos.isotropic.group_pick_data_constructor import GroupPickDataConstructor
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -88,11 +88,11 @@ def base_supply_uuids(card_binder: CardBinder) -> tuple[UUID, ...]:
 
 def _kingdom_supply(
     card_binder: CardBinder, deck_box: DeckLookup, column: str
-) -> DeckColumnGroup:
+) -> DeckColumn:
     """The kingdom group named by column plus the base supply, distinct.
-    Inputs: card_binder, deck_box, column. Output: DeckColumnGroup.
+    Inputs: card_binder, deck_box, column. Output: DeckColumn.
     Side effects: none. Exceptions: as base_supply_uuids."""
-    return DeckColumnGroup(
+    return DeckColumn(
         deck_box,
         column,
         distinct=True,
@@ -154,11 +154,9 @@ class IsotropicOptionPickDojo(MultiCardOptionSelectionDojo):
 
     @classmethod
     @abstractmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """How a row's options are read. Inputs: card_binder, deck_box.
-        Output: DeckColumnGroup. Side effects: none. Exceptions: as
+        Output: DeckColumn. Side effects: none. Exceptions: as
         base_supply_uuids."""
 
 
@@ -170,9 +168,7 @@ class KingdomOpeningBuyDojo(IsotropicOptionPickDojo):
     PICKS_COLUMN = "opening_card_uuids"
 
     @classmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """See IsotropicOptionPickDojo.option_group."""
         return _kingdom_supply(card_binder, deck_box, "kingdom_uuid")
 
@@ -185,11 +181,9 @@ class KingdomVetoDojo(IsotropicOptionPickDojo):
     PICKS_COLUMN = "vetoed_card_uuids"
 
     @classmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """See IsotropicOptionPickDojo.option_group."""
-        return DeckColumnGroup(deck_box, "candidate_pool_uuid", distinct=True)
+        return DeckColumn(deck_box, "candidate_pool_uuid", distinct=True)
 
 
 class IsotropicContextPickDojo(MultiGroupOptionSelectionDojo):
@@ -225,7 +219,7 @@ class IsotropicContextPickDojo(MultiGroupOptionSelectionDojo):
             data_constructor=GroupPickDataConstructor(
                 self.option_group(card_binder, deck_box),
                 self.PICKS_COLUMN,
-                context=DeckColumnGroup(deck_box, "partial_deck_uuid"),
+                context=DeckColumn(deck_box, "partial_deck_uuid"),
             ),
             card_lookup=card_binder,
             holdout=holdout,
@@ -238,12 +232,10 @@ class IsotropicContextPickDojo(MultiGroupOptionSelectionDojo):
 
     @classmethod
     @abstractmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """How a row's options are read; the context is always the
         row's partial deck. Inputs: card_binder, deck_box.
-        Output: DeckColumnGroup. Side effects: none.
+        Output: DeckColumn. Side effects: none.
         Exceptions: ValueError if the binder lacks a card the group
         needs (e.g. a base supply card, see base_supply_uuids)."""
 
@@ -256,9 +248,7 @@ class NextBuyDojo(IsotropicContextPickDojo):
     PICKS_COLUMN = "next_buy_card_uuids"
 
     @classmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """See IsotropicContextPickDojo.option_group."""
         return _kingdom_supply(card_binder, deck_box, "kingdom_uuid")
 
@@ -273,8 +263,6 @@ class NextTrashedCardDojo(IsotropicContextPickDojo):
     PICKS_COLUMN = "next_trashed_card_uuids"
 
     @classmethod
-    def option_group(
-        cls, card_binder: CardBinder, deck_box: DeckLookup
-    ) -> DeckColumnGroup:
+    def option_group(cls, card_binder: CardBinder, deck_box: DeckLookup) -> DeckColumn:
         """See IsotropicContextPickDojo.option_group."""
-        return DeckColumnGroup(deck_box, "partial_deck_uuid", distinct=True)
+        return DeckColumn(deck_box, "partial_deck_uuid", distinct=True)

@@ -260,8 +260,8 @@ rows never straddle TRAIN and VALIDATION.
   whole distribution where `AverageCopiesBoughtDojo` learns the mean. Its kingdom and partial-deck metrics key rows by
   `kingdom_uuid`/`partial_deck_uuid`, which `isotropic/` passes to
   `DeckLabelDataConstructor` as its `deck_uuid_column`. Its two-group and "which
-  card(s)" metrics use `isotropic/`'s own constructors: a `CardGroup`
-  Strategy (`card_groups.py`) reads each group from a row column (a
+  card(s)" metrics use `isotropic/`'s own constructors: a `GroupColumn`
+  Strategy (`group_columns.py`) reads each group from a row column (a
   DeckBox group, optionally distinct or with extra cards such as the
   base supply, or a single card), `GroupLabelDataConstructor` builds
   `([group_0, group_1], float)` for the multi-group binary/regression

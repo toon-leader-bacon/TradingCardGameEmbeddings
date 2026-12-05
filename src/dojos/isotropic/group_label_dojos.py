@@ -60,7 +60,7 @@ from src.dojos.generic.multi_group_binary_classification.group_swap_mod import (
     GroupSwapMod,
 )
 from src.dojos.generic.multi_group_regression.dojo import MultiGroupRegressionDojo
-from src.dojos.isotropic.card_groups import CardColumnGroup, CardGroup, DeckColumnGroup
+from src.dojos.isotropic.group_columns import CardColumn, DeckColumn, GroupColumn
 from src.dojos.isotropic.group_label_data_constructor import GroupLabelDataConstructor
 from src.dojos.mods.mod import Mod
 from src.dojos.mods.mod_pipeline import ModPipeline
@@ -73,7 +73,7 @@ _CARD_UUID_COLUMN = "card_uuid"
 class IsotropicGroupBinaryDojo(MultiGroupBinaryClassificationDojo):
     """[group_0, group_1] in -> one 0/1 label out.
 
-    Subclasses set OUTPUT_PATH and LABEL_COLUMN, implement card_groups
+    Subclasses set OUTPUT_PATH and LABEL_COLUMN, implement group_columns
     (Template Method), and set SYMMETRIC_PAIR when the label is
     "group 0 beat group 1" (adds a train-only GroupSwapMod).
     """
@@ -117,14 +117,14 @@ class IsotropicGroupBinaryDojo(MultiGroupBinaryClassificationDojo):
         Example:
             >>> DeckPairWinnerDojo(binder, HoldoutSpec.no_holdout(), box, 32)
         """
-        group_0, group_1 = self.card_groups(deck_box)
+        column_0, column_1 = self.group_columns(deck_box)
         swap: list[Mod] = (
             [GroupSwapMod(rng_seed=rng_seed)] if self.SYMMETRIC_PAIR else []
         )
         super().__init__(
             path_to_training_data=path_to_training_data or self.OUTPUT_PATH,
             data_constructor=GroupLabelDataConstructor(
-                group_0, group_1, self.LABEL_COLUMN
+                column_0, column_1, self.LABEL_COLUMN
             ),
             card_lookup=card_binder,
             holdout=holdout,
@@ -141,15 +141,15 @@ class IsotropicGroupBinaryDojo(MultiGroupBinaryClassificationDojo):
 
     @classmethod
     @abstractmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
         """How a row's two groups are read, in input order.
-        Inputs: deck_box. Output: (group_0, group_1).
+        Inputs: deck_box. Output: (column_0, column_1).
         Side effects: none. Exceptions: none."""
 
 
 class IsotropicGroupRegressionDojo(MultiGroupRegressionDojo):
     """[group_0, group_1] in -> one number out. Subclasses set
-    OUTPUT_PATH and LABEL_COLUMN and implement card_groups."""
+    OUTPUT_PATH and LABEL_COLUMN and implement group_columns."""
 
     OUTPUT_PATH: ClassVar[Path]
     LABEL_COLUMN: ClassVar[str]
@@ -177,11 +177,11 @@ class IsotropicGroupRegressionDojo(MultiGroupRegressionDojo):
         Example:
             >>> WinningDeckCountDojo(binder, HoldoutSpec.no_holdout(), box, 32)
         """
-        group_0, group_1 = self.card_groups(deck_box)
+        column_0, column_1 = self.group_columns(deck_box)
         super().__init__(
             path_to_training_data=path_to_training_data or self.OUTPUT_PATH,
             data_constructor=GroupLabelDataConstructor(
-                group_0, group_1, self.LABEL_COLUMN
+                column_0, column_1, self.LABEL_COLUMN
             ),
             card_lookup=card_binder,
             holdout=holdout,
@@ -198,27 +198,27 @@ class IsotropicGroupRegressionDojo(MultiGroupRegressionDojo):
 
     @classmethod
     @abstractmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
         """How a row's two groups are read, in input order.
-        Inputs: deck_box. Output: (group_0, group_1).
+        Inputs: deck_box. Output: (column_0, column_1).
         Side effects: none. Exceptions: none."""
 
 
-def _deck_pair(deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
+def _deck_pair(deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
     """(deck_uuid_lo's deck, deck_uuid_hi's deck). Inputs: deck_box.
-    Output: the two groups. Side effects: none. Exceptions: none."""
+    Output: the two group columns. Side effects: none. Exceptions: none."""
     return (
-        DeckColumnGroup(deck_box, "deck_uuid_lo"),
-        DeckColumnGroup(deck_box, "deck_uuid_hi"),
+        DeckColumn(deck_box, "deck_uuid_lo"),
+        DeckColumn(deck_box, "deck_uuid_hi"),
     )
 
 
-def _card_in_kingdom(deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
+def _card_in_kingdom(deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
     """([card_uuid's card], kingdom_uuid's kingdom). Inputs: deck_box.
-    Output: the two groups. Side effects: none. Exceptions: none."""
+    Output: the two group columns. Side effects: none. Exceptions: none."""
     return (
-        CardColumnGroup(_CARD_UUID_COLUMN),
-        DeckColumnGroup(deck_box, _KINGDOM_UUID_COLUMN),
+        CardColumn(_CARD_UUID_COLUMN),
+        DeckColumn(deck_box, _KINGDOM_UUID_COLUMN),
     )
 
 
@@ -231,8 +231,8 @@ class DeckPairWinnerDojo(IsotropicGroupBinaryDojo):
     SYMMETRIC_PAIR = True
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return _deck_pair(deck_box)
 
 
@@ -245,8 +245,8 @@ class MidGameDeckPairWinnerDojo(IsotropicGroupBinaryDojo):
     SYMMETRIC_PAIR = True
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return _deck_pair(deck_box)
 
 
@@ -258,11 +258,11 @@ class EventualWinDojo(IsotropicGroupBinaryDojo):
     LABEL_COLUMN = "player_wins"
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return (
-            DeckColumnGroup(deck_box, "partial_deck_uuid"),
-            DeckColumnGroup(deck_box, _KINGDOM_UUID_COLUMN),
+            DeckColumn(deck_box, "partial_deck_uuid"),
+            DeckColumn(deck_box, _KINGDOM_UUID_COLUMN),
         )
 
 
@@ -274,11 +274,11 @@ class OpeningBuyOutcomeDojo(IsotropicGroupBinaryDojo):
     LABEL_COLUMN = "won"
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return (
-            DeckColumnGroup(deck_box, "opening_group_uuid"),
-            DeckColumnGroup(deck_box, _KINGDOM_UUID_COLUMN),
+            DeckColumn(deck_box, "opening_group_uuid"),
+            DeckColumn(deck_box, _KINGDOM_UUID_COLUMN),
         )
 
 
@@ -291,8 +291,8 @@ class WinningDeckMembershipDojo(IsotropicGroupBinaryDojo):
     SPLIT_GROUP_COLUMN = _KINGDOM_UUID_COLUMN
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return _card_in_kingdom(deck_box)
 
 
@@ -305,8 +305,8 @@ class KingdomEndingPileDojo(IsotropicGroupBinaryDojo):
     SPLIT_GROUP_COLUMN = _KINGDOM_UUID_COLUMN
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupBinaryDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupBinaryDojo.group_columns."""
         return _card_in_kingdom(deck_box)
 
 
@@ -319,8 +319,8 @@ class WinningDeckCountDojo(IsotropicGroupRegressionDojo):
     SPLIT_GROUP_COLUMN = _KINGDOM_UUID_COLUMN
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupRegressionDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupRegressionDojo.group_columns."""
         return _card_in_kingdom(deck_box)
 
 
@@ -333,9 +333,9 @@ class DeckCardSetCopyCountDojo(IsotropicGroupRegressionDojo):
     SPLIT_GROUP_COLUMN = "deck_set_uuid"
 
     @classmethod
-    def card_groups(cls, deck_box: DeckLookup) -> tuple[CardGroup, CardGroup]:
-        """See IsotropicGroupRegressionDojo.card_groups."""
+    def group_columns(cls, deck_box: DeckLookup) -> tuple[GroupColumn, GroupColumn]:
+        """See IsotropicGroupRegressionDojo.group_columns."""
         return (
-            CardColumnGroup(_CARD_UUID_COLUMN),
-            DeckColumnGroup(deck_box, "deck_set_uuid"),
+            CardColumn(_CARD_UUID_COLUMN),
+            DeckColumn(deck_box, "deck_set_uuid"),
         )
