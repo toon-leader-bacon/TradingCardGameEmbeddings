@@ -8,6 +8,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.data_refinement.deck_box import deck_box_catalog
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
@@ -43,6 +44,8 @@ def level_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CardBinder:
     ]
     stamped_deck_box(decks, binder, tmp_path)
 
+    # No custom boxes: the real ones must never be read here
+    monkeypatch.setattr(deck_box_catalog, "_CUSTOM_BOXES", {})
     monkeypatch.setattr(
         CardBinder, "default_output_path", lambda game: tmp_path / f"{game.value}.jsonl"
     )
@@ -53,7 +56,9 @@ def level_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CardBinder:
         CardSnapshot, "default_directory", lambda game: tmp_path / "cards" / game.value
     )
     monkeypatch.setattr(
-        DeckSnapshot, "default_directory", lambda game: tmp_path / "decks" / game.value
+        DeckSnapshot,
+        "default_directory",
+        lambda game, box="main": tmp_path / "decks" / game.value / box,
     )
     monkeypatch.setattr(
         ChunkSnapshot,
@@ -69,10 +74,38 @@ def test_builds_every_snapshot(
     script.build_game(GameId.MTG, force=False)
 
     assert (tmp_path / "cards" / "mtg" / "cards.arrow").exists()
-    assert (tmp_path / "decks" / "mtg" / "decks.arrow").exists()
+    assert (tmp_path / "decks" / "mtg" / "main" / "decks.arrow").exists()
     for kind in ("field", "whole_card"):
         for name in ("chunks.arrow", "keys.arrow", "card_chunks.arrow"):
             assert (tmp_path / "chunks" / "mtg" / kind / name).exists()
+
+
+def test_a_custom_box_gets_its_own_deck_snapshot(
+    script: ModuleType,
+    level_one: CardBinder,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    custom = tmp_path / "custom"
+    custom.mkdir()
+    decks = [
+        GenericDeck(uuid4(), GameId.MTG, "pool", list(level_one.all_uuids(GameId.MTG)))
+    ]
+    stamped_deck_box(decks, level_one, custom)
+    monkeypatch.setattr(
+        deck_box_catalog,
+        "_CUSTOM_BOXES",
+        {
+            "replay_data": deck_box_catalog._CustomBox(
+                custom / "mtg.db", frozenset({GameId.MTG})
+            )
+        },
+    )
+
+    script.build_game(GameId.MTG, force=False)
+
+    assert (tmp_path / "decks" / "mtg" / "main" / "decks.arrow").exists()
+    assert (tmp_path / "decks" / "mtg" / "replay_data" / "decks.arrow").exists()
 
 
 def test_a_second_run_skips_current_snapshots(
@@ -86,7 +119,7 @@ def test_a_second_run_skips_current_snapshots(
     assert "mtg: card snapshot is current" in messages
     assert "mtg: field chunk snapshot is current" in messages
     assert "mtg: whole_card chunk snapshot is current" in messages
-    assert "mtg: deck snapshot is current" in messages
+    assert "mtg: main deck snapshot is current" in messages
 
 
 def test_force_rebuilds(

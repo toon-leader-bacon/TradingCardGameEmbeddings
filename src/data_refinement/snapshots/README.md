@@ -15,8 +15,10 @@ Per game, under `data/derived/` (not in git):
   it), ordered by `nocab_uuid` bytes. Columns: `nocab_uuid
   fixed_size_binary(16)` and `is_unknown bool`.
 - **Deck snapshot**, `deck_snapshots/<game>/decks.arrow`: one row per deck
-  of the game's published deck box (`data/final/decks/<game>.db`),
-  ordered by deck `nocab_uuid` bytes. Columns: `nocab_uuid
+  of the game's published deck box (`data/final/decks/<game>.db`); a
+  custom catalog box's (`../deck_box/deck_box_catalog.py`) lives under
+  `deck_snapshots/<game>/<box>/` (`DeckSnapshot.default_directory(game,
+  box)`). Each is ordered by deck `nocab_uuid` bytes. Columns: `nocab_uuid
   fixed_size_binary(16)` and `cards list<struct<card_index: uint16,
   count: uint8>>`, with one entry per distinct card, ascending by
   index. A deck's name and provenance are not kept.

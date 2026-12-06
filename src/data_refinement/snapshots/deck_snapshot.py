@@ -20,6 +20,7 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.deck_box.deck_lookup import DeckLookup
 from src.data_refinement.snapshots.arrow_files import fixed_width_bytes_of
 from src.data_refinement.snapshots.card_snapshot import (
@@ -96,18 +97,22 @@ class DeckSnapshot:
         return len(self.deck_uuid_bytes)
 
     @staticmethod
-    def default_directory(source_game: GameId) -> Path:
-        """Where source_game's deck snapshot lives:
-        data/derived/deck_snapshots/<game>/.
+    def default_directory(source_game: GameId, box: str = MAIN_BOX) -> Path:
+        """Where the snapshot of source_game's decks in the catalog box
+        named box lives: data/derived/deck_snapshots/<game>/ for the main
+        box, <game>/<box>/ for a custom one.
 
-        Inputs: source_game. Output: Path. Side effects: none.
-        Exceptions: none.
+        Inputs: source_game, box (a deck box catalog name).
+        Output: Path. Side effects: none. Exceptions: none.
 
         Example:
-            >>> DeckSnapshot.default_directory(GameId.MTG)
-            PosixPath('data/derived/deck_snapshots/mtg')
+            >>> DeckSnapshot.default_directory(GameId.DOMINION, "isotropic")
+            PosixPath('data/derived/deck_snapshots/dominion/isotropic')
         """
-        return SNAPSHOT_ROOT / "deck_snapshots" / source_game.value
+        result = SNAPSHOT_ROOT / "deck_snapshots" / source_game.value
+        if box != MAIN_BOX:
+            result = result / box
+        return result
 
     @classmethod
     def open(

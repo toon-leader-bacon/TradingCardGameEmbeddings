@@ -14,7 +14,8 @@ the resident metric dojos (`plans/resident_metric_dojos.md`).
   catalog name (`../../data_refinement/deck_box/deck_box_catalog.py`).
   `DeckSourceId.main(game)` is the game's main box (full, completed decks
   only); `deck_box_path()` asks the catalog for the live box's path
-  (`KeyError` for an unknown name); `label()` is `"mtg"` or `"mtg/<box>"`
+  (`KeyError` for an unknown name); `snapshot_directory()` is where its
+  deck snapshot lives (`<game>/` or `<game>/<box>/`); `label()` is `"mtg"` or `"mtg/<box>"`
   for logs and errors. A plain value: it opens nothing. Its own module
   because the dojo contract (`ResidentDojo.deck_sources()`) names it.
 - `deck_table.py`:
@@ -37,8 +38,8 @@ the resident metric dojos (`plans/resident_metric_dojos.md`).
     StageManager and closes the registry to new sources. It refuses a
     game outside the run (before any I/O), a deck snapshot over another
     card snapshot than the run's, and a new source after `built()`.
-  - `DeckSnapshotShelf`: what opens deck snapshots and deck splits once
-    per process; `CardShelf` (`../../training/dojo_recipes/`) satisfies
+  - `DeckSnapshotShelf`: what opens deck snapshots (per game and box)
+    and deck splits once per process; `CardShelf` (`../../training/dojo_recipes/`) satisfies
     it.
 - `card_row_index.py`: `CardRowIndex.of(card_snapshots)` holds each
   game's card uuids as sorted 16-byte keys (`CardSnapshot.uuid_bytes`,

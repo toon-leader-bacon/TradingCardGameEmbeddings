@@ -48,6 +48,7 @@ from uuid import UUID
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.metrics.parquet_builder import ParquetBuilder
@@ -73,6 +74,9 @@ class DeckCardMaskMetric(ABC):
     SOURCE_GAME: ClassVar[GameId]
     LABEL_VALUES: ClassVar[tuple[str, ...]]
     DEFAULT_OUTPUT_PATH: ClassVar[Path]
+    # The deck box catalog name of the box its decks are written into
+    # (stamped in the output's footer); a family with its own box overrides
+    DECK_BOX: ClassVar[str] = MAIN_BOX
 
     def __init__(
         self,
@@ -116,6 +120,7 @@ class DeckCardMaskMetric(ABC):
                 game=self.SOURCE_GAME,
                 card_binder_version=card_lookup.version_for(self.SOURCE_GAME),
                 requires_deck_box=True,
+                deck_box=self.DECK_BOX,
             ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -54,6 +54,7 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.metrics.parquet_builder import ParquetBuilder
 from src.data_refinement.seventeenlands.game_data.game_data_chunk import (
     GameDataChunk,
@@ -113,7 +114,9 @@ class GameDeckLabelMetric(ABC):
                     (self.LABEL_COLUMN, self.LABEL_TYPE),
                 ]
             ),
-            dataclasses.replace(version_metadata, requires_deck_box=True),
+            dataclasses.replace(
+                version_metadata, requires_deck_box=True, deck_box=MAIN_BOX
+            ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)
         self._writer = ParquetBuilder(self._output_path, output_schema)

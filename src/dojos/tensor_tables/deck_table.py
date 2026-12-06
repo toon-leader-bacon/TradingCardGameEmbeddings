@@ -31,6 +31,7 @@ from typing import Mapping, NamedTuple, Protocol
 import numpy as np
 import torch
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp
@@ -55,11 +56,15 @@ class DeckSnapshotShelf(Protocol):
     """What opens deck snapshots and their splits once per process
     (CardShelf, from the training layer, satisfies it)."""
 
-    def deck_snapshot(self, game: GameId, deck_box_path: Path) -> DeckSnapshot:
-        """game's main deck snapshot, opened once and checked against the
-        live box at deck_box_path and game's card snapshot.
+    def deck_snapshot(
+        self, game: GameId, deck_box_path: Path, box: str = MAIN_BOX
+    ) -> DeckSnapshot:
+        """game's deck snapshot of the catalog box named box (from
+        DeckSnapshot.default_directory(game, box)), opened once and
+        checked against the live box at deck_box_path and game's card
+        snapshot.
 
-        Inputs: game, deck_box_path. Output: DeckSnapshot.
+        Inputs: game, deck_box_path, box. Output: DeckSnapshot.
         Side effects: opens the box and maps the snapshot (first call).
         Exceptions: FileNotFoundError for a missing box;
             StaleSnapshotError for a missing or stale snapshot.
@@ -354,7 +359,9 @@ class DeckTables:
         self._require_new_source_allowed(source)
 
         # Open the snapshot and its split, checked against the run's cards
-        snapshot = self._shelf.deck_snapshot(source.game, source.deck_box_path())
+        snapshot = self._shelf.deck_snapshot(
+            source.game, source.deck_box_path(), source.box
+        )
         self._require_run_cards(source, snapshot)
         split_index = self._shelf.deck_split_index(snapshot, self._holdout)
 

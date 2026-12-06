@@ -5,6 +5,8 @@ for one run share them."""
 from pathlib import Path
 from typing import Sequence
 
+from src.data_refinement.deck_box import deck_box_catalog
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_binder.multi_game_card_lookup import MultiGameCardLookup
 from src.data_refinement.deck_box.deck_box import DeckBox
@@ -40,7 +42,7 @@ class CardShelf:
         self._card_binders: dict[GameId, CardBinder] = {}
         self._deck_boxes: dict[Path, DeckBox] = {}
         self._card_snapshots: dict[GameId, CardSnapshot] = {}
-        self._deck_snapshots: dict[tuple[GameId, Path], DeckSnapshot] = {}
+        self._deck_snapshots: dict[tuple[GameId, Path, str], DeckSnapshot] = {}
         self._deck_split_indices: dict[
             tuple[DeckSnapshotStamp, str], DeckSplitIndex
         ] = {}
@@ -137,31 +139,48 @@ class CardShelf:
             )
         return self._card_snapshots[game]
 
-    def deck_snapshot(self, game: GameId, deck_box_path: Path) -> DeckSnapshot:
-        """game's deck snapshot from DeckSnapshot.default_directory, opened
+    def deck_snapshot(
+        self, game: GameId, deck_box_path: Path, box: str = MAIN_BOX
+    ) -> DeckSnapshot:
+        """game's deck snapshot of the catalog box named box, from
+        DeckSnapshot.default_directory(game, box), opened
         on first request and checked against the deck box at deck_box_path
         (opened through deck_box(path)) and game's card snapshot. Checking
         both levels here, at dojo construction, fails a run before
         preflight rather than mid-training.
 
         Inputs: game; deck_box_path (the published box the snapshot was
-            built from). Output: DeckSnapshot.
+            built from: any path for the main box, e.g. a teacher's
+            override; the catalog's own for a custom box); box (its
+            catalog name, default the main box).
+        Output: DeckSnapshot.
         Side effects: as card_snapshot and deck_box; on first call per
-            (game, deck_box_path) counts the box's decks (about 48 s cold
-            on MTG) and maps the snapshot.
-        Exceptions: FileNotFoundError if the deck box (or binder) is
+            (game, deck_box_path, box) counts the box's decks (about 48 s
+            cold on MTG) and maps the snapshot.
+        Exceptions: KeyError for a box the catalog does not hold for game;
+            ValueError for a custom box at a path other than the
+            catalog's; FileNotFoundError if the deck box (or binder) is
             missing; StaleSnapshotError if a snapshot file is missing or
             stale.
 
         Example:
             >>> CardShelf().deck_snapshot(GameId.MTG, DeckBox.default_output_path(GameId.MTG))
         """
-        key = (game, deck_box_path)
+        # Validate: a custom box is read only from its catalog path
+        catalog_path = deck_box_catalog.deck_box_path(game, box)
+        if box != MAIN_BOX and deck_box_path != catalog_path:
+            raise ValueError(
+                f"the {box} deck box lives at {catalog_path}, not {deck_box_path}"
+            )
+
+        key = (game, deck_box_path, box)
         if key not in self._deck_snapshots:
             # Level 1 first (its own clear error), then level 2 against it
             deck_box = self.deck_box(deck_box_path)
             self._deck_snapshots[key] = DeckSnapshot.open(
-                DeckSnapshot.default_directory(game), self.card_snapshot(game), deck_box
+                DeckSnapshot.default_directory(game, box),
+                self.card_snapshot(game),
+                deck_box,
             )
         return self._deck_snapshots[key]
 

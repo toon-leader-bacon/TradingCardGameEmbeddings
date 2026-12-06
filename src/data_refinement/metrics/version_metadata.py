@@ -43,12 +43,15 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from src.data_refinement.deck_box.deck_box_catalog import require_box_of
 from src.schema.game_id import GameId
 
 _GAME_KEY = b"game"
 _CARD_BINDER_VERSION_KEY = b"card_binder_version"
 _REQUIRES_DECK_BOX_KEY = b"requires_deck_box"
 _CARD_BINDER_VERSIONS_KEY = b"card_binder_versions"
+_DECK_BOX_KEY = b"deck_box"
+_DECK_BOXES_KEY = b"deck_boxes"
 _TRUE_BYTES = b"1"
 _FALSE_BYTES = b"0"
 
@@ -58,15 +61,40 @@ class MetricVersionMetadata:
     """Which CardBinder snapshot a metric output was built from, and
     whether checking it fully also requires a DeckBox.
 
+    deck_box: the deck box catalog name the output's deck ids point into
+        (deck_box_catalog.py), one holding game's decks. Every writer with
+        requires_deck_box sets it, but a footer only requires the reverse
+        (a name implies requires_deck_box): a file written before the name
+        existed reads back with None, and a reader that needs the box
+        refuses it. None for every file without deck ids.
+
     Inputs: none (data holder).
     Output: n/a.
     Side effects: none.
-    Exceptions: none.
+    Exceptions: ValueError for a deck_box without requires_deck_box, a
+        name the catalog does not know, or a box holding none of game's
+        decks.
     """
 
     game: GameId
     card_binder_version: str
     requires_deck_box: bool = False
+    deck_box: str | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a box name without requires_deck_box, outside the
+        catalog, or holding none of game's decks.
+
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
+        if self.deck_box is None:
+            return
+        if not self.requires_deck_box:
+            raise ValueError(
+                f"deck_box {self.deck_box!r} is set but requires_deck_box is not"
+            )
+        require_box_of(self.game, self.deck_box)
 
 
 @dataclass(frozen=True)
@@ -85,15 +113,30 @@ class MultiGameVersionMetadata:
     """
 
     card_binder_versions: Mapping[GameId, str]
+    deck_boxes: Mapping[GameId, str] = MappingProxyType({})
 
     def __post_init__(self) -> None:
-        """Copy the mapping into a read-only view, so a caller's later
-        edits to its own dict cannot change this record."""
+        """Copy the mappings into read-only views, so a caller's later
+        edits to its own dicts cannot change this record; refuse a box
+        name outside the catalog, holding none of its game's decks, or for
+        a game without a version.
+
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
         object.__setattr__(
             self,
             "card_binder_versions",
             MappingProxyType(dict(self.card_binder_versions)),
         )
+        object.__setattr__(self, "deck_boxes", MappingProxyType(dict(self.deck_boxes)))
+        for game, box in self.deck_boxes.items():
+            if game not in self.card_binder_versions:
+                raise ValueError(
+                    f"deck box {box!r} named for {game.value}, a game "
+                    "without a card binder version"
+                )
+            require_box_of(game, box)
 
 
 def schema_with_version_metadata(
@@ -127,6 +170,8 @@ def schema_with_version_metadata(
             _TRUE_BYTES if metadata.requires_deck_box else _FALSE_BYTES
         ),
     }
+    if metadata.deck_box is not None:
+        new_metadata[_DECK_BOX_KEY] = metadata.deck_box.encode("utf-8")
     return schema.with_metadata(new_metadata)
 
 
@@ -207,6 +252,7 @@ def metadata_from_schema(schema: pa.Schema) -> MetricVersionMetadata | None:
         game=GameId(raw_metadata[_GAME_KEY].decode("utf-8")),
         card_binder_version=raw_metadata[_CARD_BINDER_VERSION_KEY].decode("utf-8"),
         requires_deck_box=raw_metadata.get(_REQUIRES_DECK_BOX_KEY) == _TRUE_BYTES,
+        deck_box=_optional_text(raw_metadata.get(_DECK_BOX_KEY)),
     )
 
 
@@ -254,9 +300,13 @@ def schema_with_multi_game_versions(
         game.value: version for game, version in metadata.card_binder_versions.items()
     }
     stamp = json.dumps(versions, sort_keys=True).encode("utf-8")
-    return schema.with_metadata(
-        {**(schema.metadata or {}), _CARD_BINDER_VERSIONS_KEY: stamp}
-    )
+    new_metadata = {**(schema.metadata or {}), _CARD_BINDER_VERSIONS_KEY: stamp}
+    if metadata.deck_boxes:
+        boxes = {game.value: box for game, box in metadata.deck_boxes.items()}
+        new_metadata[_DECK_BOXES_KEY] = json.dumps(boxes, sort_keys=True).encode(
+            "utf-8"
+        )
+    return schema.with_metadata(new_metadata)
 
 
 def write_dataframe_with_multi_game_versions(
@@ -309,8 +359,38 @@ def multi_game_versions_from_schema(
             isinstance(version, str) for version in stored.values()
         ):
             raise ValueError("not an object of strings")
+        versions = {GameId(game): version for game, version in stored.items()}
         return MultiGameVersionMetadata(
-            {GameId(game): version for game, version in stored.items()}
+            versions, _stored_deck_boxes(raw_metadata.get(_DECK_BOXES_KEY))
         )
     except ValueError as error:
         raise ValueError(f"bad stored card_binder_versions: {error}") from error
+
+
+def _optional_text(raw: bytes | None) -> str | None:
+    """raw decoded as UTF-8, or None.
+
+    Private helper - single caller is metadata_from_schema.
+    Inputs: raw. Output: str or None. Side effects: none.
+    Exceptions: UnicodeDecodeError (a ValueError).
+    """
+    return None if raw is None else raw.decode("utf-8")
+
+
+def _stored_deck_boxes(raw: bytes | None) -> dict[GameId, str]:
+    """The stored per-game deck box names ({} when absent).
+
+    Private helper - single caller is multi_game_versions_from_schema.
+    Inputs: raw (the JSON bytes or None). Output: game -> box name.
+    Side effects: none.
+    Exceptions: ValueError for JSON that is not an object of strings
+        keyed by known games.
+    """
+    if raw is None:
+        return {}
+    stored = json.loads(raw.decode("utf-8"))
+    if not isinstance(stored, dict) or not all(
+        isinstance(box, str) for box in stored.values()
+    ):
+        raise ValueError("deck_boxes is not an object of strings")
+    return {GameId(game): box for game, box in stored.items()}

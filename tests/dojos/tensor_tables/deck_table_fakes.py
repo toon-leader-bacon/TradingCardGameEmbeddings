@@ -71,7 +71,9 @@ class FakeShelf:
         self._splits = splits
         self.calls = 0
 
-    def deck_snapshot(self, game: GameId, path: Path) -> DeckSnapshot:
+    def deck_snapshot(
+        self, game: GameId, path: Path, box: str = "main"
+    ) -> DeckSnapshot:
         self.calls += 1
         return self._snapshot
 

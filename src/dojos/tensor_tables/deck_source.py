@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from src.data_refinement.deck_box import deck_box_catalog
+from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.schema.game_id import GameId
 
 
@@ -43,6 +44,18 @@ class DeckSourceId(NamedTuple):
             PosixPath('data/final/decks/mtg.db')
         """
         return deck_box_catalog.deck_box_path(self.game, self.box)
+
+    def snapshot_directory(self) -> Path:
+        """Where this source's deck snapshot lives
+        (DeckSnapshot.default_directory).
+
+        Inputs: none. Output: Path. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> DeckSourceId(GameId.DOMINION, "isotropic").snapshot_directory()
+            PosixPath('data/derived/deck_snapshots/dominion/isotropic')
+        """
+        return DeckSnapshot.default_directory(self.game, self.box)
 
     def label(self) -> str:
         """The source as text, for logs, records and errors: "<game>" for a

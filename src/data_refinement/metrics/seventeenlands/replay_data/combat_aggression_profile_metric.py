@@ -20,6 +20,7 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import REPLAY_DATA_BOX
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.metrics.parquet_builder import ParquetBuilder
 from src.data_refinement.seventeenlands.chunk_decks import ChunkDecks
@@ -81,7 +82,9 @@ class CombatAggressionProfileMetric:
         self._output_path = output_path
         schema = schema_with_version_metadata(
             _OUTPUT_SCHEMA,
-            dataclasses.replace(version_metadata, requires_deck_box=True),
+            dataclasses.replace(
+                version_metadata, requires_deck_box=True, deck_box=REPLAY_DATA_BOX
+            ),
         )
         output_path.parent.mkdir(parents=True, exist_ok=True)
         self._writer = ParquetBuilder(output_path, schema)

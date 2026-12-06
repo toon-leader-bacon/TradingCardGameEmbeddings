@@ -36,7 +36,7 @@ def published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         CardSnapshot, "default_directory", lambda game: tmp_path / "cards"
     )
     monkeypatch.setattr(
-        DeckSnapshot, "default_directory", lambda game: tmp_path / "decks"
+        DeckSnapshot, "default_directory", lambda game, box="main": tmp_path / "decks"
     )
     return tmp_path / "mtg.db"
 
@@ -60,10 +60,18 @@ class TestDeckSnapshot:
         self, published: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr(
-            DeckSnapshot, "default_directory", lambda game: published.parent / "none"
+            DeckSnapshot,
+            "default_directory",
+            lambda game, box="main": published.parent / "none",
         )
         with pytest.raises(StaleSnapshotError, match="build_training_snapshots"):
             CardShelf().deck_snapshot(GameId.MTG, published)
+
+    def test_a_custom_box_away_from_its_catalog_path_is_refused(
+        self, published: Path
+    ) -> None:
+        with pytest.raises(ValueError, match="replay_data deck box lives at"):
+            CardShelf().deck_snapshot(GameId.MTG, published, "replay_data")
 
 
 class TestDeckSplitIndex:

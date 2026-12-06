@@ -21,6 +21,7 @@ from typing import ClassVar
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import ISOTROPIC_BOX
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.metrics.isotropic.summary.row_utils import (
@@ -87,6 +88,7 @@ class DeckPairWinnerMetric:
                 game=GameId.DOMINION,
                 card_binder_version=card_binder.version_for(GameId.DOMINION),
                 requires_deck_box=True,
+                deck_box=ISOTROPIC_BOX,
             ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -30,6 +30,7 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.metrics.seventeenlands.count_table import (
     write_count_table,
 )
@@ -82,7 +83,7 @@ class OnPlayWinRateSensitivityByDeckMetric:
         Exceptions: none.
         """
         self._version_metadata = dataclasses.replace(
-            version_metadata, requires_deck_box=True
+            version_metadata, requires_deck_box=True, deck_box=MAIN_BOX
         )
         self._output_path = output_path
         self._tallies: dict[UUID, npt.NDArray[np.int64]] = {}

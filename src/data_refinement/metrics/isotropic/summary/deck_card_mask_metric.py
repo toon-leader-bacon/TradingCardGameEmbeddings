@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import ClassVar
 from uuid import UUID
 
+from src.data_refinement.deck_box.deck_box_catalog import ISOTROPIC_BOX
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.metrics.generic.deck_card_mask_metric import (
@@ -120,6 +121,7 @@ class WinningDeckMaskedCardMetric(DeckCardMaskMetric):
     """
 
     SOURCE_GAME = GameId.DOMINION
+    DECK_BOX = ISOTROPIC_BOX
     LABEL_VALUES: ClassVar[tuple[str, ...]] = _default_label_values()
     DEFAULT_OUTPUT_PATH = Path(
         "data/metrics/isotropic/winning_deck_masked_card.parquet"

@@ -180,3 +180,45 @@ class TestMultiGameVersions:
         versions[GameId.MTG] = "v2"
 
         assert dict(metadata.card_binder_versions) == {GameId.GWENT: "v1"}
+
+
+class TestDeckBoxNames:
+    def test_a_box_name_round_trips(self) -> None:
+        metadata = MetricVersionMetadata(
+            GameId.DOMINION, "v1", requires_deck_box=True, deck_box="isotropic"
+        )
+        assert metadata_from_schema(
+            schema_with_version_metadata(_SCHEMA, metadata)
+        ) == (metadata)
+
+    def test_a_legacy_deck_file_has_no_box_name(self) -> None:
+        metadata = MetricVersionMetadata(GameId.MTG, "v1", requires_deck_box=True)
+        read = metadata_from_schema(schema_with_version_metadata(_SCHEMA, metadata))
+        assert read is not None and read.deck_box is None
+
+    def test_a_box_name_needs_requires_deck_box(self) -> None:
+        with pytest.raises(ValueError, match="requires_deck_box"):
+            MetricVersionMetadata(GameId.MTG, "v1", deck_box="main")
+
+    def test_a_name_outside_the_catalog_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="catalog"):
+            MetricVersionMetadata(
+                GameId.MTG, "v1", requires_deck_box=True, deck_box="x"
+            )
+
+    def test_a_box_of_another_game_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="holds no mtg decks"):
+            MetricVersionMetadata(
+                GameId.MTG, "v1", requires_deck_box=True, deck_box="isotropic"
+            )
+
+    def test_multi_game_box_names_round_trip(self) -> None:
+        metadata = MultiGameVersionMetadata(
+            {GameId.MTG: "v1", GameId.GWENT: "v2"}, {GameId.MTG: "main"}
+        )
+        schema = schema_with_multi_game_versions(_SCHEMA, metadata)
+        assert multi_game_versions_from_schema(schema) == metadata
+
+    def test_a_multi_game_box_for_a_game_without_a_version_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="without a card binder version"):
+            MultiGameVersionMetadata({GameId.MTG: "v1"}, {GameId.GWENT: "main"})
