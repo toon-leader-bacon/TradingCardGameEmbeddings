@@ -85,7 +85,9 @@ deck tables (step 5 of `plans/resident_training.md`).
   refuses a phase that does not fit. `enter(window)` benches every unit
   leaving the device, across all dojos, before loading any, moving a
   head's optimizer state with it, and deck tables likewise; `tiers()`
-  says where each unit is. Several windows and staging on a side stream
+  says where each unit is; `planned_bytes(window)` is the fixed part
+  plus the window's resident units (what the budget is checked against)
+  and `budget_bytes` the budget. Several windows and staging on a side stream
   come later behind the same interface.
 
 - `resident_run_config.py`: `parse_resident_run_config(document,
@@ -254,8 +256,11 @@ ledger. A round:
    normalized losses; the `RoundReport`'s `step` is the phase's step
    attempts.
 4. Notify the listeners (and `ResidentRunListener`s with the round's
-   tiers and peak VRAM), save a new phase best (as the object trainer:
-   `is_better_round` over the diet dojos) and `latest/`.
+   tiers and peak VRAM); on CUDA, log the round's peak allocated and
+   reserved VRAM beside the window's planned bytes and the budget (the
+   peak is reset when a phase enters its window and after each round,
+   so it measures training only). Save a new phase best (as the object
+   trainer: `is_better_round` over the diet dojos) and `latest/`.
 5. Reset heads by their policies (after saving, so a checkpoint holds
    the heads its round scored); a reset head gets a fresh optimizer.
 

@@ -138,19 +138,43 @@ class StageManager:
 
         # Validate: known dojos, and the window fits
         self._require_known(result)
-        resident = sum(
-            self._sizes[unit]
-            for unit, tier in self._target_tiers(result).items()
-            if tier is StageTier.DEVICE
-        )
-        if self._fixed + resident > self._budget:
+        planned = self.planned_bytes(result)
+        if planned > self._budget:
             raise ValueError(
-                f"phase {phase.name!r} needs {resident} bytes of units (dojo parts "
-                f"and deck tables) beside "
-                f"{self._fixed} fixed, over the {self._budget} byte budget; "
-                "several windows per phase are not built yet"
+                f"phase {phase.name!r} needs {planned - self._fixed} bytes of units "
+                f"(dojo parts and deck tables) beside {self._fixed} fixed, over the "
+                f"{self._budget} byte budget; several windows per phase are not "
+                "built yet"
             )
         return (result,)
+
+    @property
+    def budget_bytes(self) -> int:
+        """The VRAM budget. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        return self._budget
+
+    def planned_bytes(self, window: StageWindow) -> int:
+        """The device bytes window plans for: the fixed part plus every
+        unit it makes resident (from shapes; what the budget is checked
+        against).
+
+        Inputs: window (of built dojos).
+        Output: int bytes.
+        Side effects: none.
+        Exceptions: ValueError if window names a dojo that is not built.
+
+        Example:
+            >>> stage.planned_bytes(window) <= stage.budget_bytes
+            True
+        """
+        self._require_known(window)
+        resident = sum(
+            self._sizes[unit]
+            for unit, tier in self._target_tiers(window).items()
+            if tier is StageTier.DEVICE
+        )
+        return self._fixed + resident
 
     def enter(self, window: StageWindow) -> None:
         """Make window resident and bench every other unit: every bench

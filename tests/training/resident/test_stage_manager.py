@@ -158,6 +158,15 @@ class TestWindows:
         with pytest.raises(ValueError, match="not built"):
             _manager().windows(_phase("a", "nobody"), frozenset())
 
+    def test_planned_bytes_are_the_fixed_part_and_the_window_units(self) -> None:
+        stage = _manager(tables={MTG: 700}, reads={"a": frozenset({MTG})})
+        window = StageWindow(frozenset({"a", "b"}), frozenset({"held"}))
+
+        # fixed 100; a 1296 and the MTG table 700; b 2300; held 496
+        assert stage.planned_bytes(window) == 100 + 1296 + 700 + 2300 + 496
+        assert stage.planned_bytes(StageWindow(frozenset(), frozenset())) == 100
+        assert stage.budget_bytes == 10_000
+
 
 class TestEnter:
     def test_loads_the_window(self) -> None:

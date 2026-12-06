@@ -56,6 +56,7 @@ from src.training.resident.stage_manager import StageManager, StageWindow
 from src.training.resident.step_ledger import StepLedger, fault_verdict
 
 logger = logging.getLogger(__name__)
+_GIB = 2**30
 
 
 @dataclass(frozen=True, eq=False)
@@ -194,6 +195,10 @@ class ResidentTrainer:
         parts = self._parts
         window = parts.stage.windows(phase, self._plan.held_out_dojos)[0]
         parts.stage.enter(window)
+        # Each round's VRAM peak measures training, not what came before
+        # (X's build, the previous phase)
+        if self._device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self._device)
 
         # The encoder trains or not; its optimizer exists only when it does
         parts.model.requires_grad_(phase.encoder_trainable)
@@ -504,6 +509,8 @@ class ResidentTrainer:
         # The residency record, then a fresh peak for the next round
         on_cuda = self._device.type == "cuda"
         peak = torch.cuda.max_memory_allocated(self._device) if on_cuda else 0
+        if on_cuda:
+            self._log_vram_peak(state, report, peak)
         record = ResidentRoundRecord(
             report.phase,
             report.round_index,
@@ -520,6 +527,30 @@ class ResidentTrainer:
                 logger.warning("listener failed in on_resident_round", exc_info=True)
         if on_cuda:
             torch.cuda.reset_peak_memory_stats(self._device)
+
+    def _log_vram_peak(
+        self, state: _PhaseState, report: RoundReport, peak_allocated: int
+    ) -> None:
+        """One log line: the round's peak allocated and reserved VRAM
+        beside the StageManager's plan for the window and the budget.
+
+        Private helper - single caller is _notify.
+        Inputs: state, report, peak_allocated (bytes).
+        Output: none. Side effects: logs; reads the device's peak
+            reserved bytes. Exceptions: none.
+        """
+        stage = self._parts.stage
+        peak_reserved = torch.cuda.max_memory_reserved(self._device)
+        logger.info(
+            "[%s] round %d VRAM: peak %.2f GiB allocated, %.2f GiB reserved; "
+            "planned %.2f GiB of the %.2f GiB budget",
+            report.phase,
+            report.round_index,
+            peak_allocated / _GIB,
+            peak_reserved / _GIB,
+            stage.planned_bytes(state.window) / _GIB,
+            stage.budget_bytes / _GIB,
+        )
 
     def _saved_best(
         self, state: _PhaseState, report: RoundReport
