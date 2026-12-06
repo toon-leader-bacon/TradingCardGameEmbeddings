@@ -6,6 +6,7 @@ decks, self_pairs, teacher_neighbours and misfits .single_card entries):
       game: mtg
       temperature: 0.0175     # optional, default 0.07
       per_group: 2            # optional, default 2 (k)
+      staple_threshold: 0.001 # optional: staple subsampling's t (none: uniform)
 
     - name: self_pairs.mtg
       kind: self_pairs.single_card
@@ -61,7 +62,9 @@ def parse_decks_single_card(
         >>> parse_decks_single_card(ConfigSection({"game": "mtg"}, "dojos[0]"), entry).games
         frozenset({<GameId.MTG: 'mtg'>})
     """
-    return _parse_contrastive(section, entry, DeckPositivesSpec())
+    threshold = section.optional_or_none("staple_threshold", float)
+    positives = construct_at(section.where, lambda: DeckPositivesSpec(threshold))
+    return _parse_contrastive(section, entry, positives)
 
 
 def parse_self_pairs_single_card(

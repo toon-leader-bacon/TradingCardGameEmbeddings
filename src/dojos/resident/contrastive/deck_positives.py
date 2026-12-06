@@ -10,18 +10,34 @@ deck's TRAIN-tier cards); cards of a higher tier than S are never
 visible on S, so nothing leaks downward.
 
 A draw takes G usable decks uniformly with replacement, then k distinct
-positions in each deck's visible prefix, uniform over entries (not
+positions in each deck's visible prefix: uniform over entries (not
 weighted by copies), with Floyd's algorithm run for every deck at once
-on the device: k steps, each one uniform draw per deck. The Unknown
+on the device; or, with staple subsampling (keep_weights), without
+replacement in proportion to each entry's card's keep weight
+(staple_frequencies.py), over the prefix padded to the split's longest
+usable one: [G, longest] per step, longest at most 292 entries across
+the 2026-12 deck snapshots (MTG; most games under 70). The Unknown
 sentinel is never visible, so never drawn. The shared DeckTable is read
 through the table at each draw (its tensors move with the StageManager).
 """
+
+from typing import NamedTuple
 
 import numpy as np
 import torch
 
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
-from src.dojos.resident.contrastive.split_tensors import SplitIds
+from src.dojos.resident.contrastive.distinct_draws import (
+    distinct_positions,
+    padded_spans,
+    weighted_distinct_columns,
+)
+from src.dojos.resident.contrastive.host_spans import (
+    DEFAULT_BLOCK_ENTRIES,
+    entry_capped_blocks,
+    span_positions,
+)
+from src.dojos.resident.contrastive.split_tensors import SplitTensors, drawn_positions
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import DojoPart, StageTier
@@ -29,24 +45,34 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
 from src.schema.splits import Split
+from src.utils.device_copy import pinned_host_tensor
 
 # Visible entries per block when marking covered rows (bounds the
 # temporaries, as DeckTable's build blocks do)
-_COVERAGE_BLOCK_ENTRIES = 1 << 24
+_COVERAGE_BLOCK_ENTRIES = DEFAULT_BLOCK_ENTRIES
 
 
 class DeckPositives:
     """Satisfies PositiveSource: decks of one deck table."""
 
     def __init__(
-        self, table: DeckTable, card_count: int, per_group: int, device: torch.device
+        self,
+        table: DeckTable,
+        card_count: int,
+        per_group: int,
+        device: torch.device,
+        *,
+        keep_weights: np.ndarray | None = None,
     ) -> None:
         """Choose each split's usable decks and the rows they cover.
 
         Inputs: table (the game's main-box table), card_count (rows of
-            the game's card snapshot), per_group (k >= 1), device.
+            the game's card snapshot), per_group (k >= 1), device;
+            keep_weights (float32 [card_count] in (0, 1], staple
+            subsampling) or None for a uniform draw, keyword-only.
         Output: none. Side effects: reads the table's host arrays once.
-        Exceptions: ValueError for k < 1.
+        Exceptions: ValueError for k < 1 or keep_weights of another
+            shape.
 
         Example:
             >>> DeckPositives(context.deck_tables.table_of(source), cards.card_count, 2, device)
@@ -54,17 +80,31 @@ class DeckPositives:
         # Validate inputs
         if per_group < 1:
             raise ValueError(f"per_group must be >= 1, got {per_group}")
+        _require_keep_weights(keep_weights, card_count)
         self._table = table
         self._per_group = per_group
 
-        # Per split: the decks with at least k visible entries, and the
-        # card rows their visible entries cover
+        # Per split: the decks with at least k visible entries, the card
+        # rows their visible entries cover, and their longest prefix
         usable = {split: _usable_decks(table, split, per_group) for split in Split}
-        self._decks = SplitIds(usable, device)
         self._covered = {
             split: _covered_rows(table, split, decks, card_count)
             for split, decks in usable.items()
         }
+        self._longest = {
+            split: _longest_prefix(table, split, decks)
+            for split, decks in usable.items()
+        }
+        keep = (
+            None if keep_weights is None else pinned_host_tensor(keep_weights, device)
+        )
+        self._tensors = SplitTensors(
+            {
+                split: _DeckTensors(pinned_host_tensor(decks, device), keep)
+                for split, decks in usable.items()
+            },
+            device,
+        )
 
     @property
     def game(self) -> GameId:
@@ -105,17 +145,26 @@ class DeckPositives:
             torch.Size([512, 2])
         """
         generator = draws.device
+        tensors = self._tensors.of(split)
 
         # G decks, uniformly with replacement
-        deck_ids = self._decks.drawn(split, groups, generator)
+        picks = drawn_positions(
+            tensors.decks.shape[0], groups, generator, tensors.decks.device
+        )
+        deck_ids = tensors.decks[picks]
 
         # k distinct positions in each deck's visible prefix
         visible = self._table.visible_counts(split)[deck_ids].long()
-        positions = _distinct_positions(visible, self._per_group, generator)
+        starts = self._table.offsets[deck_ids]
+        if tensors.keep is None:
+            positions = distinct_positions(visible, self._per_group, generator)
+        else:
+            positions = self._kept_positions(
+                tensors.keep, starts, visible, self._longest[split], generator
+            )
 
         # Positions -> entries -> card rows
-        starts = self._table.offsets[deck_ids].unsqueeze(1)
-        return BlockDraw(self._table.card_rows[starts + positions].long())
+        return BlockDraw(self._table.card_rows[starts.unsqueeze(1) + positions].long())
 
     def example_count(self, split: Split) -> int:
         """See PositiveSource: usable decks.
@@ -124,7 +173,7 @@ class DeckPositives:
             >>> source.example_count(Split.TRAIN)
             1289627
         """
-        return self._decks.count(split)
+        return int(self._tensors.host(split).decks.shape[0])
 
     def card_rows_used(self, split: Split) -> np.ndarray:
         """See PositiveSource: rows in a usable deck's visible prefix.
@@ -152,7 +201,7 @@ class DeckPositives:
             >>> source.footprint().train_table_bytes
             10317016
         """
-        return self._decks.footprint()
+        return self._tensors.footprint()
 
     def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
         """See PositiveSource.
@@ -160,7 +209,29 @@ class DeckPositives:
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
-        self._decks.move_to(tier, parts)
+        self._tensors.move_to(tier, parts)
+
+    def _kept_positions(
+        self,
+        keep: torch.Tensor,
+        starts: torch.Tensor,
+        visible: torch.Tensor,
+        longest: int,
+        generator: torch.Generator,
+    ) -> torch.Tensor:
+        """k distinct positions per deck in its visible prefix, drawn in
+        proportion to the entries' cards' keep weights.
+
+        Private helper - single caller is draw.
+        Inputs: keep (float32 [card rows]), starts and visible (int64
+        [G]: each deck's first entry and visible count), longest (host
+        int, the split's longest usable prefix), generator.
+        Output: int64 [G, k]. Side effects: advances generator.
+        Exceptions: none.
+        """
+        entries, real = padded_spans(starts, visible, longest)
+        weights = keep[self._table.card_rows[entries].long()]
+        return weighted_distinct_columns(weights, real, self._per_group, generator)
 
 
 def _usable_decks(table: DeckTable, split: Split, per_group: int) -> np.ndarray:
@@ -187,57 +258,50 @@ def _covered_rows(
     Output: bool [card_count]. Side effects: none. Exceptions: none.
     """
     result = np.zeros(card_count, dtype=bool)
-    card_rows = table.host_card_rows
     all_lengths = table.host_visible_counts[split][decks].astype(np.int64)
 
-    # Block edges: where the running entry count crosses each budget
-    ends = np.cumsum(all_lengths)
-    budgets = np.arange(
-        _COVERAGE_BLOCK_ENTRIES,
-        int(ends[-1]) if len(ends) else 0,
-        _COVERAGE_BLOCK_ENTRIES,
-    )
-    edges = np.unique(
-        np.concatenate(([0], np.searchsorted(ends, budgets) + 1, [len(decks)]))
-    )
-    for first, last in zip(edges[:-1], edges[1:]):
-        block = decks[first:last]
-        starts = table.host_offsets[block]
-        lengths = all_lengths[first:last]
-
-        # Each visible entry: its deck's start plus its place in the prefix
-        firsts = np.cumsum(lengths) - lengths
-        places = np.arange(int(lengths.sum()), dtype=np.int64) - np.repeat(
-            firsts, lengths
-        )
-        result[card_rows[np.repeat(starts, lengths) + places]] = True
+    # Each block's visible entries: its decks' starts plus places in prefixes
+    for block in entry_capped_blocks(all_lengths, _COVERAGE_BLOCK_ENTRIES):
+        starts = table.host_offsets[decks[block]]
+        entries = span_positions(starts, all_lengths[block])
+        result[table.host_card_rows[entries]] = True
     return result
 
 
-def _distinct_positions(
-    counts: torch.Tensor, k: int, generator: torch.Generator
-) -> torch.Tensor:
-    """k distinct positions in [0, counts[g]) for every g, uniform over
-    k-subsets, by Floyd's algorithm vectorized over g: for step i, with
-    j = counts - k + i, draw t uniform in [0, j]; take j if t is already
-    chosen, else t.
+def _longest_prefix(table: DeckTable, split: Split, decks: np.ndarray) -> int:
+    """The longest visible prefix among decks on split (0 for none).
 
-    The subset is uniform, but the order within a row is not a uniform
-    permutation (later slots lean high, and entries are tier-ordered): a
-    style that reads slot order (missing card, odd one out) must shuffle.
-
-    Private helper - single caller is DeckPositives.draw.
-    Inputs: counts (int64 [G], each >= k, on generator's device), k,
-        generator.
-    Output: int64 [G, k] on counts' device. Side effects: advances
-        generator (k uniform draws of G). Exceptions: none.
+    Private helper - single caller is DeckPositives.__init__.
+    Inputs: table, split, decks. Output: int. Side effects: none.
+    Exceptions: none.
     """
-    result = torch.empty((counts.shape[0], k), dtype=torch.int64, device=counts.device)
-    for step in range(k):
-        top = counts - k + step
-        uniform = torch.rand(counts.shape, generator=generator, device=counts.device)
-        # floor(u (top + 1)) is in [0, top]; the clamp guards float rounding
-        pick = torch.minimum((uniform * (top + 1)).long(), top)
-        taken = (result[:, :step] == pick.unsqueeze(1)).any(dim=1)
-        result[:, step] = torch.where(taken, top, pick)
-    return result
+    if not len(decks):
+        return 0
+    return int(table.host_visible_counts[split][decks].max())
+
+
+class _DeckTensors(NamedTuple):
+    """One split's own tables: usable deck ids (int64 [n]) and the keep
+    weights (float32 [card rows], one pinned host tensor shared by every
+    split; each split's part copies it to the device) or None."""
+
+    decks: torch.Tensor
+    keep: torch.Tensor | None
+
+
+def _require_keep_weights(keep_weights: np.ndarray | None, card_count: int) -> None:
+    """Raise unless keep_weights is None or float32 [card_count] in (0, 1].
+
+    Private helper - single caller is DeckPositives.__init__.
+    Inputs: keep_weights, card_count. Output: none. Side effects: none.
+    Exceptions: ValueError.
+    """
+    if keep_weights is None:
+        return
+    if keep_weights.dtype != np.float32 or keep_weights.shape != (card_count,):
+        raise ValueError(
+            f"keep_weights must be float32 [{card_count}], got "
+            f"{keep_weights.dtype} {keep_weights.shape}"
+        )
+    if not ((keep_weights > 0) & (keep_weights <= 1)).all():
+        raise ValueError("keep_weights must lie in (0, 1]")

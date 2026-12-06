@@ -9,8 +9,9 @@ the single card style: `decks.single_card` (cards that share a main-box
 deck), `self_pairs.single_card` (a card and itself under variant mods),
 `teacher_neighbours.single_card` (a card and its teacher neighbours,
 under InfoNCE or teacher-KL) and `misfits.single_card` (self pairs over
-the cards no other dojo covers). Staple subsampling and the group styles
-come later (`plans/resident_contrastive_dojos.md`).
+the cards no other dojo covers). The decks source can thin staples
+(`staple_threshold`). The group styles come later
+(`plans/resident_contrastive_dojos.md`).
 
 ## Files
 
@@ -31,13 +32,42 @@ come later (`plans/resident_contrastive_dojos.md`).
   table per split (usable deck ids, anchor card rows) with a uniform
   draw; `drawn_positions`, the uniform with-replacement draw every
   source's examples come from.
+- `distinct_draws.py`: the k-distinct draws per block row, on the
+  device. `distinct_positions` is uniform over k-subsets (Floyd's
+  algorithm, vectorized). `padded_spans` lays CSR spans out as a padded
+  `[G, L]` matrix, and `weighted_distinct_columns` draws k distinct real
+  columns of it without replacement, in proportion to weights
+  (exponential keys `weight / Exp(1)`, top k). Teacher neighbours and
+  staple-thinned decks use the latter two.
+- `host_spans.py`: the host-side counterparts over CSR spans:
+  `span_positions` (every position of a set of spans, flattened) and
+  `entry_capped_blocks` (runs of spans of about 16M positions each, so
+  per-position temporaries stay bounded). Deck coverage, staple
+  frequencies and neighbour lists are built with them.
 - `deck_positives.py`: `DeckPositives`, the game's main-box `DeckTable`
   (`../../tensor_tables/`). On split S a deck is usable when it is in
   the table's `split_decks[S]` and shows at least k visible entries; a
   block row is k distinct visible entries of one usable deck. The
   example is the deck, so a VALIDATION deck's TRAIN-tier cards are drawn
   too; a card of a higher tier than S is never visible on S. Its
-  coverage is the rows in its usable decks' visible prefixes.
+  coverage is the rows in its usable decks' visible prefixes. The k
+  entries are uniform, or, given `keep_weights` (staple subsampling),
+  drawn without replacement in proportion to each entry's card's keep
+  weight, over the visible prefixes padded to the split's longest
+  (`[G, longest]` per step; 292 entries at most in the current deck
+  snapshots, MTG).
+- `staple_frequencies.py`: `StapleFrequencies` (a `StoredTable`, one
+  `.npz` file): each card row's share of the deck table's TRAIN decks
+  holding it, counted by `staple_frequencies_of(table, card_snapshot)`
+  and stamped by `staple_stamp_of(table, holdout)`. `keep_weights(t)`
+  gives `min(1, sqrt(t / share))`, word2vec's frequent-word rule (as the
+  object path's `staple_subsampling.py` and the held-out-card metric's
+  candidate sampler). The object path rolls each occurrence
+  independently, which would make a deck's size a device value. Here
+  k stays on the host: staples are drawn less often, but a deck of
+  staples alone still yields a block row. One table per deck source
+  (TableStore entry `staples.<game>.<box>`). The threshold is applied
+  when the source is built, so changing it never recounts.
 - `self_pair_positives.py`: `SelfPairPositives`, the cards of each
   split's own tier (`holdout.own_tier`: VALIDATION anchors are cards
   never trained on), less any `excluded` rows (misfits leave out the
@@ -97,8 +127,9 @@ come later (`plans/resident_contrastive_dojos.md`).
   `DojoBuildContext`; it is derived when its positives are. It refuses k < 2 (a group of one card has no
   positive pair), a temperature that is not positive and finite, and any
   head reset but `never`. `positives` is a `PositiveSourceSpec`:
-  `DeckPositivesSpec()` (no task chain; asks the context's
-  `DeckTables` for the game's main box) or
+  `DeckPositivesSpec(staple_threshold)` (no task chain; asks the
+  context's `DeckTables` for the game's main box and, with a threshold,
+  the `TableStore` for its staple frequencies),
   `SelfPairPositivesSpec(variants)` (the named `chunk_mods` chain is
   the task chain, on every split; refused when no mod in it draws
   randomly, since identical copies teach nothing),
@@ -121,6 +152,7 @@ dojos:
     game: mtg
     temperature: 0.0175     # optional, default 0.07
     per_group: 2            # optional, default 2 (k)
+    staple_threshold: 0.001 # optional: staple subsampling's t (none: uniform)
   - name: self_pairs.mtg
     kind: self_pairs.single_card
     game: mtg

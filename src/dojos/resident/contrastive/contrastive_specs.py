@@ -38,6 +38,12 @@ from src.dojos.resident.contrastive.neighbour_tables import (
     neighbour_tables_of,
 )
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
+from src.dojos.resident.contrastive.staple_frequencies import (
+    StapleFrequencies,
+    require_staple_threshold,
+    staple_frequencies_of,
+    staple_stamp_of,
+)
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
     TeacherNeighbourPositives,
 )
@@ -123,7 +129,22 @@ class PositiveSourceSpec(Protocol):
 @dataclass(frozen=True)
 class DeckPositivesSpec:
     """Satisfies PositiveSourceSpec: the game's main-box decks; no task
-    chain."""
+    chain.
+
+    staple_threshold: t for staple subsampling (finite, > 0), or None
+        to draw a deck's entries uniformly.
+    """
+
+    staple_threshold: float | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse a threshold that is not finite and > 0.
+
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
+        if self.staple_threshold is not None:
+            require_staple_threshold(self.staple_threshold)
 
     @property
     def derived(self) -> bool:
@@ -156,7 +177,9 @@ class DeckPositivesSpec:
     def source_of(
         self, game: GameId, per_group: int, context: DojoBuildContext
     ) -> PositiveSource:
-        """See PositiveSourceSpec: DeckPositives over the shared table.
+        """See PositiveSourceSpec: DeckPositives over the shared table,
+        with keep weights from the stored staple frequencies when a
+        threshold is set.
 
         Example:
             >>> DeckPositivesSpec().source_of(GameId.MTG, 2, context).game
@@ -164,7 +187,22 @@ class DeckPositivesSpec:
         """
         table = context.deck_tables.table_of(DeckSourceId.main(game))
         card_count = context.card_snapshots[game].card_count
-        return DeckPositives(table, card_count, per_group, context.tables.device)
+        keep_weights = None
+        if self.staple_threshold is not None:
+            frequencies = context.table_store.tables_for(
+                _staple_entry_name(table.source),
+                staple_stamp_of(table, context.holdout),
+                StapleFrequencies,
+                lambda: staple_frequencies_of(table, context.card_snapshots[game]),
+            )
+            keep_weights = frequencies.keep_weights(self.staple_threshold)
+        return DeckPositives(
+            table,
+            card_count,
+            per_group,
+            context.tables.device,
+            keep_weights=keep_weights,
+        )
 
 
 @dataclass(frozen=True)
@@ -503,6 +541,17 @@ def _neighbour_entry_name(
     if covered_only:
         result += ".covered"
     return result
+
+
+def _staple_entry_name(source: DeckSourceId) -> str:
+    """The TableStore entry of a deck source's staple frequencies:
+    staples.<game>.<box> (one per source; the threshold is applied
+    after loading).
+
+    Private helper - single caller is DeckPositivesSpec.source_of.
+    Inputs: source. Output: str. Side effects: none. Exceptions: none.
+    """
+    return f"staples.{source.game.value}.{source.box}"
 
 
 def _variant_chain(

@@ -11,6 +11,7 @@ import torch
 
 from src.dojos.resident.contrastive import deck_positives
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
+from src.dojos.resident.contrastive.distinct_draws import distinct_positions
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
 from src.dojos.resident.contrastive.split_tensors import SplitIds
 from src.dojos.resident.stage_tier import DojoPart, StageTier
@@ -114,7 +115,7 @@ class TestDistinctPositions:
         generator = torch.Generator().manual_seed(0)
         counts = torch.full((20_000,), 5, dtype=torch.int64)
 
-        positions = deck_positives._distinct_positions(counts, 2, generator)
+        positions = distinct_positions(counts, 2, generator)
 
         pairs = Counter(tuple(sorted(pair)) for pair in positions.tolist())
         assert len(pairs) == 10
@@ -124,7 +125,7 @@ class TestDistinctPositions:
         generator = torch.Generator().manual_seed(0)
         counts = torch.tensor([3, 3], dtype=torch.int64)
 
-        positions = deck_positives._distinct_positions(counts, 3, generator)
+        positions = distinct_positions(counts, 3, generator)
 
         assert [sorted(row) for row in positions.tolist()] == [[0, 1, 2]] * 2
 

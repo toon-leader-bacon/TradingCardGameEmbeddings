@@ -29,6 +29,7 @@ import numpy as np
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.columns import UUID_WIDTH
+from src.dojos.resident.contrastive.host_spans import span_positions
 from src.dojos.tensor_tables.card_row_index import UNKNOWN_ROW, CardRowIndex
 from src.dojos.tensor_tables.table_stamp import TableStamp
 from src.schema.holdout import HoldoutSpec, own_tier
@@ -322,8 +323,7 @@ def _split_lists(
     starts = neighbours.offsets[anchor_rows].astype(np.int64)
     lengths = neighbours.offsets[anchor_rows + 1].astype(np.int64) - starts
     group_ids = np.repeat(np.arange(len(anchor_rows)), lengths)
-    first_slot = np.cumsum(lengths) - lengths
-    slots = np.repeat(starts - first_slot, lengths) + np.arange(int(lengths.sum()))
+    slots = span_positions(starts, lengths)
     members = placement[neighbours.indices[slots]]
     keep = allowed[members]
     group_ids, members, slots = group_ids[keep], members[keep], slots[keep]

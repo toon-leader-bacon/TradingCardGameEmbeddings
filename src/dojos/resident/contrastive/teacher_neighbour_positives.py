@@ -8,10 +8,10 @@ on S, each split from its own teacher view. One example is an anchor;
 coverage is anchors and neighbours.
 
 The draw runs on the device: G anchors uniformly with replacement, then
-k - 1 neighbours of each without replacement by exponential keys over
-the anchor's list padded to the split's longest (a host int fixed at
-build): the k - 1 largest weight / E, E ~ Exp(1) (weight 1 for a
-uniform draw), padding below every real key. With weighted_positives
+k - 1 neighbours of each without replacement
+(distinct_draws.weighted_distinct_columns) over the anchor's list padded
+to the split's longest (a host int fixed at build), weight 1 for a
+uniform draw. With weighted_positives
 the draw's weights are 1 for the anchor and the neighbour's cosine
 weight for each neighbour; with targets (teacher-KL) each row's teacher
 vector is gathered from the split's target table.
@@ -22,6 +22,10 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
+from src.dojos.resident.contrastive.distinct_draws import (
+    padded_spans,
+    weighted_distinct_columns,
+)
 from src.dojos.resident.contrastive.neighbour_tables import NeighbourTables
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
 from src.dojos.resident.contrastive.split_tensors import SplitTensors, drawn_positions
@@ -225,26 +229,18 @@ def _neighbour_slots(
     weighted (keyword). Output: int64 [G, count], positions into members.
     Side effects: advances generator. Exceptions: none.
     """
-    device = picks.device
     starts = tensors.offsets[picks]
     lengths = tensors.offsets[picks + 1] - starts
 
     # Every anchor's list, padded: positions and which are real
-    columns = torch.arange(max_neighbours, device=device)
-    real = columns.unsqueeze(0) < lengths.unsqueeze(1)
-    positions = torch.where(
-        real,
-        starts.unsqueeze(1) + columns.unsqueeze(0),
-        torch.zeros_like(real, dtype=torch.int64),
-    )
+    positions, real = padded_spans(starts, lengths, max_neighbours)
 
-    # Keys weight / E; padding below every real key (which is > 0)
-    exponential = torch.empty(real.shape, device=device).exponential_(
-        generator=generator
-    )
-    weights = tensors.weights[positions] if weighted else torch.ones_like(exponential)
-    keys = torch.where(real, weights / exponential, torch.full_like(exponential, -1.0))
-    chosen = keys.topk(count, dim=1).indices
+    # count real columns, in proportion to the weights (or uniformly)
+    if weighted:
+        weights = tensors.weights[positions]
+    else:
+        weights = torch.ones(real.shape, device=picks.device)
+    chosen = weighted_distinct_columns(weights, real, count, generator)
     return positions.gather(1, chosen)
 
 
