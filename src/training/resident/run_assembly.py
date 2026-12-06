@@ -32,6 +32,7 @@ from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.dojos.resident.dojo_building import DojoBuildContext, ResidentDojoSpec
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_source import DeckSourceId
+from src.dojos.tensor_tables.table_store import TABLE_STORE_ROOT, TableStore
 from src.dojos.tensor_tables.deck_table import DeckTable, DeckTables
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.frozen_chunk_encoder import FrozenChunkEncoder
@@ -144,14 +145,15 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         shelf, run_tables.card_snapshots, config.plan.holdout, config.run.device
     )
     context = DojoBuildContext(
-        tables,
-        run_tables.card_snapshots,
-        config.run.extra_slots,
-        config.regression_loss,
-        config.plan.holdout,
-        mod_context,
-        config.chunk_mods,
-        deck_tables,
+        tables=tables,
+        card_snapshots=run_tables.card_snapshots,
+        extra_slots=config.run.extra_slots,
+        regression_loss=config.regression_loss,
+        holdout=config.plan.holdout,
+        mod_context=mod_context,
+        chains=config.chunk_mods,
+        deck_tables=deck_tables,
+        table_store=TableStore(TABLE_STORE_ROOT),
     )
     dojos = _built_dojos(config.dojos, context)
 

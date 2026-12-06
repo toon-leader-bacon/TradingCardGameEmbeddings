@@ -54,11 +54,13 @@ task data. The contrastive dojos implement it
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
-    covered_rows=None)`: the run's X and card snapshots, the
+    table_store, covered_rows=None)`: the run's X and card snapshots, the
     assembler's free slots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
-    and the run's `DeckTables` (a dojo asks it for every deck source it
-    reads while it is built, and reports them in `deck_sources()`).
+    the run's `DeckTables` (a dojo asks it for every deck source it
+    reads while it is built, and reports them in `deck_sources()`), and
+    the run's `TableStore` (`../tensor_tables/README.md`), where a dojo
+    keeps tables of its own between runs.
     `covered_rows` (per
     game and split, host bool over the game's card rows) is set only
     for derived dojos (misfits), built after the others.

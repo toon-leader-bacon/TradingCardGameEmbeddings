@@ -5,13 +5,22 @@ when a snapshot or its deck box no longer matches.
 A stamp round-trips through schema metadata (to_schema_metadata /
 from_schema_metadata) so every reader compares a typed value, never raw
 metadata bytes. A deck snapshot's metadata holds its card snapshot's
-keys too, so one file names both versions it depends on.
+keys too, so one file names both versions it depends on. Card and deck
+stamps also round-trip through JSON objects (to_json_object /
+from_json_object), for stamps recorded in JSON (the dojos' TableStamp).
 """
 
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+from src.schema.json_checks import (
+    require_field,
+    require_int,
+    require_object,
+    require_str,
+)
+from src.schema.json_types import JsonObject, JsonValue
 
 # Every level-2 file lives under here (ignored by git, rebuilt, never edited)
 SNAPSHOT_ROOT = Path("data/derived")
@@ -90,6 +99,45 @@ class CardSnapshotStamp:
             format_version=_integer_of(metadata, _CARD_FORMAT_VERSION_KEY),
         )
 
+    def to_json_object(self) -> JsonObject:
+        """This stamp as a JSON object, one key per field (for stamps that
+        record it in JSON, such as the dojos' TableStamp).
+
+        Inputs: none. Output: JsonObject.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> CardSnapshotStamp.from_json_object(stamp.to_json_object()) == stamp
+            True
+        """
+        return {
+            "card_binder_version": self.card_binder_version,
+            "format_version": self.format_version,
+        }
+
+    @classmethod
+    def from_json_object(cls, value: JsonValue) -> "CardSnapshotStamp":
+        """Parse an object to_json_object wrote.
+
+        Inputs: value (a decoded JSON value).
+        Output: CardSnapshotStamp.
+        Side effects: none.
+        Exceptions: TypeError for a value of another shape (not an
+            object, a missing or mistyped field; the message names it).
+
+        Example:
+            >>> CardSnapshotStamp.from_json_object(
+            ...     {"card_binder_version": "ab12", "format_version": 1}
+            ... )
+        """
+        fields = require_object(value)
+        return cls(
+            card_binder_version=require_field(
+                fields, "card_binder_version", require_str
+            ),
+            format_version=require_field(fields, "format_version", require_int),
+        )
+
 
 @dataclass(frozen=True)
 class DeckSnapshotStamp:
@@ -138,6 +186,44 @@ class DeckSnapshotStamp:
             card_snapshot=CardSnapshotStamp.from_schema_metadata(metadata),
             deck_box_version=_text_of(metadata, _DECK_BOX_VERSION_KEY),
             format_version=_integer_of(metadata, _DECK_FORMAT_VERSION_KEY),
+        )
+
+    def to_json_object(self) -> JsonObject:
+        """This stamp as a JSON object, its card snapshot stamp nested
+        (CardSnapshotStamp.to_json_object).
+
+        Inputs: none. Output: JsonObject.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> DeckSnapshotStamp.from_json_object(stamp.to_json_object()) == stamp
+            True
+        """
+        return {
+            "card_snapshot": self.card_snapshot.to_json_object(),
+            "deck_box_version": self.deck_box_version,
+            "format_version": self.format_version,
+        }
+
+    @classmethod
+    def from_json_object(cls, value: JsonValue) -> "DeckSnapshotStamp":
+        """Parse an object to_json_object wrote.
+
+        Inputs: value (a decoded JSON value).
+        Output: DeckSnapshotStamp.
+        Side effects: none.
+        Exceptions: TypeError for a value of another shape.
+
+        Example:
+            >>> DeckSnapshotStamp.from_json_object(stamp.to_json_object())
+        """
+        fields = require_object(value)
+        return cls(
+            card_snapshot=CardSnapshotStamp.from_json_object(
+                require_field(fields, "card_snapshot", require_object)
+            ),
+            deck_box_version=require_field(fields, "deck_box_version", require_str),
+            format_version=require_field(fields, "format_version", require_int),
         )
 
 

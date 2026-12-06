@@ -3,7 +3,11 @@ raising TypeError otherwise. Plain functions, for parsers that read raw
 JSON (crawl rows, files a downloader wrote).
 """
 
+from typing import Callable, TypeVar
+
 from src.schema.json_types import JsonObject, JsonValue
+
+_CheckedT = TypeVar("_CheckedT")
 
 
 def require_int(value: JsonValue) -> int:
@@ -93,3 +97,26 @@ def require_object_list(value: JsonValue) -> list[JsonObject]:
     if not isinstance(value, list):
         raise TypeError(f"expected a list, got {value!r}")
     return [require_object(item) for item in value]
+
+
+def require_field(
+    obj: JsonObject, name: str, check: Callable[[JsonValue], _CheckedT]
+) -> _CheckedT:
+    """obj[name], narrowed by check, with the field named in any error.
+
+    Inputs: obj, name, check (one of this module's checks).
+    Output: what check returns.
+    Side effects: none.
+    Exceptions: TypeError if the field is missing or check refuses it
+        (the message names the field).
+
+    Example:
+        >>> require_field({"version": 3}, "version", require_int)
+        3
+    """
+    if name not in obj:
+        raise TypeError(f"field {name!r} is missing")
+    try:
+        return check(obj[name])
+    except TypeError as error:
+        raise TypeError(f"field {name!r}: {error}") from error

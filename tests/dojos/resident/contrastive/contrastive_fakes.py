@@ -15,6 +15,7 @@ from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.orders import StepDraws
 from src.dojos.tensor_tables.deck_table import DeckTables
+from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
@@ -51,6 +52,7 @@ def build_context(tmp_path: Path) -> DojoBuildContext:
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
         {"jitter": (ShuffleChunks(),), "plain": ()},
         DeckTables(shelf, snapshots, HOLDOUT, CPU),
+        TableStore(tmp_path / "tables"),
     )
 
 

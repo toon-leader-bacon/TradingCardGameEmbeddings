@@ -13,11 +13,8 @@ from src.dojos.dojo import Dojo
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import SPLIT_NAMING_VERSION
 from src.training.plan import TrainingPlan
-from src.training.recording.checkpoint_directories import (
-    PhaseBests,
-    replace_directory,
-    round_directory,
-)
+from src.training.recording.checkpoint_directories import PhaseBests, round_directory
+from src.utils.directory_swap import replace_directory
 from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.trainable_encoder import TrainableEncoder
 

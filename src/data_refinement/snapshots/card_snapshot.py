@@ -75,6 +75,20 @@ class CardSnapshot:
         Side effects: none. Exceptions: none."""
         return len(self.card_uuids)
 
+    @property
+    def uuid_bytes(self) -> np.ndarray:
+        """The nocab_uuid column as bytes, in row order: a read-only view of
+        the mapped file (no copy).
+
+        Inputs: none. Output: np.ndarray uint8 (card_count, 16).
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> UUID(bytes=card_snapshot.uuid_bytes[0].tobytes()) == card_snapshot.card_uuids[0]
+            True
+        """
+        return _uuid_bytes_of(self._table)
+
     def tier_mask(self, holdout: HoldoutSpec, tiers: frozenset[CardTier]) -> np.ndarray:
         """Which rows hold a card whose holdout tier is in tiers, never the
         Unknown sentinel (it stands for cards the binder lacks).
@@ -193,8 +207,18 @@ def _card_uuids_of(table: pa.Table) -> list[UUID]:
     Inputs: table. Output: list[UUID]. Side effects: none.
     Exceptions: none.
     """
-    uuid_bytes = fixed_width_bytes_of(table.column(NOCAB_UUID_COLUMN), UUID_WIDTH)
-    return [UUID(bytes=row.tobytes()) for row in uuid_bytes]
+    return [UUID(bytes=row.tobytes()) for row in _uuid_bytes_of(table)]
+
+
+def _uuid_bytes_of(table: pa.Table) -> np.ndarray:
+    """The nocab_uuid column as a read-only uint8 (rows, 16) view.
+
+    Private helper - consumers are CardSnapshot.uuid_bytes and
+    _card_uuids_of.
+    Inputs: table. Output: np.ndarray. Side effects: none.
+    Exceptions: none.
+    """
+    return fixed_width_bytes_of(table.column(NOCAB_UUID_COLUMN), UUID_WIDTH)
 
 
 def _unknown_index_of(table: pa.Table) -> int:

@@ -1,11 +1,10 @@
 """Checkpoint directory handling shared by the object and resident
-checkpointers: round directory names, writing a directory whole (staged,
-then swapped in), and keeping one best per phase."""
+checkpointers: round directory names and keeping one best per phase.
+Writing a directory whole is src/utils/directory_swap.py."""
 
 import re
 import shutil
 from pathlib import Path
-from typing import Callable
 
 from src.training.recording.reports import RoundReport
 
@@ -25,33 +24,6 @@ def round_directory(run_directory: Path, report: RoundReport) -> Path:
     """
     phase = _UNSAFE.sub("_", report.phase)
     return run_directory / f"{phase}_round{report.round_index:04d}"
-
-
-def replace_directory(directory: Path, write: Callable[[Path], None]) -> None:
-    """Write directory whole: write fills a staging directory beside it,
-    which then replaces directory, so a crash mid-write never leaves a
-    half-written directory under the final name.
-
-    Inputs: directory, write (fills the directory it is given).
-    Output: none.
-    Side effects: creates, removes and renames directories. A failure in
-        write leaves directory as it was; a failure in the final swap
-        (old directory removed, rename fails) loses it.
-    Exceptions: whatever write raises; OSError.
-
-    Example:
-        >>> replace_directory(run / "latest", lambda staging: save(state, staging))
-    """
-    staging = directory.with_name(directory.name + ".tmp")
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    try:
-        write(staging)
-        shutil.rmtree(directory, ignore_errors=True)
-        staging.rename(directory)
-    except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
-        raise
 
 
 class PhaseBests:

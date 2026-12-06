@@ -17,11 +17,8 @@ import torch
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.plan import TrainingPlan
-from src.training.recording.checkpoint_directories import (
-    PhaseBests,
-    replace_directory,
-    round_directory,
-)
+from src.training.recording.checkpoint_directories import PhaseBests, round_directory
+from src.utils.directory_swap import replace_directory
 from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.resident.chunked_checkpoint import ENCODER_FILE, save_chunked_model
 from src.training.resident.chunked_model_spec import ChunkedModelSpec

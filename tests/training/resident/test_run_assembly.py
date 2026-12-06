@@ -13,6 +13,7 @@ from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
 from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_table import DeckTables
+from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -47,6 +48,7 @@ def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
         {"shuffled": (ShuffleChunks(),), "borrowing": (BorrowSpec(1, 2),)},
         DeckTables(CardShelf(tmp_path / "splits"), snapshots, HOLDOUT, CPU),
+        TableStore(tmp_path / "tables"),
     )
 
 

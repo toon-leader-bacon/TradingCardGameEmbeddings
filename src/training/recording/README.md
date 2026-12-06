@@ -20,12 +20,10 @@ hooks for observers.
 - [checkpoint_directories.py](checkpoint_directories.py): what both
   trainers' checkpointers share. `round_directory(run_directory, report)`
   is `<phase>_round<NNNN>/` (the phase name made filename-safe);
-  `replace_directory(directory, write)` has `write` fill a staging
-  directory beside it, then swaps it in, so a crash mid-write never
-  leaves a half-written checkpoint under the final name (a failed write
-  keeps the old directory); `PhaseBests.replace(phase, directory)` keeps
+  `PhaseBests.replace(phase, directory)` keeps
   one best per phase on disk, deleting the previous one once the new one
-  is complete.
+  is complete. Checkpoints are written whole through
+  `replace_directory` (`../../utils/directory_swap.py`).
 - [run_summary.py](run_summary.py): `log_run_summary(result, rounds_csv,
   run_log)`, the closing log lines of either trainer's run: why it
   stopped, each dojo's final VALIDATION loss and its multiple of the

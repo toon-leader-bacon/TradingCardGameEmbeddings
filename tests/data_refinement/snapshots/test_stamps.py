@@ -71,3 +71,31 @@ class TestChunkStamp:
     def test_a_card_stamp_alone_is_stale(self) -> None:
         with pytest.raises(StaleSnapshotError):
             ChunkSnapshotStamp.from_schema_metadata(_CARD_STAMP.to_schema_metadata())
+
+
+class TestJsonObjects:
+    def test_a_card_stamp_round_trips(self) -> None:
+        value = _CARD_STAMP.to_json_object()
+        assert CardSnapshotStamp.from_json_object(value) == _CARD_STAMP
+
+    def test_a_deck_stamp_round_trips_with_its_card_stamp(self) -> None:
+        value = _DECK_STAMP.to_json_object()
+        assert value["card_snapshot"] == _CARD_STAMP.to_json_object()
+        assert DeckSnapshotStamp.from_json_object(value) == _DECK_STAMP
+
+    def test_a_non_object_is_refused(self) -> None:
+        with pytest.raises(TypeError, match="expected an object"):
+            CardSnapshotStamp.from_json_object(["binder-v1", 1])
+
+    def test_a_missing_field_is_refused(self) -> None:
+        with pytest.raises(TypeError, match="format_version"):
+            CardSnapshotStamp.from_json_object({"card_binder_version": "binder-v1"})
+
+    def test_a_mistyped_nested_field_is_refused(self) -> None:
+        value = _DECK_STAMP.to_json_object()
+        value["card_snapshot"] = {
+            "card_binder_version": "binder-v1",
+            "format_version": "1",
+        }
+        with pytest.raises(TypeError, match="format_version"):
+            DeckSnapshotStamp.from_json_object(value)

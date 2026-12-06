@@ -16,6 +16,12 @@ training, so any container may use them. The one exception is the
   pullable survives), so relative odds hold over what remains. Used by
   `src/dojos/mods/card_field_mods.py`'s `WeightedFieldMaskMod`. `mapped(convert)` returns a table of the same shape and weights with
   every outcome converted.
+- [directory_swap.py](directory_swap.py): `replace_directory(directory,
+  write)` has `write` fill a staging directory beside `directory`, then
+  swaps it in, so a crash mid-write never leaves a half-written directory
+  under the final name (a failed write keeps the old directory). The
+  staging directory is the name plus `STAGING_SUFFIX` (`.tmp`). Used by
+  the checkpointers and the resident dojos' `TableStore`.
 - [chunk_inputs/](chunk_inputs/README.md): the chunked model's inputs (a
   run's X per game on the device, the card assembler, chunk mods, key
   statistics fitting, the per-game deck mask tables). Shared by the
