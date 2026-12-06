@@ -59,7 +59,7 @@ class CardRowIndex:
 
         # Each game's uuids as sortable keys, checked ascending
         for game, snapshot in card_snapshots.items():
-            keys = _sortable_keys(snapshot.uuid_bytes)
+            keys = sortable_keys(snapshot.uuid_bytes)
             _require_strictly_ascending(game, keys)
             games[game] = GameKeys(keys, snapshot.unknown_index)
 
@@ -84,17 +84,9 @@ class CardRowIndex:
         """
         # Validate inputs
         game_keys = self._game_keys(game)
-        _require_uuid_bytes(uuid_bytes)
-        result = np.full(len(uuid_bytes), UNKNOWN_ROW, dtype=np.int32)
 
-        # Binary search each key; keep positions whose key matches
-        keys = game_keys.keys
-        wanted = _sortable_keys(uuid_bytes)
-        positions = np.searchsorted(keys, wanted)
-        in_range = positions < len(keys)
-        found = in_range.copy()
-        found[in_range] = keys[positions[in_range]] == wanted[in_range]
-        result[found] = positions[found]
+        # Binary search each key
+        result = positions_of(game_keys.keys, uuid_bytes).astype(np.int32)
 
         # The Unknown sentinel is not a card
         result[result == game_keys.unknown_row] = UNKNOWN_ROW
@@ -115,15 +107,46 @@ class CardRowIndex:
         return self._games[game]
 
 
-def _sortable_keys(uuid_bytes: np.ndarray) -> np.ndarray:
+def positions_of(keys: np.ndarray, uuid_bytes: np.ndarray) -> np.ndarray:
+    """Each uuid's position among keys (sortable_keys of strictly
+    ascending uuids), by binary search.
+
+    Inputs: keys, uuid_bytes (uint8 [n, 16]).
+    Output: int64 [n], the position or -1 (UNKNOWN_ROW) for a uuid
+        absent from keys.
+    Side effects: none.
+    Exceptions: ValueError for uuid_bytes of another dtype or shape.
+
+    Example:
+        >>> positions_of(sortable_keys(snapshot.uuid_bytes), uuid_bytes)
+        array([812,  -1])
+    """
+    _require_uuid_bytes(uuid_bytes)
+    result = np.full(len(uuid_bytes), UNKNOWN_ROW, dtype=np.int64)
+
+    # Keep each searched position whose key matches
+    wanted = sortable_keys(uuid_bytes)
+    positions = np.searchsorted(keys, wanted)
+    in_range = positions < len(keys)
+    found = in_range.copy()
+    found[in_range] = keys[positions[in_range]] == wanted[in_range]
+    result[found] = positions[found]
+    return result
+
+
+def sortable_keys(uuid_bytes: np.ndarray) -> np.ndarray:
     """uint8 [n, 16] uuid bytes as a 1-D array whose numpy order is the
     bytes' lexicographic order (a contiguous fixed-width bytes view), so
     searchsorted and == work on it.
 
-    Private helper - consumers are of and rows_of.
     Inputs: uuid_bytes (uint8 [n, 16]). Output: np.ndarray [n].
     Side effects: none (copies only when the input is not contiguous).
     Exceptions: none.
+
+    Example:
+        >>> keys = sortable_keys(np.array([[0] * 15 + [2], [0] * 15 + [1]], np.uint8))
+        >>> np.argsort(keys).tolist()
+        [1, 0]
     """
     # A fixed-width bytes dtype compares lexicographically; every key is
     # exactly UUID_WIDTH bytes, so its null padding never merges two keys
@@ -148,7 +171,7 @@ def _require_strictly_ascending(game: GameId, keys: np.ndarray) -> None:
 def _require_uuid_bytes(uuid_bytes: np.ndarray) -> None:
     """Raise unless uuid_bytes is uint8 of shape [n, 16].
 
-    Private helper - single consumer is rows_of.
+    Private helper - single consumer is positions_of.
     Inputs: uuid_bytes. Output: none. Side effects: none.
     Exceptions: ValueError naming the dtype and shape found.
     """

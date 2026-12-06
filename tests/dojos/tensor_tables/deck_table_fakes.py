@@ -41,15 +41,23 @@ def tier_ranks(cards: CardSnapshot, holdout: HoldoutSpec = HOLDOUT) -> list[int]
 
 
 def deck_snapshot(cards: CardSnapshot, decks: list[list[int]] = DECKS) -> DeckSnapshot:
-    """decks as a deck snapshot over cards (one copy of each entry)."""
+    """decks as a deck snapshot over cards (one copy of each entry; deck
+    uuids from deck_uuid_bytes)."""
     lengths = [len(deck) for deck in decks]
     offsets = np.concatenate(([0], np.cumsum(lengths))).astype(np.int32)
     indices = np.array([i for deck in decks for i in deck], dtype=np.uint16)
     stamp = DeckSnapshotStamp(cards.stamp, "box v1", DECK_SNAPSHOT_FORMAT_VERSION)
-    uuids = np.zeros((len(decks), 16), dtype=np.uint8)
+    uuids = deck_uuid_bytes(len(decks))
     counts = np.ones(len(indices), dtype=np.uint8)
     table: Any = None
     return DeckSnapshot(stamp, cards, uuids, offsets, indices, counts, table)
+
+
+def deck_uuid_bytes(count: int) -> np.ndarray:
+    """count ascending deck uuids: deck d's last byte is d + 1."""
+    result = np.zeros((count, 16), dtype=np.uint8)
+    result[:, -1] = np.arange(1, count + 1)
+    return result
 
 
 def deck_splits(

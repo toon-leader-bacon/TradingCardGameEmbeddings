@@ -13,6 +13,7 @@ context with the metric dojos.
 """
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Any, Mapping, Protocol
 
 import numpy as np
@@ -22,8 +23,10 @@ from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.head_reset_policy import HeadResetPolicy
 from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.resident_dojo import ResidentDojo
+from src.dojos.tensor_tables.card_row_index import CardRowIndex
 from src.dojos.tensor_tables.deck_table import DeckTables
 from src.dojos.tensor_tables.table_store import TableStore
+from src.dojos.tensor_tables.tensorizer import Tensorizer
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -56,6 +59,8 @@ class DojoBuildContext:
         [rows of the game's card snapshot]).
     teachers: the run's named teachers, or None when the config has no
         teachers: section.
+    tensorizer (derived, built on first use): the run's metric
+        Tensorizer.
     """
 
     tables: ChunkTables
@@ -69,6 +74,27 @@ class DojoBuildContext:
     table_store: TableStore
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
     teachers: "TeacherShelf | None" = None
+
+    @cached_property
+    def tensorizer(self) -> Tensorizer:
+        """The run's metric tensorizer, over this context's card snapshots,
+        deck tables and holdout; built on first use (its CardRowIndex
+        views the snapshots' uuids). A context copied with
+        dataclasses.replace (derived dojos) builds its own.
+
+        Inputs: none. Output: Tensorizer. Side effects: built once.
+        Exceptions: ValueError if a card snapshot's uuids are not
+            ascending (CardRowIndex.of).
+
+        Example:
+            >>> context.tensorizer.stamp_of(declaration)
+        """
+        return Tensorizer(
+            CardRowIndex.of(self.card_snapshots),
+            self.card_snapshots,
+            self.deck_tables,
+            self.holdout,
+        )
 
     def chain_pair(
         self, dojo: str, task: tuple[ChunkMod, ...], augmentation: str | None

@@ -23,11 +23,14 @@ from src.dojos.tensor_tables.deck_table import DeckTable, DeckTables
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from tests.dojos.tensor_tables.deck_table_fakes import (
+    DECK_SPLITS,
     DECKS,
     HOLDOUT,
+    SPLIT_CODES,
     FakeShelf,
     deck_snapshot,
     deck_splits,
+    deck_uuid_bytes,
     tier_ranks,
 )
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
@@ -166,6 +169,24 @@ class TestDeckTable:
         with pytest.raises(ValueError, match="another deck snapshot"):
             DeckTable.of(MTG, snapshot, other, HOLDOUT, CPU)
 
+    def test_ids_of_finds_each_deck_by_uuid(self, table: DeckTable) -> None:
+        uuids = deck_uuid_bytes(len(DECKS) + 1)
+        uuids = uuids[[2, 0, len(DECKS)]]
+
+        assert table.ids_of(uuids).tolist() == [2, 0, -1]
+
+    def test_split_codes_follow_the_deck_split(self, table: DeckTable) -> None:
+        codes = [SPLIT_CODES[split] for split in DECK_SPLITS]
+
+        assert table.split_codes.tolist() == codes
+
+    def test_copies_follow_the_tier_order(self, cards: CardSnapshot) -> None:
+        snapshot = deck_snapshot(cards)
+        snapshot.card_counts[:] = np.array([i for deck in DECKS for i in deck]) + 1
+        table = DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, CPU)
+
+        assert (table.host_copies.astype(int) == table.card_rows.numpy() + 1).all()
+
     def test_inconsistent_arrays_are_refused(self, table: DeckTable) -> None:
         counts = {split: np.zeros(4, dtype=np.int32) for split in Split}
         with pytest.raises(ValueError, match="offsets run"):
@@ -174,6 +195,8 @@ class TestDeckTable:
                 table.stamp,
                 np.array([0, 2, 5], dtype=np.int64),
                 np.zeros(4, dtype=np.int32),
+                np.zeros(4, dtype=np.uint8),
+                np.zeros((2, 16), dtype=np.uint8),
                 {},
                 counts,
                 CPU,
@@ -190,6 +213,8 @@ class TestDeckTable:
                 table.stamp,
                 table.host_offsets,
                 table.card_rows.numpy(),
+                table.host_copies,
+                np.zeros((4, 16), dtype=np.uint8),
                 table.split_decks,
                 counts,
                 CPU,

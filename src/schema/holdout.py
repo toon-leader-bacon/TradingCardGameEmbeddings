@@ -26,8 +26,15 @@ from enum import StrEnum
 from functools import cached_property
 from uuid import UUID
 
+import numpy as np
+
 from src.schema.game_id import GameId
-from src.schema.splits import LEGACY_SPLIT_NAMING_VERSION, SPLIT_NAMING_VERSION, Split
+from src.schema.splits import (
+    LEGACY_SPLIT_NAMING_VERSION,
+    SPLIT_NAMING_VERSION,
+    SPLIT_ORDER,
+    Split,
+)
 from src.schema.ttv_splits import TTVSplits
 
 
@@ -46,8 +53,7 @@ class CardTier(StrEnum):
 # to the same position, now under its literature name
 TIER_ORDER = (CardTier.TRAIN, CardTier.VALIDATION, CardTier.TEST)
 
-# Position i of deck_split_ratios is _DECK_SPLIT_ORDER[i], as for tiers
-_DECK_SPLIT_ORDER = (Split.TRAIN, Split.VALIDATION, Split.TEST)
+# Position i of deck_split_ratios is SPLIT_ORDER[i], as for tiers
 
 # Salts the deck hash apart from the card hash (see _hash_position)
 _DECK_HASH_PREFIX = "deck"
@@ -202,7 +208,28 @@ class HoldoutSpec:
         if source_game in self.held_out_games:
             return Split.TEST
         position = self._hash_position(f"{_DECK_HASH_PREFIX}:{self.seed}:{deck_uuid}")
-        return _DECK_SPLIT_ORDER[_bucket_of(position, self._deck_split_boundaries)]
+        return SPLIT_ORDER[_bucket_of(position, self._deck_split_boundaries)]
+
+    def split_codes_of(self, hashes: np.ndarray, source_game: GameId) -> np.ndarray:
+        """Carve uniform 64-bit hashes by deck_split_ratios, as deck_split_of
+        carves deck hashes: for rows split by a hash of something other
+        than a deck (a metric row, a group column).
+
+        Inputs: hashes (uint64 [n], uniform), source_game (the rows').
+        Output: uint8 [n], indices into SPLIT_ORDER; every row of a
+            held-out game is TEST.
+        Side effects: none.
+        Exceptions: UnknownDeckSplitError when deck_split_ratios is None.
+
+        Example:
+            >>> spec.split_codes_of(np.array([0, 2**63], dtype=np.uint64), GameId.MTG)
+            array([0, 0], dtype=uint8)
+        """
+        boundaries = self._deck_split_boundaries
+        if source_game in self.held_out_games:
+            return np.full(len(hashes), SPLIT_ORDER.index(Split.TEST), dtype=np.uint8)
+        positions = (hashes % np.uint64(_HASH_RESOLUTION)).astype(np.int64)
+        return _buckets_of(positions, boundaries).astype(np.uint8)
 
     def deck_split_key(self, source_game: GameId) -> str:
         """Everything deck_split_of depends on for source_game's decks, as
@@ -407,10 +434,21 @@ def _bucket_of(position: int, boundaries: list[tuple[int, int]]) -> int:
     none does (unreachable: the ranges cover the hash space). Inputs:
     position, boundaries. Output: int. Side effects: none. Exceptions:
     none."""
-    for index, (start, end) in enumerate(boundaries):
-        if start <= position < end:
-            return index
-    return len(boundaries) - 1
+    return int(_buckets_of(np.array([position], dtype=np.int64), boundaries)[0])
+
+
+def _buckets_of(positions: np.ndarray, boundaries: list[tuple[int, int]]) -> np.ndarray:
+    """Each position's range index (vectorized _bucket_of): the range
+    whose [start, end) holds it, the last index past every end (the ranges
+    cover the hash space, so unreachable). Empty ranges hold nothing.
+
+    Private helper - callers are _bucket_of and split_codes_of.
+    Inputs: positions (int64 [n]), boundaries. Output: int64 [n].
+    Side effects: none. Exceptions: none.
+    """
+    ends = np.array([end for _, end in boundaries], dtype=np.int64)
+    result = np.searchsorted(ends, positions, side="right")
+    return np.minimum(result, len(boundaries) - 1)
 
 
 def _holdout_fields_of(payload: object) -> dict[str, object]:

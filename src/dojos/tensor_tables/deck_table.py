@@ -9,9 +9,9 @@ tiers a split sees are nested (holdout.visible_tiers: TRAIN within
 VALIDATION within TEST), split S's visible entries of deck d are its
 first visible_counts[S][d] entries, so no per-split mask is stored.
 Within one tier, entries keep the snapshot's order (ascending card row).
-The Unknown sentinel is never visible. Copy counts are not kept: no
-reader needs them yet (a metric deck dojo that does gathers them in the
-same per-block pass, _tier_ordered_rows).
+The Unknown sentinel is never visible. Each entry's copy count is kept
+on the host only (host_copies, gathered in the same per-block pass), for
+metric deck inputs; ids_of maps deck uuids to deck ids.
 
 Each deck's split is computed once (the shelf's DeckSplitIndex, cached on
 disk). Host copies of the offsets and visible counts make every size a
@@ -25,6 +25,7 @@ built() hands every table to the StageManager; after that it refuses a
 new source (a table built later would be outside the StageManager).
 """
 
+from functools import cached_property
 from pathlib import Path
 from typing import Mapping, NamedTuple, Protocol
 
@@ -37,15 +38,13 @@ from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
 from src.dojos.resident.stage_tier import StageTier
+from src.dojos.tensor_tables.card_row_index import positions_of, sortable_keys
+from src.dojos.tensor_tables.card_tiers import UNKNOWN_RANK, tier_ranks
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import TIER_ORDER, HoldoutSpec
-from src.schema.splits import Split
+from src.schema.splits import NO_SPLIT, SPLIT_ORDER, Split
 from src.utils.device_copy import pinned_host_tensor
-
-# A deck's entries are kept in TIER_ORDER; the Unknown sentinel ranks
-# after every tier
-_UNKNOWN_RANK = len(TIER_ORDER)
 
 # Entries ordered per block of decks: the build's per-entry temporaries
 # are one block long, beside the full-length int32 card rows it returns
@@ -102,9 +101,10 @@ class DeckTable:
 
     source, stamp: what it was built from. host_offsets: int64
     [decks + 1]. split_decks: per split, host int64 deck ids (ascending).
-    host_visible_counts: per split, host int32 [decks]. The host arrays
-    are read-only. offsets, card_rows, visible_counts: on the table's
-    current tier.
+    host_visible_counts: per split, host int32 [decks]. host_copies:
+    uint8 [entries], each entry's copy count, in card_rows' order (host
+    only). The host arrays are read-only. offsets, card_rows,
+    visible_counts: on the table's current tier.
     """
 
     def __init__(
@@ -113,6 +113,8 @@ class DeckTable:
         stamp: DeckSnapshotStamp,
         host_offsets: np.ndarray,
         card_rows: np.ndarray,
+        host_copies: np.ndarray,
+        deck_uuid_bytes: np.ndarray,
         split_decks: Mapping[Split, np.ndarray],
         host_visible_counts: Mapping[Split, np.ndarray],
         device: torch.device,
@@ -120,18 +122,24 @@ class DeckTable:
         """Hold already-built arrays; use of() to build one.
 
         Inputs: as the class docstring; card_rows host int32 [entries]
-            (tier-ordered within each deck); device (where DEVICE is).
+            (tier-ordered within each deck); deck_uuid_bytes uint8
+            [decks, 16], ascending (the snapshot's); device (where DEVICE
+            is).
         Output: none. Side effects: makes the host arrays read-only;
             copies them into host tensors, pinned when device is a GPU;
             the table starts PINNED.
         Exceptions: ValueError for inconsistent shapes (offsets not
-            ending at the entry count, a split's counts not one per deck).
+            ending at the entry count, copies not one per entry, uuids or
+            a split's counts not one per deck).
         """
         # Validate the arrays agree with one another
         _require_consistent(host_offsets, card_rows, host_visible_counts)
+        _require_per_deck_lookups(host_offsets, card_rows, host_copies, deck_uuid_bytes)
         self.source = source
         self.stamp = stamp
         self.host_offsets = host_offsets
+        self.host_copies = host_copies
+        self._deck_keys = sortable_keys(deck_uuid_bytes)
         self.split_decks = split_decks
         self.host_visible_counts = host_visible_counts
         self._device = device
@@ -142,6 +150,7 @@ class DeckTable:
         )
         for array in (
             host_offsets,
+            host_copies,
             *split_decks.values(),
             *host_visible_counts.values(),
         ):
@@ -182,9 +191,9 @@ class DeckTable:
 
         # Each card row's tier rank, then the entries ordered by it
         offsets = deck_snapshot.deck_offsets.astype(np.int64)
-        ranks = _tier_ranks(deck_snapshot.card_snapshot, holdout)
-        card_rows, rank_counts = _tier_ordered_rows(
-            offsets, deck_snapshot.card_indices, ranks
+        ranks = tier_ranks(deck_snapshot.card_snapshot, holdout)
+        card_rows, copies, rank_counts = _tier_ordered_rows(
+            offsets, deck_snapshot.card_indices, deck_snapshot.card_counts, ranks
         )
 
         # Per split: its decks, and each deck's visible prefix
@@ -198,6 +207,8 @@ class DeckTable:
             deck_snapshot.stamp,
             offsets,
             card_rows,
+            copies,
+            deck_snapshot.deck_uuid_bytes,
             split_decks,
             visible,
             device,
@@ -270,6 +281,40 @@ class DeckTable:
             >>> table.visible_counts(Split.TRAIN)[deck_ids]
         """
         return self._current.visible_counts[split]
+
+    def ids_of(self, uuid_bytes: np.ndarray) -> np.ndarray:
+        """Each deck uuid's deck id in this table (decks are ordered by
+        uuid bytes, so a lookup is a binary search).
+
+        Inputs: uuid_bytes (uint8 [n, 16]).
+        Output: int64 [n], the deck id or -1 for a deck the table lacks.
+        Side effects: none.
+        Exceptions: ValueError for uuid_bytes of another dtype or shape.
+
+        Example:
+            >>> table.ids_of(uuid_bytes)
+            array([1022,   -1])
+        """
+        return positions_of(self._deck_keys, uuid_bytes)
+
+    @cached_property
+    def split_codes(self) -> np.ndarray:
+        """Each deck's split as uint8 [decks], an index into
+        SPLIT_ORDER (src/schema/splits.py); NO_SPLIT for a deck in no
+        split's list.
+
+        Inputs: none. Output: read-only ndarray. Side effects: computed
+            once. Exceptions: none.
+
+        Example:
+            >>> table.split_codes[deck_ids]
+            array([0, 2], dtype=uint8)
+        """
+        result = np.full(self.deck_count, NO_SPLIT, dtype=np.uint8)
+        for code, split in enumerate(SPLIT_ORDER):
+            result[self.split_decks[split]] = code
+        result.setflags(write=False)
+        return result
 
     def nbytes(self) -> int:
         """The bytes the table occupies on the device: offsets, card rows
@@ -447,41 +492,32 @@ def _visible_rank_limits(holdout: HoldoutSpec) -> dict[Split, int]:
     return result
 
 
-def _tier_ranks(card_snapshot: CardSnapshot, holdout: HoldoutSpec) -> np.ndarray:
-    """Each card row's tier rank: its tier's index in TIER_ORDER, the
-    Unknown sentinel _UNKNOWN_RANK.
-
-    Private helper - single caller is DeckTable.of.
-    Inputs: card_snapshot, holdout. Output: uint8 [card rows].
-    Side effects: none (one tier_mask per tier). Exceptions: none.
-    """
-    result = np.full(card_snapshot.card_count, _UNKNOWN_RANK, dtype=np.uint8)
-    for rank, tier in enumerate(TIER_ORDER):
-        result[card_snapshot.tier_mask(holdout, frozenset({tier}))] = rank
-    return result
-
-
 def _tier_ordered_rows(
-    offsets: np.ndarray, card_indices: np.ndarray, ranks: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """The entries' card rows in within-deck rank order (stable), and each
-    deck's entry count per rank. Decks are taken in blocks of about
-    _BLOCK_ENTRIES entries: each block's ranks and order are computed and
-    its card rows gathered before the next, so the only full-length array
-    is the int32 result. A per-entry array added later (copy counts) is
-    gathered in the same loop, through the same block order.
+    offsets: np.ndarray,
+    card_indices: np.ndarray,
+    card_counts: np.ndarray,
+    ranks: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The entries' card rows and copy counts in within-deck rank order
+    (stable), and each deck's entry count per rank. Decks are taken in
+    blocks of about _BLOCK_ENTRIES entries: each block's ranks and order
+    are computed and its card rows and counts gathered before the next,
+    so the only full-length arrays are the results.
 
     Private helper - single caller is DeckTable.of.
     Inputs: offsets (int64 [decks + 1]), card_indices ([entries], the
-        snapshot's card rows in snapshot order), ranks (uint8 [card rows],
-        each <= _UNKNOWN_RANK).
-    Output: (card_rows int32 [entries]; rank_counts int32
-        [decks, _UNKNOWN_RANK + 1]).
-    Side effects: reads card_indices once (it may be memory-mapped).
+        snapshot's card rows in snapshot order), card_counts (uint8
+        [entries], parallel), ranks (uint8 [card rows], each <=
+        UNKNOWN_RANK).
+    Output: (card_rows int32 [entries]; copies uint8 [entries];
+        rank_counts int32 [decks, UNKNOWN_RANK + 1]).
+    Side effects: reads card_indices and card_counts once (they may be
+        memory-mapped).
     Exceptions: none.
     """
     card_rows = np.empty(len(card_indices), dtype=np.int32)
-    rank_counts = np.empty((len(offsets) - 1, _UNKNOWN_RANK + 1), dtype=np.int32)
+    copies = np.empty(len(card_indices), dtype=np.uint8)
+    rank_counts = np.empty((len(offsets) - 1, UNKNOWN_RANK + 1), dtype=np.int32)
 
     # Order each block of whole decks on its own, and gather its rows
     for first, last in _deck_blocks(offsets, _BLOCK_ENTRIES):
@@ -491,8 +527,9 @@ def _tier_ordered_rows(
             offsets[first : last + 1] - start, ranks[block_rows]
         )
         card_rows[start:stop] = block_rows[local_order]
+        copies[start:stop] = np.asarray(card_counts[start:stop])[local_order]
         rank_counts[first:last] = counts
-    return card_rows, rank_counts
+    return card_rows, copies, rank_counts
 
 
 def _deck_blocks(offsets: np.ndarray, max_entries: int) -> list[tuple[int, int]]:
@@ -529,7 +566,7 @@ def _block_order(
     Output: (order int64 [entries], rank_counts int32 [decks, ranks]).
     Side effects: none. Exceptions: none.
     """
-    rank_kinds = _UNKNOWN_RANK + 1
+    rank_kinds = UNKNOWN_RANK + 1
     decks = len(offsets) - 1
     lengths = np.diff(offsets)
     deck_of = np.repeat(np.arange(decks, dtype=np.int64), lengths)
@@ -592,6 +629,24 @@ def _require_consistent(
             raise ValueError(
                 f"split {split.value}: need one visible count per deck ({decks})"
             )
+
+
+def _require_per_deck_lookups(
+    host_offsets: np.ndarray,
+    card_rows: np.ndarray,
+    host_copies: np.ndarray,
+    deck_uuid_bytes: np.ndarray,
+) -> None:
+    """Raise unless copies are one per entry and uuids one per deck.
+
+    Private helper - single caller is DeckTable.__init__.
+    Inputs: the arrays. Output: none. Side effects: none.
+    Exceptions: ValueError naming the mismatch.
+    """
+    if host_copies.shape != card_rows.shape:
+        raise ValueError(f"need one copy count per entry ({len(card_rows)})")
+    if deck_uuid_bytes.shape != (len(host_offsets) - 1, 16):
+        raise ValueError(f"need one 16-byte uuid per deck ({len(host_offsets) - 1})")
 
 
 def _pinned_tensors(

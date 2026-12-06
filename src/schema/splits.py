@@ -29,3 +29,14 @@ class Split(StrEnum):
     TRAIN = "train"
     VALIDATION = "validation"
     TEST = "test"
+
+
+# The positional order of splits: position i of a holdout's split ratios,
+# and split code i wherever splits are stored or computed as codes (deck
+# split caches persist these codes: changing the order means bumping
+# their format version)
+SPLIT_ORDER: tuple[Split, ...] = (Split.TRAIN, Split.VALIDATION, Split.TEST)
+
+# The split code of something no split holds (an example a rule cannot
+# place, a deck missing from every split)
+NO_SPLIT = 255

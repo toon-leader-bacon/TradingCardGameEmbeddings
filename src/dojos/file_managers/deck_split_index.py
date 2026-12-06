@@ -28,14 +28,14 @@ from src.data_refinement.snapshots.columns import UUID_WIDTH
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp, StaleSnapshotError
 from src.schema.holdout import HoldoutSpec
-from src.schema.splits import Split
+from src.schema.splits import SPLIT_ORDER, Split
 
 # Hex digits of the deck split key's sha256 in a cache file's name
 _SPLIT_TAG_LENGTH = 12
 
-# The on-disk code of each split. Persisted, so explicit (never enum
-# order); changing it means bumping _CACHE_FORMAT_VERSION
-_SPLIT_CODES: dict[Split, int] = {Split.TRAIN: 0, Split.VALIDATION: 1, Split.TEST: 2}
+# The on-disk code of each split: its position in SPLIT_ORDER. Persisted:
+# changing SPLIT_ORDER means bumping _CACHE_FORMAT_VERSION
+_SPLIT_CODES: dict[Split, int] = {split: code for code, split in enumerate(SPLIT_ORDER)}
 
 # Recorded in each cache file; a file with another version is a miss.
 # 2: the 2026-11-30 split rename (code 1 is VALIDATION, 2 is TEST; the
