@@ -94,8 +94,15 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
   of a self-attention stack over a group's cards, the one source of its
   defaults (read by training's `ModelSpec.group_attention` for
   `MultiCardModel`, and by the chunked model's context stages). It does
-  not know the width; whoever pairs the two checks that `num_heads`
-  divides it.
+  not know the width: `require_fits_width(width)` is the one check that
+  the heads divide one (`ValueError`), called by every spec that pairs
+  the two and by the builder below.
+- `group_attention_encoder.py` - `build_group_attention_encoder(width,
+  spec)`: the self-attention stack both multi-card models run after the
+  head (`MultiCardModel.self_attention` and the chunked
+  `GroupAttention`): ReLU layers, batch first, no positional encoding,
+  closed by a LayerNorm without gain or bias. One builder, so one
+  model's `state_dict` loads into the other.
 - `chunked/` - the chunked card model: `ChunkBatch` (its whole
   input: chunk vectors, weights in [0, 1], key ids), `CardGroups` (which
   cards attend to each other), `KeyRegistry`,
@@ -149,8 +156,8 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
 - `single_card_model.py` - `SingleCardModel(card_pipeline)`: every card
   embedded on its own by the pipeline; `contextualize` is the identity.
 - `multi_card_model.py` - `MultiCardModel(card_pipeline, num_heads,
-  num_layers, ...)`: the pipeline, then a Transformer encoder at the
-  pipeline's `output_dim`. `contextualize` is one self-attention call
+  num_layers, ...)`: the pipeline, then the shared attention stack
+  (`group_attention_encoder.py`) at the pipeline's `output_dim`. `contextualize` is one self-attention call
   over every padded sequence, with a key padding mask; an empty sequence
   gets one unmasked dummy slot (a fully masked row would give NaN), which
   `forward` zeroes.

@@ -111,7 +111,11 @@ class TestRefuses:
                 "hidden_dim",
             ),
             (["head"], {"kind": "tiny", "size": 8}, "tiny"),
-            (["context"], {"kind": "group_attention"}, "not built yet"),
+            (
+                ["context"],
+                {"kind": "group_attention", "num_heads": 3},
+                "model.context.*divides",
+            ),
             (["context"], {"kind": "group_attention", "num_heads": 0}, "num_heads"),
             (["context"], {"kind": "none", "num_heads": 2}, "num_heads"),
             (["extra"], 1, "extra"),
@@ -131,6 +135,8 @@ class TestModelConfigOf:
             _with(["key_normalization"], {"statistics": "s.pt", "unseen_keys": "raw"}),
             _with(["reader"], {"kind": "mean"}),
             _with(["head"], {"kind": "linear_projection", "size": 3}),
+            _with(["context"], {"kind": "group_attention", "num_heads": 8}),
+            _with(["context"], {"kind": "group_attention"}),
         ],
     )
     def test_it_parses_back_to_an_equal_spec(self, raw: dict[str, Any]) -> None:

@@ -16,12 +16,13 @@ and model_config_of writes the same shape back.
       reader: {kind: query, num_queries: 8}                    # or {kind: mean}
       head: {kind: residual_mlp, size: 256, hidden_dim: 512, num_blocks: 3}
                                            # or {kind: linear_projection, size: 256}
-      context: {kind: none}                # group_attention: refused until built
+      context: {kind: none}                # or {kind: group_attention, num_layers: 2, num_heads: 4,
+                                           #     ffn_dim: 1024, dropout: 0.1, norm_first: true}
 """
 
 from dataclasses import asdict
 from pathlib import Path
-from typing import Callable, NoReturn, assert_never
+from typing import Callable, assert_never
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
@@ -65,8 +66,7 @@ def parse_chunked_model(section: ConfigSection) -> ChunkedModelSpec:
     Side effects: none (paths are not opened).
     Exceptions: ValueError, naming the key's location, for an unknown or
         unread key, an unknown chunker, precision, policy, reader, head or
-        context kind, an invalid value, or context kind group_attention
-        (not built yet).
+        context kind, or an invalid value.
 
     Example:
         >>> parse_chunked_model(ConfigSection(raw["model"], "model")).chunker
@@ -93,16 +93,18 @@ def parse_chunked_model(section: ConfigSection) -> ChunkedModelSpec:
     head = parse_by_kind(section.required_section("head"), _HEAD_PARSERS)
     context = parse_by_kind(section.required_section("context"), _CONTEXT_PARSERS)
     section.reject_unread_keys()
-    return ChunkedModelSpec(
-        chunker, chunker_version, frozen, key_normalization, reader, head, context
+    # The spec's own check pairs the context with the head's width
+    return construct_at(
+        section.location_of("context"),
+        lambda: ChunkedModelSpec(
+            chunker, chunker_version, frozen, key_normalization, reader, head, context
+        ),
     )
 
 
 def model_config_of(spec: ChunkedModelSpec) -> dict[str, object]:
     """spec as plain values in the `model:` shape (chunker_version
-    included), which parse_chunked_model reads back to an equal spec
-    (except a GroupAttentionSpec context, refused until its stage is
-    built; no model with one can be built yet either).
+    included), which parse_chunked_model reads back to an equal spec.
 
     Inputs: spec. Output: dict of str, int, float, bool, lists and dicts
         only (YAML-ready). Side effects: none. Exceptions: none.
@@ -209,23 +211,6 @@ def _parse_residual_mlp_head(section: ConfigSection) -> ResidualMlpHeadSpec:
     )
 
 
-def _refuse_group_attention(section: ConfigSection) -> NoReturn:
-    """`{kind: group_attention, ...}`: its fields are checked
-    (parse_group_attention), then the kind is refused, at config load,
-    until the GroupAttention stage is built.
-
-    Private helper - consumer is _CONTEXT_PARSERS.
-    Inputs: section (kind already read). Output: never returns.
-    Side effects: none.
-    Exceptions: ValueError always (a malformed field's, or the refusal).
-    """
-    parse_group_attention(section)
-    raise ValueError(
-        f"{section.location_of('kind')}: context kind {_GROUP_ATTENTION} is not "
-        f"built yet; use {{kind: {_NO_CONTEXT}}}"
-    )
-
-
 def _frozen_config(spec: FrozenEncoderSpec) -> dict[str, object]:
     """spec in the `model.frozen:` shape (whitening_stats only when set).
 
@@ -296,5 +281,5 @@ _HEAD_PARSERS: dict[str, Callable[[ConfigSection], EmbeddingHeadSpec]] = {
 }
 _CONTEXT_PARSERS: dict[str, Callable[[ConfigSection], ContextStageSpec]] = {
     _NO_CONTEXT: lambda section: NoContextSpec(),
-    _GROUP_ATTENTION: _refuse_group_attention,
+    _GROUP_ATTENTION: parse_group_attention,
 }

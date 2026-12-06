@@ -286,12 +286,8 @@ class ModelSpec:
             raise ValueError("card_embedding_size must be >= 1")
         if self.mlp_hidden_dim < 1 or self.mlp_num_blocks < 0:
             raise ValueError("mlp_hidden_dim must be >= 1, mlp_num_blocks >= 0")
-        attention = self.group_attention
-        if attention is not None and self.card_embedding_size % attention.num_heads:
-            raise ValueError(
-                f"group_attention.num_heads ({attention.num_heads}) must divide "
-                f"card_embedding_size ({self.card_embedding_size})"
-            )
+        if self.group_attention is not None:
+            self.group_attention.require_fits_width(self.card_embedding_size)
         cache = self.feature_cache
         if (
             cache is not None

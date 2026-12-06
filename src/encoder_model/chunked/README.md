@@ -58,10 +58,19 @@ X, or which `embed(cards)` builds from any card JSON.
   head that lets a card depend on its group: `forward(embeddings,
   groups)`, `[B, D] -> [B, D]` (input and output width equal), where a
   row may mix only with rows of its own group. `NoContext(width)` is the
-  identity (the single-card model). `ContextStageSpec` is the union of
-  every stage's settings (`NoContextSpec`, `GroupAttentionSpec`);
-  `context_stage_of(spec, width)` builds the stage, and refuses
-  `GroupAttentionSpec` with `ValueError` while its stage is not built.
+  identity (the single-card model). `GroupAttention(width, spec)` runs
+  the shared attention stack (`../group_attention_encoder.py`, the same
+  submodules as `MultiCardModel.self_attention`) over the whole batch as
+  one sequence `[1, B, D]`, with one additive bias `[B, B]` from
+  `group_attention_bias(groups, dtype)`: `log(copies[j])` where rows i
+  and j share a group, `-inf` elsewhere. It calls the stack with
+  `is_causal=False` (otherwise torch inspects the mask on the device)
+  and with torch's fused attention fast path off for the call, since
+  that path (eval mode without gradients) reads a float mask as a
+  boolean one and drops the `log(copies)` terms. `ContextStageSpec` is
+  the union of every stage's settings (`NoContextSpec`,
+  `GroupAttentionSpec`); `context_stage_of(spec, width)` builds the
+  stage (`ValueError` when the heads do not divide the width).
 - `chunked_card_model.py`: `ChunkedCardModel(chunker, encoder, registry,
   normalization, reader, head, context)`: `forward(batch, groups)` and
   `embed(cards)`. Its state is the normalization's buffers, the reader,
@@ -106,6 +115,20 @@ flowchart LR
   in a group of its own (`CardGroups.singletons`), so a card's embedding
   never depends on the other cards passed with it, whatever the context
   stage.
+- **Groups stay apart.** The only operation that mixes rows is the
+  masked attention; every other stage works per row. For finite inputs,
+  changing one group's rows leaves every other group's outputs
+  unchanged (eval mode, or train mode under one generator state). A
+  non-finite row poisons the whole batch (`0 * NaN` is NaN), which the
+  trainer treats as a step fault.
+- **Copies.** One row with copies n attends and is attended to exactly
+  as n identical rows with copies 1 (eval mode, the same mods on every
+  copy), so a weighted deck and its multiset differ only outside the
+  model: per-copy mods and dropout, how a dojo's loss weights rows, and
+  budget use.
+- **Absent rows.** Padding rows are groups of their own and attend only
+  to themselves; an Unknown placeholder row inside a group reads as
+  zeros, so its group mates see a fixed "unknown card" token.
 - **Do-not-cache cards.** `embed` passes `GenericCard.cacheable` per
   chunk text, so a stamped card's texts are encoded but never stored.
 

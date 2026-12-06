@@ -815,7 +815,7 @@ class TestModelSpec:
     @pytest.mark.parametrize(
         ("attention", "message"),
         [
-            ({"num_heads": 5}, "must divide card_embedding_size"),
+            ({"num_heads": 5}, "divides, got"),
             ({"num_layers": 0}, "num_layers must be >= 1"),
             ({"dropout": 1}, "dropout"),
             ({"typo": 1}, "config.model.group_attention.typo"),

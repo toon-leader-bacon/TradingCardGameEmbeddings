@@ -11,11 +11,12 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunk_readers import MeanChunkReader, QueryChunkReader
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
-from src.encoder_model.chunked.context_stages import NoContext
+from src.encoder_model.chunked.context_stages import GroupAttention, NoContext
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.encoder_model.embedding_head import LinearEmbeddingHead
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 from src.schema.game_id import GameId
 from tests.encoder_model.chunked.chunk_fakes import (
     CPU,
@@ -311,6 +312,35 @@ class TestGroups:
         assert torch.equal(
             model(batch, one_group), model(batch, CardGroups.singletons(3, CPU))
         )
+
+    def test_group_attention_mixes_only_within_a_group(self) -> None:
+        """The whole model with GroupAttention: a card's embedding depends
+        on its group mates and on no other card."""
+        torch.manual_seed(0)
+        model = ChunkedCardModel(
+            chunker_of(ChunkerKind.FIELD),
+            frozen_encoder(),
+            _REGISTRY,
+            None,
+            QueryChunkReader(HIDDEN, num_queries=2),
+            LinearEmbeddingHead(2 * HIDDEN, 4),
+            GroupAttention(4, GroupAttentionSpec(1, 2, 8, dropout=0.0)),
+        ).eval()
+        features = torch.randn(4, 2, HIDDEN, generator=torch.Generator().manual_seed(1))
+        changed = features.clone()
+        changed[3] = torch.randn(2, HIDDEN, generator=torch.Generator().manual_seed(2))
+        weights = torch.ones(4, 2)
+        keys = torch.zeros(4, 2, dtype=torch.int32)
+        groups = CardGroups(
+            torch.tensor([0, 0, 1, 1], dtype=torch.int32), torch.ones(4)
+        )
+
+        with torch.no_grad():
+            before = model(ChunkBatch(features, weights, keys), groups)
+            after = model(ChunkBatch(changed, weights, keys), groups)
+
+        assert torch.equal(before[:2], after[:2])
+        assert not torch.allclose(before[2], after[2])
 
     def test_output_dim_is_the_context_stages(self) -> None:
         assert _model().output_dim == 4

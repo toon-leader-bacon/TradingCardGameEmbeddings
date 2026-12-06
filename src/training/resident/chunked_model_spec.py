@@ -44,6 +44,7 @@ from src.encoder_model.feature_cache.frozen_feature_cache import FrozenFeatureCa
 from src.encoder_model.feature_cache.frozen_stage_fingerprint import (
     FrozenStageFingerprint,
 )
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 from src.encoder_model.modernbert_text_encoder import load_text_encoder
 from src.encoder_model.pooling.mean_pooling import MeanPooling
 from src.encoder_model.precision import Precision
@@ -167,6 +168,17 @@ class ChunkedModelSpec:
     reader: ReaderSpec
     head: EmbeddingHeadSpec
     context: ContextStageSpec
+
+    def __post_init__(self) -> None:
+        """Refuse a context stage that cannot be built at the head's
+        width, at config load rather than at build time.
+
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError for a GroupAttentionSpec whose num_heads
+            does not divide head.size.
+        """
+        if isinstance(self.context, GroupAttentionSpec):
+            self.context.require_fits_width(self.head.size)
 
 
 def build_frozen_chunk_encoder(

@@ -1,8 +1,7 @@
 """ContrastiveStyle: how a contrastive dojo lays out a draw and scores it
 (a Strategy holding both, so a style's loss reads exactly what its
-layout built). The first slice has one style, single card
-(single_card_style.py); the group styles join once GroupAttention exists
-(plans/resident_contrastive_dojos.md).
+layout built). One style so far, single card (single_card_style.py);
+the group styles come later (plans/resident_contrastive_dojos.md).
 """
 
 from typing import Protocol

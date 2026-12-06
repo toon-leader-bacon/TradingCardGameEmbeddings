@@ -185,11 +185,12 @@ model:
   reader: {kind: query, num_queries: 8}                    # or {kind: mean}
   head: {kind: residual_mlp, size: 256, hidden_dim: 512, num_blocks: 3}
                                        # or {kind: linear_projection, size: 256}
-  context: {kind: none}
+  context: {kind: none}                # or {kind: group_attention, num_layers: 2,
+                                       #   num_heads: 4, ffn_dim: 1024, dropout: 0.1, norm_first: true}
 ```
 
-`context: {kind: group_attention, ...}` is refused at parse time until
-the `GroupAttention` stage is built (its fields are checked first).
+`ChunkedModelSpec` refuses a `group_attention` context whose `num_heads`
+does not divide the head's `size`, at config load.
 
 A resident run config (`scripts/run_resident_training.py`):
 

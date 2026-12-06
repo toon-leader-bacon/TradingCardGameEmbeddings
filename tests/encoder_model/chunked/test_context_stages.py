@@ -81,6 +81,6 @@ class TestContextStageOf:
         assert isinstance(stage, NoContext)
         assert stage.output_dim == 256
 
-    def test_group_attention_is_refused_until_it_is_built(self) -> None:
-        with pytest.raises(ValueError, match="not built yet"):
-            context_stage_of(GroupAttentionSpec(), 256)
+    def test_group_attention_heads_must_divide_the_width(self) -> None:
+        with pytest.raises(ValueError, match="divides, got 6"):
+            context_stage_of(GroupAttentionSpec(num_heads=4), 6)
