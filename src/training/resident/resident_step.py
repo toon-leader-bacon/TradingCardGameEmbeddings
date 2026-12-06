@@ -66,13 +66,14 @@ class TrainingStep:
         optimizers: StepOptimizers,
         max_grad_norm: float,
         ledger: StepLedger,
-    ) -> None:
+    ) -> int:
         """One step on dojo's next TRAIN order. Weights change unless the
         step is non-finite; the ledger counts it either way.
 
         Inputs: dojo, optimizers (the phase's; learning rates already set),
             max_grad_norm (the phase's), ledger.
-        Output: none.
+        Output: the order's examples (CardOrder.examples, a host int: what
+            the StageManager counts toward exhaustion).
         Side effects: advances the draws; updates the model's and dojo's
             head weights and optimizer state; clears gradients; updates
             the ledger.
@@ -95,6 +96,7 @@ class TrainingStep:
         failed = ~(torch.isfinite(total) & torch.isfinite(norm))
         _step_unless_failed(optimizers, dojo.name, failed)
         ledger.record_step(dojo.name, loss.value.detach(), normalized, failed)
+        return order.examples
 
     def _weighted(self, dojo: str, loss: DojoLoss) -> WeightedLoss:
         """The step's total and its normalized loss, from one ratio:

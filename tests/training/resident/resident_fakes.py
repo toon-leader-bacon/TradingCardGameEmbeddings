@@ -105,6 +105,8 @@ class FakeDojo:
         self._baseline = torch.tensor(0.5, device=device)
         self.resets = 0
         self.moves: list[tuple[StageTier, frozenset[DojoPart]]] = []
+        # Each scoring pass's (split, max_examples)
+        self.scorings: list[tuple[Split, int]] = []
         self.pairs: tuple[ChainPair, ...] = ()
 
     @property
@@ -124,6 +126,7 @@ class FakeDojo:
     def scoring_orders(
         self, split: Split, budget: int, max_examples: int, draws: StepDraws
     ) -> Iterator[CardOrder[torch.Tensor]]:
+        self.scorings.append((split, max_examples))
         remaining = min(max_examples, self._scoring_examples)
         while remaining > 0:
             examples = min(remaining, budget)

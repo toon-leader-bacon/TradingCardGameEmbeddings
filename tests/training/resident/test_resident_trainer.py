@@ -1,6 +1,8 @@
 """Tests for ResidentTrainer over real small parts and fake dojos: a run
-trains, scores, checkpoints and notifies; failing dojos are quarantined;
-heads reset by policy after the round is saved; bad parts are refused."""
+trains, scores, checkpoints and notifies; sweeps run on schedule and
+alone choose the best; a rotating policy changes windows mid-round and
+dojos waiting outside it stay idle; failing dojos are quarantined; heads
+reset by policy after the round is saved; bad parts are refused."""
 
 import dataclasses
 from pathlib import Path
@@ -16,10 +18,11 @@ from src.dojos.resident.head_reset_policy import (
     ResetOnSaturation,
 )
 from src.dojos.resident.resident_dojo import ResidentDojo
+from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.holdout import HoldoutSpec
 from src.training.learning_rate_schedule import LearningRateSchedule
-from src.training.plan import FaultPolicy, Phase, TrainingPlan
+from src.training.plan import FaultPolicy, Phase, SaturationSpec, TrainingPlan
 from src.training.recording.reports import CheckpointRecord, DojoStatus, RoundReport
 from src.training.recording.run_listener import RunListener
 from src.training.resident.head_optimizers import HeadOptimizers
@@ -30,6 +33,14 @@ from src.training.resident.resident_trainer import (
     TrainerSettings,
 )
 from src.training.resident.stage_manager import StageManager
+from src.training.resident.stage_units import DojoUnit
+from src.training.resident.stage_windows import TrainingWindow
+from src.training.resident.staging_spec import (
+    ExhaustionRotationSpec,
+    FixedWindowSpec,
+    StagingPolicySpec,
+    SweepSpec,
+)
 from tests.training.resident.resident_fakes import (
     HOLDOUT,
     FakeDojo,
@@ -40,7 +51,7 @@ from tests.training.resident.resident_fakes import (
     typed,
 )
 
-SETTINGS = TrainerSettings(budget=4, log_every=2)
+SETTINGS = TrainerSettings(budget=4, log_every=2, sweep=SweepSpec())
 
 
 class _Checkpointer:
@@ -106,6 +117,9 @@ class _Run:
         resets: dict[str, HeadResetPolicy] | None = None,
         held_out: frozenset[str] = frozenset(),
         faults: FaultPolicy = FaultPolicy(),
+        staging: StagingPolicySpec = FixedWindowSpec(),
+        sweep: SweepSpec = SweepSpec(),
+        one_dojo_at_a_time: bool = False,
     ) -> None:
         tables = run_tables(tmp_path)
         self.model = chunked_model(tables)
@@ -116,11 +130,21 @@ class _Run:
             heads.register(name, dojo.head())
         policies = {name: NeverReset() for name in self.dojos}
         policies.update(resets or {})
+        stage = StageManager(10**9, 0, typed(self.dojos), heads, {}, staging)
+        if one_dojo_at_a_time:
+            # Room for the largest dojo's training units, never two dojos'
+            budget = max(
+                stage.planned_bytes(TrainingWindow(frozenset({name}), held_out))
+                for name in self.dojos
+                if name not in held_out
+            )
+            stage = StageManager(budget, 0, typed(self.dojos), heads, {}, staging)
+        self.settings = SETTINGS._replace(sweep=sweep)
         self.parts = TrainerParts(
             model=self.model,
             dojos=typed(self.dojos),
             composer=composer(tables),
-            stage=StageManager(10**9, 0, typed(self.dojos), heads, {}),
+            stage=stage,
             heads=heads,
             head_resets=policies,
         )
@@ -138,8 +162,14 @@ class _Run:
     def trainer(self) -> ResidentTrainer:
         listeners: list[RunListener] = [self.listener]
         return ResidentTrainer(
-            self.plan, self.parts, SETTINGS, self.checkpointer, listeners
+            self.plan, self.parts, self.settings, self.checkpointer, listeners
         )
+
+    def save_kinds(self) -> list[tuple[str, int]]:
+        """Each save's kind and round."""
+        return [
+            (kind, round_index) for kind, _, round_index, _ in self.checkpointer.saves
+        ]
 
 
 class TestRun:
@@ -157,7 +187,11 @@ class TestRun:
         assert [kind for kind, *_ in run.checkpointer.saves] == ["best", "latest"]
         assert len(run.listener.reports) == 1
         assert run.listener.checkpoints == [result.best_checkpoint]
-        assert run.listener.records[0].window.trained == frozenset({"a"})
+        record = run.listener.records[0]
+        assert record.windows == (TrainingWindow(frozenset({"a"}), frozenset()),)
+        # The default sweeps every round; the best is stored under its report
+        assert record.sweep is not None
+        assert result.best_checkpoint.report == record.sweep
         after = list(run.model.parameters())
         assert any(not torch.equal(b, a) for b, a in zip(before, after))
 
@@ -266,6 +300,117 @@ class TestRun:
         assert dojos["a"].resets == 1
 
 
+# Never improving, never reactivating: a dojo saturates after its second loss
+_STALLING = SaturationSpec(10.0, 1, 100.0, 1.0)
+
+
+class TestSweeps:
+    def test_sweeps_every_k_rounds_and_after_the_last(self, tmp_path: Path) -> None:
+        patient = SaturationSpec(0.0, 100, 1.0, 1.0)
+        steps = phase("a", max_rounds=5, saturation=patient)
+        run = _Run(tmp_path, (steps,), sweep=SweepSpec(every_rounds=2))
+
+        run.trainer().run()
+
+        swept = [r.round_index for r in run.listener.records if r.sweep is not None]
+        assert swept == [1, 3, 4]
+
+    def test_the_best_is_judged_on_sweeps_only(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a", max_rounds=2),), sweep=SweepSpec(2))
+
+        result = run.trainer().run()
+
+        assert run.save_kinds() == [("latest", 0), ("best", 1), ("latest", 1)]
+        assert result.best_checkpoint is not None
+        assert result.best_checkpoint.report == run.listener.records[1].sweep
+
+    def test_a_phase_ending_on_saturation_is_swept(self, tmp_path: Path) -> None:
+        steps = phase("a", max_rounds=10, saturation=_STALLING)
+        run = _Run(tmp_path, (steps,), sweep=SweepSpec(every_rounds=5))
+
+        run.trainer().run()
+
+        assert [r.sweep is not None for r in run.listener.records] == [False, True]
+
+    @pytest.mark.parametrize(
+        "cap, b_passes",
+        [
+            # The whole table (12) and the subset (4): b, idle, is scored twice
+            (None, [12, 4]),
+            # Both caps cover the same 4 examples: one pass serves both
+            (4, [4]),
+        ],
+    )
+    def test_an_idle_dojo_is_scored_on_its_subset_too(
+        self, tmp_path: Path, cap: int | None, b_passes: list[int]
+    ) -> None:
+        dojos = {"a": FakeDojo("a", 4), "b": FakeDojo("b", 4)}
+        run = _Run(
+            tmp_path,
+            (phase("a", "b"),),
+            dojos,
+            staging=ExhaustionRotationSpec(passes=100.0),
+            sweep=SweepSpec(1, cap),
+            one_dojo_at_a_time=True,
+        )
+
+        run.trainer().run()
+
+        # a: resident validation's subset, then the sweep's cap
+        assert [n for _, n in dojos["a"].scorings] == [4, cap or 12]
+        assert [n for _, n in dojos["b"].scorings] == b_passes
+
+
+class TestRotation:
+    def test_an_exhausted_dojo_hands_over_mid_round(self, tmp_path: Path) -> None:
+        # 12 TRAIN examples and 4 per step: a dojo is exhausted after 3 steps
+        dojos = {"a": FakeDojo("a", 4), "b": FakeDojo("b", 4)}
+        steps = phase("a", "b", steps_per_round=8)
+        run = _Run(
+            tmp_path,
+            (steps,),
+            dojos,
+            staging=ExhaustionRotationSpec(),
+            one_dojo_at_a_time=True,
+        )
+
+        result = run.trainer().run()
+
+        record = run.listener.records[0]
+        assert [sorted(w.trained) for w in record.windows] == [["a"], ["b"], ["a"]]
+        assert result.final_report is not None
+        # Resident validation scores the window at round end; the sweep, both
+        assert set(result.final_report.per_dojo_validation_loss) == {"a"}
+        assert record.sweep is not None
+        assert set(record.sweep.per_dojo_validation_loss) == {"a", "b"}
+        # The sweep went through b's scoring parts, then back to a's window
+        assert record.tiers[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+        assert record.tiers[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
+
+    def test_a_waiting_dojo_is_idle_until_it_trains(self, tmp_path: Path) -> None:
+        dojos = {"a": FakeDojo("a", 4), "b": FakeDojo("b", 4)}
+        steps = phase("a", "b", max_rounds=3, saturation=_STALLING)
+        run = _Run(
+            tmp_path,
+            (steps,),
+            dojos,
+            staging=ExhaustionRotationSpec(passes=100.0),
+            one_dojo_at_a_time=True,
+        )
+
+        run.trainer().run()
+
+        reports, records = run.listener.reports, run.listener.records
+        # a saturates after its second loss; b, idle meanwhile, does not
+        assert reports[1].statuses == {
+            "a": DojoStatus.SATURATED,
+            "b": DojoStatus.ACTIVE,
+        }
+        # The saturated a leaves the candidates, so b trains next
+        assert records[2].windows == (TrainingWindow(frozenset({"b"}), frozenset()),)
+        assert reports[2].statuses["b"] is DojoStatus.ACTIVE
+
+
 class TestRefuses:
     def test_head_resets_for_other_dojos(self, tmp_path: Path) -> None:
         run = _Run(tmp_path, (phase("a"),))
@@ -302,4 +447,6 @@ class TestRefuses:
     def test_settings_out_of_range(self, tmp_path: Path) -> None:
         run = _Run(tmp_path, (phase("a"),))
         with pytest.raises(ValueError, match="log_every"):
-            ResidentTrainer(run.plan, run.parts, TrainerSettings(4, 0), None, [])
+            ResidentTrainer(
+                run.plan, run.parts, TrainerSettings(4, 0, SweepSpec()), None, []
+            )

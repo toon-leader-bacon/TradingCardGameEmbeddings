@@ -167,7 +167,9 @@ Top level:
   parses a `chunk_mods:` section into named chunk-mod chains for the
   chunked model (`../utils/chunk_inputs/README.md`), and
   `chunked_model_parsing.py` the chunked model's `model:` section
-  (`resident/README.md`); the resident run config reads both.
+  (`resident/README.md`); the resident run config reads both, and its
+  `staging:` section through `staging_parsing.py`. `ConfigSection.
+  optional_or_none` reads a key whose null means the default.
   `model_parsing.py`'s `parse_pooled_feature_cache` reads the resident
   config's `feature_cache:` (its tiers only: a resident cache is always
   the pooled cut stored as fp16). The optional

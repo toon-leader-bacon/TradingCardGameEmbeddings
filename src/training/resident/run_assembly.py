@@ -337,8 +337,10 @@ def _trainer_parts(
     Inputs: config, model, dojos, run_tables, deck_tables (every table
         the dojos asked for). Output: TrainerParts.
     Side effects: creates optimizers. Exceptions: ValueError for a fixed
-        part or a phase's window over the VRAM budget, or a dojo reading
-        a deck table it never asked for.
+        part over the VRAM budget, a phase StageManager.check_phase
+        refuses (a dojo that cannot fit alone; FixedWindow over a phase
+        that does not fit), or a dojo reading a deck table it never asked
+        for.
     """
     heads = HeadOptimizers()
     for name, dojo in dojos.items():
@@ -349,9 +351,16 @@ def _trainer_parts(
     fixed = fixed_bytes_of(
         tables, model, run_tables.encoder, config.run.activation_reserve_bytes
     )
-    stage = StageManager(config.run.vram_budget_bytes, fixed, dojos, heads, deck_tables)
+    stage = StageManager(
+        config.run.vram_budget_bytes,
+        fixed,
+        dojos,
+        heads,
+        deck_tables,
+        config.staging.policy,
+    )
     for phase in config.plan.phases:
-        stage.windows(phase, config.plan.held_out_dojos)
+        stage.check_phase(phase, config.plan.held_out_dojos)
     return TrainerParts(
         model=model,
         dojos=dojos,

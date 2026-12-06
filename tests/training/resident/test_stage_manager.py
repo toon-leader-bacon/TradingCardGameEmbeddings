@@ -1,10 +1,12 @@
-"""Tests for the one-window StageManager: the fixed part, the window
-check, entering a window (bench before load), the unit tiers, and deck
-tables as units of their own."""
+"""Tests for the StageManager: the fixed part, the phase checks, the
+staging policy's windows (fixed and rotating), entering a window (keep
+what fits, else bench before load), sweeps' validation windows, the unit
+tiers, and deck tables as units of their own."""
 
 from typing import Any
 
 import pytest
+import torch
 from torch import nn
 
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
@@ -12,17 +14,22 @@ from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
+from src.schema.splits import Split
 from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.stage_manager import (
-    DeckTableUnit,
-    DojoUnit,
-    StageManager,
-    StageWindow,
+from src.training.resident.stage_manager import StageManager
+from src.training.resident.stage_units import DeckTableUnit, DojoUnit
+from src.training.resident.stage_windows import TrainingWindow, ValidationWindow
+from src.training.resident.staging_spec import (
+    ExhaustionRotationSpec,
+    FixedWindowSpec,
+    StagingPolicySpec,
 )
 
 ALL_PARTS = frozenset(DojoPart)
 MOVES: list[tuple[str, StageTier, frozenset[DojoPart]]] = []
+# Dojos whose move_to raises
+FAILING: set[str] = set()
 MTG = DeckSourceId.main(GameId.MTG)
 GUNDAM = DeckSourceId.main(GameId.GUNDAM)
 
@@ -47,7 +54,12 @@ class _Dojo:
         return self._sources
 
     def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+        if self.name in FAILING:
+            raise torch.OutOfMemoryError(f"no room for {self.name}")
         MOVES.append((self.name, tier, parts))
+
+    def example_count(self, split: Split) -> int:
+        return 10
 
 
 class _Table:
@@ -83,10 +95,13 @@ def _manager(
     fixed: int = 100,
     reads: dict[str, frozenset[DeckSourceId]] | None = None,
     tables: dict[DeckSourceId, int] | None = None,
+    staging: StagingPolicySpec = FixedWindowSpec(),
 ) -> StageManager:
-    """Dojos a, b (headless) and held; reads gives each dojo's deck
-    sources, tables the built deck tables and their sizes."""
+    """Dojos a, b (headless) and held (each with 10 TRAIN examples); reads
+    gives each dojo's deck sources, tables the built deck tables and their
+    sizes. Sizes: a 1296 (head 96), b 2300, held 5496 (scoring parts 496)."""
     MOVES.clear()
+    FAILING.clear()
     reads = reads or {}
     heads = HeadOptimizers()
     heads.register("a", nn.Linear(2, 2))
@@ -106,7 +121,16 @@ def _manager(
         source: _Table(source, size) for source, size in (tables or {}).items()
     }
     deck_tables: dict[DeckSourceId, DeckTable] = built
-    return StageManager(budget, fixed, typed, heads, deck_tables)
+    return StageManager(budget, fixed, typed, heads, deck_tables, staging)
+
+
+A_BYTES, B_BYTES, HELD_SCORING_BYTES = 1296, 2300, 496
+HELD = frozenset({"held"})
+SCORING = frozenset({DojoPart.SCORING_TABLES, DojoPart.HEAD})
+
+
+def _training(*names: str, scored: frozenset[str] = frozenset()) -> TrainingWindow:
+    return TrainingWindow(frozenset(names), scored)
 
 
 class TestConstruction:
@@ -127,7 +151,7 @@ class TestConstruction:
     def test_unregistered_dojo_is_refused(self) -> None:
         dojos: dict[str, Any] = {"a": _Dojo("a", ResidentFootprint(1, 1, 0))}
         with pytest.raises(ValueError, match="not registered"):
-            StageManager(100, 0, dojos, HeadOptimizers(), {})
+            StageManager(100, 0, dojos, HeadOptimizers(), {}, FixedWindowSpec())
 
     @pytest.mark.parametrize("head_parameters, head", [(0, True), (6, False)])
     def test_head_must_match_its_registration(
@@ -139,59 +163,143 @@ class TestConstruction:
             "a": _Dojo("a", ResidentFootprint(1, 1, head_parameters))
         }
         with pytest.raises(ValueError, match="head parameters"):
-            StageManager(100, 0, dojos, heads, {})
+            StageManager(100, 0, dojos, heads, {}, FixedWindowSpec())
 
 
-class TestWindows:
-    def test_one_window_of_the_phase_and_held_out(self) -> None:
-        windows = _manager().windows(_phase("a", "b"), frozenset({"held"}))
-        assert windows == (StageWindow(frozenset({"a", "b"}), frozenset({"held"})),)
+class TestCheckPhase:
+    def test_a_fixed_phase_that_fits_passes(self) -> None:
+        needed = 100 + A_BYTES + B_BYTES + HELD_SCORING_BYTES
+        _manager(budget=needed).check_phase(_phase("a", "b"), HELD)
 
-    def test_held_out_counts_scoring_and_head_only(self) -> None:
-        # a: 1000 + 200 + 6 * 4 * 4 = 1296; b: 2300; held: 400 + 96 = 496
-        needed = 100 + 1296 + 2300 + 496
-        _manager(budget=needed).windows(_phase("a", "b"), frozenset({"held"}))
+    def test_a_fixed_phase_over_the_budget_is_refused(self) -> None:
+        needed = 100 + A_BYTES + B_BYTES + HELD_SCORING_BYTES
         with pytest.raises(ValueError, match="over the"):
-            _manager(budget=needed - 1).windows(_phase("a", "b"), frozenset({"held"}))
+            _manager(budget=needed - 1).check_phase(_phase("a", "b"), HELD)
+
+    def test_a_rotating_phase_needs_each_dojo_to_fit_alone(self) -> None:
+        rotation = ExhaustionRotationSpec()
+        budget = 100 + B_BYTES + HELD_SCORING_BYTES
+        _manager(budget=budget, staging=rotation).check_phase(_phase("a", "b"), HELD)
+        with pytest.raises(
+            ValueError,
+            match=r"phase 'p': training \['b'\] beside held-out \['held'\] alone",
+        ):
+            _manager(budget=budget - 1, staging=rotation).check_phase(
+                _phase("a", "b"), HELD
+            )
 
     def test_unknown_dojo_is_refused(self) -> None:
         with pytest.raises(ValueError, match="not built"):
-            _manager().windows(_phase("a", "nobody"), frozenset())
+            _manager().check_phase(_phase("a", "nobody"), frozenset())
 
-    def test_planned_bytes_are_the_fixed_part_and_the_window_units(self) -> None:
-        stage = _manager(tables={MTG: 700}, reads={"a": frozenset({MTG})})
-        window = StageWindow(frozenset({"a", "b"}), frozenset({"held"}))
+    def test_checking_moves_nothing(self) -> None:
+        stage = _manager()
+        stage.check_phase(_phase("a", "b"), HELD)
+        assert MOVES == []
 
-        # fixed 100; a 1296 and the MTG table 700; b 2300; held 496
-        assert stage.planned_bytes(window) == 100 + 1296 + 700 + 2300 + 496
-        assert stage.planned_bytes(StageWindow(frozenset(), frozenset())) == 100
-        assert stage.budget_bytes == 10_000
+
+class TestFixedPhase:
+    def test_opens_one_window_of_the_phase_and_held_out(self) -> None:
+        stage = _manager()
+        window = stage.open_phase(_phase("a", "b"), HELD)
+        assert window == _training("a", "b", scored=HELD)
+        assert stage.training_window == window
+        assert stage.tiers()[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+
+    def test_steps_and_candidates_never_change_it(self) -> None:
+        stage = _manager()
+        stage.open_phase(_phase("a", "b"), HELD)
+        assert stage.record_step("a", 10**6) is None
+        assert stage.set_candidates(frozenset({"b"})) is None
+
+    def test_before_a_phase_opens_there_is_no_window(self) -> None:
+        stage = _manager()
+        with pytest.raises(RuntimeError, match="open_phase"):
+            stage.record_step("a", 1)
+        with pytest.raises(RuntimeError, match="open_phase"):
+            _ = stage.training_window
+
+    def test_counts_are_refused_outside_the_diet_or_below_zero(self) -> None:
+        stage = _manager()
+        stage.open_phase(_phase("a"), frozenset())
+        with pytest.raises(ValueError, match="not in the phase's diet"):
+            stage.record_step("b", 1)
+        with pytest.raises(ValueError, match=">= 0"):
+            stage.record_step("a", -1)
+        with pytest.raises(ValueError, match="not in the phase's diet"):
+            stage.set_candidates(frozenset({"b"}))
+
+
+class TestRotatingPhase:
+    def _rotating(self, passes: float = 1.0) -> StageManager:
+        # Room for one of a and b at a time
+        budget = 100 + B_BYTES
+        return _manager(budget=budget, staging=ExhaustionRotationSpec(passes))
+
+    def test_rotates_once_a_dojo_drew_its_examples(self) -> None:
+        stage = self._rotating()
+        assert stage.open_phase(_phase("a", "b"), frozenset()) == _training("a")
+
+        assert stage.record_step("a", 9) is None
+        window = stage.record_step("a", 1)
+
+        assert window == _training("b")
+        assert stage.training_window == window
+        tiers = stage.tiers()
+        assert tiers[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
+        assert tiers[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+
+    def test_fractional_passes(self) -> None:
+        stage = self._rotating(passes=0.5)
+        stage.open_phase(_phase("a", "b"), frozenset())
+        assert stage.record_step("a", 5) == _training("b")
+
+    def test_a_candidate_leaving_rotates_at_once(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        assert stage.set_candidates(frozenset({"b"})) == _training("b")
+
+    def test_each_phase_starts_a_fresh_policy(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        stage.record_step("a", 10)
+        assert stage.open_phase(_phase("a", "b"), frozenset()) == _training("a")
+        assert stage.record_step("a", 9) is None
 
 
 class TestEnter:
     def test_loads_the_window(self) -> None:
         stage = _manager()
-        stage.enter(StageWindow(frozenset({"a"}), frozenset({"held"})))
+        stage.enter(_training("a", scored=HELD))
 
         assert MOVES == [
             ("a", StageTier.DEVICE, ALL_PARTS),
-            (
-                "held",
-                StageTier.DEVICE,
-                frozenset({DojoPart.SCORING_TABLES, DojoPart.HEAD}),
-            ),
+            ("held", StageTier.DEVICE, SCORING),
         ]
         tiers = stage.tiers()
         assert tiers[DojoUnit("held", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
         assert tiers[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
         assert tiers[DojoUnit("a", DojoPart.HEAD)] is StageTier.DEVICE
 
-    def test_benches_every_dojo_before_loading_any(self) -> None:
+    def test_keeps_what_fits_beside_the_window(self) -> None:
         stage = _manager()
-        stage.enter(StageWindow(frozenset({"b"}), frozenset()))
+        stage.enter(_training("b"))
         MOVES.clear()
 
-        stage.enter(StageWindow(frozenset({"a"}), frozenset()))
+        stage.enter(_training("a"))
+
+        assert MOVES == [("a", StageTier.DEVICE, ALL_PARTS)]
+        assert stage.resident_bytes() == 100 + A_BYTES + B_BYTES
+        assert stage.planned_bytes(_training("a")) == 100 + A_BYTES
+
+    def test_benches_every_unit_outside_before_loading_when_it_does_not_fit(
+        self,
+    ) -> None:
+        stage = _manager(budget=100 + B_BYTES)
+        stage.enter(_training("b"))
+        MOVES.clear()
+
+        stage.enter(_training("a"))
 
         assert MOVES == [
             (
@@ -201,19 +309,50 @@ class TestEnter:
             ),
             ("a", StageTier.DEVICE, ALL_PARTS),
         ]
+        assert stage.resident_bytes() == 100 + A_BYTES
 
-    def test_a_held_out_dojo_trained_later_moves_only_its_train_tables(self) -> None:
+    def test_a_validation_window_loads_scoring_parts_only(self) -> None:
         stage = _manager()
-        stage.enter(StageWindow(frozenset(), frozenset({"held"})))
+        stage.enter(ValidationWindow(frozenset({"a", "held"})))
+        assert sorted(MOVES) == [
+            ("a", StageTier.DEVICE, SCORING),
+            ("held", StageTier.DEVICE, SCORING),
+        ]
+
+    def test_a_failed_load_leaves_the_tiers_true(self) -> None:
+        stage = _manager(budget=100 + B_BYTES)
+        stage.enter(_training("b"))
+        FAILING.add("a")
+
+        with pytest.raises(torch.OutOfMemoryError):
+            stage.enter(_training("a"))
+
+        # b was benched before a failed to load
+        assert set(stage.tiers().values()) == {StageTier.PINNED}
+        assert stage.resident_bytes() == 100
+        FAILING.clear()
+        stage.enter(_training("a"))
+        assert stage.resident_bytes() == 100 + A_BYTES
+
+    def test_a_sweep_and_back_reloads_only_what_it_benched(self) -> None:
+        # Room for a's training units, or a's and b's scoring parts, not more
+        stage = _manager(budget=100 + A_BYTES)
+        stage.enter(_training("a"))
         MOVES.clear()
 
-        stage.enter(StageWindow(frozenset({"held"}), frozenset()))
+        stage.enter(ValidationWindow(frozenset({"a", "b"})))
+        stage.enter(_training("a"))
 
-        assert MOVES == [("held", StageTier.DEVICE, frozenset({DojoPart.TRAIN_TABLES}))]
+        assert MOVES == [
+            ("a", StageTier.PINNED, frozenset({DojoPart.TRAIN_TABLES})),
+            ("b", StageTier.DEVICE, frozenset({DojoPart.SCORING_TABLES})),
+            ("b", StageTier.PINNED, frozenset({DojoPart.SCORING_TABLES})),
+            ("a", StageTier.DEVICE, frozenset({DojoPart.TRAIN_TABLES})),
+        ]
 
     def test_entering_the_same_window_moves_nothing(self) -> None:
         stage = _manager()
-        window = StageWindow(frozenset({"a", "b"}), frozenset())
+        window = _training("a", "b")
         stage.enter(window)
         MOVES.clear()
         stage.enter(window)
@@ -221,18 +360,59 @@ class TestEnter:
 
     def test_unknown_dojo_is_refused(self) -> None:
         with pytest.raises(ValueError, match="not built"):
-            _manager().enter(StageWindow(frozenset({"x"}), frozenset()))
+            _manager().enter(_training("x"))
+
+    def test_planned_bytes_are_the_fixed_part_and_the_window_units(self) -> None:
+        stage = _manager(tables={MTG: 700}, reads={"a": frozenset({MTG})})
+        window = _training("a", "b", scored=HELD)
+
+        # fixed 100; a 1296 and the MTG table 700; b 2300; held 496
+        assert stage.planned_bytes(window) == 100 + 1296 + 700 + 2300 + 496
+        assert stage.budget_bytes == 10_000
+
+
+class TestSweepWindows:
+    def test_everything_that_fits_is_one_window(self) -> None:
+        stage = _manager()
+        assert stage.sweep_windows(frozenset({"a", "b", "held"})) == (
+            ValidationWindow(frozenset({"a", "b", "held"})),
+        )
+
+    def test_packs_first_fit_in_config_order(self) -> None:
+        # a 296 and b 300 scoring bytes fit together; held's 496 does not join them
+        stage = _manager(budget=100 + 296 + 300 + 100)
+        assert stage.sweep_windows(frozenset({"a", "b", "held"})) == (
+            ValidationWindow(frozenset({"a", "b"})),
+            ValidationWindow(frozenset({"held"})),
+        )
+
+    def test_does_not_enter(self) -> None:
+        stage = _manager()
+        stage.sweep_windows(frozenset({"a"}))
+        assert MOVES == []
+
+    def test_none_and_unknown(self) -> None:
+        assert _manager().sweep_windows(frozenset()) == ()
+        with pytest.raises(ValueError, match="not built"):
+            _manager().sweep_windows(frozenset({"x"}))
+
+    def test_a_dojo_that_cannot_validate_alone_is_refused(self) -> None:
+        with pytest.raises(ValueError, match=r"validating \['held'\] alone"):
+            _manager(budget=100 + 400).sweep_windows(frozenset({"held"}))
 
 
 class TestDeckTables:
     def test_a_table_is_resident_while_a_reading_dojo_is(self) -> None:
-        stage = _manager(reads={"a": frozenset({MTG})}, tables={MTG: 10})
+        # Room for one dojo at a time, so b's window benches a and its table
+        stage = _manager(
+            budget=100 + B_BYTES, reads={"a": frozenset({MTG})}, tables={MTG: 10}
+        )
 
-        stage.enter(StageWindow(frozenset({"a"}), frozenset()))
+        stage.enter(_training("a"))
         assert stage.tiers()[DeckTableUnit(MTG)] is StageTier.DEVICE
         MOVES.clear()
 
-        stage.enter(StageWindow(frozenset({"b"}), frozenset()))
+        stage.enter(_training("b"))
         assert stage.tiers()[DeckTableUnit(MTG)] is StageTier.PINNED
         # Benched with the dojos, before anything loads
         assert MOVES[:2] == [
@@ -240,28 +420,15 @@ class TestDeckTables:
             ("deck:mtg", StageTier.PINNED, frozenset()),
         ]
 
-    def test_switching_tables_benches_the_old_before_loading_the_new(
-        self,
-    ) -> None:
-        reads = {"a": frozenset({MTG}), "b": frozenset({GUNDAM})}
-        stage = _manager(reads=reads, tables={MTG: 10, GUNDAM: 10})
-        stage.enter(StageWindow(frozenset({"a"}), frozenset()))
-        MOVES.clear()
-
-        stage.enter(StageWindow(frozenset({"b"}), frozenset()))
-
-        benched = [move for move in MOVES if move[1] is StageTier.PINNED]
-        assert MOVES[: len(benched)] == benched
-        assert ("deck:mtg", StageTier.PINNED, frozenset()) in benched
-        assert ("deck:gundam", StageTier.DEVICE, frozenset()) in MOVES
-        tiers = stage.tiers()
-        assert tiers[DeckTableUnit(MTG)] is StageTier.PINNED
-        assert tiers[DeckTableUnit(GUNDAM)] is StageTier.DEVICE
+    def test_a_validation_window_brings_its_tables(self) -> None:
+        stage = _manager(reads={"a": frozenset({MTG})}, tables={MTG: 10})
+        stage.enter(ValidationWindow(frozenset({"a"})))
+        assert stage.tiers()[DeckTableUnit(MTG)] is StageTier.DEVICE
 
     def test_a_held_out_reader_keeps_its_table_resident(self) -> None:
         stage = _manager(reads={"held": frozenset({MTG})}, tables={MTG: 10})
 
-        stage.enter(StageWindow(frozenset({"a"}), frozenset({"held"})))
+        stage.enter(_training("a", scored=HELD))
 
         assert stage.tiers()[DeckTableUnit(MTG)] is StageTier.DEVICE
 
@@ -269,11 +436,11 @@ class TestDeckTables:
         reads = {"a": frozenset({MTG}), "b": frozenset({MTG})}
         # a: 1296; b: 2300; the table: 500
         needed = 100 + 1296 + 2300 + 500
-        _manager(needed, reads=reads, tables={MTG: 500}).windows(
+        _manager(needed, reads=reads, tables={MTG: 500}).check_phase(
             _phase("a", "b"), frozenset()
         )
-        with pytest.raises(ValueError, match="deck tables"):
-            _manager(needed - 1, reads=reads, tables={MTG: 500}).windows(
+        with pytest.raises(ValueError, match="over the"):
+            _manager(needed - 1, reads=reads, tables={MTG: 500}).check_phase(
                 _phase("a", "b"), frozenset()
             )
 

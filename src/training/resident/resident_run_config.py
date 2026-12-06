@@ -24,6 +24,7 @@ wrong are refused before anything loads.
     phases: [...]                 # as the object config
     faults: {...}                 # optional: FaultPolicy
     regression_loss: mse          # optional
+    staging: {...}                # optional: config_parsing/staging_parsing.py
     loss_weights: {...}           # optional, with baseline_floor, weight_by_baseline
 """
 
@@ -56,10 +57,12 @@ from src.training.config_parsing.resident_dojo_parsing import (
     DojoSpecParser,
     parse_dojo_specs,
 )
+from src.training.config_parsing.staging_parsing import parse_staging
 from src.training.model_spec import FeatureCacheSpec
 from src.training.plan import FaultPolicy, TrainingPlan
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
+from src.training.resident.staging_spec import StagingSpec
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModSpec
 from src.utils.chunk_inputs.chunk_slot_mods import BorrowSource, BorrowSpec
 
@@ -126,6 +129,7 @@ class ResidentRunConfig:
     regression_loss: for metric dojos. chunk_mods: the named chains.
     dojos: every dojo's spec, in config order (names unique; every name a
         phase or held_out_dojos uses is one of them).
+    staging: the staging policy and sweeps (defaults when absent).
     """
 
     run: RunSettings
@@ -135,6 +139,7 @@ class ResidentRunConfig:
     regression_loss: RegressionLossKind
     chunk_mods: Mapping[str, tuple[ChunkModSpec, ...]]
     dojos: tuple[ResidentDojoSpec, ...]
+    staging: StagingSpec
 
 
 def parse_resident_run_config(
@@ -180,9 +185,10 @@ def parse_resident_run_config(
             top.required_section("feature_cache")
         )
     regression_loss = parse_regression_loss(top)
+    staging = parse_staging(top.optional_section("staging"))
     top.reject_unread_keys()
     return ResidentRunConfig(
-        run, plan, model, feature_cache, regression_loss, chunk_mods, dojos
+        run, plan, model, feature_cache, regression_loss, chunk_mods, dojos, staging
     )
 
 

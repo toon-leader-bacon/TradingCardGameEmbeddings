@@ -1,15 +1,21 @@
 """ResidentTrainer: phases -> rounds -> steps over resident dojos, as the
 object trainer, over its TrainingPlan.
 
-A round: draw the round's schedule over the window's active dojos, take
-its steps (resident_step.py), then at round end read the fault counters
-(the one round-time read besides log lines), score every resident dojo
-on VALIDATION, update saturation, reset heads by policy, notify
-listeners and checkpoint. A Python exception in a step ends that step
-and counts as one of the dojo's failures; fault decisions are made at
-round end.
+A round is a heartbeat of steps_per_round steps: its schedule is drawn
+over the training window's active dojos, and each step reports its
+examples to the StageManager; when that changes the window, the rest of
+the round is drawn over the new one. Round end, in order: the fault
+counters (a phase that gives up stops, with no sweep); the resident
+validation of the window's dojos; the sweep, when due (round_validation.py);
+one saturation update (losses of dojos outside the window are idle);
+reports and listeners; checkpoints (the best judged on sweep reports
+only, the latest every round); head resets (after every save, so a
+checkpoint holds the heads its round scored); the new candidates to the
+StageManager. A Python exception in a step ends that step and counts as
+one of the dojo's failures; fault decisions are made at round end.
 """
 
+import enum
 import gc
 import logging
 import random
@@ -24,9 +30,8 @@ from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
-from src.schema.splits import Split
 from src.training.diet.diet_sampler import DietSampler, diet_sampler_for
-from src.training.diet.round_schedule import draw_round_schedule
+from src.training.diet.round_schedule import RoundSchedule, draw_round_schedule
 from src.training.diet.saturation_tracker import SaturationTracker
 from src.training.plan import Phase, TrainingPlan
 from src.training.loss_weighting import baseline_floor_of
@@ -51,8 +56,15 @@ from src.training.resident.resident_step import (
     TrainingStep,
     clear_gradients,
 )
-from src.training.resident.scoring import SplitScorer, scoring_draws
-from src.training.resident.stage_manager import StageManager, StageWindow
+from src.training.resident.round_validation import (
+    RoundValidation,
+    SweepLosses,
+    ValidationSettings,
+)
+from src.training.resident.scoring import SplitScorer
+from src.training.resident.stage_manager import StageManager
+from src.training.resident.stage_windows import TrainingWindow
+from src.training.resident.staging_spec import SweepSpec
 from src.training.resident.step_ledger import StepLedger, fault_verdict
 
 logger = logging.getLogger(__name__)
@@ -79,17 +91,20 @@ class TrainerParts:
 
 
 class TrainerSettings(NamedTuple):
-    """budget: B, cards per step. log_every: steps between log lines."""
+    """budget: B, cards per step. log_every: steps between log lines.
+    sweep: when sweeps run and how much of each dojo they score."""
 
     budget: int
     log_every: int
+    sweep: SweepSpec
 
 
 @dataclass
 class _PhaseState:
     """One phase in progress (mutable: the trainer's own bookkeeping).
 
-    window: the resident dojos. optimizers: the phase's. tracker,
+    round_windows: the training windows in force this round, in order
+    (the current one is the StageManager's). optimizers: the phase's. tracker,
     sampler: the phase's diet. ledger: its device counters. quarantined:
     dojos out of the diet for the rest of the phase. step_attempts: for
     the learning rate schedule. previous_statuses: the last round's (a
@@ -97,7 +112,6 @@ class _PhaseState:
     """
 
     phase: Phase
-    window: StageWindow
     optimizers: StepOptimizers
     tracker: SaturationTracker
     sampler: DietSampler
@@ -105,6 +119,43 @@ class _PhaseState:
     quarantined: set[str]
     step_attempts: int = 0
     previous_statuses: dict[str, DojoStatus] = field(default_factory=dict)
+    round_windows: list[TrainingWindow] = field(default_factory=list)
+
+
+@dataclass
+class _StepLog:
+    """The round's log windows: steps taken this round, and when the
+    current log window started (time.monotonic())."""
+
+    started: float
+    taken: int = 0
+
+
+class _PhaseEnd(enum.Enum):
+    """Why a phase ends after a round (one decision per round)."""
+
+    ROUND_CAP = "round_cap"
+    SATURATED = "saturated"
+    ALL_QUARANTINED = "all_quarantined"
+
+
+class _ValidatedRound(NamedTuple):
+    """A round's validation: the resident losses, the sweep's (None: no
+    sweep this round), the tracker's statuses after the round, and why
+    the phase ends after it (None: it goes on)."""
+
+    resident: dict[str, SplitLoss]
+    sweep: SweepLosses | None
+    statuses: Mapping[str, DojoStatus]
+    end: _PhaseEnd | None
+
+
+class _RoundReports(NamedTuple):
+    """The round's report (resident losses) and the sweep's (same phase,
+    round and step; None: no sweep)."""
+
+    resident: RoundReport
+    sweep: RoundReport | None
 
 
 class _PhaseOutcome(NamedTuple):
@@ -139,7 +190,8 @@ class ResidentTrainer:
             nothing), or settings are out of range.
 
         Example:
-            >>> trainer = ResidentTrainer(plan, parts, TrainerSettings(1024, 200), ckpt, [])
+            >>> settings = TrainerSettings(1024, 200, SweepSpec(every_rounds=5))
+            >>> trainer = ResidentTrainer(plan, parts, settings, ckpt, [])
         """
         _require_consistent(plan, parts, settings)
         self._plan = plan
@@ -151,7 +203,14 @@ class ResidentTrainer:
         self._draws = _training_draws(plan.seed, self._device)
         runner = OrderRunner(parts.model, parts.composer, settings.budget)
         self._step = TrainingStep(runner, plan.loss_weighting, self._draws)
-        self._scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting))
+        scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting))
+        self._validation = RoundValidation(
+            parts.model,
+            parts.dojos,
+            parts.stage,
+            scorer,
+            ValidationSettings(plan.seed, plan.eval_examples_per_dojo, settings.sweep),
+        )
         self._schedule_rng = random.Random(plan.seed)
 
     def run(self) -> TrainingResult:
@@ -163,7 +222,8 @@ class ResidentTrainer:
         Side effects: trains the model and heads; moves units; writes
             checkpoints; notifies listeners; logs.
         Exceptions: none for step, scoring, checkpoint or listener
-            failures (logged); KeyboardInterrupt propagates.
+            failures (logged); torch.OutOfMemoryError from moving units
+            (a window change, a sweep) and KeyboardInterrupt propagate.
 
         Example:
             >>> result = trainer.run()
@@ -184,8 +244,9 @@ class ResidentTrainer:
         return TrainingResult(report, best, stopped_early_reason)
 
     def _opened_phase(self, phase: Phase) -> _PhaseState:
-        """Enter the phase's window, freeze or unfreeze the encoder, and
-        make the phase's optimizers, tracker, sampler and ledger.
+        """Open the phase in the StageManager (its first window entered),
+        freeze or unfreeze the encoder, and make the phase's optimizers,
+        tracker, sampler and ledger.
 
         Private helper - single caller is run.
         Inputs: phase. Output: _PhaseState.
@@ -193,8 +254,7 @@ class ResidentTrainer:
         Exceptions: none.
         """
         parts = self._parts
-        window = parts.stage.windows(phase, self._plan.held_out_dojos)[0]
-        parts.stage.enter(window)
+        window = parts.stage.open_phase(phase, self._plan.held_out_dojos)
         # Each round's VRAM peak measures training, not what came before
         # (X's build, the previous phase)
         if self._device.type == "cuda":
@@ -216,7 +276,6 @@ class ResidentTrainer:
         )
         return _PhaseState(
             phase=phase,
-            window=window,
             optimizers=StepOptimizers(encoder, parts.heads),
             tracker=SaturationTracker(phase.saturation, phase.dojo_names),
             sampler=diet_sampler_for(phase.diet_rule),
@@ -226,7 +285,7 @@ class ResidentTrainer:
 
     def _run_phase(self, state: _PhaseState, started: float) -> _PhaseOutcome:
         """The phase's rounds: to saturation, its round cap, giving up, or
-        every dojo quarantined.
+        every dojo quarantined; round end in the module docstring's order.
 
         Private helper - single caller is run.
         Inputs: state, started (time.monotonic() at run start).
@@ -238,70 +297,153 @@ class ResidentTrainer:
         for round_index in range(phase.max_rounds):
             self._train_round(state)
 
-            # Round end: faults first (current weights may be corrupt)
+            # Round end: faults first (current weights may be corrupt; no sweep)
             if self._quarantine_or_give_up(state):
                 return _PhaseOutcome(
                     report, best, f"too many failures in {phase.name!r}"
                 )
+            validated = self._validated_round(state, round_index)
+            reports = self._round_reports(state, round_index, started, validated)
+            report = reports.resident
+
             # Saved before head resets: a checkpoint holds the heads its round scored
-            report = self._scored_round(state, round_index, started)
-            self._notify(state, report)
-            best = self._checkpointed(state, report, best)
+            self._notify(state, reports)
+            best = self._checkpointed(state, reports, best)
             self._reset_heads(state, report, round_index)
-            if state.quarantined.issuperset(phase.dojo_names):
+
+            # The phase's end, decided once in _validated_round
+            if validated.end is _PhaseEnd.ALL_QUARANTINED:
                 return _PhaseOutcome(
                     report, best, f"every dojo quarantined in {phase.name!r}"
                 )
-            if state.tracker.phase_done(frozenset(state.quarantined)):
+            if validated.end is not None:
                 break
+            self._send_candidates(state)
         return _PhaseOutcome(report, best, None)
 
     def _train_round(self, state: _PhaseState) -> None:
-        """steps_per_round steps over a schedule drawn at round start from
-        the active dojos (the tracker's ACTIVE ones in the window, less the
-        quarantined), a log line every log_every steps and one for the
-        round's last partial window, so no window's step time spans
-        round-end work.
+        """steps_per_round steps, drawn over the window's active dojos (the
+        tracker's ACTIVE ones it trains, less the quarantined); a window
+        change mid-round redraws the rest of the round over the new
+        window. A log line every log_every steps and one for the round's
+        last partial log window, so none spans round-end work.
 
         Private helper - single caller is _run_phase.
         Inputs: state. Output: none.
-        Side effects: trains; advances the draws and schedule rng; logs.
+        Side effects: trains; may move units (StageManager.record_step);
+            advances the draws and schedule rng; logs.
         Exceptions: none for a failing step (counted in the ledger);
+            torch.OutOfMemoryError from a window change's move;
             KeyboardInterrupt propagates.
         """
-        phase = state.phase
+        state.round_windows = [self._parts.stage.training_window]
+        self._set_train_modes(state.phase)
+        log = _StepLog(time.monotonic())
+        remaining = state.phase.steps_per_round
+
+        # Draw over the window's active dojos; a window change redraws the rest
+        while remaining > 0:
+            schedule = self._drawn_schedule(state, remaining)
+            if schedule is None:
+                break
+            remaining -= self._steps_until_window_change(state, schedule, log)
+        if log.taken % self._settings.log_every != 0:
+            self._logged_window(state, log.started)
+
+    def _drawn_schedule(self, state: _PhaseState, steps: int) -> RoundSchedule | None:
+        """steps draws over the window's active dojos, or None when none is
+        active.
+
+        Private helper - single caller is _train_round.
+        Inputs: state, steps (>= 1). Output: RoundSchedule or None.
+        Side effects: advances the schedule rng. Exceptions: as
+            draw_round_schedule.
+        """
+        window = self._parts.stage.training_window
         active = [
             self._parts.dojos[name]
             for name in state.tracker.active_dojo_names()
-            if name in state.window.trained and name not in state.quarantined
+            if name in window.trained and name not in state.quarantined
         ]
         if not active:
-            return
-        schedule = draw_round_schedule(
-            state.sampler, active, phase.steps_per_round, self._schedule_rng
+            return None
+        return draw_round_schedule(state.sampler, active, steps, self._schedule_rng)
+
+    def _steps_until_window_change(
+        self, state: _PhaseState, schedule: RoundSchedule, log: _StepLog
+    ) -> int:
+        """Take schedule's steps in order, each reported to the StageManager,
+        stopping after the step that changed the window.
+
+        Private helper - single caller is _train_round.
+        Inputs: state, schedule, log (advanced in place).
+        Output: steps taken (>= 1).
+        Side effects: as _attempted_step; may change the StageManager's
+            window (appended to state.round_windows); logs.
+        Exceptions: torch.OutOfMemoryError from a window change's move.
+        """
+        taken = 0
+        stage = self._parts.stage
+        for name in schedule.dojo_names:
+            examples = self._attempted_step(state, name)
+            taken += 1
+            log.taken += 1
+            if log.taken % self._settings.log_every == 0:
+                log.started = self._logged_window(state, log.started)
+
+            # A new window ends this schedule; the caller draws the rest
+            window = stage.record_step(name, examples)
+            if window is not None:
+                self._record_window(state, window)
+                break
+        return taken
+
+    def _record_window(self, state: _PhaseState, window: TrainingWindow) -> None:
+        """Record a window the StageManager entered mid-round: the round's
+        windows, a log line.
+
+        Private helper - single caller is _steps_until_window_change.
+        Inputs: state, window. Output: none.
+        Side effects: state; logs. Exceptions: none.
+        """
+        state.round_windows.append(window)
+        self._log_window(state, window)
+
+    def _log_window(self, state: _PhaseState, window: TrainingWindow) -> None:
+        """One log line naming window's trained and scored dojos.
+
+        Private helper - consumers are _record_window and _send_candidates.
+        Inputs: state, window. Output: none. Side effects: logs.
+        Exceptions: none.
+        """
+        logger.info(
+            "[%s] window: training %s, scoring %s",
+            state.phase.name,
+            sorted(window.trained),
+            sorted(window.scored),
         )
 
-        # Train mode only where weights train: a frozen encoder runs in eval
+    def _set_train_modes(self, phase: Phase) -> None:
+        """Train mode only where weights train: the model when the phase
+        trains the encoder (eval otherwise), every head.
+
+        Private helper - single caller is _train_round.
+        Inputs: phase. Output: none. Side effects: module modes.
+        Exceptions: none.
+        """
         self._parts.model.train(phase.encoder_trainable)
         for dojo in self._parts.dojos.values():
             head = dojo.head()
             if head is not None:
                 head.train()
 
-        window_started = time.monotonic()
-        for index, name in enumerate(schedule.dojo_names):
-            self._attempted_step(state, name)
-            if (index + 1) % self._settings.log_every == 0:
-                window_started = self._logged_window(state, window_started)
-        if phase.steps_per_round % self._settings.log_every != 0:
-            self._logged_window(state, window_started)
-
     def _logged_window(self, state: _PhaseState, window_started: float) -> float:
         """Log the ledger's window: per dojo its steps, failures and mean
         losses, and the window's seconds per step (wall clock between two
         synchronizing reads).
 
-        Private helper - single caller is _train_round.
+        Private helper - consumers are _train_round and
+            _steps_until_window_change.
         Inputs: state, window_started (time.monotonic() at the window's
             start). Output: the next window's start.
         Side effects: one device read; logs. Exceptions: none.
@@ -328,12 +470,13 @@ class ResidentTrainer:
             )
         return now
 
-    def _attempted_step(self, state: _PhaseState, name: str) -> None:
+    def _attempted_step(self, state: _PhaseState, name: str) -> int:
         """Set the step's learning rates and take it; a raising step is
         counted as the dojo's failure and its gradients and memory freed.
 
-        Private helper - single caller is _train_round.
-        Inputs: state, name (the scheduled dojo). Output: none.
+        Private helper - single caller is _steps_until_window_change.
+        Inputs: state, name (the scheduled dojo).
+        Output: the order's examples (0 when the step raised).
         Side effects: as TrainingStep.take; step counters.
         Exceptions: none (KeyboardInterrupt propagates).
         """
@@ -346,8 +489,9 @@ class ResidentTrainer:
         state.optimizers.heads.set_learning_rate(phase.head_lr * multiplier)
 
         failure: Exception | None = None
+        examples = 0
         try:
-            self._step.take(
+            examples = self._step.take(
                 self._parts.dojos[name],
                 state.optimizers,
                 phase.max_grad_norm,
@@ -359,6 +503,7 @@ class ResidentTrainer:
         # pins the failed step's tensors, so an out-of-memory would not free
         if failure is not None:
             self._recover(state, name, failure)
+        return examples
 
     def _recover(self, state: _PhaseState, name: str, failure: Exception) -> None:
         """Count a raising step as dojo name's failure, log it, and free its
@@ -406,54 +551,131 @@ class ResidentTrainer:
         state.quarantined |= verdict.quarantined
         return verdict.gave_up
 
-    def _scored_round(
-        self, state: _PhaseState, round_index: int, started: float
-    ) -> RoundReport:
-        """VALIDATION scoring of every dojo in the window (eval mode, no
-        gradients, at most eval_examples_per_dojo examples, fixed draws);
-        a dojo whose scoring raises is logged and left out. Then the
-        tracker's statuses and the RoundReport.
+    def _validated_round(self, state: _PhaseState, round_index: int) -> _ValidatedRound:
+        """Round-end validation and the tracker's one update: the resident
+        validation; the sweep when due; record_round with the sweep's
+        subset losses, idle for the dojos no window of the round trained
+        (a waiting dojo never advances its patience; one that trained and
+        left within the round is not idle, but has a loss, and so
+        advances, on swept rounds only); then
+        the phase's end, decided once, and, when it ends this round
+        unswept, the end-of-phase sweep, which no longer updates the
+        tracker (the phase is over).
 
         Private helper - single caller is _run_phase.
-        Inputs: state, round_index, started.
-        Output: RoundReport. Side effects: device reads; tracker update.
+        Inputs: state, round_index. Output: _ValidatedRound.
+        Side effects: device reads; may move units (sweeps); tracker
+            update; logs.
+        Exceptions: torch.OutOfMemoryError from a sweep's move.
+        """
+        validation = self._validation
+        window = self._parts.stage.training_window
+        resident = validation.resident_losses(state.phase.name, window)
+        due = validation.sweep_due(round_index)
+        sweep = self._swept(state, resident) if due else None
+
+        # One tracker update: the resident losses and the sweep's subset
+        # ones; a dojo no window of the round trained is idle
+        subset = {} if sweep is None else sweep.subset
+        statuses = state.tracker.record_round(
+            {name: loss.normalized for name, loss in (resident | subset).items()},
+            idle=frozenset(subset) - self._trained_this_round(state),
+        )
+
+        # The phase's last round is always swept
+        end = self._phase_end(state, round_index)
+        if sweep is None and end is not None:
+            sweep = self._swept(state, resident)
+        return _ValidatedRound(resident, sweep, statuses, end)
+
+    def _swept(
+        self, state: _PhaseState, resident: Mapping[str, SplitLoss]
+    ) -> SweepLosses:
+        """The sweep over the phase's diet and the held-out dojos, back in
+        the training window after.
+
+        Private helper - single caller is _validated_round.
+        Inputs: state, resident (this round's resident losses).
+        Output: SweepLosses. Side effects: as RoundValidation.swept_losses.
+        Exceptions: as RoundValidation.swept_losses.
+        """
+        dojos = frozenset(state.phase.dojo_names) | self._plan.held_out_dojos
+        return self._validation.swept_losses(state.phase.name, dojos, resident)
+
+    def _phase_end(self, state: _PhaseState, round_index: int) -> _PhaseEnd | None:
+        """Why the phase ends after round_index, first match: every dojo
+        quarantined, the tracker's phase_done, its round cap; None when it
+        goes on.
+
+        Private helper - single caller is _validated_round.
+        Inputs: state (the tracker already updated), round_index.
+        Output: _PhaseEnd or None. Side effects: none. Exceptions: none.
+        """
+        if state.quarantined.issuperset(state.phase.dojo_names):
+            return _PhaseEnd.ALL_QUARANTINED
+        if state.tracker.phase_done(frozenset(state.quarantined)):
+            return _PhaseEnd.SATURATED
+        if round_index == state.phase.max_rounds - 1:
+            return _PhaseEnd.ROUND_CAP
+        return None
+
+    def _trained_this_round(self, state: _PhaseState) -> frozenset[str]:
+        """The dojos any training window of the round trained.
+
+        Private helper - single caller is _validated_round.
+        Inputs: state. Output: frozenset. Side effects: none.
         Exceptions: none.
         """
-        parts = self._parts
-        parts.model.eval()
-        losses: dict[str, SplitLoss] = {}
-        for name in sorted(state.window.trained | state.window.scored):
-            dojo = parts.dojos[name]
-            head = dojo.head()
-            if head is not None:
-                head.eval()
-            draws = scoring_draws(self._plan.seed, name, Split.VALIDATION, self._device)
-            try:
-                split_loss = self._scorer.scored(
-                    dojo, Split.VALIDATION, self._plan.eval_examples_per_dojo, draws
-                )
-            except Exception:
-                logger.error(
-                    "[%s] scoring %r failed", state.phase.name, name, exc_info=True
-                )
-                continue
-            if split_loss is not None:
-                losses[name] = split_loss
+        return frozenset().union(*(window.trained for window in state.round_windows))
 
-        # The tracker judges normalized loss (held-out names are ignored)
-        statuses = state.tracker.record_round(
-            {name: split_loss.normalized for name, split_loss in losses.items()}
+    def _round_reports(
+        self,
+        state: _PhaseState,
+        round_index: int,
+        started: float,
+        validated: _ValidatedRound,
+    ) -> _RoundReports:
+        """The round's RoundReport over the resident losses, and the sweep's
+        over the swept losses (same phase, round, step, time, statuses).
+
+        Private helper - single caller is _run_phase.
+        Inputs: state, round_index, started, validated.
+        Output: _RoundReports. Side effects: none. Exceptions: none.
+        """
+        elapsed = time.monotonic() - started
+
+        def report_of(losses: Mapping[str, SplitLoss]) -> RoundReport:
+            return RoundReport(
+                phase=state.phase.name,
+                round_index=round_index,
+                step=state.step_attempts,
+                elapsed_seconds=elapsed,
+                per_dojo_validation_loss=losses,
+                statuses=validated.statuses,
+                quarantined=frozenset(state.quarantined),
+                held_out=self._plan.held_out_dojos,
+            )
+
+        sweep = validated.sweep
+        return _RoundReports(
+            report_of(validated.resident),
+            None if sweep is None else report_of(sweep.swept),
         )
-        return RoundReport(
-            phase=state.phase.name,
-            round_index=round_index,
-            step=state.step_attempts,
-            elapsed_seconds=time.monotonic() - started,
-            per_dojo_validation_loss=losses,
-            statuses=statuses,
-            quarantined=frozenset(state.quarantined),
-            held_out=self._plan.held_out_dojos,
-        )
+
+    def _send_candidates(self, state: _PhaseState) -> None:
+        """Give the StageManager the diet dojos neither SATURATED nor
+        quarantined; log a window it enters for them (the next round's
+        _train_round records it as that round's first).
+
+        Private helper - single caller is _run_phase.
+        Inputs: state. Output: none.
+        Side effects: may move units; logs.
+        Exceptions: torch.OutOfMemoryError from a move.
+        """
+        candidates = frozenset(state.tracker.active_dojo_names()) - state.quarantined
+        window = self._parts.stage.set_candidates(candidates)
+        if window is not None:
+            self._log_window(state, window)
 
     def _reset_heads(
         self, state: _PhaseState, report: RoundReport, round_index: int
@@ -490,16 +712,18 @@ class ResidentTrainer:
             )
         state.previous_statuses = dict(report.statuses)
 
-    def _notify(self, state: _PhaseState, report: RoundReport) -> None:
-        """Every listener's on_round_end; ResidentRunListeners'
-        on_resident_round too (window, tiers, VRAM peak, then the peak
-        reset). A raising listener is logged and skipped.
+    def _notify(self, state: _PhaseState, reports: _RoundReports) -> None:
+        """Every listener's on_round_end with the round's report;
+        ResidentRunListeners' on_resident_round too (the round's training
+        windows, the sweep report, tiers, VRAM peak, then the peak reset).
+        A raising listener is logged and skipped.
 
         Private helper - single caller is _run_phase.
-        Inputs: state, report. Output: none.
+        Inputs: state, reports. Output: none.
         Side effects: listeners'; resets the device's peak memory stats.
         Exceptions: none.
         """
+        report = reports.resident
         for listener in self._listeners:
             try:
                 listener.on_round_end(report)
@@ -514,7 +738,8 @@ class ResidentTrainer:
         record = ResidentRoundRecord(
             report.phase,
             report.round_index,
-            state.window,
+            tuple(state.round_windows),
+            reports.sweep,
             self._parts.stage.tiers(),
             peak,
         )
@@ -532,7 +757,8 @@ class ResidentTrainer:
         self, state: _PhaseState, report: RoundReport, peak_allocated: int
     ) -> None:
         """One log line: the round's peak allocated and reserved VRAM
-        beside the StageManager's plan for the window and the budget.
+        beside the StageManager's plan for the window, the bytes resident
+        now (units outside the window may stay) and the budget.
 
         Private helper - single caller is _notify.
         Inputs: state, report, peak_allocated (bytes).
@@ -543,12 +769,13 @@ class ResidentTrainer:
         peak_reserved = torch.cuda.max_memory_reserved(self._device)
         logger.info(
             "[%s] round %d VRAM: peak %.2f GiB allocated, %.2f GiB reserved; "
-            "planned %.2f GiB of the %.2f GiB budget",
+            "planned %.2f GiB, resident %.2f GiB of the %.2f GiB budget",
             report.phase,
             report.round_index,
             peak_allocated / _GIB,
             peak_reserved / _GIB,
-            stage.planned_bytes(state.window) / _GIB,
+            stage.planned_bytes(stage.training_window) / _GIB,
+            stage.resident_bytes() / _GIB,
             stage.budget_bytes / _GIB,
         )
 
@@ -587,16 +814,17 @@ class ResidentTrainer:
     def _checkpointed(
         self,
         state: _PhaseState,
-        report: RoundReport,
+        reports: _RoundReports,
         best: CheckpointRecord | None,
     ) -> CheckpointRecord | None:
-        """Save report's round as the phase best when it beats best on the
-        diet dojos both scored (is_better_round; the first round with any
-        diet dojo scored), notifying listeners; then save latest. Failures
-        are logged; best is returned unchanged then.
+        """On a swept round, save it as the phase best when its sweep report
+        beats best's (is_new_best over the diet dojos; the best is stored
+        under the sweep report, so sweeps are compared with sweeps),
+        notifying listeners; then save latest under the round's report.
+        Failures are logged; best is returned unchanged then.
 
         Private helper - single caller is _run_phase.
-        Inputs: state, report, best. Output: the phase's best so far.
+        Inputs: state, reports, best. Output: the phase's best so far.
         Side effects: writes checkpoints; notifies listeners.
         Exceptions: none.
         """
@@ -607,12 +835,15 @@ class ResidentTrainer:
         names = state.phase.dojo_names
         saved = (parts.model, parts.heads, parts.dojos, state.optimizers.encoder)
 
-        # A new best: beats best, or is the first round with a diet dojo scored
-        if is_new_best(report, None if best is None else best.report, names):
-            best = self._saved_best(state, report) or best
+        # A new best only on a sweep: every dojo scored at the same weights
+        sweep = reports.sweep
+        if sweep is not None and is_new_best(
+            sweep, None if best is None else best.report, names
+        ):
+            best = self._saved_best(state, sweep) or best
 
         try:
-            checkpointer.save_latest(*saved, self._plan, report)
+            checkpointer.save_latest(*saved, self._plan, reports.resident)
         except Exception:
             logger.error("latest checkpoint save failed", exc_info=True)
         return best

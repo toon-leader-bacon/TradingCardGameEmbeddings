@@ -67,37 +67,87 @@ deck tables (step 5 of `plans/resident_training.md`).
   registered later), `move_state_with_head(dojo)` (the optimizer state
   onto its parameters' devices after a move), `state_multiplier()` (2)
   and `state_dict()` (headed dojos only).
-- `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
-  heads, deck_tables)` keeps the device within a VRAM budget. Always
-  resident and not units: X, the model, the encoder optimizer and an
-  activation reserve (`fixed_bytes`; refused at construction if over
-  budget). Units (`StageUnit`): `DojoUnit(dojo, DojoPart)`, each dojo's
+- `stage_windows.py`: the two kinds of window, spans of steps in which
+  no unit moves. `TrainingWindow(trained, scored)`: the diet dojos with
+  every part, the held-out dojos with scoring tables and head; refused
+  when nothing is trained or a dojo is in both. `ValidationWindow(
+  validated)`: scoring tables and heads only; refused when empty.
+  `StageWindow` is either. Their examples never share a batch (training
+  runs in train mode, with dropout).
+- `stage_units.py`: the units. `DojoUnit(dojo, DojoPart)`, each dojo's
   TRAIN tables, scoring tables and head (parameters x 4 bytes x
   (parameter, gradient and optimizer state); headless dojos have none),
-  sized from `footprint()`; and `DeckTableUnit(source)`, each shared deck
-  table (`DeckTable.nbytes()`), on the device whenever a dojo of the
-  window reads it, counted once however many do. It refuses a dojo
-  reading a deck table not in `deck_tables`, and a table no dojo reports
-  reading (it would never be made resident).
-  `windows(phase, held_out)` plans a phase's windows (`StageWindow(
-  trained, scored)`: the diet dojos with every part, the held-out dojos
-  with scoring tables and head); this version plans exactly one and
-  refuses a phase that does not fit. `enter(window)` benches every unit
-  leaving the device, across all dojos, before loading any, moving a
-  head's optimizer state with it, and deck tables likewise; `tiers()`
-  says where each unit is; `planned_bytes(window)` is the fixed part
-  plus the window's resident units (what the budget is checked against)
-  and `budget_bytes` the budget. Several windows and staging on a side stream
-  come later behind the same interface.
+  sized from `footprint()`; `DeckTableUnit(source)`, each shared deck
+  table (`DeckTable.nbytes()`), resident whenever a dojo of the window
+  reads it, counted once however many do. `UnitCatalog(dojos, heads,
+  deck_tables)` holds their sizes; `units_of(window)` and `bytes_of(units)`.
+  It refuses a dojo not registered with the head optimizers, a footprint
+  whose head disagrees with the registration, a dojo reading a deck table
+  not in `deck_tables`, and a table no dojo reports reading.
+- `staging_spec.py`: the `staging:` section's specs.
+  `StagingPolicySpec = FixedWindowSpec() | ExhaustionRotationSpec(passes
+  > 0)`; `SweepSpec(every_rounds >= 1, examples_per_dojo >= 1 | None)`
+  (None: the whole VALIDATION tables); `StagingSpec(policy, sweep)`.
+- `staging_policies.py`: which training window a phase trains in
+  (Strategy). `StagingPolicy.next_window(view) -> TrainingWindow | None`
+  (None: keep the current), over a host-only `StagingView` (budget,
+  current window, the phase's diet and candidates in phase order,
+  held-out dojos, each diet dojo's TRAIN examples drawn this phase and
+  its TRAIN example count, `planned_bytes`), so consulting it every step
+  reads nothing from the device. `FixedWindow`: every diet and held-out
+  dojo in one window for the whole phase, refused when it does not fit;
+  a saturated dojo stays resident. `ExhaustionRotation(spec)`: candidates
+  enter from a queue (phase order at the start) beside the held-out
+  dojos until the next would not fit; a trained dojo is exhausted once it
+  has drawn `passes` x its TRAIN examples since it entered (with
+  replacement: passes' worth, not a cover). When one is exhausted or the
+  candidates change, the window keeps its unexhausted candidates, the
+  others rejoin the queue's end, and the queue's front fills in; a dojo
+  re-picked restarts its count. `staging_policy_of(spec)`: a fresh policy.
+- `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
+  heads, deck_tables, staging)` keeps the device within a VRAM budget.
+  Always resident and not units: X, the model, the encoder optimizer and
+  an activation reserve (`fixed_bytes`; refused at construction if over
+  budget); every other byte is a unit (`UnitCatalog`).
+  `check_phase(phase, held_out)` (at assembly) refuses a diet dojo that
+  cannot train alone beside the held-out dojos (so every dojo's scoring
+  parts also fit alone) and a first window the policy refuses
+  (`FixedWindow`: the whole phase). `open_phase` builds the phase's
+  fresh policy and enters its first window; `record_step(dojo,
+  examples)` after every step and `set_candidates(candidates)` at round
+  end (the diet dojos neither SATURATED nor quarantined) consult it and
+  return a new window, already entered, or None. `training_window` is
+  the window in force (kept only here). `sweep_windows(dojos)` packs the
+  dojos' scoring parts first-fit, in config order, into the fewest
+  validation windows that fit, not entered. `enter(window)` loads the
+  window's missing units, keeping units outside it when everything fits;
+  otherwise it benches every unit outside it, across all dojos, before
+  loading any. A moved head's optimizer state follows it; the resident
+  set follows each completed move, so `tiers()` stays true after a
+  failed one. `planned_bytes(window)` (the fixed part and the window's
+  units: what the budget is checked against), `resident_bytes()` (the
+  fixed part and every unit on the device), `budget_bytes`.
+- `round_validation.py`: `RoundValidation(model, dojos, stage, scorer,
+  ValidationSettings(seed, subset_examples, sweep))`, VALIDATION at
+  round end (eval mode, no gradients, each dojo's fixed `scoring_draws`;
+  a dojo whose scoring raises is logged and left out).
+  `resident_losses(phase, window)`: every dojo of the window, at most
+  `subset_examples` each. `sweep_due(round_index)`: every
+  `every_rounds` rounds from the phase's first. `swept_losses(phase,
+  dojos, resident) -> SweepLosses(swept, subset)`: the dojos through the
+  StageManager's validation windows, each at the sweep's cap, and a dojo
+  `resident` lacks also on its fixed subset (one pass when both caps
+  cover the same examples); then the training window is entered again.
 
 - `resident_run_config.py`: `parse_resident_run_config(document,
   kinds=RESIDENT_DOJO_KINDS)` -> `ResidentRunConfig(run, plan, model,
-  feature_cache, regression_loss, chunk_mods, dojos)`, parsed strictly
+  feature_cache, regression_loss, chunk_mods, dojos, staging)`, parsed strictly
   (unknown and unread keys raise, naming their location). `RunSettings`
   is the `run:` section. The plan (phases, holdout, held-out dojos,
   seed, eval cap, faults, loss weighting) is the object trainer's
   `TrainingPlan`, read by the same shared parsers; a phase without
-  `dojos:` trains every dojo not held out. The config alone refuses a
+  `dojos:` trains every dojo not held out. `staging:` is resident-only
+  (`../config_parsing/staging_parsing.py`, defaults when absent). The config alone refuses a
   phase or `held_out_dojos` name that is no dojo, an augmentation
   chain not in `chunk_mods:`, and a same-game borrow on a dojo reading a
   held-out game (which has no TRAIN rows to lend). See the example
@@ -123,12 +173,12 @@ deck tables (step 5 of `plans/resident_training.md`).
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
   device, the activation reserve), builds the StageManager over the
-  dojos and `DeckTables.built()`, and checks every phase's window
-  against the VRAM budget. Everything that can be refused is refused
+  dojos, `DeckTables.built()` and the staging policy, and runs its
+  `check_phase` on every phase. Everything that can be refused is refused
   here, before a run directory exists.
 - `resident_step.py`: `TrainingStep(runner, loss_weighting,
-  draws).take(dojo, optimizers, max_grad_norm, ledger)`, one step with no
-  device read: the dojo's TRAIN order through the run's `OrderRunner`
+  draws).take(dojo, optimizers, max_grad_norm, ledger) -> int` (the
+  order's examples, a host int), one step with no device read: the dojo's TRAIN order through the run's `OrderRunner`
   (`order_composition.py`: refused unless it fills the budget, composed,
   embedded, the dojo's loss on its slice; shared with scoring), the total (weight x value /
   max(baseline, floor) under loss weighting, the raw value without),
@@ -150,13 +200,15 @@ deck tables (step 5 of `plans/resident_training.md`).
   example-weighted loss and floored baseline, one read per dojo.
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
   dojos, composer, stage, heads, head_resets), TrainerSettings(budget,
-  log_every), checkpointer, listeners).run()`. The constructor refuses a
+  log_every, sweep), checkpointer, listeners).run()`. The constructor refuses a
   `head_resets` not naming exactly the dojos, a dojo built under
   another holdout, a plan name that is no dojo, a head
   reset policy on a headless dojo, and a phase freezing the encoder that
   trains a headless dojo (its steps would train nothing).
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
-  window, tiers, vram_peak_bytes)`, given each round to listeners that
+  windows, sweep, tiers, vram_peak_bytes)` (the training windows in
+  force during the round, in order; the sweep's `RoundReport` on a swept
+  round), given each round to listeners that
   are `ResidentRunListener`s (a `RunListener` with
   `on_resident_round`), beside the object path's `RoundReport`.
 - `resident_checkpointer.py`: `DirectoryResidentCheckpointer(
@@ -222,50 +274,73 @@ phases: [...]                   # as the object config
 faults: {...}                   # optional: FaultPolicy
 regression_loss: mse            # optional
 loss_weights: {...}             # optional, with baseline_floor, weight_by_baseline
+staging:                        # optional; these are the defaults
+  policy: {kind: fixed}         # or {kind: exhaustion_rotation, passes: 2}
+  sweep:
+    every_rounds: 1             # counted within a phase
+    examples_per_dojo: null     # null: the whole VALIDATION tables
 ```
+
+With the defaults every round sweeps every dojo's whole VALIDATION
+tables beside the resident validation's subset, a real cost on large
+tables: runs set `every_rounds` above 1.
 
 ## How it works
 
-A phase enters its window (the StageManager benches every unit leaving
-the device, then loads the phase's dojos and the held-out ones), sets
-the encoder trainable or frozen (a fused AdamW over the model only when
-trainable; heads always have theirs) and opens its tracker, sampler and
-ledger. A round:
+A phase opens in the StageManager (a fresh staging policy; its first
+window entered), sets the encoder trainable or frozen (a fused AdamW
+over the model only when trainable; heads always have theirs) and opens
+its tracker, sampler and ledger. A round is a heartbeat of
+`steps_per_round` steps:
 
-1. Draw the round's schedule from the diet over the window's ACTIVE,
-   unquarantined dojos (`random.Random(plan.seed)`), then take its
-   steps. Each step sets the learning rates (the phase's rate times
+1. Draw a schedule from the diet over the training window's ACTIVE,
+   unquarantined dojos (`random.Random(plan.seed)`) and take its steps.
+   Each step sets the learning rates (the phase's rate times
    `lr_schedule.multiplier(step_attempts, max_steps)`); a step that
-   raises counts as its dojo's failure, and its gradients and memory are
-   freed. Every `log_every` steps, and once for a round's last partial
-   window, a log line gives each dojo's steps, failures, mean loss and
-   normalized loss, and the seconds per step (wall clock between two
+   raises counts as its dojo's failure (0 examples), and its gradients
+   and memory are freed. Each step's examples go to the StageManager;
+   when that changes the window, the rest of the round is drawn over the
+   new one. Every `log_every` steps, and once for a round's last partial
+   log window, a log line gives each dojo's steps, failures, mean loss
+   and normalized loss, and the seconds per step (wall clock between two
    reads, which synchronize).
 2. Read the round's fault counters: quarantine dojos past
    `max_consecutive_dojo_failures` or `max_total_dojo_failures`; past
-   `max_consecutive_failures` the run stops, keeping the last good
-   checkpoint. Faults are decided at round end, not mid-step, since a
-   decision per step would read the device every step; a dojo failing
-   every step fails for the rest of that round. Once past a per-dojo
-   limit, its later failures neither advance nor end the run-wide run
-   (as if already out of the schedule, as the object trainer would have
-   it), so one broken dojo cannot make the run give up.
-3. Score every resident dojo on VALIDATION (eval mode, no gradients, at
-   most `eval_examples_per_dojo` examples, fixed draws); a dojo whose
-   scoring raises is logged and left out. The tracker updates from the
-   normalized losses; the `RoundReport`'s `step` is the phase's step
-   attempts.
-4. Notify the listeners (and `ResidentRunListener`s with the round's
-   tiers and peak VRAM); on CUDA, log the round's peak allocated and
-   reserved VRAM beside the window's planned bytes and the budget (the
-   peak is reset when a phase enters its window and after each round,
-   so it measures training only). Save a new phase best (as the object
-   trainer: `is_better_round` over the diet dojos) and `latest/`.
-5. Reset heads by their policies (after saving, so a checkpoint holds
+   `max_consecutive_failures` the run stops there, with no sweep (its
+   weights may be corrupt), keeping the last good checkpoint. Faults are
+   decided at round end, not mid-step, since a decision per step would
+   read the device every step; a dojo failing every step fails for the
+   rest of that round. Once past a per-dojo limit, its later failures
+   neither advance nor end the run-wide run, so one broken dojo cannot
+   make the run give up.
+3. Resident validation: every dojo of the training window on its fixed
+   subset (`eval_examples_per_dojo`).
+4. The sweep, when due (`staging.sweep.every_rounds`): every diet and
+   held-out dojo through the validation windows at the sweep's cap, and
+   the dojos resident validation did not score also on their subset.
+5. One tracker update: the resident losses and the sweep's subset
+   losses. Those of dojos no training window of the round trained are
+   idle: they can reactivate a SATURATED dojo but never advance an
+   ACTIVE one's patience, so a dojo waiting its turn does not saturate
+   before it trains. Then the phase's end is decided (every dojo
+   quarantined, `phase_done`, or its round cap); a phase ending on an
+   unswept round is swept now (every dojo quarantined included), and
+   that sweep no longer updates the tracker.
+6. Reports and listeners: the round's `RoundReport` holds the resident
+   losses (its `step` is the phase's step attempts); a swept round's
+   sweep `RoundReport` rides in the `ResidentRoundRecord`. On CUDA, log
+   the round's peak allocated and reserved VRAM beside the window's
+   planned bytes, the bytes resident and the budget (the peak is reset
+   when a phase opens and after each round).
+7. Checkpoints: a new phase best only on a sweep report (`is_new_best`
+   over the diet dojos; the best is stored under its sweep report, so
+   sweeps compare with sweeps: every dojo scored at the same weights);
+   `latest/` every round under the round's report.
+8. Reset heads by their policies (after saving, so a checkpoint holds
    the heads its round scored); a reset head gets a fresh optimizer.
-
-The phase ends at saturation, its round cap, every dojo quarantined, or
-the run giving up.
+9. Unless the phase ends, the candidates (diet dojos neither SATURATED
+   nor quarantined) go to the StageManager, which may change the window;
+   a dojo reactivated by the sweep can rejoin at once.
 
 ## How to run
 

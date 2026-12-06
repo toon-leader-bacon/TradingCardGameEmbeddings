@@ -118,7 +118,7 @@ def main() -> int:
 
     # Assemble (everything assembly refuses fails here, before any directory)
     assembled = assemble_resident_run(config, CardShelf())
-    settings = TrainerSettings(run.step_budget, run.log_every)
+    settings = TrainerSettings(run.step_budget, run.log_every, config.staging.sweep)
     if command_line.check_only:
         # The trainer's constructor checks the plan against the parts
         ResidentTrainer(config.plan, assembled.parts, settings, None, [])

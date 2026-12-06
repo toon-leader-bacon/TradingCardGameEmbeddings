@@ -83,3 +83,23 @@ def test_quarantined_dojos_count_as_saturated_for_phase_done() -> None:
     tracker = _tracker(target_saturated_fraction=1.0)
     assert not tracker.phase_done()
     assert tracker.phase_done(frozenset({"a", "b"}))
+
+
+def test_an_idle_loss_never_counts_toward_an_active_dojos_patience() -> None:
+    tracker = SaturationTracker(saturation_spec(patience_rounds=1), ("a",))
+    tracker.record_round({"a": 1.0}, idle=frozenset({"a"}))
+    tracker.record_round({"a": 1.0}, idle=frozenset({"a"}))
+    # The idle rounds set no best: the first trained round sets it
+    assert tracker.record_round({"a": 5.0})["a"] is DojoStatus.ACTIVE
+    assert tracker.record_round({"a": 5.0})["a"] is DojoStatus.SATURATED
+
+
+def test_an_idle_loss_can_reactivate_a_saturated_dojo() -> None:
+    tracker = SaturationTracker(
+        saturation_spec(patience_rounds=1, reactivation_delta=0.5), ("a",)
+    )
+    tracker.record_round({"a": 1.0})
+    assert tracker.record_round({"a": 1.0})["a"] is DojoStatus.SATURATED
+    idle = frozenset({"a"})
+    assert tracker.record_round({"a": 1.2}, idle=idle)["a"] is DojoStatus.SATURATED
+    assert tracker.record_round({"a": 1.6}, idle=idle)["a"] is DojoStatus.ACTIVE

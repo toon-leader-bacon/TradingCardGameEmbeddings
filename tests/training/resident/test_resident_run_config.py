@@ -28,6 +28,11 @@ from src.training.resident.resident_run_config import (
     ResidentRunConfig,
     parse_resident_run_config,
 )
+from src.training.resident.staging_spec import (
+    ExhaustionRotationSpec,
+    StagingSpec,
+    SweepSpec,
+)
 
 
 @dataclass(frozen=True)
@@ -165,6 +170,17 @@ class TestParses:
 
         assert config.feature_cache is not None
         assert config.feature_cache.storage_dtype is FeatureStorageDtype.FP16
+
+    def test_staging_defaults_when_absent_and_parses_when_given(self) -> None:
+        assert _parse(DOCUMENT).staging == StagingSpec()
+        staging = {
+            "policy": {"kind": "exhaustion_rotation", "passes": 2},
+            "sweep": {"every_rounds": 4, "examples_per_dojo": 65536},
+        }
+        config = _parse(_with(["staging"], staging))
+        assert config.staging == StagingSpec(
+            ExhaustionRotationSpec(2.0), SweepSpec(4, 65536)
+        )
 
 
 class TestRefuses:

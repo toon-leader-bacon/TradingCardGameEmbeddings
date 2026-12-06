@@ -2,67 +2,75 @@
 is resident.
 
 Always resident, never units: X, the model, the encoder optimizer and an
-activation reserve (the run's fixed bytes). Units, per dojo (DojoPart):
-its TRAIN tables, its scoring tables (VALIDATION and TEST) and its head
-with its optimizer state (headless dojos have no head unit); sizes from
-ResidentDojo.footprint, never measured. Each shared deck table is a unit
-of its own (DeckTable.nbytes), resident whenever a dojo of the window
-reads it (deck_sources). A window is the set of dojos resident together:
-its diet dojos (every unit) and the run's held-out dojos (scoring tables
-and head: scored every round, never trained).
+activation reserve (the run's fixed bytes). Everything else is a unit
+(stage_units.py) moved between StageTier.DEVICE and StageTier.PINNED.
 
-This version plans one window per phase and refuses a phase whose window
-does not fit. Several windows and staging the next on a side stream
-come later behind the same interface.
+A window (stage_windows.py) is a span of steps in which no unit moves.
+A phase's training windows come from its staging policy
+(staging_policies.py; Strategy, built fresh per phase), consulted at
+phase start, after every step and when the candidates change. Sweeps
+pack every dojo's scoring parts into the fewest validation windows that
+fit, first-fit in config order (mechanism, not policy).
+
+At a boundary the window's units must be resident. A unit outside the
+window stays where it is unless the window does not fit beside the units
+already resident; then every unit outside the window is benched before
+any of the window's load.
 """
 
-from typing import Any, Mapping, NamedTuple
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Any, Mapping
 
-from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
+from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
+from src.schema.splits import Split
 from src.training.plan import Phase
 from src.training.resident.head_optimizers import HeadOptimizers
-
-# A head parameter's own fp32 bytes and its gradient's, beside its
-# optimizer state
-_PARAMETER_BYTES = 4
-_PARAMETER_COPIES = 2
-
-# The parts resident for a dojo that is scored but never trained
-_SCORED_PARTS = frozenset({DojoPart.SCORING_TABLES, DojoPart.HEAD})
-
-
-class DojoUnit(NamedTuple):
-    """One unit: a dojo's part."""
-
-    dojo: str
-    part: DojoPart
-
-
-class DeckTableUnit(NamedTuple):
-    """One unit: a shared deck table."""
-
-    source: DeckSourceId
+from src.training.resident.stage_units import (
+    DeckTableUnit,
+    DojoUnit,
+    StageUnit,
+    UnitCatalog,
+)
+from src.training.resident.stage_windows import (
+    StageWindow,
+    TrainingWindow,
+    ValidationWindow,
+)
+from src.training.resident.staging_policies import (
+    StagingPolicy,
+    StagingView,
+    staging_policy_of,
+)
+from src.training.resident.staging_spec import StagingPolicySpec
 
 
-StageUnit = DojoUnit | DeckTableUnit
+@dataclass
+class _OpenPhase:
+    """The phase in progress (mutable: the manager's own bookkeeping).
 
-
-class StageWindow(NamedTuple):
-    """The dojos resident together.
-
-    trained: the phase's diet dojos in this window (every part resident).
-    scored: the held-out dojos (scoring tables and head resident).
+    policy: the phase's fresh staging policy. current: the training
+    window in force. diet: the phase's dojos, phase order (its
+    dojo_names). candidates: the diet dojos neither SATURATED nor
+    quarantined, phase order.
+    held_out: the plan's. drawn: per diet dojo, TRAIN examples drawn this
+    phase.
     """
 
-    trained: frozenset[str]
-    scored: frozenset[str]
+    policy: StagingPolicy
+    current: TrainingWindow
+    diet: tuple[str, ...]
+    candidates: tuple[str, ...]
+    held_out: frozenset[str]
+    drawn: dict[str, int]
 
 
 class StageManager:
-    """Plans each phase's windows and moves units between tiers."""
+    """Chooses each phase's windows through its staging policy and moves
+    units between tiers."""
 
     def __init__(
         self,
@@ -71,26 +79,24 @@ class StageManager:
         dojos: Mapping[str, ResidentDojo[Any]],
         heads: HeadOptimizers,
         deck_tables: Mapping[DeckSourceId, DeckTable],
+        staging: StagingPolicySpec,
     ) -> None:
         """Inputs: budget_bytes (> 0, the VRAM budget), fixed_bytes (>= 0,
-            the always-resident part), dojos (every built dojo, by name,
-            all in PINNED, registered with heads), heads (their
-            optimizers: the state multiplier, and the state that follows
-            a moved head), deck_tables (every table the dojos read,
-            DeckTables.built(), all PINNED).
+            the always-resident part), dojos (every built dojo, by name, in
+            config order, all in PINNED, registered with heads), heads
+            (their optimizers: the state multiplier, and the state that
+            follows a moved head), deck_tables (every table the dojos
+            read, DeckTables.built(), all PINNED), staging (the policy
+            each phase gets a fresh instance of).
         Output: none (constructor). Side effects: reads each dojo's
-            footprint and deck sources.
+            footprint, deck sources and TRAIN example count.
         Exceptions: ValueError if budget_bytes <= 0, fixed_bytes < 0,
-            fixed_bytes exceeds budget_bytes (the run cannot start), a
-            dojo is not registered with heads, its footprint's head
-            parameters disagree with its registration (a head counted but
-            registered headless, or the reverse), it reads a deck source
-            deck_tables lacks, or a table in deck_tables has no reader (a
-            dojo asked for it but left it out of deck_sources(), so it
-            would never be made resident).
+            fixed_bytes exceeds budget_bytes, or UnitCatalog refuses the
+            dojos or tables.
 
         Example:
-            >>> stage = StageManager(14 * 2**30, fixed, dojos, heads, deck_tables.built())
+            >>> stage = StageManager(14 * 2**30, fixed, dojos, heads,
+            ...                      deck_tables.built(), FixedWindowSpec())
         """
         # Validate inputs: the fixed part alone must fit
         _require_fixed_fits(budget_bytes, fixed_bytes)
@@ -99,60 +105,174 @@ class StageManager:
         self._dojos = dojos
         self._heads = heads
         self._deck_tables = deck_tables
+        self._staging = staging
+        self._units = UnitCatalog(dojos, heads, deck_tables)
+        self._train_examples = {
+            name: dojo.example_count(Split.TRAIN) for name, dojo in dojos.items()
+        }
+        self._resident: frozenset[StageUnit] = frozenset()
+        self._phase: _OpenPhase | None = None
 
-        # Each dojo unit's size, and which dojos read each deck table
-        self._sizes: dict[StageUnit, int] = {}
-        self._readers: dict[DeckSourceId, set[str]] = {s: set() for s in deck_tables}
-        for name, dojo in dojos.items():
-            footprint = dojo.footprint()
-            _require_registered_head(name, footprint, heads)
-            self._sizes.update(_unit_sizes(name, footprint, heads.state_multiplier()))
-            for source in _checked_deck_sources(name, dojo, deck_tables):
-                self._readers[source].add(name)
-
-        # Every table is read by some dojo; each table's size
-        _require_every_table_read(self._readers)
-        for source, table in deck_tables.items():
-            self._sizes[DeckTableUnit(source)] = table.nbytes()
-        self._tiers = {unit: StageTier.PINNED for unit in self._sizes}
-
-    def windows(
-        self, phase: Phase, held_out: frozenset[str]
-    ) -> tuple[StageWindow, ...]:
-        """phase's windows: here exactly one, the phase's diet dojos and
-        the held-out dojos, refused unless it fits the budget beside the
-        fixed part.
+    def check_phase(self, phase: Phase, held_out: frozenset[str]) -> None:
+        """Assembly's refusals for one phase: each diet dojo must fit
+        alone in a training window beside the held-out dojos (so every
+        dojo's scoring parts fit alone in a validation window too: they
+        are a subset), and the policy's first window must fit
+        (FixedWindow: the whole phase).
 
         Inputs: phase, held_out (the plan's held_out_dojos).
-        Output: tuple of one StageWindow.
-        Side effects: none.
-        Exceptions: ValueError if a name is not a built dojo, or the
-            window's units and the fixed part exceed the budget (naming
-            the sizes).
+        Output: none. Side effects: none (the policy consulted is a
+            fresh one, discarded).
+        Exceptions: ValueError naming the phase, the dojo and the sizes;
+            ValueError for a name that is not a built dojo.
 
         Example:
-            >>> stage.windows(plan.phases[0], plan.held_out_dojos)
-            (StageWindow(trained=frozenset({'decks.mtg'}), scored=frozenset()),)
+            >>> stage.check_phase(plan.phases[0], plan.held_out_dojos)
         """
-        result = StageWindow(frozenset(phase.dojo_names), held_out)
+        # Each diet dojo trains alone beside the held-out dojos
+        for name in phase.dojo_names:
+            self._require_fits(TrainingWindow(frozenset({name}), held_out), phase)
 
-        # Validate: known dojos, and the window fits
-        self._require_known(result)
-        planned = self.planned_bytes(result)
-        if planned > self._budget:
+        # The policy's first window (FixedWindow refuses a phase that does not fit)
+        view = self._first_view(phase, held_out)
+        staging_policy_of(self._staging).next_window(view)
+
+    def open_phase(self, phase: Phase, held_out: frozenset[str]) -> TrainingWindow:
+        """Start phase: a fresh policy, every dojo a candidate, the drawn
+        counts at zero; enter the policy's first window.
+
+        Inputs: phase, held_out (the plan's held_out_dojos).
+        Output: the first TrainingWindow, entered.
+        Side effects: moves units (enter); replaces the open phase.
+        Exceptions: as check_phase; torch.OutOfMemoryError from a move.
+
+        Example:
+            >>> window = stage.open_phase(phase, plan.held_out_dojos)
+        """
+        policy = staging_policy_of(self._staging)
+        result = policy.next_window(self._first_view(phase, held_out))
+        if result is None:
             raise ValueError(
-                f"phase {phase.name!r} needs {planned - self._fixed} bytes of units "
-                f"(dojo parts and deck tables) beside {self._fixed} fixed, over the "
-                f"{self._budget} byte budget; several windows per phase are not "
-                "built yet"
+                f"the staging policy chose no first window for {phase.name!r}"
             )
-        return (result,)
+        self.enter(result)
+        self._phase = _OpenPhase(
+            policy=policy,
+            current=result,
+            diet=phase.dojo_names,
+            candidates=phase.dojo_names,
+            held_out=held_out,
+            drawn={name: 0 for name in phase.dojo_names},
+        )
+        return result
 
-    @property
-    def budget_bytes(self) -> int:
-        """The VRAM budget. Inputs: none. Output: int.
-        Side effects: none. Exceptions: none."""
-        return self._budget
+    def record_step(self, dojo: str, examples: int) -> TrainingWindow | None:
+        """Count a step's TRAIN examples and consult the policy.
+
+        Inputs: dojo (a trained dojo of the current window), examples
+            (>= 0, the order's CardOrder.examples).
+        Output: the new TrainingWindow, already entered, or None when the
+            window stays.
+        Side effects: the drawn count; may move units.
+        Exceptions: RuntimeError if no phase is open; ValueError if dojo
+            is not in the phase's diet or examples < 0;
+            torch.OutOfMemoryError from a move.
+
+        Example:
+            >>> stage.record_step("decks.mtg", 1024)
+        """
+        state = self._open()
+        if dojo not in state.drawn:
+            raise ValueError(f"{dojo!r} is not in the phase's diet {list(state.diet)}")
+        if examples < 0:
+            raise ValueError(f"a step draws >= 0 examples, got {examples}")
+        state.drawn[dojo] += examples
+        return self._consulted(state)
+
+    def set_candidates(self, candidates: frozenset[str]) -> TrainingWindow | None:
+        """Round end: the diet dojos neither SATURATED nor quarantined;
+        consult the policy.
+
+        Inputs: candidates (a subset of the phase's diet).
+        Output: as record_step.
+        Side effects: the candidates; may move units.
+        Exceptions: RuntimeError if no phase is open; ValueError for a
+            candidate outside the diet; torch.OutOfMemoryError.
+
+        Example:
+            >>> stage.set_candidates(frozenset({"decks.mtg"}))
+        """
+        state = self._open()
+        outside = sorted(candidates - set(state.diet))
+        if outside:
+            raise ValueError(f"candidates {outside} are not in the phase's diet")
+        state.candidates = tuple(name for name in state.diet if name in candidates)
+        return self._consulted(state)
+
+    def sweep_windows(self, dojos: frozenset[str]) -> tuple[ValidationWindow, ...]:
+        """dojos' scoring parts packed first-fit, in config order, into
+        the fewest validation windows that fit (one when all fit). Not
+        entered.
+
+        Inputs: dojos (built dojo names; empty gives none).
+        Output: tuple of ValidationWindows covering dojos once each.
+        Side effects: none.
+        Exceptions: ValueError for an unknown dojo, or one whose scoring
+            parts do not fit alone.
+
+        Example:
+            >>> stage.sweep_windows(frozenset({"a", "b"}))
+            (ValidationWindow(validated=frozenset({'a', 'b'})),)
+        """
+        packed: list[frozenset[str]] = []
+
+        # Validate inputs
+        unknown = sorted(dojos - set(self._dojos))
+        if unknown:
+            raise ValueError(f"cannot sweep dojos that were not built: {unknown}")
+
+        # Each dojo in config order: into the first window it fits beside
+        for name in (n for n in self._dojos if n in dojos):
+            fitted = self._first_fit(packed, name)
+            if fitted is None:
+                self._require_fits(ValidationWindow(frozenset({name})), None)
+                packed.append(frozenset({name}))
+            else:
+                packed[fitted] = packed[fitted] | {name}
+        return tuple(ValidationWindow(names) for names in packed)
+
+    def enter(self, window: StageWindow) -> None:
+        """Make window resident. When its units fit beside those already
+        resident, only the missing ones load; otherwise every unit
+        outside window is benched first (across all dojos, freeing the
+        device), then the missing ones load. A moved head's optimizer
+        state follows it.
+
+        Inputs: window.
+        Output: none.
+        Side effects: moves dojos' parts (ResidentDojo.move_to) and deck
+            tables (DeckTable.move_to) on the current stream; updates the
+            resident set.
+        Exceptions: ValueError if window names an unknown dojo;
+            torch.OutOfMemoryError from a move.
+
+        Example:
+            >>> stage.enter(ValidationWindow(frozenset({"decks.mtg"})))
+
+        The resident set follows each dojo's and table's move as it
+        completes, so after a raise it still says where every unit is;
+        since move_to is idempotent, entering any window again redoes only
+        what is left. A raise inside open_phase, record_step or
+        set_candidates leaves the phase's policy ahead of its window: the
+        trainer lets it end the run.
+        """
+        needed = self._units.units_of(window)
+        resident = self._resident
+
+        # Keep what fits beside the window; else bench everything outside it
+        if self._fixed + self._units.bytes_of(resident | needed) > self._budget:
+            self._move(resident - needed, StageTier.PINNED)
+        self._move(needed - self._resident, StageTier.DEVICE)
 
     def planned_bytes(self, window: StageWindow) -> int:
         """The device bytes window plans for: the fixed part plus every
@@ -168,54 +288,20 @@ class StageManager:
             >>> stage.planned_bytes(window) <= stage.budget_bytes
             True
         """
-        self._require_known(window)
-        resident = sum(
-            self._sizes[unit]
-            for unit, tier in self._target_tiers(window).items()
-            if tier is StageTier.DEVICE
-        )
-        return self._fixed + resident
+        return self._fixed + self._units.bytes_of(self._units.units_of(window))
 
-    def enter(self, window: StageWindow) -> None:
-        """Make window resident and bench every other unit: every bench
-        first, across all dojos (freeing the device), then every load; a
-        moved head's optimizer state follows it.
+    def resident_bytes(self) -> int:
+        """The fixed part plus every unit now on the device (at least the
+        current window's planned bytes: units outside it may stay).
 
-        Inputs: window (one windows() returned).
-        Output: none.
-        Side effects: moves dojos' parts (ResidentDojo.move_to) and deck
-            tables (DeckTable.move_to) on the current stream; updates
-            tiers.
-        Exceptions: ValueError if window names an unknown dojo;
-            torch.OutOfMemoryError from a move.
+        Inputs: none. Output: int bytes. Side effects: none.
+        Exceptions: none.
 
         Example:
-            >>> stage.enter(stage.windows(phase, plan.held_out_dojos)[0])
-
-        If a move raises, tiers keeps the previous window; since move_to
-        is idempotent, entering again redoes only what is left.
+            >>> stage.resident_bytes() >= stage.planned_bytes(window)
+            True
         """
-        self._require_known(window)
-        targets = self._target_tiers(window)
-
-        # Bench before load, so the device never holds both windows
-        for tier in (StageTier.PINNED, StageTier.DEVICE):
-            moving = _moving_units(self._tiers, targets, tier)
-            for name, dojo in self._dojos.items():
-                parts = frozenset(
-                    unit.part
-                    for unit in moving
-                    if isinstance(unit, DojoUnit) and unit.dojo == name
-                )
-                if not parts:
-                    continue
-                dojo.move_to(tier, parts)
-                if DojoPart.HEAD in parts:
-                    self._heads.move_state_with_head(name)
-            for unit in moving:
-                if isinstance(unit, DeckTableUnit):
-                    self._deck_tables[unit.source].move_to(tier)
-        self._tiers = targets
+        return self._fixed + self._units.bytes_of(self._resident)
 
     def tiers(self) -> Mapping[StageUnit, StageTier]:
         """Where every unit is now (for the round record).
@@ -227,42 +313,171 @@ class StageManager:
             >>> stage.tiers()[DojoUnit("decks.mtg", DojoPart.TRAIN_TABLES)]
             <StageTier.DEVICE: 'device'>
         """
-        return dict(self._tiers)
+        return {
+            unit: StageTier.DEVICE if unit in self._resident else StageTier.PINNED
+            for unit in self._units.units()
+        }
 
-    def _target_tiers(self, window: StageWindow) -> dict[StageUnit, StageTier]:
-        """Every unit's tier inside window: a trained dojo's units on the
-        device, a scored dojo's scoring tables and head on the device, a
-        deck table on the device when a dojo of either set reads it, the
-        rest pinned.
+    @property
+    def budget_bytes(self) -> int:
+        """The VRAM budget. Inputs: none. Output: int.
+        Side effects: none. Exceptions: none."""
+        return self._budget
 
-        Private helper - consumers are windows and enter.
-        Inputs: window. Output: dict over every unit. Side effects: none.
-        Exceptions: none.
+    @property
+    def training_window(self) -> TrainingWindow:
+        """The open phase's training window in force (the one place it is
+        kept: callers read it here rather than keeping a copy).
+
+        Inputs: none. Output: TrainingWindow. Side effects: none.
+        Exceptions: RuntimeError before open_phase.
+
+        Example:
+            >>> stage.enter(stage.training_window)   # back from a sweep
         """
-        result: dict[StageUnit, StageTier] = {}
-        for unit in self._sizes:
-            match unit:
-                case DojoUnit(dojo, part):
-                    resident = dojo in window.trained or (
-                        dojo in window.scored and part in _SCORED_PARTS
-                    )
-                case DeckTableUnit(source):
-                    resident = bool(
-                        self._readers[source] & (window.trained | window.scored)
-                    )
-            result[unit] = StageTier.DEVICE if resident else StageTier.PINNED
+        return self._open().current
+
+    def _open(self) -> _OpenPhase:
+        """The open phase. Private helper - consumers are record_step,
+        set_candidates and training_window. Inputs: none. Output: _OpenPhase.
+        Side effects: none. Exceptions: RuntimeError before open_phase."""
+        if self._phase is None:
+            raise RuntimeError("no phase is open: call open_phase first")
+        return self._phase
+
+    def _consulted(self, state: _OpenPhase) -> TrainingWindow | None:
+        """Ask state's policy for the next window; enter a new one.
+
+        Private helper - consumers are record_step and set_candidates.
+        Inputs: state. Output: the new window (entered) or None.
+        Side effects: may move units; state.current.
+        Exceptions: torch.OutOfMemoryError from a move.
+        """
+        result = state.policy.next_window(self._view_of(state))
+        if result is None or result == state.current:
+            return None
+        self.enter(result)
+        state.current = result
         return result
 
-    def _require_known(self, window: StageWindow) -> None:
-        """Raise unless every dojo window names was given at construction.
+    def _first_view(self, phase: Phase, held_out: frozenset[str]) -> StagingView:
+        """The view of a phase's first consultation: no current window,
+        every diet dojo a candidate, nothing drawn.
 
-        Private helper - consumers are windows and enter.
-        Inputs: window. Output: none. Side effects: none.
-        Exceptions: ValueError naming the unknown dojos.
+        Private helper - consumers are check_phase and open_phase.
+        Inputs: phase, held_out. Output: StagingView.
+        Side effects: none. Exceptions: none.
         """
-        unknown = sorted((window.trained | window.scored) - set(self._dojos))
-        if unknown:
-            raise ValueError(f"the window names dojos that were not built: {unknown}")
+        return StagingView(
+            budget_bytes=self._budget,
+            current=None,
+            diet=phase.dojo_names,
+            candidates=phase.dojo_names,
+            held_out=held_out,
+            drawn=MappingProxyType({name: 0 for name in phase.dojo_names}),
+            train_examples=MappingProxyType(self._train_examples),
+            planned_bytes=self.planned_bytes,
+        )
+
+    def _view_of(self, state: _OpenPhase) -> StagingView:
+        """The view of a consultation within state's phase.
+
+        Private helper - single caller is _consulted.
+        Inputs: state. Output: StagingView (drawn a read-only proxy of the
+            live counts: a policy cannot write them).
+        Side effects: none. Exceptions: none.
+        """
+        return StagingView(
+            budget_bytes=self._budget,
+            current=state.current,
+            diet=state.diet,
+            candidates=state.candidates,
+            held_out=state.held_out,
+            drawn=MappingProxyType(state.drawn),
+            train_examples=MappingProxyType(self._train_examples),
+            planned_bytes=self.planned_bytes,
+        )
+
+    def _first_fit(self, packed: list[frozenset[str]], name: str) -> int | None:
+        """The index of the first window in packed that name's scoring
+        parts fit beside, or None.
+
+        Private helper - single caller is sweep_windows.
+        Inputs: packed (validation windows' dojos so far), name.
+        Output: int index or None. Side effects: none. Exceptions: none.
+        """
+        for index, names in enumerate(packed):
+            grown = ValidationWindow(names | {name})
+            if self.planned_bytes(grown) <= self._budget:
+                return index
+        return None
+
+    def _require_fits(self, window: StageWindow, phase: Phase | None) -> None:
+        """Raise unless window's planned bytes are within the budget.
+
+        Private helper - consumers are check_phase and sweep_windows.
+        Inputs: window, phase (named in the message; None outside one).
+        Output: none. Side effects: none.
+        Exceptions: ValueError naming the phase, the window's dojos, its
+            unit bytes, the fixed bytes and the budget; ValueError for an
+            unknown dojo.
+        """
+        planned = self.planned_bytes(window)
+        if planned <= self._budget:
+            return
+        match window:
+            case TrainingWindow(trained, scored):
+                what = f"training {sorted(trained)} beside held-out {sorted(scored)}"
+            case ValidationWindow(validated):
+                what = f"validating {sorted(validated)}"
+        where = "" if phase is None else f"phase {phase.name!r}: "
+        raise ValueError(
+            f"{where}{what} alone needs {planned - self._fixed} bytes of units "
+            f"(dojo parts and deck tables) beside {self._fixed} fixed, over the "
+            f"{self._budget} byte budget"
+        )
+
+    def _move(self, units: frozenset[StageUnit], tier: StageTier) -> None:
+        """Move units to tier: each dojo's parts in one move_to (its head's
+        optimizer state following), each deck table on its own.
+
+        Private helper - single caller is enter.
+        Inputs: units, tier. Output: none.
+        Side effects: moves; head optimizer state; the resident set, after
+            each completed move.
+        Exceptions: torch.OutOfMemoryError from a move.
+        """
+        # Each dojo's moving parts in one call; a moved head takes its state along
+        for name, dojo in self._dojos.items():
+            parts = frozenset(
+                unit.part
+                for unit in units
+                if isinstance(unit, DojoUnit) and unit.dojo == name
+            )
+            if not parts:
+                continue
+            dojo.move_to(tier, parts)
+            if DojoPart.HEAD in parts:
+                self._heads.move_state_with_head(name)
+            self._record_moved(frozenset(DojoUnit(name, part) for part in parts), tier)
+
+        # Each deck table on its own
+        for unit in units:
+            if isinstance(unit, DeckTableUnit):
+                self._deck_tables[unit.source].move_to(tier)
+                self._record_moved(frozenset({unit}), tier)
+
+    def _record_moved(self, units: frozenset[StageUnit], tier: StageTier) -> None:
+        """Count units as on tier in the resident set.
+
+        Private helper - single caller is _move.
+        Inputs: units (just moved), tier. Output: none.
+        Side effects: the resident set. Exceptions: none.
+        """
+        if tier is StageTier.DEVICE:
+            self._resident = self._resident | units
+        else:
+            self._resident = self._resident - units
 
 
 def _require_fixed_fits(budget_bytes: int, fixed_bytes: int) -> None:
@@ -283,108 +498,3 @@ def _require_fixed_fits(budget_bytes: int, fixed_bytes: int) -> None:
             f"optimizer, the activation reserve) exceeds the {budget_bytes} byte "
             "VRAM budget"
         )
-
-
-def _require_registered_head(
-    name: str, footprint: ResidentFootprint, heads: HeadOptimizers
-) -> None:
-    """Raise unless name is registered with heads and its footprint counts
-    head parameters exactly when it was registered with a head (the HEAD
-    unit exists exactly then).
-
-    Private helper - single caller is StageManager.__init__.
-    Inputs: name, footprint, heads. Output: none. Side effects: none.
-    Exceptions: ValueError naming the dojo.
-    """
-    try:
-        headed = heads.optimizer_of(name) is not None
-    except KeyError:
-        raise ValueError(
-            f"dojo {name!r} is not registered with the head optimizers"
-        ) from None
-    if headed != (footprint.head_parameters > 0):
-        raise ValueError(
-            f"dojo {name!r} reports {footprint.head_parameters} head parameters "
-            f"but was registered {'with' if headed else 'without'} a head"
-        )
-
-
-def _checked_deck_sources(
-    name: str,
-    dojo: ResidentDojo[Any],
-    deck_tables: Mapping[DeckSourceId, DeckTable],
-) -> frozenset[DeckSourceId]:
-    """dojo's deck sources, each refused unless deck_tables has it.
-
-    Private helper - single caller is StageManager.__init__.
-    Inputs: name, dojo, deck_tables. Output: frozenset.
-    Side effects: none.
-    Exceptions: ValueError naming the dojo and the missing sources.
-    """
-    result = dojo.deck_sources()
-    missing = sorted(source.label() for source in result - set(deck_tables))
-    if missing:
-        raise ValueError(
-            f"dojo {name!r} reads deck tables that were not built: {missing}; a "
-            "dojo asks DojoBuildContext.deck_tables for every table it reads"
-        )
-    return result
-
-
-def _require_every_table_read(readers: Mapping[DeckSourceId, set[str]]) -> None:
-    """Raise unless every deck table has at least one reading dojo.
-
-    Private helper - single caller is StageManager.__init__.
-    Inputs: readers (by source, the dojos naming it in deck_sources()).
-    Output: none. Side effects: none.
-    Exceptions: ValueError naming the unread sources.
-    """
-    unread = sorted(source.label() for source, names in readers.items() if not names)
-    if unread:
-        raise ValueError(
-            f"deck tables {unread} were built but no dojo reports reading them in "
-            "deck_sources(), so they would never be made resident"
-        )
-
-
-def _unit_sizes(
-    name: str, footprint: ResidentFootprint, state_multiplier: int
-) -> dict[StageUnit, int]:
-    """A dojo's units and their bytes: its tables as given; its head (if
-    it has one) as parameters times 4 bytes times (parameter, gradient
-    and state_multiplier optimizer tensors).
-
-    Private helper - single caller is StageManager.__init__.
-    Inputs: name, footprint, state_multiplier.
-    Output: dict of 2 or 3 units. Side effects: none. Exceptions: none.
-    """
-    result: dict[StageUnit, int] = {
-        DojoUnit(name, DojoPart.TRAIN_TABLES): footprint.train_table_bytes,
-        DojoUnit(name, DojoPart.SCORING_TABLES): footprint.scoring_table_bytes,
-    }
-    if footprint.head_parameters:
-        copies = _PARAMETER_COPIES + state_multiplier
-        result[DojoUnit(name, DojoPart.HEAD)] = (
-            footprint.head_parameters * _PARAMETER_BYTES * copies
-        )
-    return result
-
-
-def _moving_units(
-    current: Mapping[StageUnit, StageTier],
-    targets: Mapping[StageUnit, StageTier],
-    tier: StageTier,
-) -> list[StageUnit]:
-    """The units that move to tier: their target is tier, they are not
-    there now.
-
-    Private helper - single caller is StageManager.enter.
-    Inputs: current, targets (both over every unit), tier.
-    Output: list of units (empty: nothing moves).
-    Side effects: none. Exceptions: none.
-    """
-    return [
-        unit
-        for unit, target in targets.items()
-        if target is tier and current[unit] is not tier
-    ]

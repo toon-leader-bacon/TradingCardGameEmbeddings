@@ -25,6 +25,10 @@ phase) is finished.
 - [saturation_tracker.py](saturation_tracker.py): per-dojo ACTIVE/SATURATED
   state driven by each round's normalized VALIDATION loss (loss / baseline);
   reports which dojos are still active and when the phase is done.
+  `record_round(losses, idle=frozenset())`: an idle dojo's loss (the
+  resident trainer's dojos that did not train that round) can reactivate
+  it when SATURATED but leaves an ACTIVE dojo's best and patience as they
+  were. The object trainer passes no idle.
 - [dojo_batch_stream.py](dojo_batch_stream.py): turns a dojo's finite TRAIN
   pass into an endless batch supply.
 - [round_schedule.py](round_schedule.py): `RoundSchedule`, the dojo name

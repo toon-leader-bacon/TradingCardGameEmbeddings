@@ -177,3 +177,6 @@ install) is in `Notes.md`.
   box, either install `requirements-dev.txt` into the ROCm venv and run
   `PYTHON=G:/Projects/venvs/tcg-rocm/Scripts/python.exe ./scripts/check.sh`,
   or make the project `venv/` the ROCm one. Decide which.
+- [ ] **Flaky test under xdist** (seen once, 2026-12-05):
+  `tests/dojos/file_managers/test_deck_split_index.py::TestCache::test_another_cache_format_is_a_miss[1]`
+  passes 15/15 alone. Investigate if it recurs.
