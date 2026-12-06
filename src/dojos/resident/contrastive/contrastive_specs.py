@@ -1,8 +1,13 @@
 """The contrastive dojos' specs: a ContrastiveDojoSpec (the keys every
 contrastive kind shares) composing a positive source spec (decks, self
-pairs, teacher neighbours or misfits). The style is single card, laid
+pairs, teacher neighbours or misfits) with a style (ContrastiveStyleKind,
+the kind's <source>.<style>). Single card works for every source: laid
 out by the source's layout and scored by the spec's objective (InfoNCE,
-or teacher-KL for teacher neighbours with loss kl).
+or teacher-KL for teacher neighbours with loss kl). The group styles
+take the decks source only, always under InfoNCE (odd one out under its
+own cross-entropy), each with its per_group rule: missing card k >= 2,
+odd one out k >= 2, cross-slice and slice match an even k, card in
+contexts an odd k >= 3.
 
 Knobs: temperature (default 0.07) and per_group k (default 2, at least
 2: a block row of one card has no positive pair, so its loss and
@@ -19,7 +24,8 @@ config's teachers: section) and keep their tables in the TableStore.
 import json
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Protocol
+from types import MappingProxyType
+from typing import Any, Mapping, Protocol
 
 import numpy as np
 
@@ -31,7 +37,10 @@ from src.dojos.resident.contrastive.pair_objectives import (
     PairObjective,
     TeacherKlObjective,
 )
-from src.dojos.resident.contrastive.positive_source import PositiveSource
+from src.dojos.resident.contrastive.positive_source import (
+    ExampleMembership,
+    PositiveSource,
+)
 from src.dojos.resident.contrastive.neighbour_tables import (
     NeighbourTables,
     neighbour_stamp_of,
@@ -47,6 +56,18 @@ from src.dojos.resident.contrastive.staple_frequencies import (
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
     TeacherNeighbourPositives,
 )
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
+from src.dojos.resident.contrastive.group_layouts import (
+    CardInContextsLayout,
+    CrossSliceCardLayout,
+    MissingCardLayout,
+    SliceMatchLayout,
+)
+from src.dojos.resident.contrastive.odd_one_out_style import OddOneOutStyle
+from src.dojos.resident.contrastive.pooled_units_style import (
+    PooledUnitsStyle,
+    UnitLayout,
+)
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.dojo_building import DojoBuildContext, TeacherShelf
 from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
@@ -55,9 +76,33 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.chunk_inputs.card_assembler import ChunkMod
+from src.utils.chunk_inputs.game_chunks import GameChunks
 
 DEFAULT_TEMPERATURE = 0.07
 DEFAULT_PER_GROUP = 2
+
+
+class ContrastiveStyleKind(StrEnum):
+    """The style half of a contrastive kind <source>.<style>. The group
+    styles (all but single card) take decks only."""
+
+    SINGLE_CARD = "single_card"
+    MISSING_CARD = "missing_card"
+    ODD_ONE_OUT = "odd_one_out"
+    CROSS_SLICE = "cross_slice"
+    SLICE_MATCH = "slice_match"
+    CARD_IN_CONTEXTS = "card_in_contexts"
+
+
+# The pooled group styles' layouts (odd one out is a style of its own)
+_POOLED_LAYOUTS: Mapping[ContrastiveStyleKind, type[UnitLayout]] = MappingProxyType(
+    {
+        ContrastiveStyleKind.MISSING_CARD: MissingCardLayout,
+        ContrastiveStyleKind.CROSS_SLICE: CrossSliceCardLayout,
+        ContrastiveStyleKind.SLICE_MATCH: SliceMatchLayout,
+        ContrastiveStyleKind.CARD_IN_CONTEXTS: CardInContextsLayout,
+    }
+)
 
 
 class NeighbourLoss(StrEnum):
@@ -85,7 +130,8 @@ class PositiveSourceSpec(Protocol):
         ...
 
     def objective(self) -> PairObjective[Any]:
-        """The objective its orders are scored with.
+        """The objective its orders are scored with under the single
+        card style (the group styles bring their own losses).
 
         Inputs: none. Output: PairObjective. Side effects: none.
         Exceptions: none.
@@ -425,7 +471,8 @@ class MisfitPositivesSpec:
 @dataclass(frozen=True)
 class ContrastiveDojoSpec:
     """Satisfies ResidentDojoSpec: one contrastive dojo (kind
-    <source>.single_card) on one game."""
+    <source>.<style>) on one game. style: SINGLE_CARD for every source;
+    a group style for decks only."""
 
     name: str
     game: GameId
@@ -434,10 +481,13 @@ class ContrastiveDojoSpec:
     positives: PositiveSourceSpec
     temperature: float = DEFAULT_TEMPERATURE
     per_group: int = DEFAULT_PER_GROUP
+    style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD
 
     def __post_init__(self) -> None:
         """Refuse a temperature that is not > 0 and finite, per_group < 2,
-        and any head reset policy but NeverReset (no head).
+        any head reset policy but NeverReset (no head), a group style
+        over a source other than decks, and a per_group the style cannot
+        lay out.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming the dojo and the bad knob.
@@ -456,6 +506,10 @@ class ContrastiveDojoSpec:
                 f"dojo {self.name!r}: a contrastive dojo has no head, so its "
                 "head_reset must be never"
             )
+        try:
+            _require_style_fits(self.style, self.positives, self.per_group)
+        except ValueError as error:
+            raise ValueError(f"dojo {self.name!r}: {error}") from error
 
     @property
     def games(self) -> frozenset[GameId]:
@@ -488,16 +542,61 @@ class ContrastiveDojoSpec:
         task = self.positives.task_chain(self.name, context)
         chains = context.chain_pair(self.name, task, self.augmentation)
 
-        # The source, and the style over the game's X with its layout
+        # The source, and the style over the game's X
         source = self.positives.source_of(self.game, self.per_group, context)
-        style = SingleCardStyle(
+        style = _style_of(
+            self.style,
             context.tables.chunks_of(self.game),
-            source.layout,
+            source,
             self.positives.objective(),
         )
         return ContrastiveDojo(
             self.name, context.holdout, source, style, chains, self.temperature
         )
+
+
+def _require_style_fits(
+    style: ContrastiveStyleKind, positives: PositiveSourceSpec, per_group: int
+) -> None:
+    """Raise unless style can lay out positives' draws of per_group: a
+    group style needs the decks source and its own per_group rule.
+
+    Private helper - single caller is ContrastiveDojoSpec.__post_init__.
+    Inputs: style, positives, per_group. Output: none.
+    Side effects: none. Exceptions: ValueError.
+    """
+    if style is ContrastiveStyleKind.SINGLE_CARD:
+        return
+    if not isinstance(positives, DeckPositivesSpec):
+        raise ValueError(f"the {style.value} style draws slices of decks only")
+    if style is ContrastiveStyleKind.ODD_ONE_OUT:
+        return
+    _POOLED_LAYOUTS[style]().require_per_group(per_group)
+
+
+def _style_of(
+    style: ContrastiveStyleKind,
+    chunks: GameChunks,
+    source: PositiveSource,
+    objective: PairObjective[Any],
+) -> ContrastiveStyle[Any]:
+    """The built style: SingleCardStyle over the source's layout and the
+    objective; a PooledUnitsStyle over the kind's layout; OddOneOutStyle
+    over the source's membership.
+
+    Private helper - single caller is ContrastiveDojoSpec.built.
+    Inputs: style, chunks, source, objective (single card only).
+    Output: ContrastiveStyle.
+    Side effects: none. Exceptions: ValueError when odd one out's source
+        is not an ExampleMembership.
+    """
+    if style is ContrastiveStyleKind.SINGLE_CARD:
+        return SingleCardStyle(chunks, source.layout, objective)
+    if style is ContrastiveStyleKind.ODD_ONE_OUT:
+        if not isinstance(source, ExampleMembership):
+            raise ValueError("odd one out needs a source that knows its decks' cards")
+        return OddOneOutStyle(chunks, source)
+    return PooledUnitsStyle(chunks, _POOLED_LAYOUTS[style]())
 
 
 def _require_teachers(context: DojoBuildContext) -> TeacherShelf:

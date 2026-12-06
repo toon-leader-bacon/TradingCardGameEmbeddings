@@ -22,6 +22,7 @@ from typing import Generic, NamedTuple
 import torch
 from torch import Tensor
 
+from src.dojos.resident.contrastive.contrastive_style import groups_within
 from src.dojos.resident.contrastive.pair_objectives import (
     LaidOutRows,
     PairMasks,
@@ -34,7 +35,7 @@ from src.dojos.resident.orders import (
     DojoLoss,
     Singletons,
     TaskT,
-    absent_segment,
+    padded_segments,
 )
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.card_assembler import ChunkMod
@@ -94,34 +95,30 @@ class SingleCardStyle(Generic[TaskT]):
             >>> style.groups_for(1025, 2)
             512
         """
-        result = budget // per_group
-        if result < 1:
-            raise ValueError(
-                f"a budget of {budget} rows cannot hold one group of {per_group} cards"
-            )
-        return result
+        return groups_within(budget, per_group)
 
     def order_of(
-        self, draw: BlockDraw, budget: int, chain: tuple[ChunkMod, ...]
+        self,
+        draw: BlockDraw,
+        budget: int,
+        chain: tuple[ChunkMod, ...],
+        generator: torch.Generator,
     ) -> CardOrder[TaskT]:
         """See ContrastiveStyle: one Singletons segment of the G x k rows
         under chain, then absent rows up to budget; the objective's task
-        data over them.
+        data over them. Draws nothing from generator.
 
         Example:
-            >>> style.order_of(draw, 1024, ()).segments[0].size
+            >>> style.order_of(draw, 1024, (), draws.device).segments[0].size
             1024
         """
         groups, per_group = draw.rows.shape
         rows = draw.rows.reshape(-1)
 
         # The drawn rows, then the padding
-        segments: tuple[CardSegment, ...] = (
-            CardSegment(self._chunks.game, rows, chain, Singletons()),
-        )
-        padding = budget - rows.shape[0]
-        if padding:
-            segments += (absent_segment(self._chunks, padding),)
+        drawn = CardSegment(self._chunks.game, rows, chain, Singletons())
+        segments = padded_segments(self._chunks, drawn, budget)
+        padding = budget - drawn.size
 
         # The shape's ids plus this draw's rows, weights and targets
         shape = self._shape_ids_of(groups, per_group, budget)

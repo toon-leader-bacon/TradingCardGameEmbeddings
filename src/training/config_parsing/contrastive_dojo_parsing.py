@@ -1,5 +1,11 @@
 """The contrastive dojo kinds' parsers (the resident dojo catalog's
-decks, self_pairs, teacher_neighbours and misfits .single_card entries):
+decks, self_pairs, teacher_neighbours and misfits .single_card entries,
+and the decks group styles: decks.missing_card, decks.odd_one_out,
+decks.cross_slice, decks.slice_match, decks.card_in_contexts, with the
+same keys as decks.single_card and per_group as each style needs it:
+missing card k >= 2 (a slice of k - 1), odd one out k >= 2 (plus an
+intruder), cross-slice and slice match an even k (two slices of k / 2),
+card in contexts an odd k >= 3):
 
     - name: decks.mtg
       kind: decks.single_card
@@ -34,6 +40,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     DEFAULT_PER_GROUP,
     DEFAULT_TEMPERATURE,
     ContrastiveDojoSpec,
+    ContrastiveStyleKind,
     DeckPositivesSpec,
     MisfitPositivesSpec,
     NeighbourLoss,
@@ -44,27 +51,51 @@ from src.dojos.resident.contrastive.contrastive_specs import (
 from src.dojos.resident.dojo_building import ResidentDojoSpec
 from src.training.config_parsing.config_section import ConfigSection, construct_at
 from src.training.config_parsing.plan_parsing import parse_game
-from src.training.config_parsing.resident_dojo_parsing import DojoEntry
+from src.training.config_parsing.resident_dojo_parsing import (
+    DojoEntry,
+    DojoSpecParser,
+)
 
 
-def parse_decks_single_card(
-    section: ConfigSection, entry: DojoEntry
+def decks_parser(style: ContrastiveStyleKind) -> DojoSpecParser:
+    """The parser of the decks.<style> kind.
+
+    Inputs: style. Output: DojoSpecParser (parse_decks bound to style).
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> decks_parser(ContrastiveStyleKind.MISSING_CARD)(section, entry).games
+        frozenset({<GameId.MTG: 'mtg'>})
+    """
+
+    def parse(section: ConfigSection, entry: DojoEntry) -> ResidentDojoSpec:
+        """parse_decks in style. Inputs: section, entry.
+        Output: ContrastiveDojoSpec. Side effects: marks keys read.
+        Exceptions: as parse_decks."""
+        return parse_decks(section, entry, style)
+
+    return parse
+
+
+def parse_decks(
+    section: ConfigSection, entry: DojoEntry, style: ContrastiveStyleKind
 ) -> ResidentDojoSpec:
-    """A decks.single_card entry -> ContrastiveDojoSpec over the game's
-    main-box decks.
+    """A decks.<style> entry -> ContrastiveDojoSpec over the game's
+    main-box decks in style.
 
-    Inputs: section (the entry; shared keys read), entry.
+    Inputs: section (the entry; shared keys read), entry, style.
     Output: ContrastiveDojoSpec. Side effects: marks keys read.
     Exceptions: ValueError, naming the location, for a missing or unknown
         game or a bad knob.
 
     Example:
-        >>> parse_decks_single_card(ConfigSection({"game": "mtg"}, "dojos[0]"), entry).games
+        >>> section = ConfigSection({"game": "mtg"}, "dojos[0]")
+        >>> parse_decks(section, entry, ContrastiveStyleKind.SINGLE_CARD).games
         frozenset({<GameId.MTG: 'mtg'>})
     """
     threshold = section.optional_or_none("staple_threshold", float)
     positives = construct_at(section.where, lambda: DeckPositivesSpec(threshold))
-    return _parse_contrastive(section, entry, positives)
+    return _parse_contrastive(section, entry, positives, style)
 
 
 def parse_self_pairs_single_card(
@@ -76,7 +107,7 @@ def parse_self_pairs_single_card(
     Inputs: section, entry. Output: ContrastiveDojoSpec.
     Side effects: marks keys read.
     Exceptions: ValueError, naming the location, for a missing variants
-        key or as parse_decks_single_card.
+        key or as parse_decks.
 
     Example:
         >>> parse_self_pairs_single_card(section, entry).positives
@@ -96,7 +127,7 @@ def parse_teacher_neighbours_single_card(
     Inputs: section, entry. Output: ContrastiveDojoSpec.
     Side effects: marks keys read.
     Exceptions: ValueError, naming the location, for a missing teacher
-        key, a loss outside info_nce | kl, or as parse_decks_single_card.
+        key, a loss outside info_nce | kl, or as parse_decks.
 
     Example:
         >>> parse_teacher_neighbours_single_card(section, entry).positives.loss
@@ -134,13 +165,16 @@ def parse_misfits_single_card(
 
 
 def _parse_contrastive(
-    section: ConfigSection, entry: DojoEntry, positives: PositiveSourceSpec
+    section: ConfigSection,
+    entry: DojoEntry,
+    positives: PositiveSourceSpec,
+    style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD,
 ) -> ContrastiveDojoSpec:
     """The keys every contrastive kind shares (game, temperature,
     per_group) -> the spec, its errors prefixed by the entry's location.
 
-    Private helper - callers are the four kind parsers.
-    Inputs: section, entry, positives. Output: ContrastiveDojoSpec.
+    Private helper - callers are the kind parsers.
+    Inputs: section, entry, positives, style. Output: ContrastiveDojoSpec.
     Side effects: marks keys read.
     Exceptions: ValueError naming the location.
     """
@@ -157,5 +191,6 @@ def _parse_contrastive(
             positives,
             temperature,
             per_group,
+            style,
         ),
     )

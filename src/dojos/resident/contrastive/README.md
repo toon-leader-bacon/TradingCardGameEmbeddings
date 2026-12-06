@@ -4,14 +4,30 @@ The resident contrastive dojos: cards are pulled toward their positives
 and pushed from the rest of their own order. No head and no labels from
 a metric file. Each is a `ContrastiveDojo`, a `ResidentDojo` (`../`)
 composing a positive source (what belongs together on each split) with
-a style (how a draw is laid out and scored). Four kinds exist, all in
-the single card style: `decks.single_card` (cards that share a main-box
-deck), `self_pairs.single_card` (a card and itself under variant mods),
-`teacher_neighbours.single_card` (a card and its teacher neighbours,
-under InfoNCE or teacher-KL) and `misfits.single_card` (self pairs over
-the cards no other dojo covers). The decks source can thin staples
-(`staple_threshold`). The group styles come later
-(`plans/resident_contrastive_dojos.md`).
+a style (how a draw is laid out and scored). Kinds are
+`<source>.<style>`. In the single card style: `decks.single_card`
+(cards that share a main-box deck), `self_pairs.single_card` (a card
+and itself under variant mods), `teacher_neighbours.single_card` (a
+card and its teacher neighbours, under InfoNCE or teacher-KL) and
+`misfits.single_card` (self pairs over the cards no other dojo
+covers). The group styles take decks only, with slices of a deck
+attending together: `decks.missing_card`, `decks.odd_one_out`,
+`decks.cross_slice`, `decks.slice_match` and `decks.card_in_contexts`.
+The decks source can thin staples (`staple_threshold`).
+
+| Style | Groups (attend together) | Compared unit | Loss | per_group k |
+|---|---|---|---|---|
+| single card | each card alone | each card | InfoNCE or teacher-KL | >= 2 |
+| missing card | a slice of k - 1; the missing card alone | slice mean vs lone card | InfoNCE, both directions | >= 2 |
+| odd one out | k cards + an intruder | each card's fit to the rest | cross-entropy of the intruder | >= 2 |
+| cross-slice | two disjoint slices of k / 2 | each card | InfoNCE, the other slice positive | even |
+| slice match | as cross-slice | slice mean | InfoNCE, the other slice positive | even |
+| card in contexts | one anchor + (k - 1) / 2 others, twice | the anchor's output | InfoNCE, its other output positive | odd, >= 3 |
+
+With `NoContext` a group is a set of single cards and a slice mean a
+mean of single-card embeddings; with `GroupAttention` the group styles
+are the contextual tasks they were designed as. Card in contexts leans
+toward evaluation: attention that ignores context wins it outright.
 
 ## Files
 
@@ -25,16 +41,20 @@ the cards no other dojo covers). The decks source can thin staples
   `STAR` (column 0 is the anchor; only anchor-neighbour pairs). A
   source also reports its examples per split, the card rows it covers,
   the shared deck tables it reads, and its own tables' footprint and
-  moves.
+  moves. `ExampleMembership` is an optional capability: a source whose
+  draws carry `example_ids` and that answers `holds(example_ids, rows)`
+  (does example g hold card row r in any entry). `DeckPositives` is one
+  (its example ids are deck ids), which odd one out needs.
 - `split_tensors.py`: `SplitTensors`, a source's own per-split tables
   (one NamedTuple of tensors per split), pinned on the host for life
   and moved by `DojoPart` (`DojoPart.splits`); `SplitIds`, one int64
   table per split (usable deck ids, anchor card rows) with a uniform
   draw; `drawn_positions`, the uniform with-replacement draw every
   source's examples come from.
-- `distinct_draws.py`: the k-distinct draws per block row, on the
-  device. `distinct_positions` is uniform over k-subsets (Floyd's
-  algorithm, vectorized). `padded_spans` lays CSR spans out as a padded
+- `distinct_draws.py`: the device draws per block row. `row_shuffles`
+  gives a uniformly random permutation of every row's columns (the
+  group styles' shuffles). `distinct_positions` is uniform over
+  k-subsets (Floyd's algorithm, vectorized). `padded_spans` lays CSR spans out as a padded
   `[G, L]` matrix, and `weighted_distinct_columns` draws k distinct real
   columns of it without replacement, in proportion to weights
   (exponential keys `weight / Exp(1)`, top k). Teacher neighbours and
@@ -94,10 +114,12 @@ the cards no other dojo covers). The decks source can thin staples
   cosines, with `weighted_positives` the anchor-neighbour pairs weigh
   the neighbour's cosine, and with teacher-KL tables each row carries
   its teacher vector. It covers anchors and neighbours.
-- `contrastive_style.py`: `ContrastiveStyle` (Strategy): `groups_for
-  (budget, k)`, `order_of(draw, budget, chain)` and `loss(embeddings,
-  order, temperature)`, one object so a style's loss reads exactly what
-  its layout built.
+- `contrastive_style.py`: `groups_within(budget, rows_per_block)`, the
+  shared body of every style's `groups_for`; `ContrastiveStyle` (Strategy): `groups_for
+  (budget, k)`, `order_of(draw, budget, chain, generator)` (the step's
+  device generator: group styles shuffle slots and draw intruders with
+  it) and `loss(embeddings, order, temperature)`, one object so a
+  style's loss reads exactly what its layout built.
 - `single_card_style.py`: `SingleCardStyle(chunks, layout, objective)`,
   every card its own unit. For rows i != j: a positive pair of one block
   row under the layout is positive, weighted by the product of the two
@@ -106,6 +128,39 @@ the cards no other dojo covers). The decks source can thin staples
   are negative. The diagonal and every pair with a padding row are
   ignored. A deck drawn twice gives negative cross pairs except
   same-card ones; a self-pair block row's copies are positives.
+- `pooled_units_style.py`: `PooledUnitsStyle(chunks, layout)`, the
+  four pooled group styles. A `UnitLayout` (Strategy) turns a `[G, k]`
+  draw into the order's rows group after group (`Groups` sizes, host
+  ints from G and k) and a `UnitTask(members, weights, masks)`: each
+  unit a weighted sum of some rows' contextual embeddings
+  (`pooled_units`), with `PairMasks` over the units. The loss is the
+  InfoNCE core over the units, and its baseline is the constant-logit
+  loss of the same masks. Padding rows are in no unit.
+- `group_layouts.py`: the layouts. Every one shuffles each block row
+  first (the draw's slot order is not a uniform permutation).
+  `MissingCardLayout`: per deck, one card out and the other k - 1 as a
+  slice. Units are the G slice means and the G lone cards; a context's
+  positives are the cards its deck misses (any deck missing the same
+  card included). Context-context and card-card pairs are ignored.
+  `CrossSliceCardLayout`: two disjoint slices of k / 2, every card a
+  unit, the other slice's cards positive, its own slice's and the same
+  card elsewhere ignored. `SliceMatchLayout`: the same slices, the slice
+  means the units, the deck's other slice positive, a slice of exactly
+  the same cards elsewhere ignored. `CardInContextsLayout`: an anchor
+  fronting two disjoint slices of (k - 1) / 2 others, the anchor's two
+  outputs the units, the same anchor card elsewhere ignored. A unit's
+  place in its group (the anchor first, the lone card alone) leaks
+  nothing: encoders are permutation-equivariant within a group.
+- `odd_one_out_style.py`: `OddOneOutStyle(chunks, membership)`. Per
+  deck, its k entries plus one intruder at a random place, as one group.
+  Each card's fit is the cosine of its normalized output with the mean
+  of the group's other normalized outputs. The logits are -fit /
+  temperature, the loss is the cross-entropy of the intruder's place,
+  and the baseline is ln(k + 1). The intruder is the first of 4
+  candidates (another block row's random entry, at a random nonzero
+  offset) that the host deck does not hold in any entry (the source's
+  `ExampleMembership`). A block row without a clean candidate stays in
+  the order with zero loss weight, as does a lone block row.
 - `pair_objectives.py`: `PairObjective` (Strategy), what the style
   scores a laid-out order with. `InfoNceObjective`: task data
   `PairMasks(positives, ignored)`, the InfoNCE core
@@ -115,7 +170,7 @@ the cards no other dojo covers). The decks source can thin staples
   teacher-KL core (`../../loss/teacher_kl.py`) against a uniform
   student's baseline.
 - `contrastive_dojo.py`: `ContrastiveDojo(name, holdout, source, style,
-  chains, temperature)`. A TRAIN order holds G = `budget // k` block
+  chains, temperature)`. A TRAIN order holds G = `style.groups_for(budget, k)` block
   rows, padded with absent rows to the budget; a dojo with no TRAIN
   example refuses to train. Scoring uses the same sampling (with
   replacement) from the trainer's fixed draws: full orders until
@@ -123,10 +178,12 @@ the cards no other dojo covers). The decks source can thin staples
   checked before the first order. The style must lay out the source's
   game.
 - `contrastive_specs.py`: `ContrastiveDojoSpec(name, game, augmentation,
-  head_reset, positives, temperature=0.07, per_group=2)`, built against
-  `DojoBuildContext`; it is derived when its positives are. It refuses k < 2 (a group of one card has no
-  positive pair), a temperature that is not positive and finite, and any
-  head reset but `never`. `positives` is a `PositiveSourceSpec`:
+  head_reset, positives, temperature=0.07, per_group=2,
+  style=single_card)`, built against `DojoBuildContext`; it is derived
+  when its positives are. It refuses k < 2 (a group of one card has no
+  positive pair), a temperature that is not positive and finite, any
+  head reset but `never`, a group style over a source other than decks,
+  and a k the style cannot lay out. `style` is a `ContrastiveStyleKind`. `positives` is a `PositiveSourceSpec`:
   `DeckPositivesSpec(staple_threshold)` (no task chain; asks the
   context's `DeckTables` for the game's main box and, with a threshold,
   the `TableStore` for its staple frequencies),
@@ -153,6 +210,10 @@ dojos:
     temperature: 0.0175     # optional, default 0.07
     per_group: 2            # optional, default 2 (k)
     staple_threshold: 0.001 # optional: staple subsampling's t (none: uniform)
+  - name: missing_card.mtg
+    kind: decks.missing_card  # or odd_one_out, cross_slice, slice_match,
+    game: mtg                 # card_in_contexts: the decks keys above
+    per_group: 9              # as the style needs (table above)
   - name: self_pairs.mtg
     kind: self_pairs.single_card
     game: mtg

@@ -25,6 +25,7 @@ from typing import NamedTuple
 
 import numpy as np
 import torch
+from torch import Tensor
 
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
 from src.dojos.resident.contrastive.distinct_draws import (
@@ -53,7 +54,8 @@ _COVERAGE_BLOCK_ENTRIES = DEFAULT_BLOCK_ENTRIES
 
 
 class DeckPositives:
-    """Satisfies PositiveSource: decks of one deck table."""
+    """Satisfies PositiveSource and ExampleMembership: decks of one deck
+    table (a draw's example_ids are its deck ids)."""
 
     def __init__(
         self,
@@ -95,6 +97,7 @@ class DeckPositives:
             split: _longest_prefix(table, split, decks)
             for split, decks in usable.items()
         }
+        self._longest_deck = _longest_deck(table)
         keep = (
             None if keep_weights is None else pinned_host_tensor(keep_weights, device)
         )
@@ -163,8 +166,26 @@ class DeckPositives:
                 tensors.keep, starts, visible, self._longest[split], generator
             )
 
-        # Positions -> entries -> card rows
-        return BlockDraw(self._table.card_rows[starts.unsqueeze(1) + positions].long())
+        # Positions -> entries -> card rows; the decks are the examples
+        rows = self._table.card_rows[starts.unsqueeze(1) + positions].long()
+        return BlockDraw(rows, example_ids=deck_ids)
+
+    def holds(self, example_ids: Tensor, rows: Tensor) -> Tensor:
+        """See ExampleMembership: whether deck example_ids[g] holds
+        rows[g, c] in any entry (every tier), over the decks' entries
+        padded to the table's longest deck.
+
+        Example:
+            >>> source.holds(draw.example_ids, candidates).shape
+            torch.Size([128, 4])
+        """
+        starts = self._table.offsets[example_ids]
+        lengths = self._table.offsets[example_ids + 1] - starts
+        entries, real = padded_spans(starts, lengths, self._longest_deck)
+        cards = torch.where(
+            real, self._table.card_rows[entries].long(), torch.full_like(entries, -1)
+        )
+        return (cards.unsqueeze(1) == rows.unsqueeze(2)).any(dim=2)
 
     def example_count(self, split: Split) -> int:
         """See PositiveSource: usable decks.
@@ -287,6 +308,17 @@ class _DeckTensors(NamedTuple):
 
     decks: torch.Tensor
     keep: torch.Tensor | None
+
+
+def _longest_deck(table: DeckTable) -> int:
+    """The most entries any deck of table holds (0 for none).
+
+    Private helper - single caller is DeckPositives.__init__.
+    Inputs: table. Output: int. Side effects: none. Exceptions: none.
+    """
+    if not table.deck_count:
+        return 0
+    return int(np.diff(table.host_offsets).max())
 
 
 def _require_keep_weights(keep_weights: np.ndarray | None, card_count: int) -> None:

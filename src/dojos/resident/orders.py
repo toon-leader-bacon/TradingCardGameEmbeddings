@@ -196,3 +196,28 @@ def absent_segment(chunks: GameChunks, count: int) -> CardSegment:
         (count,), chunks.unknown_row, dtype=torch.int64, device=chunks.device
     )
     return CardSegment(chunks.game, rows, (), Singletons())
+
+
+def padded_segments(
+    chunks: GameChunks, segment: CardSegment, budget: int
+) -> tuple[CardSegment, ...]:
+    """segment, then absent rows of chunks' game up to budget: what a
+    one-segment order fills its budget with.
+
+    Inputs: chunks, segment (its size <= budget), budget.
+    Output: tuple of one or two CardSegment.
+    Side effects: allocates the padding on chunks' device.
+    Exceptions: ValueError if segment exceeds budget.
+
+    Example:
+        >>> [s.size for s in padded_segments(chunks, segment_of_6, 8)]
+        [6, 2]
+    """
+    padding = budget - segment.size
+    if padding < 0:
+        raise ValueError(
+            f"a segment of {segment.size} rows exceeds the budget {budget}"
+        )
+    if not padding:
+        return (segment,)
+    return (segment, absent_segment(chunks, padding))

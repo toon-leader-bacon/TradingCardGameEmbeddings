@@ -9,8 +9,9 @@ positive comes from the source's layout (PositiveLayout): a clique
 neighbours: column 0 is the anchor, only anchor-neighbour pairs). k is
 fixed when the source is built (a deck source drops decks with fewer
 than k visible entries then); the spec requires k >= 2. A draw may
-carry per-row positive weights and, for teacher-KL, each row's teacher
-target vector.
+carry per-row positive weights, for teacher-KL each row's teacher
+target vector, and the source's example ids (decks: the deck ids) for a
+source that answers ExampleMembership (odd one out's intruder check).
 
 Sources hold their own per-split tables (SplitTensors, split_tensors.py) and report the
 shared deck tables they read; neither the style nor the trainer sees
@@ -18,7 +19,7 @@ them.
 """
 
 from enum import StrEnum
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, Protocol, runtime_checkable
 
 import numpy as np
 from torch import Tensor
@@ -54,11 +55,14 @@ class BlockDraw(NamedTuple):
         an anchor-neighbour pair weighs the neighbour's weight).
     targets: float32 [G, k, D] or None: each row's teacher vector
         (teacher-KL).
+    example_ids: int64 [G] or None: each block row's example in the
+        source's own numbering (ExampleMembership.holds reads them).
     """
 
     rows: Tensor
     weights: Tensor | None = None
     targets: Tensor | None = None
+    example_ids: Tensor | None = None
 
     @property
     def examples(self) -> int:
@@ -174,5 +178,26 @@ class PositiveSource(Protocol):
 
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
+        """
+        ...
+
+
+@runtime_checkable
+class ExampleMembership(Protocol):
+    """A source that can say which card rows an example holds (all of
+    them, whatever their tier): odd one out's check that an intruder is
+    not in its host deck. Its draws always carry example_ids."""
+
+    def holds(self, example_ids: Tensor, rows: Tensor) -> Tensor:
+        """Whether example_ids[g] holds rows[g, c], for every (g, c).
+
+        Inputs: example_ids (int64 [G], BlockDraw.example_ids of this
+            source), rows (int64 [G, C] card rows), on the device.
+        Output: bool [G, C]. Side effects: device work only.
+        Exceptions: none.
+
+        Example:
+            >>> source.holds(draw.example_ids, candidates).shape
+            torch.Size([512, 4])
         """
         ...

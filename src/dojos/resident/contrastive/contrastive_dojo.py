@@ -95,7 +95,8 @@ class ContrastiveDojo(Generic[TaskT]):
         if self._source.example_count(Split.TRAIN) == 0:
             raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
         draw = self._source.draw(Split.TRAIN, groups, draws)
-        return self._style.order_of(draw, budget, self._chains.for_split(Split.TRAIN))
+        chain = self._chains.for_split(Split.TRAIN)
+        return self._style.order_of(draw, budget, chain, draws.device)
 
     def scoring_orders(
         self, split: Split, budget: int, max_examples: int, draws: StepDraws
@@ -213,7 +214,7 @@ class ContrastiveDojo(Generic[TaskT]):
         while remaining > 0:
             count = min(groups, remaining)
             draw = self._source.draw(split, count, draws)
-            yield self._style.order_of(draw, budget, chain)
+            yield self._style.order_of(draw, budget, chain, draws.device)
             remaining -= count
 
 

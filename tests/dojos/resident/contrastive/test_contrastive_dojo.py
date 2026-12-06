@@ -26,7 +26,11 @@ from src.schema.splits import Split
 from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
-from tests.dojos.resident.contrastive.contrastive_fakes import build_context, draws
+from tests.dojos.resident.contrastive.contrastive_fakes import (
+    GENERATOR,
+    build_context,
+    draws,
+)
 
 MTG = DeckSourceId.main(GameId.MTG)
 
@@ -56,7 +60,7 @@ class TestSingleCardStyle:
         # Two block rows; card 3 appears in both
         draw = BlockDraw(torch.tensor([[3, 9], [3, 10]]))
 
-        order = style.order_of(draw, 6, ())
+        order = style.order_of(draw, 6, (), GENERATOR)
 
         masks: PairMasks = order.task
         assert order.size == 6 and order.examples == 2
@@ -72,13 +76,15 @@ class TestSingleCardStyle:
 
     def test_self_pair_copies_are_positives(self, tmp_path: Path) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
-        masks: PairMasks = style.order_of(BlockDraw(torch.tensor([[3, 3]])), 2, ()).task
+        masks: PairMasks = style.order_of(
+            BlockDraw(torch.tensor([[3, 3]])), 2, (), GENERATOR
+        ).task
         assert masks.positives[0, 1] == 1
         assert not masks.ignored[0, 1]
 
     def test_a_budget_below_one_group_is_refused(self, tmp_path: Path) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
-        with pytest.raises(ValueError, match="cannot hold one group"):
+        with pytest.raises(ValueError, match="cannot hold one block"):
             style.groups_for(1, 2)
 
 
@@ -107,7 +113,7 @@ class TestContrastiveDojo:
         dojo = _spec().built(build_context(tmp_path))
         with pytest.raises(ValueError, match="not TRAIN"):
             dojo.scoring_orders(Split.TRAIN, 8, 10, draws())
-        with pytest.raises(ValueError, match="cannot hold one group"):
+        with pytest.raises(ValueError, match="cannot hold one block"):
             dojo.scoring_orders(Split.VALIDATION, 1, 10, draws())
 
     def test_a_dojo_without_train_examples_refuses_to_train(

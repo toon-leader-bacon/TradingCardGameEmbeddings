@@ -39,6 +39,7 @@ from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from tests.dojos.resident.contrastive.contrastive_fakes import (
+    GENERATOR,
     OWN_TIER_ROWS,
     build_context,
     draws,
@@ -247,7 +248,7 @@ class TestStarLayout:
         style = SingleCardStyle(chunks, PositiveLayout.STAR, InfoNceObjective())
         weights = torch.tensor([[1.0, 0.5, 0.25]])
         draw = BlockDraw(torch.tensor([[3, 9, 10]]), weights)
-        masks: PairMasks = style.order_of(draw, 4, ()).task
+        masks: PairMasks = style.order_of(draw, 4, (), GENERATOR).task
         assert masks.positives[0].tolist() == [0.0, 0.5, 0.25, 0.0]
         assert masks.positives[1].tolist() == [0.5, 0.0, 0.0, 0.0]
         # neighbour-neighbour and padding pairs are ignored
@@ -258,7 +259,7 @@ class TestStarLayout:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
         masks: PairMasks = style.order_of(
-            BlockDraw(torch.tensor([[3, 9, 10]])), 3, ()
+            BlockDraw(torch.tensor([[3, 9, 10]])), 3, (), GENERATOR
         ).task
         assert masks.positives.tolist() == [[0, 1, 1], [1, 0, 1], [1, 1, 0]]
 
@@ -295,7 +296,7 @@ class TestTeacherKl:
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         rows = torch.tensor([[3, 9], [3, 10]])
         draw = BlockDraw(rows, None, torch.ones(2, 2, 4))
-        task: KlTask = style.order_of(draw, 5, ()).task
+        task: KlTask = style.order_of(draw, 5, (), GENERATOR).task
         assert task.targets.shape == (5, 4) and not task.targets[4].any()
         assert not bool(task.compared[0, 2])  # the same card twice
         assert bool(task.compared[0, 1]) and not bool(task.compared[0, 4])
@@ -304,7 +305,7 @@ class TestTeacherKl:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         with pytest.raises(ValueError, match="targets"):
-            style.order_of(BlockDraw(torch.tensor([[3, 9]])), 2, ())
+            style.order_of(BlockDraw(torch.tensor([[3, 9]])), 2, (), GENERATOR)
 
 
 class TestSpecs:

@@ -7,6 +7,8 @@ the positive sources.
   weight matrix without replacement, in proportion to the weights, by
   exponential keys: the k largest weight / E, E ~ Exp(1), padding below
   every real key (teacher neighbours; staple-thinned deck entries).
+- row_shuffles: a uniformly random permutation of every row's columns
+  (group styles shuffle slots with it).
 - padded_spans: CSR spans padded to a host width, the [G, L] layout
   weighted_distinct_columns draws from (host_spans.py is the host-side
   counterpart).
@@ -47,6 +49,24 @@ def distinct_positions(
         taken = (result[:, :step] == pick.unsqueeze(1)).any(dim=1)
         result[:, step] = torch.where(taken, top, pick)
     return result
+
+
+def row_shuffles(
+    rows: int, width: int, generator: torch.Generator, device: torch.device
+) -> torch.Tensor:
+    """A uniformly random permutation of [0, width) for each of rows
+    rows (argsort of uniform keys).
+
+    Inputs: rows, width (host ints), generator (on device), device.
+    Output: int64 [rows, width]. Side effects: advances generator (one
+        [rows, width] uniform draw). Exceptions: none.
+
+    Example:
+        >>> sorted(row_shuffles(1, 3, generator, cpu)[0].tolist())
+        [0, 1, 2]
+    """
+    keys = torch.rand((rows, width), generator=generator, device=device)
+    return keys.argsort(dim=1)
 
 
 def padded_spans(

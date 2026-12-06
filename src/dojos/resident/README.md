@@ -28,7 +28,8 @@ task data. The contrastive dojos implement it
   - `absent_segment(chunks, count)`: `count` absent cards (the game's
     Unknown sentinel row, no mods, each alone), which fill an order's
     unused positions. `CardAssembler` keeps Unknown rows at zero weight
-    whatever a chain does.
+    whatever a chain does. `padded_segments(chunks, segment, budget)`:
+    a segment followed by the absent rows up to the budget.
   - `StepDraws(host, device)`: a numpy generator for sizes and
     structure, a torch generator for which rows fill the positions and
     for the mods.

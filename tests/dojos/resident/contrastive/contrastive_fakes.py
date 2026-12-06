@@ -25,6 +25,9 @@ from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT, FakeShelf, deck_
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
+# A CPU generator for style calls that draw nothing from it
+GENERATOR = torch.Generator().manual_seed(0)
+
 DECKS = [[3, 9, 10, 11], [2, 3, 9], [0, 1, 4], [2, 3, 7, 8, 12], [5, 10]]
 DECK_SPLITS = [Split.TRAIN, Split.TRAIN, Split.TEST, Split.VALIDATION, Split.TRAIN]
 OWN_TIER_ROWS = {
