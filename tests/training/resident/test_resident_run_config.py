@@ -24,6 +24,7 @@ from src.training.config_parsing.resident_dojo_parsing import (
     DojoSpecParser,
     parse_head_reset,
 )
+from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.resident_run_config import (
     ResidentRunConfig,
     parse_resident_run_config,
@@ -228,3 +229,50 @@ class TestHeadReset:
     def test_bad_entries(self, raw: dict[str, Any]) -> None:
         with pytest.raises(ValueError):
             parse_head_reset(ConfigSection(raw, "h"))
+
+
+class TestTeachers:
+    TEACHER = {
+        "games": ["mtg"],
+        "method": {"kind": "ppmi_svd", "dim": 8},
+        "neighbours": {"kind": "top_k", "k": 4},
+    }
+
+    def _document(self, teacher: str = "ppmi", game: str = "mtg") -> dict[str, Any]:
+        document = _with(["teachers"], {"ppmi": copy.deepcopy(self.TEACHER)})
+        document["dojos"].append(
+            {
+                "name": "teacher.x",
+                "kind": "teacher_neighbours.single_card",
+                "game": game,
+                "teacher": teacher,
+            }
+        )
+        return document
+
+    def _parse(self, document: dict[str, Any]) -> ResidentRunConfig:
+        return parse_resident_run_config(document, {**KINDS, **RESIDENT_DOJO_KINDS})
+
+    def test_named_teachers_parse(self) -> None:
+        config = self._parse(self._document())
+        assert list(config.teachers) == ["ppmi"]
+        assert config.teachers["ppmi"].games == (GameId.MTG,)
+
+    def test_no_section_gives_no_teachers(self) -> None:
+        assert _parse(DOCUMENT).teachers == {}
+
+    @pytest.mark.parametrize(
+        "teacher, game, match",
+        [("ghost", "mtg", "not in teachers"), ("ppmi", "gundam", "no gundam teacher")],
+    )
+    def test_a_dojo_must_name_a_teacher_of_its_game(
+        self, teacher: str, game: str, match: str
+    ) -> None:
+        with pytest.raises(ValueError, match=match):
+            self._parse(self._document(teacher, game))
+
+    def test_a_held_out_teacher_game_is_refused(self) -> None:
+        document = self._document()
+        document["teachers"]["ppmi"]["games"] = ["mtg", "gwent"]
+        with pytest.raises(ValueError, match="teachers.ppmi.*held out"):
+            self._parse(document)

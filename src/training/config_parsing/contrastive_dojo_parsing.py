@@ -1,5 +1,5 @@
 """The contrastive dojo kinds' parsers (the resident dojo catalog's
-decks.single_card and self_pairs.single_card entries):
+decks, self_pairs, teacher_neighbours and misfits .single_card entries):
 
     - name: decks.mtg
       kind: decks.single_card
@@ -12,6 +12,19 @@ decks.single_card and self_pairs.single_card entries):
       game: mtg
       variants: jittered      # a chunk_mods chain: the task's variant mods
 
+    - name: teacher.mtg
+      kind: teacher_neighbours.single_card
+      game: mtg
+      teacher: ppmi           # a teachers: entry
+      loss: info_nce          # optional: info_nce (default) | kl
+      weighted_draw: false    # optional: neighbours in proportion to cosines
+      weighted_positives: false   # optional: pairs weighted by cosines
+
+    - name: misfits.mtg
+      kind: misfits.single_card
+      game: mtg
+      variants: jittered      # as self_pairs; anchors no other dojo covers
+
 A head_reset other than never is refused (contrastive dojos have no
 head), by ContrastiveDojoSpec.
 """
@@ -21,8 +34,11 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     DEFAULT_TEMPERATURE,
     ContrastiveDojoSpec,
     DeckPositivesSpec,
+    MisfitPositivesSpec,
+    NeighbourLoss,
     PositiveSourceSpec,
     SelfPairPositivesSpec,
+    TeacherNeighbourPositivesSpec,
 )
 from src.dojos.resident.dojo_building import ResidentDojoSpec
 from src.training.config_parsing.config_section import ConfigSection, construct_at
@@ -67,13 +83,60 @@ def parse_self_pairs_single_card(
     return _parse_contrastive(section, entry, SelfPairPositivesSpec(variants))
 
 
+def parse_teacher_neighbours_single_card(
+    section: ConfigSection, entry: DojoEntry
+) -> ResidentDojoSpec:
+    """A teacher_neighbours.single_card entry -> ContrastiveDojoSpec over
+    the named run teacher's neighbours (whether the name is a teachers:
+    entry of the dojo's game is checked by parse_resident_run_config).
+
+    Inputs: section, entry. Output: ContrastiveDojoSpec.
+    Side effects: marks keys read.
+    Exceptions: ValueError, naming the location, for a missing teacher
+        key, a loss outside info_nce | kl, or as parse_decks_single_card.
+
+    Example:
+        >>> parse_teacher_neighbours_single_card(section, entry).positives.loss
+        <NeighbourLoss.INFO_NCE: 'info_nce'>
+    """
+    teacher = section.required("teacher", str)
+    loss = section.optional_choice("loss", NeighbourLoss, NeighbourLoss.INFO_NCE)
+    weighted_draw = section.optional("weighted_draw", bool, False)
+    weighted_positives = section.optional("weighted_positives", bool, False)
+    positives = construct_at(
+        section.where,
+        lambda: TeacherNeighbourPositivesSpec(
+            teacher, loss, weighted_draw, weighted_positives
+        ),
+    )
+    return _parse_contrastive(section, entry, positives)
+
+
+def parse_misfits_single_card(
+    section: ConfigSection, entry: DojoEntry
+) -> ResidentDojoSpec:
+    """A misfits.single_card entry -> a derived ContrastiveDojoSpec, self
+    pairs over the cards no other dojo covers.
+
+    Inputs: section, entry. Output: ContrastiveDojoSpec (derived).
+    Side effects: marks keys read.
+    Exceptions: ValueError as parse_self_pairs_single_card.
+
+    Example:
+        >>> parse_misfits_single_card(section, entry).derived
+        True
+    """
+    variants = section.required("variants", str)
+    return _parse_contrastive(section, entry, MisfitPositivesSpec(variants))
+
+
 def _parse_contrastive(
     section: ConfigSection, entry: DojoEntry, positives: PositiveSourceSpec
 ) -> ContrastiveDojoSpec:
     """The keys every contrastive kind shares (game, temperature,
     per_group) -> the spec, its errors prefixed by the entry's location.
 
-    Private helper - callers are the two kind parsers.
+    Private helper - callers are the four kind parsers.
     Inputs: section, entry, positives. Output: ContrastiveDojoSpec.
     Side effects: marks keys read.
     Exceptions: ValueError naming the location.

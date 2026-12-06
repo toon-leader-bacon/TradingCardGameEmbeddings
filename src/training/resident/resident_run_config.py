@@ -19,6 +19,7 @@ wrong are refused before anything loads.
     model: {...}                  # resident/README.md: the model: section
     feature_cache: {ram: {capacity_mib: 4096}}   # optional: tiers only
     chunk_mods: {jittered: [...]} # optional: named chains
+    teachers: {ppmi: {...}}       # optional: named teachers (config_parsing/teacher_parsing.py)
     dojos: [...]                  # config_parsing/resident_dojo_parsing.py
     held_out_dojos: []            # optional: scored, never trained
     phases: [...]                 # as the object config
@@ -35,8 +36,13 @@ from typing import Mapping
 import torch
 
 from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.contrastive.contrastive_specs import (
+    ContrastiveDojoSpec,
+    TeacherNeighbourPositivesSpec,
+)
 from src.dojos.resident.dojo_building import ResidentDojoSpec
 from src.schema.holdout import HoldoutSpec
+from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
 from src.training.config_parsing.chunked_model_parsing import parse_chunked_model
 from src.training.config_parsing.config_document import ConfigDocument
@@ -58,6 +64,10 @@ from src.training.config_parsing.resident_dojo_parsing import (
     parse_dojo_specs,
 )
 from src.training.config_parsing.staging_parsing import parse_staging
+from src.training.config_parsing.teacher_parsing import (
+    parse_named_teachers,
+    require_teacher_views_fit,
+)
 from src.training.model_spec import FeatureCacheSpec
 from src.training.plan import FaultPolicy, TrainingPlan
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
@@ -130,6 +140,8 @@ class ResidentRunConfig:
     dojos: every dojo's spec, in config order (names unique; every name a
         phase or held_out_dojos uses is one of them).
     staging: the staging policy and sweeps (defaults when absent).
+    teachers: the named teachers (teacher neighbour dojos name one);
+        empty when the config has no teachers: section.
     """
 
     run: RunSettings
@@ -140,6 +152,7 @@ class ResidentRunConfig:
     chunk_mods: Mapping[str, tuple[ChunkModSpec, ...]]
     dojos: tuple[ResidentDojoSpec, ...]
     staging: StagingSpec
+    teachers: Mapping[str, TeacherViews]
 
 
 def parse_resident_run_config(
@@ -186,10 +199,70 @@ def parse_resident_run_config(
         )
     regression_loss = parse_regression_loss(top)
     staging = parse_staging(top.optional_section("staging"))
+    teachers = _parse_teachers(top, holdout)
+    _require_known_teachers(dojos, teachers, top.location_of("dojos"))
     top.reject_unread_keys()
     return ResidentRunConfig(
-        run, plan, model, feature_cache, regression_loss, chunk_mods, dojos, staging
+        run,
+        plan,
+        model,
+        feature_cache,
+        regression_loss,
+        chunk_mods,
+        dojos,
+        staging,
+        teachers,
     )
+
+
+def _parse_teachers(
+    top: ConfigSection, holdout: HoldoutSpec
+) -> Mapping[str, TeacherViews]:
+    """The optional teachers: section, each teacher checked against the
+    holdout (require_teacher_views_fit).
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: top, holdout. Output: name -> TeacherViews.
+    Side effects: marks keys read.
+    Exceptions: ValueError naming the teacher's location.
+    """
+    section = top.optional_section("teachers")
+    result = parse_named_teachers(section)
+    for name, views in result.items():
+        require_teacher_views_fit(views, holdout, section.location_of(name))
+    return result
+
+
+def _require_known_teachers(
+    dojos: tuple[ResidentDojoSpec, ...],
+    teachers: Mapping[str, TeacherViews],
+    where: str,
+) -> None:
+    """Raise unless every teacher neighbour dojo names a teachers: entry
+    that builds its game (before anything loads).
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: dojos, teachers, where (the dojos' location).
+    Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo and its teacher.
+    """
+    for spec in dojos:
+        if not isinstance(spec, ContrastiveDojoSpec):
+            continue
+        positives = spec.positives
+        if not isinstance(positives, TeacherNeighbourPositivesSpec):
+            continue
+        views = teachers.get(positives.teacher)
+        if views is None:
+            raise ValueError(
+                f"{where}: dojo {spec.name!r} names teacher {positives.teacher!r}, "
+                f"not in teachers {sorted(teachers)}"
+            )
+        if spec.game not in views.games:
+            raise ValueError(
+                f"{where}: dojo {spec.name!r}: teacher {positives.teacher!r} builds "
+                f"no {spec.game.value} teacher"
+            )
 
 
 def _parse_plan(

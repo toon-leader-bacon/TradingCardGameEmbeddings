@@ -27,7 +27,6 @@ import torch
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.mods.mod_specs import AugmentationRates, ModSpec
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
 from src.dojos.file_managers.neighbour_dealer import StudentSettings
 from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.config_document import ConfigDocument
@@ -51,7 +50,10 @@ from src.training.config_parsing.plan_parsing import (
     parse_regression_loss,
 )
 from src.training.config_parsing.student_parsing import parse_student
-from src.training.config_parsing.teacher_parsing import parse_teacher
+from src.training.config_parsing.teacher_parsing import (
+    parse_teacher,
+    require_teacher_views_fit,
+)
 from src.training.binder_mods_spec import BinderModsSpec
 from src.training.model_spec import ModelSpec
 from src.training.plan import (
@@ -151,14 +153,7 @@ class RunConfig:
             raise ValueError("warm_feature_cache needs a model.feature_cache section")
         # A held-out game has no TRAIN decks to build a teacher from
         if self.teacher is not None:
-            held_out_teachers = sorted(
-                game.value
-                for game in self.teacher.games
-                if game in self.plan.holdout.held_out_games
-            )
-            if held_out_teachers:
-                raise ValueError(f"teacher.games {held_out_teachers} are held out")
-            _require_visible_views(self.teacher, self.plan.holdout)
+            require_teacher_views_fit(self.teacher, self.plan.holdout, "teacher")
 
 
 def parse_run_config(
@@ -289,28 +284,6 @@ def parse_run_config(
         ),
     )
     return result
-
-
-def _require_visible_views(views: TeacherViews, holdout: HoldoutSpec) -> None:
-    """Raise unless each view keeps only cards its split may see
-    (card_tiers within holdout.visible_tiers(split)): ContrastiveDojo
-    hides the others, so their pairs would be dropped silently.
-
-    Private helper - single caller is RunConfig.__post_init__.
-    Inputs: views, holdout. Output: None. Side effects: none.
-    Exceptions: ValueError naming each view and its hidden tiers.
-    """
-    # deck_splits are deliberately not limited: which decks a view counts
-    # is an experiment choice (plans/teacher_student_training.md)
-    hidden = {
-        split.value: sorted(
-            tier.value for tier in settings.card_tiers - holdout.visible_tiers(split)
-        )
-        for split, settings in views.by_split.items()
-        if not settings.card_tiers <= holdout.visible_tiers(split)
-    }
-    if hidden:
-        raise ValueError(f"teacher views keep cards their split cannot see: {hidden}")
 
 
 def _parse_student_beside(

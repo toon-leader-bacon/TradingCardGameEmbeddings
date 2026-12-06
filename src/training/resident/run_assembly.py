@@ -30,6 +30,7 @@ from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.dojos.resident.dojo_building import DojoBuildContext, ResidentDojoSpec
+from src.training.resident.run_teachers import RunTeachers
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.table_store import TABLE_STORE_ROOT, TableStore
@@ -154,12 +155,26 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         chains=config.chunk_mods,
         deck_tables=deck_tables,
         table_store=TableStore(TABLE_STORE_ROOT),
+        teachers=_run_teachers(config, shelf),
     )
     dojos = _built_dojos(config.dojos, context)
 
     # Heads, the StageManager, and every phase's window checked
     parts = _trainer_parts(config, model, dojos, run_tables, deck_tables.built())
     return AssembledRun(parts, run_tables)
+
+
+def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:
+    """The run's named teachers, or None when the config names none.
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: config, shelf. Output: RunTeachers | None.
+    Side effects: none (teachers load when a dojo asks).
+    Exceptions: none.
+    """
+    if not config.teachers:
+        return None
+    return RunTeachers(shelf, config.plan.holdout, config.teachers)
 
 
 def fixed_bytes_of(

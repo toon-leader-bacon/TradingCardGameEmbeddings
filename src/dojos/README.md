@@ -69,8 +69,13 @@ rows never straddle TRAIN and VALIDATION.
 - **`loss/`** - the InfoNCE core shared by both contrastive paths
   (`info_nce.py`: `info_nce(embeddings, positives, ignored,
   temperature)` with weighted positives and `constant_logit_baseline`,
-  device in and out, no host read; the object path's `info_nce_loss`
-  keeps its host checks and calls it). The `NocabLoss` Protocol and the row-wise losses the
+  and `cosine_logits`, device in and out, no host read; the object
+  path's `info_nce_loss` keeps its host checks and calls it), and the
+  teacher-KL core of the resident teacher neighbour dojos
+  (`teacher_kl.py`: `teacher_kl(embeddings, targets, compared,
+  temperature)`, the mean KL from each row's teacher softmax over its
+  comparison set to the student's, and `uniform_kl_baseline`, a uniform
+  student's). The `NocabLoss` Protocol and the row-wise losses the
   cells use (`MseLoss`, `HuberLoss`, `BceLoss`, `FixedClassificationLoss`,
   `SoftClassificationLoss`, `MaskedVectorRegressionLoss`,
   `PickPredictionCrossEntropyLoss`). A cell builds its own loss; callers

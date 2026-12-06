@@ -20,8 +20,8 @@ through the table at each draw (its tensors move with the StageManager).
 import numpy as np
 import torch
 
-from src.dojos.resident.contrastive.positive_source import BlockDraw
-from src.dojos.resident.contrastive.split_ids import SplitIds
+from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.split_tensors import SplitIds
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import DojoPart, StageTier
@@ -75,6 +75,16 @@ class DeckPositives:
             <GameId.MTG: 'mtg'>
         """
         return self._table.source.game
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """See PositiveSource: CLIQUE (any two cards of a deck).
+
+        Example:
+            >>> source.layout
+            <PositiveLayout.CLIQUE: 'clique'>
+        """
+        return PositiveLayout.CLIQUE
 
     @property
     def per_group(self) -> int:

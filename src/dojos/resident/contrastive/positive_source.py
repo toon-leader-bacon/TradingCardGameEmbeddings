@@ -4,15 +4,20 @@ one draw gives (BlockDraw).
 Every source returns the same draw shape, a [G, k] block of one game's
 card rows with each block row one group and one example, so a style
 never branches on its source. Which pairs inside a block row are
-positive is the style's: the single card style makes each block row a
-clique. k is fixed when the source is built (a deck source drops decks
-with fewer than k visible entries then); the spec requires k >= 2.
+positive comes from the source's layout (PositiveLayout): a clique
+(decks, self pairs: every pair of a block row) or a star (teacher
+neighbours: column 0 is the anchor, only anchor-neighbour pairs). k is
+fixed when the source is built (a deck source drops decks with fewer
+than k visible entries then); the spec requires k >= 2. A draw may
+carry per-row positive weights and, for teacher-KL, each row's teacher
+target vector.
 
-Sources hold their own per-split tables (SplitIds) and report the
+Sources hold their own per-split tables (SplitTensors, split_tensors.py) and report the
 shared deck tables they read; neither the style nor the trainer sees
 them.
 """
 
+from enum import StrEnum
 from typing import NamedTuple, Protocol
 
 import numpy as np
@@ -26,12 +31,34 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 
 
+class PositiveLayout(StrEnum):
+    """Which pairs of a block row are positive.
+
+    CLIQUE: every pair (decks, self pairs).
+    STAR: column 0 is the anchor; only anchor-neighbour pairs (both
+        directions); neighbour-neighbour pairs are neither positive nor
+        negative (teacher neighbours).
+    """
+
+    CLIQUE = "clique"
+    STAR = "star"
+
+
 class BlockDraw(NamedTuple):
-    """One draw: rows int64 [G, k] on the device, card snapshot rows of
-    the source's game, each block row one group (never the Unknown
-    sentinel)."""
+    """One draw, on the device.
+
+    rows: int64 [G, k], card snapshot rows of the source's game, each
+        block row one group (never the Unknown sentinel).
+    weights: float32 [G, k] or None (all 1). A positive pair's weight is
+        the product of its two rows' weights (a star's anchor holds 1, so
+        an anchor-neighbour pair weighs the neighbour's weight).
+    targets: float32 [G, k, D] or None: each row's teacher vector
+        (teacher-KL).
+    """
 
     rows: Tensor
+    weights: Tensor | None = None
+    targets: Tensor | None = None
 
     @property
     def examples(self) -> int:
@@ -56,6 +83,17 @@ class PositiveSource(Protocol):
         Example:
             >>> source.game
             <GameId.MTG: 'mtg'>
+        """
+        ...
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """Which pairs of a block row are positive. Inputs: none.
+        Output: PositiveLayout. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> source.layout
+            <PositiveLayout.CLIQUE: 'clique'>
         """
         ...
 

@@ -52,7 +52,7 @@ def info_nce(
         tensor(5.81, device='cuda:0', grad_fn=...)
     """
     # Scaled cosine logits, and each anchor's negatives
-    logits = _cosine_logits(embeddings, temperature)
+    logits = cosine_logits(embeddings, temperature)
     negatives = _negatives(positives, ignored)
 
     # Each anchor's log-sum-exp over its negatives (finite), then every
@@ -88,12 +88,19 @@ def constant_logit_baseline(positives: Tensor, ignored: Tensor) -> Tensor:
         return total / is_anchor.sum().clamp(min=1)
 
 
-def _cosine_logits(embeddings: Tensor, temperature: float) -> Tensor:
-    """Private helper - single caller is info_nce.
-    Inputs: embeddings [n, D], temperature. Output: [n, n] cosine /
-    temperature. Side effects: none beyond autograd. Exceptions: none.
+def cosine_logits(vectors: Tensor, temperature: float) -> Tensor:
+    """Every pair's cosine similarity over the temperature (an all-zero
+    row has cosine 0 with everything). Shared by info_nce and the
+    teacher-KL core (teacher_kl.py).
+
+    Inputs: vectors (float [n, D]), temperature (> 0).
+    Output: [n, n]. Side effects: none beyond autograd. Exceptions: none.
+
+    Example:
+        >>> cosine_logits(torch.eye(2), 0.5)
+        tensor([[2., 0.], [0., 2.]])
     """
-    normalized = torch.nn.functional.normalize(embeddings, dim=1)
+    normalized = torch.nn.functional.normalize(vectors, dim=1)
     return (normalized @ normalized.T) / temperature
 
 

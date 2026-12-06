@@ -14,8 +14,9 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     DeckPositivesSpec,
     SelfPairPositivesSpec,
 )
-from src.dojos.resident.contrastive.positive_source import BlockDraw
-from src.dojos.resident.contrastive.single_card_style import PairMasks, SingleCardStyle
+from src.dojos.resident.contrastive.pair_objectives import InfoNceObjective, PairMasks
+from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.head_reset_policy import NeverReset, ResetOnSaturation
 from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.stage_tier import DojoPart, StageTier
@@ -42,11 +43,16 @@ def _spec(**changes: Any) -> ContrastiveDojoSpec:
     return ContrastiveDojoSpec(**fields)
 
 
+def _clique_style(chunks: Any) -> SingleCardStyle[PairMasks]:
+    """The decks' and self pairs' style: cliques under InfoNCE."""
+    return SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
+
+
 class TestSingleCardStyle:
     def test_masks_pair_blocks_ignore_duplicates_and_padding(
         self, tmp_path: Path
     ) -> None:
-        style = SingleCardStyle(build_context(tmp_path).tables.chunks_of(GameId.MTG))
+        style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         # Two block rows; card 3 appears in both
         draw = BlockDraw(torch.tensor([[3, 9], [3, 10]]))
 
@@ -65,13 +71,13 @@ class TestSingleCardStyle:
         assert bool(masks.ignored[4:].all()) and bool(masks.ignored[:, 4:].all())
 
     def test_self_pair_copies_are_positives(self, tmp_path: Path) -> None:
-        style = SingleCardStyle(build_context(tmp_path).tables.chunks_of(GameId.MTG))
+        style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         masks: PairMasks = style.order_of(BlockDraw(torch.tensor([[3, 3]])), 2, ()).task
         assert masks.positives[0, 1] == 1
         assert not masks.ignored[0, 1]
 
     def test_a_budget_below_one_group_is_refused(self, tmp_path: Path) -> None:
-        style = SingleCardStyle(build_context(tmp_path).tables.chunks_of(GameId.MTG))
+        style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         with pytest.raises(ValueError, match="cannot hold one group"):
             style.groups_for(1, 2)
 
@@ -129,7 +135,7 @@ class TestContrastiveDojo:
     def test_a_style_over_another_game_is_refused(self, tmp_path: Path) -> None:
         context = build_context(tmp_path)
         source = DeckPositivesSpec().source_of(GameId.MTG, 2, context)
-        style = SingleCardStyle(context.tables.chunks_of(GameId.GUNDAM))
+        style = _clique_style(context.tables.chunks_of(GameId.GUNDAM))
         with pytest.raises(ValueError, match="gundam cards but"):
             ContrastiveDojo("d", context.holdout, source, style, ChainPair((), ()), 0.1)
 

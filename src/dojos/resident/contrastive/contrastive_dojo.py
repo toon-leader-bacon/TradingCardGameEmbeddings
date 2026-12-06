@@ -47,7 +47,7 @@ class ContrastiveDojo(Generic[TaskT]):
             another game than the source's.
 
         Example:
-            >>> ContrastiveDojo("decks.mtg", holdout, decks, SingleCardStyle(chunks), chains, 0.07)
+            >>> ContrastiveDojo("decks.mtg", holdout, decks, style, chains, 0.07)
         """
         # Validate inputs: the temperature, one game throughout
         require_temperature(temperature)

@@ -149,13 +149,24 @@ deck tables (step 5 of `plans/resident_training.md`).
   `dojos:` trains every dojo not held out. `staging:` is resident-only
   (`../config_parsing/staging_parsing.py`, defaults when absent). The config alone refuses a
   phase or `held_out_dojos` name that is no dojo, an augmentation
-  chain not in `chunk_mods:`, and a same-game borrow on a dojo reading a
-  held-out game (which has no TRAIN rows to lend). See the example
-  below.
+  chain not in `chunk_mods:`, a same-game borrow on a dojo reading a
+  held-out game (which has no TRAIN rows to lend), a `teachers:` entry
+  building a held-out game or keeping cards a view's split cannot see
+  (`require_teacher_views_fit`), and a teacher neighbour dojo naming a
+  teacher that is not configured or builds no teacher of its game. See
+  the example below.
 - `dojo_catalog.py`: `RESIDENT_DOJO_KINDS`, each dojo kind's parser
   (`DojoSpecParser`, `../config_parsing/resident_dojo_parsing.py`): an
   entry's own keys and its shared ones (`DojoEntry(name, augmentation,
-  head_reset)`) -> its `ResidentDojoSpec`. Empty until step 5.
+  head_reset)`) -> its `ResidentDojoSpec`: `decks.single_card`,
+  `self_pairs.single_card`, `teacher_neighbours.single_card` and
+  `misfits.single_card` (`../../dojos/resident/contrastive/README.md`).
+- `run_teachers.py`: `RunTeachers(shelf, holdout, views)`, the run's
+  named teachers (the config's `teachers:` section), satisfying the
+  dojos' `TeacherShelf`: `teachers_of(name, game)` refuses an unknown
+  name or a game the teacher does not build, then loads or builds each
+  view's teacher (`../teacher_assembly.py`'s `teachers_for`, over the
+  game's main deck box) once per (name, game).
 - `run_assembly.py`: a parsed config -> the trainer's parts, once, on
   the host. `open_run_tables(config, shelf)` refuses whitening stats
   fitted for another run, opens the card and chunk snapshots of every
@@ -166,7 +177,7 @@ deck tables (step 5 of `plans/resident_training.md`).
   the plan and builds the model, builds the dojos (those not derived
   first, then the derived ones with the rows the others cover) against
   one `DeckTables` registry, so each deck table is built once on its
-  first request, refuses
+  first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec, built under another holdout, or
   whose TRAIN chain can add more chunks than `extra_slots`, registers
   every head,
@@ -263,6 +274,8 @@ holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
 model: {...}                    # as above
 feature_cache: {ram: {capacity_mib: 4096}}   # optional: tiers only (pooled, fp16)
 chunk_mods: {jittered: [{kind: shuffle}]}    # optional: named chains
+teachers:                       # optional: named teachers, each a teacher: section
+  ppmi: {games: [mtg], method: {kind: ppmi_svd, dim: 128}, neighbours: {kind: top_k, k: 32}}
 dojos:
   - name: decks.mtg             # unique
     kind: decks.single_card     # a RESIDENT_DOJO_KINDS kind (step 5)

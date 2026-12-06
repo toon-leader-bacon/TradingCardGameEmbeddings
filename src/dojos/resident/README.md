@@ -54,7 +54,7 @@ task data. The contrastive dojos implement it
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
-    table_store, covered_rows=None)`: the run's X and card snapshots, the
+    table_store, covered_rows=None, teachers=None)`: the run's X and card snapshots, the
     assembler's free slots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
     the run's `DeckTables` (a dojo asks it for every deck source it
@@ -63,12 +63,18 @@ task data. The contrastive dojos implement it
     keeps tables of its own between runs.
     `covered_rows` (per
     game and split, host bool over the game's card rows) is set only
-    for derived dojos (misfits), built after the others.
+    for derived dojos (misfits), built after the others. `teachers`
+    (a `TeacherShelf`, None when the config has no `teachers:` section)
+    gives a teacher neighbour dojo the views of a named run teacher.
     `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
     from its task chain and a named augmentation chain (none when
     `None`); `named_chain(dojo, name)` builds one named chain (an
     augmentation, or a self-pair dojo's variants). An unknown or
     unbuildable chain is a `ValueError` naming the dojo.
+  - `TeacherShelf`: `teachers_of(name, game)` -> each student split's
+    `Teacher` (`../../teacher/`); training implements it
+    (`RunTeachers`), so the dojos name a teacher and never open the decks
+    it counts.
   - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
     `name`, `games` (the run builds X for their union), `derived`,
     `augmentation`, `head_reset` and `built(context)`.

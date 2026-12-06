@@ -7,8 +7,9 @@ carries the rows the others cover. Deck tables are shared: a dojo asks
 the context's DeckTables for the sources it reads (built on the first
 request) and reports them in deck_sources(). A dojo that keeps tables
 of its own on disk (teacher neighbours, metric tables) stores them
-through the context's TableStore. The tensorizer joins the context with
-the metric dojos.
+through the context's TableStore. Teacher neighbour dojos ask the
+context's TeacherShelf for a named run teacher. The tensorizer joins the
+context with the metric dojos.
 """
 
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
+from src.teacher.teacher_cache import Teacher
 from src.utils.chunk_inputs.card_assembler import ChunkMod
 from src.utils.chunk_inputs.chunk_mod_building import (
     ChunkModContext,
@@ -52,6 +54,8 @@ class DojoBuildContext:
     covered_rows: for derived dojos only (None otherwise): per game and
         split, the rows the other dojos' task data covers (host bool
         [rows of the game's card snapshot]).
+    teachers: the run's named teachers, or None when the config has no
+        teachers: section.
     """
 
     tables: ChunkTables
@@ -64,6 +68,7 @@ class DojoBuildContext:
     deck_tables: DeckTables
     table_store: TableStore
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
+    teachers: "TeacherShelf | None" = None
 
     def chain_pair(
         self, dojo: str, task: tuple[ChunkMod, ...], augmentation: str | None
@@ -111,6 +116,28 @@ class DojoBuildContext:
             return chain_of(specs, self.mod_context)
         except ValueError as error:
             raise ValueError(f"dojo {dojo!r}, chain {name!r}: {error}") from error
+
+
+class TeacherShelf(Protocol):
+    """The run's named teachers (implemented in training, which opens the
+    deck snapshots a teacher counts; the dojos only name a teacher)."""
+
+    def teachers_of(self, name: str, game: GameId) -> Mapping[Split, Teacher]:
+        """The named teacher's views for game, one per student split
+        (TRAIN and VALIDATION always, TEST when configured).
+
+        Inputs: name (a teachers: entry), game.
+        Output: Split -> Teacher.
+        Side effects: loads or builds the teachers on the first request
+            (cached on disk, and per process).
+        Exceptions: ValueError naming an unknown teacher or a game the
+            teacher does not build.
+
+        Example:
+            >>> context.teachers.teachers_of("ppmi", GameId.MTG)[Split.TRAIN].table.dim
+            128
+        """
+        ...
 
 
 class ResidentDojoSpec(Protocol):

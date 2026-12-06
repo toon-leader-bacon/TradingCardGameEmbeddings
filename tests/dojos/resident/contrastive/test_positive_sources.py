@@ -12,7 +12,7 @@ import torch
 from src.dojos.resident.contrastive import deck_positives
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
-from src.dojos.resident.contrastive.split_ids import SplitIds
+from src.dojos.resident.contrastive.split_tensors import SplitIds
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
@@ -51,12 +51,10 @@ class TestSplitIds:
         }
         return SplitIds(host, CPU)
 
-    def test_counts_and_part_bytes(self) -> None:
+    def test_counts_and_footprint(self) -> None:
         ids = self._ids()
         assert ids.count(Split.TRAIN) == 4
-        assert ids.part_bytes(DojoPart.TRAIN_TABLES) == 32
-        assert ids.part_bytes(DojoPart.SCORING_TABLES) == 24
-        assert ids.part_bytes(DojoPart.HEAD) == 0
+        assert ids.footprint() == (32, 24, 0)
 
     def test_moves_keep_the_values(self) -> None:
         ids = self._ids()
