@@ -1,0 +1,123 @@
+# Resident v2 parity arm (plans/resident_training.md, "Acceptance").
+# Mirrors the prototype's decks-only probe of the decks : teacher knob
+# (experiments/2026-11-22_resident_knob_sweeps/configs/batch2/decks_only.yaml):
+# 14 games, decks + self pairs at DATA:self_pairs 8:1, G 512 x k 2,
+# temperature 0.0175, lr 0.003, 10 rounds x 10k steps, warmup 2k, cosine to 0.1.
+# Whole-card chunker + mean reader (one chunk per card: the identity),
+# no key normalization, NoContext, residual MLP head 256/512/3.
+#
+# Known differences from the prototype (not gated):
+# - Deck cards are canonical only; the prototype drew each card from 4
+#   text variants (masked keys, masked deck fields, shuffle), which the
+#   whole-card chunker cannot express.
+# - Self pairs use a chunk dim on the one whole-card chunk, not text variants.
+# - Whitening stats: modernbert_tokens_holdout_seed0.pt (held out: gwent);
+#   the prototype's file (held out: gundam, gwent) predates the split
+#   renaming and no longer loads.
+#
+#   PYTHONPATH=. python scripts/run_resident_training.py configs/resident_v2/parity_decks_only.yaml --check
+#   PYTHONPATH=. python scripts/run_resident_training.py configs/resident_v2/parity_decks_only.yaml
+
+run:
+  run_directory: data/runs/resident_v2_parity/decks_only_s0
+  device: cuda
+  step_budget: 1024
+  log_every: 2000
+  vram_budget_mib: 14000
+  activation_reserve_mib: 2048
+  extra_slots: 0
+seed: 0
+eval_examples_per_dojo: 4096
+holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
+
+model:
+  chunker: whole_card
+  frozen:
+    text_encoder: answerdotai/ModernBERT-base
+    whitening_stats: data/whitening/modernbert_tokens_holdout_seed0.pt
+    compute_precision: fp16
+  reader: {kind: mean}
+  head: {kind: residual_mlp, size: 256, hidden_dim: 512, num_blocks: 3}
+  context: {kind: none}
+
+feature_cache: {ram: {capacity_mib: 4096}}
+
+chunk_mods:
+  dimmed:
+    - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 1}}
+
+dojos:
+  - {name: decks.mtg, kind: decks.single_card, game: mtg, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.mtg, kind: self_pairs.single_card, game: mtg, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.yugioh, kind: decks.single_card, game: yugioh, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.yugioh, kind: self_pairs.single_card, game: yugioh, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.pokemon, kind: decks.single_card, game: pokemon, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.pokemon, kind: self_pairs.single_card, game: pokemon, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.hearthstone, kind: decks.single_card, game: hearthstone, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.hearthstone, kind: self_pairs.single_card, game: hearthstone, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.flesh_and_blood, kind: decks.single_card, game: flesh_and_blood, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.flesh_and_blood, kind: self_pairs.single_card, game: flesh_and_blood, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.digimon, kind: decks.single_card, game: digimon, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.digimon, kind: self_pairs.single_card, game: digimon, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.one_piece, kind: decks.single_card, game: one_piece, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.one_piece, kind: self_pairs.single_card, game: one_piece, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.slay_the_spire_2, kind: decks.single_card, game: slay_the_spire_2, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.slay_the_spire_2, kind: self_pairs.single_card, game: slay_the_spire_2, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.star_wars_unlimited, kind: decks.single_card, game: star_wars_unlimited, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.star_wars_unlimited, kind: self_pairs.single_card, game: star_wars_unlimited, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.dragon_ball_masters, kind: decks.single_card, game: dragon_ball_masters, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.dragon_ball_masters, kind: self_pairs.single_card, game: dragon_ball_masters, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.dragon_ball_fusion_world, kind: decks.single_card, game: dragon_ball_fusion_world, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.dragon_ball_fusion_world, kind: self_pairs.single_card, game: dragon_ball_fusion_world, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.lorcana, kind: decks.single_card, game: lorcana, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.lorcana, kind: self_pairs.single_card, game: lorcana, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.battle_spirits_saga, kind: decks.single_card, game: battle_spirits_saga, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.battle_spirits_saga, kind: self_pairs.single_card, game: battle_spirits_saga, variants: dimmed, temperature: 0.0175, per_group: 2}
+  - {name: decks.dominion, kind: decks.single_card, game: dominion, temperature: 0.0175, per_group: 2}
+  - {name: self_pairs.dominion, kind: self_pairs.single_card, game: dominion, variants: dimmed, temperature: 0.0175, per_group: 2}
+
+phases:
+  - name: resident
+    diet:
+      rule: table
+      table:
+        - {weight: 320.0, dojo: decks.mtg}
+        - {weight: 40.0, dojo: self_pairs.mtg}
+        - {weight: 212.0, dojo: decks.yugioh}
+        - {weight: 26.5, dojo: self_pairs.yugioh}
+        - {weight: 156.0, dojo: decks.pokemon}
+        - {weight: 19.5, dojo: self_pairs.pokemon}
+        - {weight: 132.0, dojo: decks.hearthstone}
+        - {weight: 16.5, dojo: self_pairs.hearthstone}
+        - {weight: 124.0, dojo: decks.flesh_and_blood}
+        - {weight: 15.5, dojo: self_pairs.flesh_and_blood}
+        - {weight: 108.0, dojo: decks.digimon}
+        - {weight: 13.5, dojo: self_pairs.digimon}
+        - {weight: 80.0, dojo: decks.one_piece}
+        - {weight: 10.0, dojo: self_pairs.one_piece}
+        - {weight: 42.0, dojo: decks.slay_the_spire_2}
+        - {weight: 5.25, dojo: self_pairs.slay_the_spire_2}
+        - {weight: 40.0, dojo: decks.star_wars_unlimited}
+        - {weight: 5.0, dojo: self_pairs.star_wars_unlimited}
+        - {weight: 38.0, dojo: decks.dragon_ball_masters}
+        - {weight: 4.75, dojo: self_pairs.dragon_ball_masters}
+        - {weight: 36.0, dojo: decks.dragon_ball_fusion_world}
+        - {weight: 4.5, dojo: self_pairs.dragon_ball_fusion_world}
+        - {weight: 32.0, dojo: decks.lorcana}
+        - {weight: 4.0, dojo: self_pairs.lorcana}
+        - {weight: 32.0, dojo: decks.battle_spirits_saga}
+        - {weight: 4.0, dojo: self_pairs.battle_spirits_saga}
+        - {weight: 24.0, dojo: decks.dominion}
+        - {weight: 3.0, dojo: self_pairs.dominion}
+    encoder_trainable: true
+    encoder_lr: 0.003
+    head_lr: 0.003
+    steps_per_round: 10000
+    max_rounds: 10
+    lr_schedule: {warmup_steps: 2000, decay: cosine, min_lr_fraction: 0.1}
+    # The prototype had no saturation: never let a dojo saturate
+    saturation:
+      epsilon: 0.0
+      patience_rounds: 1000
+      reactivation_delta: 0.05
+      target_saturated_fraction: 1.0
