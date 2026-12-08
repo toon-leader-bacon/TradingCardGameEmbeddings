@@ -1,6 +1,7 @@
 import json
 from uuid import UUID, uuid4
 
+import numpy as np
 import pytest
 
 from src.schema.game_id import GameId
@@ -10,7 +11,7 @@ from src.schema.holdout import (
     HoldoutSpec,
     UnknownDeckSplitError,
 )
-from src.schema.splits import Split
+from src.schema.splits import SPLIT_ORDER, Split
 
 # Pinned for UUID(int=1)..UUID(int=8) under seed 0 and (1, 1, 1) ratios: a
 # change here means every card tier or deck split on disk moved
@@ -311,3 +312,56 @@ class TestSplitNaming1Json:
         spec = HoldoutSpec(4, (8, 1, 1), frozenset(), (8, 1, 1))
         assert HoldoutSpec.from_json(legacy) == spec
         assert HoldoutSpec.from_json(spec.to_json()) == spec
+
+
+class TestValidationGames:
+    """Held-out games whose tier is VALIDATION."""
+
+    def _spec(self) -> HoldoutSpec:
+        return HoldoutSpec(
+            seed=0,
+            tier_ratios=(8.0, 1.0, 1.0),
+            held_out_games=frozenset({GameId.GWENT, GameId.GUNDAM}),
+            validation_games=frozenset({GameId.GWENT}),
+        )
+
+    def test_a_validation_game_is_validation_whole(self) -> None:
+        spec = self._spec()
+
+        assert spec.held_out_tier(GameId.GWENT) is CardTier.VALIDATION
+        assert spec.held_out_tier(GameId.GUNDAM) is CardTier.TEST
+        assert spec.held_out_tier(GameId.MTG) is None
+        assert spec.test_games == {GameId.GUNDAM}
+        for _ in range(20):
+            assert spec.tier_of(uuid4(), GameId.GWENT) is CardTier.VALIDATION
+            assert spec.deck_split_of(uuid4(), GameId.GWENT) is Split.VALIDATION
+            assert spec.deck_split_of(uuid4(), GameId.GUNDAM) is Split.TEST
+        codes = spec.split_codes_of(np.array([0, 2**40], dtype=np.uint64), GameId.GWENT)
+        assert codes.tolist() == [SPLIT_ORDER.index(Split.VALIDATION)] * 2
+
+    def test_a_validation_game_must_be_held_out(self) -> None:
+        with pytest.raises(ValueError, match="not held_out_games"):
+            HoldoutSpec(
+                seed=0,
+                tier_ratios=(8.0, 1.0, 1.0),
+                held_out_games=frozenset(),
+                validation_games=frozenset({GameId.GWENT}),
+            )
+
+    def test_round_trip_and_keys(self) -> None:
+        spec = self._spec()
+
+        assert HoldoutSpec.from_json(spec.to_json()) == spec
+        assert json.loads(spec.card_tier_key())["validation_games"] == ["gwent"]
+        assert json.loads(spec.deck_split_key(GameId.GWENT))["held_out"] == "validation"
+        assert json.loads(spec.deck_split_key(GameId.GUNDAM))["held_out"] is True
+
+    def test_a_spec_without_validation_games_keeps_its_keys(self) -> None:
+        spec = HoldoutSpec(
+            seed=0,
+            tier_ratios=(8.0, 1.0, 1.0),
+            held_out_games=frozenset({GameId.GWENT}),
+        )
+
+        assert "validation_games" not in json.loads(spec.card_tier_key())
+        assert "validation_games" not in json.loads(spec.to_json())

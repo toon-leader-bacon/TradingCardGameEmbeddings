@@ -200,6 +200,18 @@ class TestParseRunConfig:
         config = parse_run_config(document)
         assert config.plan.holdout.deck_split_ratios == (6.0, 2.0, 2.0)
 
+    def test_validation_games_are_parsed(self) -> None:
+        document = _with(["holdout", "held_out_games"], ["gwent", "gundam"])
+        document["holdout"]["validation_games"] = ["gwent"]
+        holdout = parse_run_config(document).plan.holdout
+        assert holdout.validation_games == {GameId.GWENT}
+        assert holdout.test_games == {GameId.GUNDAM}
+
+    def test_a_validation_game_must_be_held_out(self) -> None:
+        document = _with(["holdout", "validation_games"], ["gwent"])
+        with pytest.raises(ValueError, match="not held_out_games"):
+            parse_run_config(document)
+
     def test_absent_deck_split_ratios_take_the_default(self) -> None:
         config = parse_run_config(_document())
         assert config.plan.holdout.deck_split_ratios == DEFAULT_DECK_SPLIT_RATIOS

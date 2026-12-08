@@ -112,20 +112,25 @@ class HoldoutSpec:
     tier_ratios: relative sizes of (TRAIN, VALIDATION, TEST) card tiers,
         unnormalized in TTVSplits.from_unnormalized's sense: (8, 1, 1) is
         80% / 10% / 10%. Must be non-negative with a positive sum.
-    held_out_games: every card of these games is TEST-tier, and
-        every deck a TEST deck, regardless of its hash (tests
-        generalization to unseen games).
+    held_out_games: every game held out whole (tests generalization to
+        unseen games): each card takes its game's tier and each deck the
+        matching split, regardless of its hash. The tier is VALIDATION
+        for validation_games (scored every round, may select a
+        checkpoint), TEST for the rest (the final check).
     deck_split_ratios: relative sizes of (TRAIN, VALIDATION, TEST) decks,
         unnormalized like tier_ratios. None means the deck split is
         unknown: only from_json gives it, for a pre-deck-split holdout,
         and deck_split_of / deck_split_key then raise
         UnknownDeckSplitError rather than guess.
+    validation_games: the held-out games whose tier is VALIDATION (a
+        subset of held_out_games).
 
     Inputs: see fields.
     Output: n/a.
     Side effects: none.
     Exceptions: ValueError on construction if a ratio (of either set) is
-        negative or all of a set's ratios are zero.
+        negative or all of a set's ratios are zero, or a validation game
+        is not held out.
 
     Example:
         >>> spec = HoldoutSpec(seed=0, tier_ratios=(8, 1, 1),
@@ -138,11 +143,40 @@ class HoldoutSpec:
     tier_ratios: tuple[float, float, float]
     held_out_games: frozenset[GameId]
     deck_split_ratios: tuple[float, float, float] | None = DEFAULT_DECK_SPLIT_RATIOS
+    validation_games: frozenset[GameId] = frozenset()
 
     def __post_init__(self) -> None:
         _require_valid_ratios("tier_ratios", self.tier_ratios)
         if self.deck_split_ratios is not None:
             _require_valid_ratios("deck_split_ratios", self.deck_split_ratios)
+        stray = self.validation_games - self.held_out_games
+        if stray:
+            raise ValueError(
+                f"validation_games {sorted(game.value for game in stray)} are not "
+                "held_out_games"
+            )
+
+    @property
+    def test_games(self) -> frozenset[GameId]:
+        """The held-out games whose tier is TEST. Inputs: none.
+        Output: frozenset. Side effects: none. Exceptions: none."""
+        return self.held_out_games - self.validation_games
+
+    def held_out_tier(self, source_game: GameId) -> CardTier | None:
+        """source_game's tier when it is held out whole, else None.
+
+        Inputs: source_game. Output: CardTier (VALIDATION or TEST) or None.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> HoldoutSpec.no_holdout().held_out_tier(GameId.MTG) is None
+            True
+        """
+        if source_game not in self.held_out_games:
+            return None
+        if source_game in self.validation_games:
+            return CardTier.VALIDATION
+        return CardTier.TEST
 
     @classmethod
     def no_holdout(cls, seed: int = 0) -> "HoldoutSpec":
@@ -170,7 +204,8 @@ class HoldoutSpec:
         """Return the tier of one card.
 
         Inputs: nocab_uuid (UUID) and source_game (GameId) of the card.
-        Output: CardTier. A held-out game is always TEST; otherwise
+        Output: CardTier. A held-out game's card has its game's tier
+            (held_out_tier); otherwise
             the tier comes from a stable hash of (seed, uuid), so it is
             the same across processes and machines.
         Side effects: none.
@@ -180,8 +215,9 @@ class HoldoutSpec:
             >>> spec.tier_of(card.nocab_uuid, card.source_game)
             <CardTier.VALIDATION: 'validation'>
         """
-        if source_game in self.held_out_games:
-            return CardTier.TEST
+        held_out = self.held_out_tier(source_game)
+        if held_out is not None:
+            return held_out
         position = self._hash_position(f"{self.seed}:{nocab_uuid}")
         return TIER_ORDER[_bucket_of(position, self._tier_boundaries)]
 
@@ -189,7 +225,8 @@ class HoldoutSpec:
         """Return the split of one deck.
 
         Inputs: deck_uuid (UUID) and source_game (GameId) of the deck.
-        Output: Split. A held-out game's deck is always TEST;
+        Output: Split. A held-out game's deck has its game's tier's
+            split;
             otherwise the split comes from a stable hash of (seed,
             deck_uuid), salted apart from the card hash, carved by
             deck_split_ratios.
@@ -205,8 +242,9 @@ class HoldoutSpec:
         # Validate inputs: refuse an unknown deck split for every deck
         self._require_deck_split()
 
-        if source_game in self.held_out_games:
-            return Split.TEST
+        held_out = self.held_out_tier(source_game)
+        if held_out is not None:
+            return _split_of_tier(held_out)
         position = self._hash_position(f"{_DECK_HASH_PREFIX}:{self.seed}:{deck_uuid}")
         return SPLIT_ORDER[_bucket_of(position, self._deck_split_boundaries)]
 
@@ -217,7 +255,7 @@ class HoldoutSpec:
 
         Inputs: hashes (uint64 [n], uniform), source_game (the rows').
         Output: uint8 [n], indices into SPLIT_ORDER; every row of a
-            held-out game is TEST.
+            held-out game has its game's tier's split.
         Side effects: none.
         Exceptions: UnknownDeckSplitError when deck_split_ratios is None.
 
@@ -226,8 +264,10 @@ class HoldoutSpec:
             array([0, 0], dtype=uint8)
         """
         boundaries = self._deck_split_boundaries
-        if source_game in self.held_out_games:
-            return np.full(len(hashes), SPLIT_ORDER.index(Split.TEST), dtype=np.uint8)
+        held_out = self.held_out_tier(source_game)
+        if held_out is not None:
+            code = SPLIT_ORDER.index(_split_of_tier(held_out))
+            return np.full(len(hashes), code, dtype=np.uint8)
         positions = (hashes % np.uint64(_HASH_RESOLUTION)).astype(np.int64)
         return _buckets_of(positions, boundaries).astype(np.uint8)
 
@@ -243,7 +283,8 @@ class HoldoutSpec:
 
         Inputs: source_game.
         Output: str, JSON: {"held_out": true} and the split naming for a
-            held-out game (every deck TEST, whatever the seed); else the
+            TEST-tier held-out game (every deck TEST, whatever the seed),
+            {"held_out": "validation", ...} for a VALIDATION-tier one; else the
             hashing scheme, the split naming, the seed and the normalized
             deck_split_ratios.
         Side effects: none.
@@ -256,8 +297,13 @@ class HoldoutSpec:
         # Validate inputs: an unknown deck split has no key
         ratios = self._require_deck_split()
 
-        if source_game in self.held_out_games:
+        held_out = self.held_out_tier(source_game)
+        if held_out is CardTier.TEST:
             return json.dumps({"held_out": True, "split_naming": SPLIT_NAMING_VERSION})
+        if held_out is CardTier.VALIDATION:
+            return json.dumps(
+                {"held_out": "validation", "split_naming": SPLIT_NAMING_VERSION}
+            )
         return json.dumps(
             {
                 "scheme": _DECK_HASH_SCHEME,
@@ -276,7 +322,8 @@ class HoldoutSpec:
 
         Inputs: none.
         Output: str, JSON of the split naming, the seed, normalized
-            tier_ratios and sorted held_out_games.
+            tier_ratios, sorted held_out_games, and sorted validation_games
+            when there are any (so a spec without them keeps its key).
         Side effects: none. Exceptions: none.
 
         Example:
@@ -284,14 +331,15 @@ class HoldoutSpec:
             {'split_naming': 2, 'seed': 0, 'tier_fractions': [1.0, 0.0, 0.0],
              'held_out_games': []}
         """
-        return json.dumps(
-            {
-                "split_naming": SPLIT_NAMING_VERSION,
-                "seed": self.seed,
-                "tier_fractions": _normalized_fractions(self.tier_ratios),
-                "held_out_games": sorted(game.value for game in self.held_out_games),
-            }
-        )
+        payload: dict[str, object] = {
+            "split_naming": SPLIT_NAMING_VERSION,
+            "seed": self.seed,
+            "tier_fractions": _normalized_fractions(self.tier_ratios),
+            "held_out_games": sorted(game.value for game in self.held_out_games),
+        }
+        if self.validation_games:
+            payload["validation_games"] = sorted(g.value for g in self.validation_games)
+        return json.dumps(payload)
 
     def to_json(self) -> str:
         """Serialize losslessly: from_json(spec.to_json()) == spec.
@@ -300,7 +348,8 @@ class HoldoutSpec:
         Output: str, a JSON object {"split_naming": SPLIT_NAMING_VERSION,
             "seed": int, "tier_ratios": [3 numbers], "held_out_games":
             [GameId values, sorted], "deck_split_ratios": [3 numbers] or
-            null}. Sorting makes equal specs serialize to identical text.
+            null, and "validation_games" (sorted) when there are any}.
+            Sorting makes equal specs serialize to identical text.
         Side effects: none. Exceptions: none.
 
         Example:
@@ -316,6 +365,8 @@ class HoldoutSpec:
                 None if self.deck_split_ratios is None else list(self.deck_split_ratios)
             ),
         }
+        if self.validation_games:
+            payload["validation_games"] = sorted(g.value for g in self.validation_games)
         return json.dumps(payload)
 
     @classmethod
@@ -333,7 +384,7 @@ class HoldoutSpec:
         Side effects: none.
         Exceptions: ValueError if text is not JSON, is not an object with
             the keys seed / tier_ratios / held_out_games (and optionally
-            deck_split_ratios and split_naming) and no others, a value has
+            deck_split_ratios, split_naming and validation_games) and no others, a value has
             the wrong type (seed not an int, tier_ratios or
             deck_split_ratios not three numbers, a game not a GameId
             value), split_naming is not a known naming, or the spec itself
@@ -356,6 +407,7 @@ class HoldoutSpec:
             deck_split_ratios=_parse_deck_split_ratios(
                 payload.get("deck_split_ratios")
             ),
+            validation_games=_parse_held_out_games(payload.get("validation_games", [])),
         )
 
     def visible_tiers(self, view: Split) -> frozenset[CardTier]:
@@ -397,10 +449,22 @@ class HoldoutSpec:
 # split by the spec lack it; split_naming too, for those written before the
 # 2026-11-30 split rename
 _HOLDOUT_KEYS = frozenset({"seed", "tier_ratios", "held_out_games"})
-_OPTIONAL_HOLDOUT_KEYS = frozenset({"deck_split_ratios", "split_naming"})
+_OPTIONAL_HOLDOUT_KEYS = frozenset(
+    {"deck_split_ratios", "split_naming", "validation_games"}
+)
 
 # The split namings from_json can read: both are positional
 _KNOWN_SPLIT_NAMINGS = frozenset({LEGACY_SPLIT_NAMING_VERSION, SPLIT_NAMING_VERSION})
+
+
+def _split_of_tier(tier: CardTier) -> Split:
+    """The split whose own tier is tier (TIER_ORDER and SPLIT_ORDER are
+    positional twins).
+
+    Private helper - callers are deck_split_of and split_codes_of.
+    Inputs: tier. Output: Split. Side effects: none. Exceptions: none.
+    """
+    return SPLIT_ORDER[TIER_ORDER.index(tier)]
 
 
 def _require_valid_ratios(name: str, ratios: tuple[float, float, float]) -> None:

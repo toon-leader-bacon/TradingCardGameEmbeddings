@@ -96,14 +96,16 @@ def _phase_dojo_names(
 
 def parse_holdout(section: ConfigSection) -> HoldoutSpec:
     """{"seed", "tier_ratios": [train, validation, test], "held_out_games":
-    [GameId values], "deck_split_ratios": [train, validation, test]} ->
-    HoldoutSpec; held_out_games optional (empty), deck_split_ratios
-    optional (HoldoutSpec's default).
+    [GameId values], "validation_games": [GameId values], "deck_split_ratios":
+    [train, validation, test]} -> HoldoutSpec; held_out_games and
+    validation_games (the held-out games scored as VALIDATION, each also in
+    held_out_games) optional (empty), deck_split_ratios optional
+    (HoldoutSpec's default).
 
     Inputs: section ("holdout"). Output: HoldoutSpec.
     Side effects: none.
     Exceptions: ValueError for a ratio list that is not three numbers, or
-        an unknown game.
+        an unknown game, or a validation game not held out.
 
     Example:
         >>> parse_holdout(top.required_section("holdout")).seed
@@ -116,10 +118,8 @@ def parse_holdout(section: ConfigSection) -> HoldoutSpec:
         if section.has("deck_split_ratios")
         else DEFAULT_DECK_SPLIT_RATIOS
     )
-    games = frozenset(
-        parse_game(value, section.location_of("held_out_games"))
-        for value in section.optional_str_list("held_out_games")
-    )
+    games = _parse_games(section, "held_out_games")
+    validation_games = _parse_games(section, "validation_games")
     section.reject_unread_keys()
     return construct_at(
         section.where,
@@ -128,7 +128,21 @@ def parse_holdout(section: ConfigSection) -> HoldoutSpec:
             tier_ratios=tier_ratios,
             held_out_games=games,
             deck_split_ratios=deck_split_ratios,
+            validation_games=validation_games,
         ),
+    )
+
+
+def _parse_games(section: ConfigSection, key: str) -> frozenset[GameId]:
+    """section's optional list of game names under key.
+
+    Private helper - single caller is parse_holdout.
+    Inputs: section, key. Output: frozenset (empty when absent).
+    Side effects: marks key read. Exceptions: ValueError for an unknown game.
+    """
+    return frozenset(
+        parse_game(value, section.location_of(key))
+        for value in section.optional_str_list(key)
     )
 
 

@@ -78,7 +78,7 @@ def sample_evaluation_decks(
     box rebuilds and machines and does not depend on SQLite row order. The
     TEST candidates' (key, uuid) pairs are held in memory: a tenth of
     the game's decks at the default 8/1/1 split, but every deck of a game
-    in holdout.held_out_games (all its decks are TEST) - about 50 MB
+    in holdout.test_games (all its decks are TEST) - about 50 MB
     per million decks. Decks are loaded one at a
     time, in key order, until spec.count qualify. Card tiers are not
     filtered: the TEST view sees every tier.
