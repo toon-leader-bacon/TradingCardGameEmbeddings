@@ -80,8 +80,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
     from its task chain and a named augmentation chain (none when
     `None`); `named_chain(dojo, name)` builds one named chain (an
-    augmentation, or a self-pair dojo's variants). An unknown or
-    unbuildable chain is a `ValueError` naming the dojo.
+    augmentation, or a self-pair dojo's variants); `built_chain(dojo,
+    specs)` builds a dojo's own specs (a metric dojo's masked fields). An
+    unknown or unbuildable chain is a `ValueError` naming the dojo.
   - `TeacherShelf`: `teachers_of(name, game)` -> each student split's
     `Teacher` (`../../teacher/`); training implements it
     (`RunTeachers`), so the dojos name a teacher and never open the decks

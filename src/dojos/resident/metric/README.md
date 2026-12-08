@@ -30,8 +30,9 @@ built (never cached).
 
 ## Files
 
-- `metric_recipes.py`: `MetricRecipe(declaration, shape)` (the shape
-  must fit the declaration) and `MetricKnobs(hidden=256, pooling=MEAN,
+- `metric_recipes.py`: `MetricRecipe(declaration, shape, masked=None)`
+  (the shape must fit the declaration; `task_specs()` is the masked
+  fields' chain, empty without) and `MetricKnobs(hidden=256, pooling=MEAN,
   game_balanced=True)`.
 - `metric_specs.py`: `MetricDojoSpec(name, recipe, games, augmentation,
   head_reset, knobs)`, a `ResidentDojoSpec`; `METRIC_RECIPES`, every
@@ -43,7 +44,18 @@ built (never cached).
   restricts them to its games (`SplitTables.of_games`, statistics refit),
   takes the deck tables they name from the shared `DeckTables`, and
   builds the head over `DojoBuildContext.embedding_dim`. Its task chain
-  is empty; the augmentation chain is the config's.
+  is the recipe's (`DojoBuildContext.built_chain`); the augmentation
+  chain is the config's. A spec whose recipe masks fields refuses a game
+  they do not cover.
+- `masked_fields.py`: `MaskedFields(keys)` (`FixedKeys`, or `of_paths`
+  from a translator's `masked_paths()`): the card fields a label is read
+  from, masked on every split. Its task chain masks each key's chunks
+  (`FixedKeysSpec` + `MaskEdit`), then gives a card lacking a key the
+  key's masked chunk (`AbsentKeysSpec`), so a field's absence does not
+  hint at the label. The field chunker keeps nested values in one chunk,
+  so a nested path masks its whole top-level field (Pokemon's
+  `("attacks", i, "cost")` masks `attacks`). A key the run cannot mask (a
+  renamed key, a whole-card run) refuses the dojo with its name.
 - `metric_dojo.py`: `MetricDojo` and `GameParts(chunks, deck_tables)`.
 - `example_inputs.py`: an input as card lists on the host.
   `card_lists(column, table, view)`: a card is a list of one, a list is

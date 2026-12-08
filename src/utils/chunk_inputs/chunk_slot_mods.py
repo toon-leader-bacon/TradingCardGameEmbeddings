@@ -1,6 +1,7 @@
 """Chunk mods that move chunks between slots: ShuffleChunks (a random
-order per card) and BorrowChunks (free slots filled with chunks of
-random TRAIN-tier cards, built from BorrowSpec).
+order per card), BorrowChunks (free slots filled with chunks of
+random TRAIN-tier cards, built from BorrowSpec) and AbsentKeyFill (a
+masked chunk for each fixed key a card lacks, built from AbsentKeysSpec).
 
 Readers ignore chunk order, so a shuffle changes nothing for them; it
 exists for order-sensitive readers and to test that invariance.
@@ -8,6 +9,7 @@ exists for order-sensitive readers and to test that invariance.
 
 from dataclasses import dataclass
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Mapping, NamedTuple
 
 import torch
@@ -17,6 +19,7 @@ from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_draws import counts_per_card
 from src.utils.chunk_inputs.chunk_mod_building import BuiltAsIs, ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.game_chunks import GameChunks
 
 
@@ -183,6 +186,128 @@ class BorrowChunks:
         return tuple(_Lender(tables.chunks_of(g), self.lending_rows[g]) for g in games)
 
 
+@dataclass(frozen=True)
+class AbsentKeysSpec:
+    """A masked-field dojo's fixed keys (as FixedKeysSpec), for the cards
+    that lack them."""
+
+    keys: FixedKeys
+
+    def built(self, context: ChunkModContext) -> "AbsentKeyFill":
+        """Per run game among keys, its keys' registry ids (strict:
+        FixedKeys.key_ids).
+
+        Inputs: context. Output: AbsentKeyFill on the tables' device.
+        Side effects: none.
+        Exceptions: ValueError as FixedKeys.key_ids.
+
+        Example:
+            >>> AbsentKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})).built(context)
+        """
+        tables = context.tables
+        result = {
+            game: self.keys.key_ids(tables, game)
+            for game in self.keys.games
+            if game in tables.games
+        }
+        return AbsentKeyFill(MappingProxyType(result))
+
+
+@dataclass(frozen=True, eq=False)
+class AbsentKeyFill:
+    """ChunkMod: per card, each fixed key of its game that it has no real
+    chunk of gets the key's masked chunk in a free slot, at weight 1. With
+    the fixed keys' chunks masked, a card then shows each of them masked
+    whether or not it has the field, so absence does not leak the label.
+    (The field chunker gives a key one chunk per card; a chunker giving
+    several would let the masked count differ, and needs a look here.)
+
+    key_ids: game -> its keys' registry ids (int64 [n], n >= 1, sorted,
+        on the tables' device); a game not here is left as it is.
+    """
+
+    key_ids: Mapping[GameId, torch.Tensor]
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkMod.draws_randomly: a fixed edit."""
+        return False
+
+    @property
+    def added_slots(self) -> int:
+        """As ChunkMod.added_slots: one per fixed key of the game with
+        the most."""
+        return max((ids.numel() for ids in self.key_ids.values()), default=0)
+
+    def applied_to(
+        self,
+        batch: ChunkBatch,
+        game: GameId,
+        tables: ChunkTables,
+        generator: torch.Generator,
+    ) -> ChunkBatch:
+        """As ChunkMod.applied_to. A card's missing keys go, in key order,
+        into its first free slots; one without enough free slots fills
+        what it has (assembly checks extra_slots >= added_slots, so with
+        the task chain first every card has room).
+
+        Example:
+            >>> fill.applied_to(batch, GameId.GUNDAM, tables, generator)
+        """
+        ids = self.key_ids.get(game)
+        if ids is None:
+            return batch
+        count = min(ids.numel(), batch.weights.shape[1])
+
+        # Which keys each card lacks, missing ones first (stable)
+        missing = _missing_keys(batch, ids)
+        order = torch.sort((~missing).to(torch.int8), dim=1, stable=True).indices
+        order = order[:, :count]
+
+        # The i-th free slot takes the i-th missing key
+        slots, free = _free_slots(batch, count)
+        missing_counts = missing.sum(dim=1, keepdim=True)
+        within = torch.arange(count, device=free.device).unsqueeze(0) < missing_counts
+
+        # Those keys' masked chunks, written there
+        chunks = tables.chunks_of(game)
+        masked = chunks.table[chunks.masked_chunk_ids[ids].long()].float()
+        return _written(
+            batch, slots, within & free, masked[order], ids.to(torch.int32)[order]
+        )
+
+
+def _missing_keys(batch: ChunkBatch, ids: torch.Tensor) -> torch.Tensor:
+    """Per card and key, True when none of the card's real chunks (weight
+    > 0) has that key.
+
+    Private helper - single consumer is AbsentKeyFill.applied_to.
+    Inputs: batch ([B, C]), ids (int64 [n]). Output: bool [B, n].
+    Side effects: none. Exceptions: none.
+    """
+    real = batch.weights > 0
+    matches = batch.key_ids.long().unsqueeze(2) == ids.view(1, 1, -1)
+    return ~(matches & real.unsqueeze(2)).any(dim=1)
+
+
+def _free_slots(batch: ChunkBatch, count: int) -> tuple[torch.Tensor, torch.Tensor]:
+    """Each card's first `count` free slots (weight 0) in slot order (a
+    stable sort puts free slots first, so positions are distinct per
+    card), and whether each really is free (a card with fewer free slots
+    gets taken ones, marked False).
+
+    Private helper - consumers are _target_slots and
+    AbsentKeyFill.applied_to.
+    Inputs: batch, count (<= C). Output: (int64 [B, count] positions,
+        bool [B, count] free).
+    Side effects: none. Exceptions: none.
+    """
+    free = batch.weights == 0
+    taken_first = (~free).to(torch.int8)
+    slots = torch.sort(taken_first, dim=1, stable=True).indices[:, :count]
+    return slots, free.gather(1, slots)
+
+
 def _target_slots(
     batch: ChunkBatch, low: int, high: int, generator: torch.Generator
 ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -196,12 +321,10 @@ def _target_slots(
     Output: (int64 [B, high] slot positions, bool [B, high] filled).
     Side effects: advances generator. Exceptions: none.
     """
-    free = batch.weights == 0
-    taken_first = (~free).to(torch.int8)
-    slots = torch.sort(taken_first, dim=1, stable=True).indices[:, :high]
+    slots, free = _free_slots(batch, high)
     counts = counts_per_card(batch.card_count, low, high, generator, free.device)
     within = torch.arange(high, device=free.device).unsqueeze(0) < counts.unsqueeze(1)
-    return slots, within & free.gather(1, slots)
+    return slots, within & free
 
 
 def _borrowed_chunks(
@@ -267,13 +390,14 @@ def _written(
     vectors: torch.Tensor,
     keys: torch.Tensor,
 ) -> ChunkBatch:
-    """batch with each filled slot holding its borrowed chunk at weight 1
-    (a scatter over distinct positions; unfilled targets keep their own
+    """batch with each filled slot holding its new chunk at weight 1 (a
+    scatter over distinct positions; unfilled targets keep their own
     values).
 
-    Private helper - single consumer is BorrowChunks.applied_to.
-    Inputs: batch, slots, filled ([B, high]), vectors ([B, high, d]),
-        keys ([B, high]). Output: ChunkBatch.
+    Private helper - consumers are BorrowChunks.applied_to and
+    AbsentKeyFill.applied_to.
+    Inputs: batch, slots, filled ([B, n] for n target slots per card),
+        vectors ([B, n, d]), keys ([B, n]). Output: ChunkBatch.
     Side effects: none. Exceptions: none.
     """
     vector_slots = slots.unsqueeze(2).expand(-1, -1, batch.width)

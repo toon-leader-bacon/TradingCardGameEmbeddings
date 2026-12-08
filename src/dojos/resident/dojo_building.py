@@ -119,6 +119,34 @@ class DojoBuildContext:
             return ChainPair(task, ())
         return ChainPair(task, self.named_chain(dojo, augmentation))
 
+    def built_chain(
+        self,
+        dojo: str,
+        specs: tuple[ChunkModSpec, ...],
+        chain_name: str | None = None,
+    ) -> tuple[ChunkMod, ...]:
+        """specs built in the run's mod context, errors naming the dojo
+        (a dojo's own task chain, or a config chain).
+
+        Inputs: dojo (its name, for errors), specs, chain_name (the config
+            chain's, for errors; None for a dojo's own).
+        Output: tuple of ChunkMod (empty for no specs).
+        Side effects: none.
+        Exceptions: ValueError naming the dojo, for a spec that cannot be
+            built in mod_context (a masked field a whole-card run has no
+            key for).
+
+        Example:
+            >>> context.built_chain("rarity.mtg", recipe.task_specs())
+        """
+        try:
+            return chain_of(specs, self.mod_context)
+        except ValueError as error:
+            where = f"dojo {dojo!r}"
+            if chain_name is not None:
+                where += f", chain {chain_name!r}"
+            raise ValueError(f"{where}: {error}") from error
+
     def named_chain(self, dojo: str, name: str) -> tuple[ChunkMod, ...]:
         """The config's chunk_mods chain called name, built in the run's
         mod context (an augmentation chain, or a self-pair dojo's
@@ -140,10 +168,7 @@ class DojoBuildContext:
                 f"dojo {dojo!r}: chain {name!r} is not in chunk_mods "
                 f"{sorted(self.chains)}"
             )
-        try:
-            return chain_of(specs, self.mod_context)
-        except ValueError as error:
-            raise ValueError(f"dojo {dojo!r}, chain {name!r}: {error}") from error
+        return self.built_chain(dojo, specs, name)
 
 
 class TeacherShelf(Protocol):

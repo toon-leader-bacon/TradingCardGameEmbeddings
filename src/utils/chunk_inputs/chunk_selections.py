@@ -1,7 +1,7 @@
 """Chunk selections: which of a batch's real chunks (weight > 0) an edit
 touches. A rate per chunk, a count per card, or a key group per card
 drawn from its game's deck-defining key groups
-(deck_masks.py, deck_key_groups_for).
+(deck_masks.py, deck_key_groups_for) or fixed (FixedKeysSpec).
 
 Every selection draws only from the caller's generator and reads no
 device value; RateSelection and CountSelection are their own specs.
@@ -14,7 +14,6 @@ from typing import Mapping, Protocol
 
 import torch
 
-from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
@@ -24,6 +23,8 @@ from src.utils.chunk_inputs.chunk_mod_building import (
     ChunkModContext,
     SpecOf,
 )
+from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
+from src.utils.chunk_inputs.fixed_keys import FixedKeys
 
 # How far a game's group chances may sum from 1 (they are fractions of
 # integer weights)
@@ -248,6 +249,40 @@ class DeckKeyGroupsSpec:
         tables = context.tables
         groups = {game: deck_key_groups_for(game) for game in tables.games}
         return KeyGroupSelection.of(tables.registry, groups, tables.device)
+
+
+@dataclass(frozen=True)
+class FixedKeysSpec:
+    """A fixed key set per game, always chosen (one key group of chance
+    1): a masked-field dojo's target fields. A run game it does not name
+    has nothing chosen."""
+
+    keys: FixedKeys
+
+    def built(self, context: ChunkModContext) -> KeyGroupSelection:
+        """KeyGroupSelection over the run's games among keys: per game one
+        group of chance 1 holding its keys' ids (FixedKeys.key_ids:
+        strict).
+
+        Inputs: context. Output: KeyGroupSelection on the tables' device.
+        Side effects: none.
+        Exceptions: ValueError as FixedKeys.key_ids.
+
+        Example:
+            >>> FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})).built(context)
+        """
+        tables = context.tables
+        result: dict[GameId, GameKeyGroups] = {}
+
+        # Each run game it names: one certain group of its keys' ids
+        for game in self.keys.games & set(tables.games):
+            members = torch.zeros(
+                (1, len(tables.registry)), dtype=torch.bool, device=tables.device
+            )
+            members[0, self.keys.key_ids(tables, game)] = True
+            cumulative = torch.ones(1, dtype=torch.float32, device=tables.device)
+            result[game] = GameKeyGroups(cumulative, members)
+        return KeyGroupSelection(MappingProxyType(result))
 
 
 def _random_ranks(real: torch.Tensor, generator: torch.Generator) -> torch.Tensor:

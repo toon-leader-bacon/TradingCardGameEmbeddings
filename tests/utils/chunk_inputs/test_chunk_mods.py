@@ -28,15 +28,18 @@ from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, chain_of
 from src.utils.chunk_inputs.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
+    FixedKeysSpec,
     KeyGroupSelection,
     RateSelection,
 )
 from src.utils.chunk_inputs.chunk_slot_mods import (
+    AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.fixed_keys import FixedKeys, top_level_keys
 from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import GameFiles, two_games
@@ -549,3 +552,130 @@ class TestDrawsRandomlyAndAddedSlots:
         assert ShuffleChunks().added_slots == 0
         assert borrow.draws_randomly
         assert borrow.added_slots == 3
+
+
+_AP = FixedKeys.of({GameId.GUNDAM: ["ap"]})
+
+
+class TestFixedKeys:
+    def test_keys_are_sorted_hashable_and_strict(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        keys = FixedKeys.of({GameId.MTG: ["rarity", "cost"], GameId.GUNDAM: ["ap"]})
+
+        assert hash(keys) == hash(
+            FixedKeys.of({GameId.GUNDAM: {"ap"}, GameId.MTG: {"cost", "rarity"}})
+        )
+        assert keys.key_ids(run.tables, GameId.MTG).tolist() == sorted(
+            [run.key_id("cost"), run.key_id("rarity")]
+        )
+        with pytest.raises(ValueError, match=r"no maskable key \['colour'\]"):
+            FixedKeys.of({GameId.MTG: ["cost", "colour"]}).key_ids(
+                run.tables, GameId.MTG
+            )
+
+    def test_empty_keys_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="no game"):
+            FixedKeys.of({})
+        with pytest.raises(ValueError, match="mtg are empty"):
+            FixedKeys.of({GameId.MTG: []})
+
+    def test_top_level_keys_refuse_an_index_first(self) -> None:
+        assert top_level_keys([("attacks", 0, "cost"), ("name",)]) == {
+            "attacks",
+            "name",
+        }
+        with pytest.raises(ValueError, match="key name"):
+            top_level_keys([(0, "cost")])
+
+    def test_a_whole_card_run_is_refused(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, ChunkerKind.WHOLE_CARD)
+        with pytest.raises(ValueError, match="no maskable key"):
+            FixedKeysSpec(_AP).built(run.context)
+        with pytest.raises(ValueError, match="no maskable key"):
+            AbsentKeysSpec(_AP).built(run.context)
+
+    def test_fixed_keys_choose_their_real_chunks(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        batch = run.batch(GameId.GUNDAM)
+
+        chosen = (
+            FixedKeysSpec(_AP)
+            .built(run.context)
+            .chosen(batch, GameId.GUNDAM, _generator())
+        )
+
+        # One Gundam card has ap ({"name": "Zaku", "cost": 2, "ap": 3})
+        ap = run.key_id("ap", GameId.GUNDAM)
+        assert torch.equal(chosen, (batch.key_ids.long() == ap) & (batch.weights > 0))
+        assert int(chosen.sum()) == 1
+        assert not FixedKeysSpec(_AP).built(run.context).draws_randomly
+
+
+class TestAbsentKeyFill:
+    def test_every_card_shows_each_key_masked_once(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        chain = chain_of(
+            (SelectedEditSpec(FixedKeysSpec(_AP), MaskEdit()), AbsentKeysSpec(_AP)),
+            run.context,
+        )
+        batch = run.batch(GameId.GUNDAM, extra_slots=chain[1].added_slots)
+        chunks = run.tables.chunks_of(GameId.GUNDAM)
+        ap = run.key_id("ap", GameId.GUNDAM)
+        mask_vector = chunks.table[int(chunks.masked_chunk_ids[ap])].float()
+
+        for mod in chain:
+            batch = mod.applied_to(batch, GameId.GUNDAM, run.tables, _generator())
+
+        is_ap = (batch.key_ids.long() == ap) & (batch.weights > 0)
+        cards = batch.card_count
+        assert is_ap.sum(dim=1).tolist() == [1] * cards
+        assert torch.equal(batch.vectors[is_ap], mask_vector.expand(cards, -1))
+        assert torch.equal(batch.weights[is_ap], torch.ones(cards))
+
+    def test_a_card_without_free_slots_is_left(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        fill = AbsentKeysSpec(_AP).built(run.context)
+        batch = run.batch(GameId.GUNDAM)
+        ap = run.key_id("ap", GameId.GUNDAM)
+        lacking = (
+            ~((batch.key_ids.long() == ap) & (batch.weights > 0)).any(1)
+        ).nonzero()
+        crowded_row, open_row = int(lacking[0]), int(lacking[1])
+        weights = batch.weights.clone()
+        weights[crowded_row] = 1.0
+        crowded = ChunkBatch(batch.vectors, weights, batch.key_ids)
+
+        filled = fill.applied_to(crowded, GameId.GUNDAM, run.tables, _generator())
+
+        assert torch.equal(filled.vectors[crowded_row], crowded.vectors[crowded_row])
+        assert torch.equal(filled.key_ids[crowded_row], crowded.key_ids[crowded_row])
+        assert int((filled.key_ids[open_row] == ap).sum()) == 1
+
+    def test_missing_keys_pack_into_the_first_free_slots(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        keys = FixedKeys.of({GameId.GUNDAM: ["ap", "cost"]})
+        fill = AbsentKeysSpec(keys).built(run.context)
+        batch = run.batch(GameId.GUNDAM, extra_slots=0)
+        ap, cost = run.key_id("ap", GameId.GUNDAM), run.key_id("cost", GameId.GUNDAM)
+        assert ap < cost
+
+        # The full card (Zaku) with its cost chunk dropped: it has ap (the
+        # first key), lacks cost (the second) and has one free slot
+        real = batch.weights > 0
+        row = int(torch.nonzero(((batch.key_ids.long() == ap) & real).any(1))[0])
+        weights = batch.weights.clone()
+        weights[row][batch.key_ids[row].long() == cost] = 0.0
+        dropped = ChunkBatch(batch.vectors, weights, batch.key_ids)
+
+        filled = fill.applied_to(dropped, GameId.GUNDAM, run.tables, _generator())
+
+        shown = filled.key_ids[row][filled.weights[row] > 0].tolist()
+        assert shown.count(cost) == 1 and shown.count(ap) == 1
+
+    def test_other_games_are_untouched_and_slots_counted(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        fill = AbsentKeysSpec(_AP).built(run.context)
+        batch = run.batch(GameId.MTG, extra_slots=1)
+
+        assert fill.applied_to(batch, GameId.MTG, run.tables, _generator()) is batch
+        assert fill.added_slots == 1 and not fill.draws_randomly

@@ -40,7 +40,8 @@ class MetricDojoSpec:
     knobs: MetricKnobs = MetricKnobs()
 
     def __post_init__(self) -> None:
-        """Refuse no games, and games other than a single-game source's.
+        """Refuse no games, games other than a single-game source's, and
+        a game the recipe's masked fields do not cover.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming the dojo.
@@ -53,6 +54,9 @@ class MetricDojoSpec:
                 f"dojo {self.name!r}: its metric is {source_game.value}'s, not "
                 f"{sorted(game.value for game in self.games)}"
             )
+        masked = self.recipe.masked
+        if masked is not None:
+            masked.require_covers(self.games, self.name)
 
     @property
     def derived(self) -> bool:
@@ -64,7 +68,8 @@ class MetricDojoSpec:
         metric.<declaration name>) restricted to games, the deck tables
         they name, a head over context.embedding_dim, the dojo.
 
-        Exceptions: ValueError for a chain that does not build, a game
+        Exceptions: ValueError for a chain that does not build (masked
+            fields in a whole-card run), a game
             with no examples in any split, or as the readouts (a constant
             regression label).
 
@@ -73,7 +78,8 @@ class MetricDojoSpec:
             'card_average.mtg'
         """
         # The chains first: a bad chain fails before any data is read
-        chains = context.chain_pair(self.name, (), self.augmentation)
+        task = context.built_chain(self.name, self.recipe.task_specs())
+        chains = context.chain_pair(self.name, task, self.augmentation)
         declaration = self.recipe.declaration
 
         # Its tables (stored), restricted to its games

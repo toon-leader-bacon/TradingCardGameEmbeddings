@@ -67,7 +67,9 @@ the config's chains) use it. It imports `data_refinement`,
   Each selection and edit says whether it `draws_randomly` (a rate of 0
   or 1, a count of 0, a game with one key group, drop, mask, and a dim or
   blend with low == high do not). A non-empty group naming none of its game's keys is
-  refused (so deck groups refuse a whole-card run).
+  refused (so deck groups refuse a whole-card run). `FixedKeysSpec(keys)`
+  always chooses a `FixedKeys`' keys (one group of chance 1 per game), a
+  masked-field dojo's target fields.
 - `chunk_edits.py`: `SelectedEdit(selection, edit)`, the ChunkMod, and
   its spec. Edits: `DropEdit` (weight 0), `DimEdit(low=0.25, high=0.75)`
   (weight times a draw), `MaskEdit` (the key's masked chunk; chunks the
@@ -81,7 +83,17 @@ the config's chains) use it. It imports `data_refinement`,
   per card, up to `high` free slots (weight 0, in slot order) each get a
   chunk of a random lending card, at weight 1; `ANY_GAME` draws a lending
   game per slot (`added_slots` = `high`). A batch of a game that lends
-  nothing is refused with SAME_GAME.
+  nothing is refused with SAME_GAME. `AbsentKeysSpec(keys)` ->
+  `AbsentKeyFill`: per card, each fixed key it has no real chunk of gets
+  the key's masked chunk in a free slot at weight 1 (`added_slots` = the
+  most keys of any game), so after masking every card shows the same
+  masked fields.
+- `fixed_keys.py`: `FixedKeys.of(game -> keys)`, a fixed key set per game
+  (hashable, checked once); `key_ids(tables, game)` is strict: every key
+  must be a run key with a masked chunk in the game's X, else a
+  `ValueError` naming the game and the keys (a renamed key, a whole-card
+  run). `top_level_keys(paths)`: field paths -> the top-level keys whose
+  chunks hold them (the one reduction, also behind `deck_key_groups_for`).
 - `chunk_draws.py`: the draws the mods share (`counts_per_card`,
   `uniform_between`).
 - `deck_masks.py`: each game's deck-defining mask table (`DECK_MASKS`,

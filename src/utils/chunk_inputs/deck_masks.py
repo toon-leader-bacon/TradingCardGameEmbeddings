@@ -17,6 +17,7 @@ from typing import Mapping
 
 from src.schema.card_factory import FieldPath
 from src.schema.game_id import GameId
+from src.utils.chunk_inputs.fixed_keys import top_level_keys
 from src.utils.drop_table import DropTable
 
 FieldPaths = tuple[FieldPath, ...]
@@ -293,6 +294,6 @@ def deck_key_groups_for(game: GameId) -> dict[frozenset[str], float]:
 
     # Each outcome's top-level keys; equal groups add their chances
     for paths, chance in table.outcome_probabilities().items():
-        group = frozenset(str(path[0]) for path in paths)
+        group = top_level_keys(paths)
         result[group] = result.get(group, 0.0) + chance
     return result

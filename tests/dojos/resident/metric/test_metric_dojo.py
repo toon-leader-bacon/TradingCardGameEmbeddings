@@ -15,6 +15,7 @@ from src.dojos.resident.metric.example_shapes import (
     OptionsShape,
     SingleCardShape,
 )
+from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.resident.orders import Groups, Singletons
@@ -38,6 +39,8 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.metric_declaration import MetricDeclaration
 from src.schema.game_id import GameId
 from src.schema.splits import Split
+from src.utils.chunk_inputs.chunk_edits import SelectedEdit
+from src.utils.chunk_inputs.chunk_slot_mods import AbsentKeyFill
 from tests.dojos.resident.contrastive.contrastive_fakes import OWN_TIER_ROWS, draws
 from tests.dojos.resident.metric.metric_dojo_fakes import MTG, MetricFixture, embeddings
 
@@ -50,7 +53,9 @@ def fixture(tmp_path: Path) -> MetricFixture:
     return MetricFixture(tmp_path)
 
 
-def _card_dojo(fixture: MetricFixture, **knobs: object) -> MetricDojo:
+def _card_dojo(
+    fixture: MetricFixture, masked: MaskedFields | None = None, **knobs: object
+) -> MetricDojo:
     """Each MTG card labelled with its row number."""
     frame = pd.DataFrame(
         {
@@ -66,7 +71,9 @@ def _card_dojo(fixture: MetricFixture, **knobs: object) -> MetricDojo:
         ByCardTier(),
         "card",
     )
-    return fixture.dojo(declaration, SingleCardShape("card"), **knobs)
+    return fixture.dojo(
+        declaration, SingleCardShape("card"), frozenset({MTG}), masked, **knobs
+    )
 
 
 class TestSingleCard:
@@ -381,3 +388,27 @@ class TestTwoGames:
         dojo = _two_game_dojo(fixture)
         used = dojo.card_rows_used(Split.TRAIN)
         assert set(used) == {MTG, GameId.GUNDAM}
+
+
+class TestMaskedFields:
+    def test_the_task_chain_masks_then_fills_on_every_split(
+        self, fixture: MetricFixture
+    ) -> None:
+        masked = MaskedFields.of_paths({MTG: [("rarity",)]})
+
+        (chains,) = _card_dojo(fixture, masked).chain_pairs()
+
+        assert [type(mod) for mod in chains.task] == [SelectedEdit, AbsentKeyFill]
+        assert chains.for_split(Split.TEST) == chains.task
+
+    def test_a_key_the_run_lacks_refuses_the_dojo(self, fixture: MetricFixture) -> None:
+        masked = MaskedFields.of_paths({MTG: [("rarity",), ("colour", 0)]})
+        with pytest.raises(ValueError, match=r"dojo 'card_value.mtg': .*colour"):
+            _card_dojo(fixture, masked)
+
+    def test_a_game_without_masked_fields_is_refused(
+        self, fixture: MetricFixture
+    ) -> None:
+        masked = MaskedFields.of_paths({GameId.GUNDAM: [("ap",)]})
+        with pytest.raises(ValueError, match=r"masks no field of \['mtg'\]"):
+            _card_dojo(fixture, masked)

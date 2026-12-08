@@ -20,6 +20,7 @@ from src.data_refinement.metrics.version_metadata import (
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import NeverReset
 from src.dojos.resident.metric.example_shapes import ExampleShape
+from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
@@ -95,12 +96,14 @@ class MetricFixture:
         declaration: MetricDeclaration,
         shape: ExampleShape,
         games: frozenset[GameId] = frozenset({MTG}),
+        masked: MaskedFields | None = None,
         **knobs: object,
     ) -> MetricDojo:
-        """declaration read through shape on games, built in the context."""
+        """declaration read through shape on games (masking masked),
+        built in the context."""
         spec = MetricDojoSpec(
             f"{declaration.name}.mtg",
-            MetricRecipe(declaration, shape),
+            MetricRecipe(declaration, shape, masked),
             games,
             None,
             NeverReset(),
