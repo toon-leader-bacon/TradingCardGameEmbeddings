@@ -57,12 +57,13 @@ rows never straddle TRAIN and VALIDATION.
 
 - **[`resident/`](resident/README.md)** - the resident dojo contract
   (`ResidentDojo`, orders, residency units, head reset policies) for the
-  resident trainer, and its first dojos, the contrastive ones
-  ([`resident/contrastive/`](resident/contrastive/README.md):
-  `decks.single_card`, `self_pairs.single_card`).
+  resident trainer, and its dojos: the contrastive ones
+  ([`resident/contrastive/`](resident/contrastive/README.md)) and the
+  metric ones ([`resident/metric/`](resident/metric/README.md)).
 - **[`tensor_tables/`](tensor_tables/README.md)** - refined data as
   tensors for the resident dojos: the shared deck tables (`DeckTable`,
-  `DeckTables`, `DeckSourceId`).
+  `DeckTables`, `DeckSourceId`), the table store, and the metric tables
+  (`MetricDeclaration` -> `Tensorizer` -> `SplitTables`).
 - **[`generic/`](generic/README.md)** - the reusable dojo cells, one per
   `(input shape, task shape)`, plus the `DataConstructor`s that feed
   them and the bases per-metric wrappers build on.

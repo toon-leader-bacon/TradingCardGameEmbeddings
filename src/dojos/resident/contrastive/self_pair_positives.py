@@ -18,7 +18,7 @@ import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
-from src.dojos.resident.contrastive.split_tensors import SplitIds
+from src.dojos.resident.split_tensors import SplitIds
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import DojoPart, StageTier

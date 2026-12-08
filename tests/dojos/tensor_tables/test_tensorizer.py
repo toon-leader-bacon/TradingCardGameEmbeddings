@@ -25,6 +25,7 @@ from src.dojos.tensor_tables.metric_declaration import (
     MetricDeclaration,
     MetricSourceSpec,
 )
+from src.dojos.tensor_tables.label_encoding import label_encoding_of
 from src.dojos.tensor_tables.split_tables import SplitTables
 from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
@@ -223,6 +224,13 @@ class TestSources:
         for table in tables.splits.values():
             starts = [span[0] for span in table.game_ranges.values()]
             assert starts == sorted(starts)
+
+        # Restricted to MTG, the statistics are refit
+        mtg = tables.of_games(
+            frozenset({GameId.MTG}), label_encoding_of(FloatLabel("v")).statistics
+        )
+        assert all(set(t.game_ranges) <= {GameId.MTG} for t in mtg.splits.values())
+        assert mtg.statistics.count == mtg.splits[Split.TRAIN].count
 
     def test_a_binder_mismatch_is_refused(self, run: MetricRun, tmp_path: Path) -> None:
         declaration = _card_average(run)

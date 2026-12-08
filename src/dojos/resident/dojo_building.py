@@ -54,6 +54,7 @@ class DojoBuildContext:
         on its first request).
     table_store: the disk cache of stamped tables (shared by every run:
         one entry per name).
+    embedding_dim: the model's card embedding width (heads read it).
     covered_rows: for derived dojos only (None otherwise): per game and
         split, the rows the other dojos' task data covers (host bool
         [rows of the game's card snapshot]).
@@ -72,6 +73,7 @@ class DojoBuildContext:
     chains: Mapping[str, tuple[ChunkModSpec, ...]]
     deck_tables: DeckTables
     table_store: TableStore
+    embedding_dim: int
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
     teachers: "TeacherShelf | None" = None
 

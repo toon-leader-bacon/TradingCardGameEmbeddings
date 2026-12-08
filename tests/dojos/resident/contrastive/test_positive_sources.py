@@ -13,7 +13,7 @@ from src.dojos.resident.contrastive import deck_positives
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
 from src.dojos.resident.contrastive.distinct_draws import distinct_positions
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
-from src.dojos.resident.contrastive.split_tensors import SplitIds
+from src.dojos.resident.split_tensors import SplitIds
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId

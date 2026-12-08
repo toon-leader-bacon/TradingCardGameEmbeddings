@@ -18,7 +18,7 @@ from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
 from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.orders import CardOrder, ChainPair, DojoLoss, StepDraws, TaskT
-from src.dojos.resident.resident_dojo import ResidentFootprint
+from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
@@ -109,7 +109,7 @@ class ContrastiveDojo(Generic[TaskT]):
             >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
             500
         """
-        _require_scoring_request(split, max_examples)
+        require_scoring_request(split, max_examples)
         groups = self._style.groups_for(budget, self._source.per_group)
         if self._source.example_count(split) == 0:
             return iter(())
@@ -216,16 +216,3 @@ class ContrastiveDojo(Generic[TaskT]):
             draw = self._source.draw(split, count, draws)
             yield self._style.order_of(draw, budget, chain, draws.device)
             remaining -= count
-
-
-def _require_scoring_request(split: Split, max_examples: int) -> None:
-    """Raise unless split is VALIDATION or TEST and max_examples >= 1.
-
-    Private helper - single caller is ContrastiveDojo.scoring_orders.
-    Inputs: split, max_examples. Output: none. Side effects: none.
-    Exceptions: ValueError naming the bad input.
-    """
-    if split is Split.TRAIN:
-        raise ValueError("scoring orders are for VALIDATION or TEST, not TRAIN")
-    if max_examples < 1:
-        raise ValueError(f"max_examples must be >= 1, got {max_examples}")

@@ -45,12 +45,8 @@ toward evaluation: attention that ignores context wins it outright.
   draws carry `example_ids` and that answers `holds(example_ids, rows)`
   (does example g hold card row r in any entry). `DeckPositives` is one
   (its example ids are deck ids), which odd one out needs.
-- `split_tensors.py`: `SplitTensors`, a source's own per-split tables
-  (one NamedTuple of tensors per split), pinned on the host for life
-  and moved by `DojoPart` (`DojoPart.splits`); `SplitIds`, one int64
-  table per split (usable deck ids, anchor card rows) with a uniform
-  draw; `drawn_positions`, the uniform with-replacement draw every
-  source's examples come from.
+- `../split_tensors.py` (shared with the metric dojos): `SplitTensors`,
+  `SplitIds` and `drawn_positions`, the sources' per-split tables.
 - `distinct_draws.py`: the device draws per block row. `row_shuffles`
   gives a uniformly random permutation of every row's columns (the
   group styles' shuffles). `distinct_positions` is uniform over

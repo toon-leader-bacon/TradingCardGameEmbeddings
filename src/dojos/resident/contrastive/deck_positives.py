@@ -38,7 +38,7 @@ from src.dojos.resident.contrastive.host_spans import (
     entry_capped_blocks,
     span_positions,
 )
-from src.dojos.resident.contrastive.split_tensors import SplitTensors, drawn_positions
+from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import DojoPart, StageTier

@@ -213,11 +213,29 @@ def padded_segments(
         >>> [s.size for s in padded_segments(chunks, segment_of_6, 8)]
         [6, 2]
     """
-    padding = budget - segment.size
+    return filled_segments(chunks, (segment,), budget)
+
+
+def filled_segments(
+    chunks: GameChunks, segments: tuple[CardSegment, ...], budget: int
+) -> tuple[CardSegment, ...]:
+    """segments, then absent rows of chunks' game up to budget: what an
+    order of several segments fills its budget with.
+
+    Inputs: chunks, segments (their sizes sum to <= budget), budget.
+    Output: tuple of CardSegment (segments, plus one padding segment
+        when they fall short; one segment of absent rows for none).
+    Side effects: allocates the padding on chunks' device.
+    Exceptions: ValueError if the segments exceed budget.
+
+    Example:
+        >>> [s.size for s in filled_segments(chunks, (of_3, of_2), 8)]
+        [3, 2, 3]
+    """
+    used = sum(segment.size for segment in segments)
+    padding = budget - used
     if padding < 0:
-        raise ValueError(
-            f"a segment of {segment.size} rows exceeds the budget {budget}"
-        )
+        raise ValueError(f"segments of {used} rows exceed the budget {budget}")
     if not padding:
-        return (segment,)
-    return (segment, absent_segment(chunks, padding))
+        return segments
+    return segments + (absent_segment(chunks, padding),)

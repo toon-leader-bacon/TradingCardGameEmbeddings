@@ -6,9 +6,8 @@ already on the device. A dojo decides which cards a step needs; the
 trainer decides when and how many, assembles them, runs the model and
 hands each dojo its slice of the embeddings back for its loss. A dojo
 never sees another dojo's cards, and the trainer never sees a dojo's
-task data. The contrastive dojos implement it
-([`contrastive/`](contrastive/README.md)); the metric dojos come later
-(`plans/resident_metric_dojos.md`).
+task data. The contrastive dojos ([`contrastive/`](contrastive/README.md))
+and the metric dojos ([`metric/`](metric/README.md)) implement it.
 
 ## Files
 
@@ -29,7 +28,8 @@ task data. The contrastive dojos implement it
     Unknown sentinel row, no mods, each alone), which fill an order's
     unused positions. `CardAssembler` keeps Unknown rows at zero weight
     whatever a chain does. `padded_segments(chunks, segment, budget)`:
-    a segment followed by the absent rows up to the budget.
+    a segment followed by the absent rows up to the budget;
+    `filled_segments(chunks, segments, budget)` the same for several.
   - `StepDraws(host, device)`: a numpy generator for sizes and
     structure, a torch generator for which rows fill the positions and
     for the mods.
@@ -51,17 +51,27 @@ task data. The contrastive dojos implement it
   segments use; assembly refuses a TRAIN chain that can add more chunks
   to a card than the run's `extra_slots`), `example_count(split)` and
   `card_rows_used(split)` (per game, the rows its task data covers; what
-  derived dojos leave out).
+  derived dojos leave out). `require_scoring_request(split,
+  max_examples)` is the check every `scoring_orders` makes first.
+- `split_tensors.py`: `SplitTensors`, a dojo's own per-split tables (one
+  NamedTuple of tensors per split), pinned on the host for life and
+  moved by `DojoPart` (`DojoPart.splits`); `SplitIds`, one int64 table
+  per split with a uniform draw; `drawn_positions`, the uniform
+  with-replacement draw. Shared by the contrastive positive sources and
+  the metric dojos' labels.
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
-    table_store, covered_rows=None, teachers=None)`: the run's X and card snapshots, the
+    table_store, embedding_dim, covered_rows=None, teachers=None)`: the
+    run's X and card snapshots, the
     assembler's free slots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
     the run's `DeckTables` (a dojo asks it for every deck source it
     reads while it is built, and reports them in `deck_sources()`), and
     the run's `TableStore` (`../tensor_tables/README.md`), where a dojo
-    keeps tables of its own between runs.
+    keeps tables of its own between runs. `embedding_dim` is the
+    model's card embedding width (heads are built over it); `tensorizer`
+    (built on first use) is the run's metric `Tensorizer`.
     `covered_rows` (per
     game and split, host bool over the game's card rows) is set only
     for derived dojos (misfits), built after the others. `teachers`

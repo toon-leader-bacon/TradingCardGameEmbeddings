@@ -32,6 +32,9 @@ from tests.training.resident.resident_fakes import (
 )
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
+# The fake model's embedding width (metric heads read it)
+EMBEDDING_DIM = 8
+
 
 def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
     files = two_games(tmp_path)
@@ -49,6 +52,7 @@ def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
         {"shuffled": (ShuffleChunks(),), "borrowing": (BorrowSpec(1, 2),)},
         DeckTables(CardShelf(tmp_path / "splits"), snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
+        EMBEDDING_DIM,
     )
 
 

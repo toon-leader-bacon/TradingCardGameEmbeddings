@@ -1,11 +1,12 @@
-"""SplitTensors: a positive source's own per-split tables, one NamedTuple
-of tensors per split, moved between tiers by DojoPart (DojoPart.splits:
+"""SplitTensors: a dojo's own per-split tables, one NamedTuple of tensors
+per split, moved between tiers by DojoPart (DojoPart.splits:
 TRAIN_TABLES moves TRAIN's tables, SCORING_TABLES VALIDATION's and
 TEST's together).
 
-Shared by every positive source (SplitIds, the deck and self-pair
-sources' one id table; the teacher neighbour lists) so all of them size
-and move their tables the same way. The host copies stay for life,
+Shared by every contrastive positive source (SplitIds, the deck and
+self-pair sources' one id table; the teacher neighbour lists) and the
+metric dojos' labels, so all of them size and move their tables the
+same way. The host copies stay for life,
 pinned when the device is a GPU. A field that is None (a table a source
 does not keep, such as targets without teacher-KL) stays None.
 """

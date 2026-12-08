@@ -207,3 +207,21 @@ class ResidentDojo(Protocol[TaskT]):
             8021
         """
         ...
+
+
+def require_scoring_request(split: Split, max_examples: int) -> None:
+    """Raise unless a scoring_orders request is valid: split VALIDATION or
+    TEST, max_examples >= 1 (every dojo checks before its first order).
+
+    Inputs: split, max_examples. Output: none. Side effects: none.
+    Exceptions: ValueError naming the bad input.
+
+    Example:
+        >>> require_scoring_request(Split.TRAIN, 10)
+        Traceback (most recent call last):
+        ValueError: scoring orders are for VALIDATION or TEST, not TRAIN
+    """
+    if split is Split.TRAIN:
+        raise ValueError("scoring orders are for VALIDATION or TEST, not TRAIN")
+    if max_examples < 1:
+        raise ValueError(f"max_examples must be >= 1, got {max_examples}")

@@ -15,7 +15,7 @@ import dataclasses
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, NamedTuple, Self
+from typing import Any, Callable, Mapping, NamedTuple, Self
 
 import numpy as np
 
@@ -171,6 +171,39 @@ class SplitTables:
     deck_sources: Mapping[str, Mapping[GameId, DeckSourceId]]
     statistics: LabelStatistics
     report: TensorizeReport
+
+    def of_games(
+        self,
+        games: frozenset[GameId],
+        statistics_of: Callable[[ExampleLabels], LabelStatistics],
+    ) -> "SplitTables":
+        """These tables with only games' examples and deck sources, the
+        TRAIN statistics refit over what is left (the report is kept: it
+        describes the tensorizing).
+
+        Inputs: games, statistics_of (the label's encoding's statistics,
+            label_encoding.LabelEncoding.statistics).
+        Output: SplitTables (self when every game is kept).
+        Side effects: none (new arrays). Exceptions: none.
+
+        Example:
+            >>> tables.of_games(frozenset({GameId.MTG}), encoding.statistics).splits
+        """
+        if all(
+            game in games
+            for table in self.splits.values()
+            for game in table.game_ranges
+        ):
+            return self
+        splits = {
+            split: _of_games(table, games) for split, table in self.splits.items()
+        }
+        deck_sources = {
+            name: {game: source for game, source in by_game.items() if game in games}
+            for name, by_game in self.deck_sources.items()
+        }
+        statistics = statistics_of(splits[Split.TRAIN].labels)
+        return SplitTables(splits, deck_sources, statistics, self.report)
 
     def save(self, path: Path) -> None:
         """Write the tables to the directory path: arrays.npz (every
@@ -441,3 +474,15 @@ def _statistics_of(payload: Any) -> LabelStatistics:
         payload["std"],
         None if weights is None else tuple(float(weight) for weight in weights),
     )
+
+
+def _of_games(table: ExampleTable, games: frozenset[GameId]) -> ExampleTable:
+    """table's examples of games (their ranges are contiguous).
+
+    Private helper - single caller is SplitTables.of_games.
+    Inputs: table, games. Output: ExampleTable. Side effects: none.
+    Exceptions: none.
+    """
+    spans = [span for game, span in table.game_ranges.items() if game in games]
+    ids = [np.arange(start, stop, dtype=np.int64) for start, stop in spans]
+    return table.gathered(np.concatenate(ids) if ids else np.zeros(0, dtype=np.int64))

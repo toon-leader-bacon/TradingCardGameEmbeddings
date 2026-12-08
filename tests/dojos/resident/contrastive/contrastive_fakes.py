@@ -25,6 +25,9 @@ from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT, FakeShelf, deck_
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
+# The fake model's embedding width (metric heads read it)
+EMBEDDING_DIM = 8
+
 # A CPU generator for style calls that draw nothing from it
 GENERATOR = torch.Generator().manual_seed(0)
 
@@ -56,6 +59,7 @@ def build_context(tmp_path: Path) -> DojoBuildContext:
         {"jitter": (ShuffleChunks(),), "plain": ()},
         DeckTables(shelf, snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
+        EMBEDDING_DIM,
     )
 
 

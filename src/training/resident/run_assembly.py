@@ -155,6 +155,7 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         chains=config.chunk_mods,
         deck_tables=deck_tables,
         table_store=TableStore(TABLE_STORE_ROOT),
+        embedding_dim=model.output_dim,
         teachers=_run_teachers(config, shelf),
     )
     dojos = _built_dojos(config.dojos, context)

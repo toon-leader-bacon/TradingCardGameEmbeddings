@@ -126,7 +126,8 @@ class Unmatched(StrEnum):
 
 @dataclass(frozen=True)
 class FloatLabel:
-    """A number per row (regression or binary); a null drops the row."""
+    """A number per row (regression); a null drops the row. A binary
+    label is a ClassLabel of two values."""
 
     column: str
 
@@ -134,7 +135,7 @@ class FloatLabel:
 @dataclass(frozen=True)
 class ClassLabel:
     """One of values per row; another value drops the row or folds into
-    fold_into (one of values)."""
+    fold_into (one of values). Two values make a binary label."""
 
     column: str
     values: tuple[str, ...]
