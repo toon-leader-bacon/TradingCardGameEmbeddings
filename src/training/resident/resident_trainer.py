@@ -902,12 +902,39 @@ class ResidentTrainer:
             if parts.selection.is_new_best(entry, incumbent, names):
                 record = self._saved_best(state, sweep)
                 best = best if record is None else _PhaseBest(record, entry)
+                _log_new_best(parts.selection, entry, record)
 
         try:
             checkpointer.save_latest(*saved, self._plan, reports.resident)
         except Exception:
             logger.error("latest checkpoint save failed", exc_info=True)
         return best
+
+
+def _log_new_best(
+    selection: CheckpointSelection,
+    entry: SelectionEntry,
+    record: CheckpointRecord | None,
+) -> None:
+    """Log a saved best with the selection that chose it and its value.
+
+    Private helper - single caller is ResidentTrainer._checkpointed.
+    Inputs: selection, entry (the chosen round's), record (None: the save
+        failed, nothing logged). Output: none. Side effects: one log line.
+    Exceptions: none.
+    """
+    if record is None:
+        return
+    scalar = selection.scalar
+    score = None if scalar is None else entry.scores.get(scalar)
+    value = "" if score is None else f" = {score:.4f}"
+    logger.info(
+        "new best %s (round %d) by %s%s",
+        record.path,
+        entry.report.round_index,
+        selection.name,
+        value,
+    )
 
 
 def _phase_outcome(

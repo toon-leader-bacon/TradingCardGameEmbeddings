@@ -167,6 +167,17 @@ deck tables (step 5 of `plans/resident_training.md`).
   give (`scalar_names_of`: deck AUC with decks and in the views its rows
   fill, its own groupings' labels) and refuses a set over another card
   snapshot, row count or device than its game's X.
+- `novelty_scoring.py`: `OptionNoveltyScorer(baselines)`, a
+  `RoundScorer` giving each option-pick metric dojo's VALIDATION novelty
+  baseline (`../../dojos/resident/metric/option_novelty.py`) as
+  `novelty.<dojo>.<loss|accuracy|share>`, fixed values computed once,
+  so every swept round's scores hold them beside the dojo losses (never
+  selectable; with share 1 the loss matches the dojo's swept loss in
+  expectation, exactly when the sweep scores the whole split). `option_novelty_scorer_of(dojos, card_snapshots,
+  holdout)`: None when no metric dojo has a baseline.
+- `score_listener.py`: `RoundScoresCsvListener(path)`, a
+  `ResidentRunListener` appending each swept round's scores to a CSV
+  (`phase, round_index, scalar, value`; a run's `scores.csv`).
 - `checkpoint_selection.py`: which swept round becomes a phase's best
   (Strategy over `SelectionEntry(report, scores)`). `DietLossSelection`
   (`diet_loss`, the default): `is_new_best` over the diet dojos.
@@ -223,8 +234,10 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec, built under another holdout, or
   whose TRAIN chain can add more chunks than `extra_slots`, builds the
-  round scorers (each scored game's set from its main deck box, when it
-  has one, and label parquets, moved to the device once), registers
+  round scorers (with `scoring:`, each scored game's set from its main
+  deck box, when it has one, and label parquets, moved to the device
+  once; and the option novelty baselines whenever a metric dojo picks
+  among options), registers
   every head,
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
@@ -394,7 +407,8 @@ its tracker, sampler and ledger. A round is a heartbeat of
    unswept round is swept now (every dojo quarantined included), and
    that sweep no longer updates the tracker.
 6. Round scoring, on a swept round with scorers: the scorers' scalars
-   (logged), every dojo scored at the same weights.
+   (logged, and written to `scores.csv`), every dojo scored at the same
+   weights.
 7. Reports and listeners: the round's `RoundReport` holds the resident
    losses (its `step` is the phase's step attempts); a swept round's
    sweep `RoundReport` and scores ride in the `ResidentRoundRecord`. On CUDA, log
@@ -405,7 +419,8 @@ its tracker, sampler and ledger. A round is a heartbeat of
    selection judges its sweep report and scores (the best is stored
    under its sweep report, so sweeps compare with sweeps); a phase
    whose swept rounds never give the selection's scalar saves no best
-   (a warning). `latest/` every round under the round's report.
+   (a warning); a new best is logged with the selection and its value.
+   `latest/` every round under the round's report.
 9. Reset heads by their policies (after saving, so a checkpoint holds
    the heads its round scored); a reset head gets a fresh optimizer.
 10. Unless the phase ends, the candidates (diet dojos neither SATURATED
@@ -420,7 +435,7 @@ PYTHONPATH=. python scripts/fit_key_statistics.py configs/resident/run.yaml \
     --out data/key_statistics/run.pt --scale-floor 1e-3
 # Assemble everything and stop (nothing written)
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml --check
-# Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv and the checkpoints
+# Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv, scores.csv and the checkpoints
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
     --set run.run_directory=data/runs/resident_2
 ```

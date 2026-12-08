@@ -21,10 +21,11 @@ import torch
 from torch import Tensor, nn
 
 from src.dojos.resident.metric.example_inputs import GameView, card_lists, row_bounds
-from src.dojos.resident.metric.example_shapes import ExampleLayout
+from src.dojos.resident.metric.example_shapes import ExampleLayout, OptionsShape
 from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
+from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
@@ -217,6 +218,28 @@ class MetricDojo:
     def example_count(self, split: Split) -> int:
         """See ResidentDojo: the split's table's count."""
         return self._tables.splits[split].count
+
+    def option_novelty(
+        self, split: Split, novel_rows: Mapping[GameId, np.ndarray]
+    ) -> OptionNovelty | None:
+        """The split's option choice novelty baseline (option_novelty.py),
+        when the dojo picks among options; None otherwise or when no
+        example's answer is a non-TRAIN option.
+
+        Inputs: split; novel_rows (per table game, bool over its card
+            rows: VALIDATION or TEST tier). Output: OptionNovelty or None.
+        Side effects: none.
+        Exceptions: as option_novelty_of.
+
+        Example:
+            >>> dojo.option_novelty(Split.VALIDATION, novel_rows).accuracy
+            0.31
+        """
+        if not isinstance(self._shape, OptionsShape):
+            return None
+        return option_novelty_of(
+            self._tables.splits[split], self._shape.options, novel_rows
+        )
 
     def card_rows_used(self, split: Split) -> Mapping[GameId, np.ndarray]:
         """See ResidentDojo: per game, every card row the shape's inputs

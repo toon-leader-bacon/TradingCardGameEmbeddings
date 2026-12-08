@@ -11,8 +11,9 @@ on the host.
    rows the others cover. Each dojo's deck tables are built on its first
    request. Refuse a dojo whose TRAIN chains need more chunk slots than
    extra_slots.
-4. Build the round scorers over the scored games (config scoring:),
-   their sets moved to the device once.
+4. Build the round scorers: the game embedding suite over the scored
+   games (config scoring:), their sets moved to the device once, and
+   the option novelty baselines of the option-pick metric dojos.
 5. Register every head; size the fixed part (the scorers' device bytes
    included); build the StageManager over the dojos and the deck tables
    they asked for (refusing a dojo that reads a table it never asked
@@ -51,8 +52,14 @@ from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX, deck_box_pat
 from src.training.resident.checkpoint_selection import DietLossSelection
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
+from src.training.resident.novelty_scoring import option_novelty_scorer_of
+from src.training.resident.round_scoring import (
+    GameEmbeddingScorer,
+    RoundScorer,
+    RoundScoring,
+)
 from src.training.resident.order_composition import OrderComposer
+from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
 from src.training.resident.stage_manager import StageManager
@@ -128,12 +135,14 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         plan's seed (model and head initialization); builds dojos; with
         scoring, opens each scored game's main deck snapshot and split
         index, reads the label parquets and copies the scoring sets to
-        the device.
+        the device; reads each option-pick metric dojo's VALIDATION
+        table (its novelty baseline).
     Exceptions: as open_run_tables; ValueError for key statistics that do
         not fit the run, a built dojo another than its spec's or with a
         TRAIN chain needing more than extra_slots, a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
-        not fit X; whatever a dojo's build or a label parquet raises.
+        not fit X; whatever a dojo's build, a label parquet or
+        option_novelty_of raises.
         (ResidentTrainer refuses a selection no scorer can give.)
 
     Example:
@@ -173,7 +182,7 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     dojos = _built_dojos(config.dojos, context)
 
     # The round scorers, then heads, the StageManager and every window
-    scoring = _round_scoring(config, shelf, run_tables)
+    scoring = _round_scoring(config, shelf, run_tables, dojos)
     parts = _trainer_parts(
         config, model, dojos, run_tables, deck_tables.built(), scoring
     )
@@ -181,22 +190,53 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
 
 
 def _round_scoring(
-    config: ResidentRunConfig, shelf: CardShelf, run_tables: RunTables
+    config: ResidentRunConfig,
+    shelf: CardShelf,
+    run_tables: RunTables,
+    dojos: Mapping[str, ResidentDojo[Any]],
 ) -> RoundScoring:
     """The run's round scorers: the game embedding suite over the scored
-    games (none when scoring is off).
+    games (with scoring:), and the option novelty baselines of the
+    option-pick metric dojos (whenever one has a baseline; data only).
 
     Private helper - single caller is assemble_resident_run.
-    Inputs: config, shelf (deck snapshots and split indices), run_tables.
-    Output: RoundScoring.
+    Inputs: config, shelf (deck snapshots and split indices), run_tables,
+        dojos (built).
+    Output: RoundScoring (no scorer: none of either).
     Side effects: opens each scored game's main deck snapshot and split
         index (when the game has a main deck box); reads label parquets;
-        copies the scoring sets to the device.
-    Exceptions: as game_scoring.scoring_set_of and GameEmbeddingScorer.
+        copies the scoring sets to the device; reads the dojos'
+        VALIDATION tables.
+    Exceptions: as game_scoring.scoring_set_of, GameEmbeddingScorer and
+        option_novelty_scorer_of.
     """
-    scoring = config.scoring
-    if scoring is None:
-        return RoundScoring()
+    scorers: list[RoundScorer] = []
+    if config.scoring is not None:
+        scorers.append(
+            _game_embedding_scorer(config.scoring, config, shelf, run_tables)
+        )
+    novelty = option_novelty_scorer_of(
+        dojos, run_tables.card_snapshots, config.plan.holdout
+    )
+    if novelty is not None:
+        scorers.append(novelty)
+    return RoundScoring(scorers)
+
+
+def _game_embedding_scorer(
+    scoring: ScoringConfig,
+    config: ResidentRunConfig,
+    shelf: CardShelf,
+    run_tables: RunTables,
+) -> GameEmbeddingScorer:
+    """The game embedding suite over scoring's games, each set built on
+    the host and moved to X's device once.
+
+    Private helper - single caller is _round_scoring.
+    Inputs: scoring (the section), config, shelf, run_tables.
+    Output: GameEmbeddingScorer. Side effects and exceptions: as
+        _round_scoring's for the scoring sets.
+    """
     holdout = config.plan.holdout
     device = run_tables.tables.device
     sets = []
@@ -214,8 +254,7 @@ def _round_scoring(
         )
         sets.append(scoring_set.moved_to(device))
     assembler = CardAssembler(run_tables.tables, 0)
-    scorer = GameEmbeddingScorer(assembler, sets, config.run.step_budget)
-    return RoundScoring([scorer])
+    return GameEmbeddingScorer(assembler, sets, config.run.step_budget)
 
 
 def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:

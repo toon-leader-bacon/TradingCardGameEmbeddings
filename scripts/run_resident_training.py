@@ -5,7 +5,8 @@
 Reads, overrides (--set key.path=value) and parses the config, assembles
 the run (X, model, dojos, StageManager: everything is refused here that
 can be), then, unless --check, creates the run directory (the config as
-run, run.log, rounds.csv, checkpoints.csv, checkpoints) and trains.
+run, run.log, rounds.csv, checkpoints.csv, scores.csv (round scores of
+swept rounds), checkpoints) and trains.
 """
 
 import argparse
@@ -37,6 +38,7 @@ from src.training.resident.resident_checkpointer import DirectoryResidentCheckpo
 from src.training.resident.resident_run_config import parse_resident_run_config
 from src.training.resident.resident_trainer import ResidentTrainer, TrainerSettings
 from src.training.resident.run_assembly import assemble_resident_run
+from src.training.resident.score_listener import RoundScoresCsvListener
 from src.training.run_directory import (
     create_run_directory,
     require_device,
@@ -46,6 +48,7 @@ from src.training.run_directory import (
 _logger = script_logger(__file__)
 _ROUNDS_CSV_NAME = "rounds.csv"
 _CHECKPOINTS_CSV_NAME = "checkpoints.csv"
+_SCORES_CSV_NAME = "scores.csv"
 
 
 class CommandLine(NamedTuple):
@@ -134,6 +137,7 @@ def main() -> int:
             run.run_directory / _ROUNDS_CSV_NAME,
             run.run_directory / _CHECKPOINTS_CSV_NAME,
         ),
+        RoundScoresCsvListener(run.run_directory / _SCORES_CSV_NAME),
     ]
     checkpointer = DirectoryResidentCheckpointer(run.run_directory, config.model)
     trainer = ResidentTrainer(

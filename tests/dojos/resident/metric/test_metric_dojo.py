@@ -312,6 +312,20 @@ class TestOptions:
         assert loss.baseline.item() == pytest.approx(np.log(3))
         assert torch.isfinite(loss.value)
 
+    def test_novelty_needs_an_options_shape_and_a_novel_answer(
+        self, fixture: MetricFixture
+    ) -> None:
+        rows = 13
+        every_row_novel = {MTG: np.ones(rows, dtype=bool)}
+        none_novel = {MTG: np.zeros(rows, dtype=bool)}
+
+        picks = _pick_dojo(fixture).option_novelty(Split.TRAIN, every_row_novel)
+
+        assert picks is not None and picks.share == 1.0
+        assert picks.loss == pytest.approx(np.log(3))
+        assert _pick_dojo(fixture).option_novelty(Split.TRAIN, none_novel) is None
+        assert _card_dojo(fixture).option_novelty(Split.TRAIN, every_row_novel) is None
+
     def test_a_context_is_one_unit_after_the_options(
         self, fixture: MetricFixture
     ) -> None:

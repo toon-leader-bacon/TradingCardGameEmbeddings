@@ -55,6 +55,19 @@ built (never cached).
   `("attacks", i, "cost")` masks `attacks`). A key the run cannot mask (a
   renamed key, a whole-card run) refuses the dojo with its name.
 - `metric_dojo.py`: `MetricDojo` and `GameParts(chunks, deck_tables)`.
+  `option_novelty(split, novel_rows)` gives an options pick's novelty
+  baseline (None for another shape).
+- `option_novelty.py`: the option choice novelty baseline. On VALIDATION
+  and TEST a pick anchored on its answer always answers with a
+  never-trained card while most decoys are TRAIN cards, so picking the
+  unfamiliar option alone scores. `option_novelty_of(table, options,
+  novel_rows) -> OptionNovelty(covered_count, share, loss, accuracy)`:
+  a predictor uniform over an example's novel options (VALIDATION or
+  TEST tier, never the Unknown row), over the examples whose answer is
+  novel (`share` of the split; 1 for a pick split by its answer, where
+  it matches the dojo's swept loss in expectation, exactly when the
+  sweep scores the whole split), loss mean log(k) and accuracy mean
+  1/k; None when no answer is novel.
 - `example_inputs.py`: an input as card lists on the host.
   `card_lists(column, table, view)`: a card is a list of one, a list is
   itself, a deck its entries on the split (`Placeholder`: every entry,
@@ -147,12 +160,6 @@ belong to no unit.
 `card_rows_used(split)` is every card row the shape's inputs of the
 split's examples read (deck entries visible on the split; the Unknown row never
 counts), expanded in blocks of about 4M bounded rows.
-
-Not yet: the option choice readout's novelty baseline (the score of
-picking uniformly among non-TRAIN options) waits for the scoring plug-in
-(`plans/holdout_and_scoring.md`), since `DojoLoss` has no extra channel;
-the deck card mask metrics are unregistered
-(`plans/resident_metric_followups.md`).
 
 ## How to run
 
