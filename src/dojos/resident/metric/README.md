@@ -87,8 +87,17 @@ built (never cached).
   named their metric (38 masked-field, 30 card, 24 deck); the two deck
   card mask metrics are left out, since their label names the masked
   card and a held-out hero's class never occurs on TRAIN.
-  `registered_recipes.py` is `METRIC_RECIPES`, which the resident dojo
-  catalog offers as kinds.
+  `hand_written_recipes.py` spells out the 14 wrappers no family
+  covers: cross-game rarity tiers (a multi-game file, each game's rarity
+  masked, OTHER dropped), Dominion set (nothing to mask) and cost,
+  dense per-bucket vectors (`MaskedVectorLabel` by list position: FaB
+  hero and Gwent faction inclusion, 17lands take rate by pick number),
+  StS2 character distribution, 17lands pack and pool picks (split by the
+  picked card's tier), 17lands combat outcome (attackers against
+  blockers, an empty blocker list kept; split by draft) and the four
+  StS2 run picks (deck as context; split by run, the card reward may
+  skip). `registered_recipes.py` is `METRIC_RECIPES` (106), which the
+  resident dojo catalog offers as kinds.
 - `metric_task.py`: `MetricTask`, an order's device task data (example
   ids, each row's unit, -1 for padding, units' examples and roles, the
   pair swaps); `LabelTensors(values, mask)`.
@@ -141,9 +150,8 @@ counts), expanded in blocks of about 4M bounded rows.
 Not yet: the option choice readout's novelty baseline (the score of
 picking uniformly among non-TRAIN options) waits for the scoring plug-in
 (`plans/holdout_and_scoring.md`), since `DojoLoss` has no extra channel;
-the object path's hand-written metric dojos (cross-game rarity tiers,
-Dominion's set and cost, conditioned inclusion, the 17lands draft and
-combat dojos, the StS2 run picks) are not ported yet.
+the deck card mask metrics are unregistered
+(`plans/resident_metric_followups.md`).
 
 ## How to run
 

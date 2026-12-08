@@ -213,17 +213,21 @@ class DistributionLabel:
 
 @dataclass(frozen=True)
 class MaskedVectorLabel:
-    """Parallel bucket index, count and value lists per row: a vector of
-    size values, observed where a bucket has at least min_sample_count
-    samples (its value from values_column; unobserved positions are 0
-    and masked); a bucket index outside [0, size) is ignored, and a row
-    with no observed bucket is dropped."""
+    """Parallel value, count and (optional) bucket index lists per row: a
+    vector of size values, observed where a bucket has at least
+    min_sample_count samples (its value from values_column; unobserved
+    positions are 0 and masked); a bucket index outside [0, size) is
+    ignored, and a row with no observed bucket is dropped.
 
-    buckets_column: str
-    counts_column: str
+    buckets_column: each entry's bucket; None: an entry's list position
+    is its bucket (a dense per-bucket list).
+    """
+
     values_column: str
+    counts_column: str
     size: int
     min_sample_count: int
+    buckets_column: str | None = None
 
     def __post_init__(self) -> None:
         """Refuse size < 1 and min_sample_count < 1.

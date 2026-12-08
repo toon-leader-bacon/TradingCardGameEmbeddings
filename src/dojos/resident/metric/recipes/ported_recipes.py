@@ -7,7 +7,7 @@ metric class. A 17lands metric reads its all-data slice file, which the
 Not registered: the deck card mask metrics (FaB hero, Gwent leader
 masked from a deck). Their label names the masked card itself, so under
 the card tier rule a held-out hero's class never occurs on TRAIN
-(plans/resident_metric_dojos.md); deck_card_mask_recipe builds them.
+(plans/resident_metric_followups.md); deck_card_mask_recipe builds them.
 """
 
 from src.data_refinement.metrics.cardvault_fabtcg import (

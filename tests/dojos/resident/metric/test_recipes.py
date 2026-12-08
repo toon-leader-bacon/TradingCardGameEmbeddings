@@ -6,10 +6,18 @@ from typing import ClassVar
 import pyarrow as pa
 import pytest
 
+from src.data_refinement.metrics.cross_game.rarity.translator_tables import (
+    RARITY_TRANSLATORS,
+)
 from src.dojos.resident.metric.example_shapes import (
     DeckShape,
+    GroupPairShape,
     OptionsShape,
     SingleCardShape,
+)
+from src.dojos.resident.metric.recipes.hand_written_recipes import (
+    PickColumns,
+    pick_recipe,
 )
 from src.dojos.resident.metric.recipes.recipe_families import (
     BINARY_VALUES,
@@ -31,9 +39,11 @@ from src.dojos.tensor_tables.column_encoding import string_values_of
 from src.dojos.tensor_tables.columns import (
     ByCardTier,
     ByDeck,
+    ByGroupColumn,
     ClassLabel,
     DeckColumn,
     FloatLabel,
+    MaskedVectorLabel,
     MultiHotLabel,
     PickIndexLabel,
 )
@@ -144,20 +154,22 @@ class TestFamilies:
 
 class TestRegistered:
     def test_every_port_is_registered_under_its_game(self) -> None:
-        assert len(METRIC_RECIPES) == 92
+        assert len(METRIC_RECIPES) == 92 + 14
         for name, recipe in METRIC_RECIPES.items():
             assert name == recipe.declaration.name
             game = recipe.declaration.source.game
-            assert game is not None and name.startswith(f"{game.value}.")
+            prefix = "cross_game" if game is None else game.value
+            assert name.startswith(f"{prefix}.")
 
     def test_masked_recipes_cover_their_game(self) -> None:
         masked = [r for r in METRIC_RECIPES.values() if r.masked is not None]
 
-        assert len(masked) == 38
+        assert len(masked) == 38 + 2
         for recipe in masked:
             game = recipe.declaration.source.game
-            assert game is not None and recipe.masked is not None
-            assert recipe.masked.keys.games == {game}
+            if game is not None:
+                assert recipe.masked is not None
+                assert recipe.masked.keys.games == {game}
 
     def test_deck_card_masks_are_not_registered(self) -> None:
         assert "gwent.leader_masked_from_deck" not in METRIC_RECIPES
@@ -167,3 +179,61 @@ class TestRegistered:
         assert {"mtg.tutor_target_rate", "mtg.replay_tutor_target_rate"} <= set(
             METRIC_RECIPES
         )
+
+
+class TestHandWritten:
+    def test_rarity_tiers_span_games_and_mask_each(self) -> None:
+        recipe = METRIC_RECIPES["cross_game.rarity_tier"]
+
+        assert recipe.declaration.source.game_column == "source_game"
+        assert recipe.masked is not None
+        assert recipe.masked.keys.games == set(RARITY_TRANSLATORS)
+        label = recipe.declaration.label
+        assert isinstance(label, ClassLabel) and "other" not in label.values
+
+    def test_dense_vectors_have_no_bucket_column(self) -> None:
+        for name in (
+            "flesh_and_blood.hero_conditioned_inclusion",
+            "gwent.faction_conditioned_inclusion",
+            "mtg.pick_number_decay_curve",
+        ):
+            label = METRIC_RECIPES[name].declaration.label
+            assert isinstance(label, MaskedVectorLabel) and label.buckets_column is None
+
+    def test_the_card_reward_skips_and_splits_by_run(self) -> None:
+        recipe = METRIC_RECIPES["slay_the_spire_2.card_reward_pick"]
+
+        label = recipe.declaration.label
+        assert isinstance(label, PickIndexLabel) and label.can_skip
+        assert recipe.declaration.split_rule == ByGroupColumn("run_id")
+        assert recipe.shape == OptionsShape("options", "context")
+
+    def test_a_pool_may_be_empty(self) -> None:
+        recipe = METRIC_RECIPES["mtg.pool_conditioned_pick"]
+
+        context = recipe.declaration.inputs[1]
+        assert context.name == "context" and context.min_cards == 0
+        assert isinstance(recipe.declaration.split_rule, ByCardTier)
+
+    def test_combat_pairs_attackers_with_blockers(self) -> None:
+        recipe = METRIC_RECIPES["mtg.attacker_blocker_combat_outcome"]
+
+        assert recipe.shape == GroupPairShape("attackers", "blockers")
+        attackers, blockers = recipe.declaration.inputs
+        assert attackers.min_cards == 1 and blockers.min_cards == 0
+        assert recipe.declaration.split_rule == ByGroupColumn("draft_id")
+
+    def test_the_dominion_set_masks_nothing(self) -> None:
+        assert METRIC_RECIPES["dominion.set_mask"].masked is None
+        assert METRIC_RECIPES["dominion.cost_regression"].masked is not None
+
+    def test_a_pick_recipe_reads_its_columns(self) -> None:
+        recipe = pick_recipe(
+            GameId.MTG,
+            MetricFile(Path("p.parquet"), "p"),
+            PickColumns("o", "k"),
+            ByCardTier(),
+        )
+
+        assert recipe.declaration.label == PickIndexLabel("k", "options")
+        assert recipe.shape == OptionsShape("options", None)

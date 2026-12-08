@@ -10,7 +10,8 @@ second spelling.
   masked_multi_label_recipe: a card (nocab_uuid), its field and the
   fields that give it away masked -> the field (one of LABEL_VALUES, a
   number, a subset of LABEL_VALUES); split by card tier.
-- card_average_recipe: a card -> LABEL_COLUMN (a number); card tier.
+- card_label_recipe: a card, maybe with fields masked -> any label;
+  card_average_recipe: a card -> LABEL_COLUMN (a number); card tier.
 - deck_label_recipe, deck_class_recipe: a deck (deck_uuid) ->
   LABEL_COLUMN (a number or a bool; one of LABEL_VALUES); split by deck.
 - deck_card_mask_recipe: a deck less its target card -> the target's
@@ -223,15 +224,35 @@ def card_average_recipe(
         >>> card_average_recipe(M, GameId.SLAY_THE_SPIRE_2, file_of(M)).declaration.name
         'slay_the_spire_2.card_win_rate'
     """
+    return card_label_recipe(game, file, FloatLabel(metric.LABEL_COLUMN))
+
+
+def card_label_recipe(
+    game: GameId,
+    file: MetricFile,
+    label: LabelColumn,
+    masked: MaskedFields | None = None,
+) -> MetricRecipe:
+    """A card (nocab_uuid) -> label; split by its tier. The single-card
+    factory the other card families build on.
+
+    Inputs: game, file (MetricFile), label, masked (None: nothing on the
+        card gives the label away).
+    Output: MetricRecipe "<game>.<file name>". Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> card_label_recipe(GameId.DOMINION, file_of(SetMaskMetric), FloatLabel("x")).masked
+    """
     declaration = MetricDeclaration(
         recipe_name(game, file.name),
         MetricSourceSpec(file.path, game),
         (_card_input("nocab_uuid"),),
-        FloatLabel(metric.LABEL_COLUMN),
+        label,
         ByCardTier(),
         "card",
     )
-    return MetricRecipe(declaration, SingleCardShape("card"))
+    return MetricRecipe(declaration, SingleCardShape("card"), masked)
 
 
 def deck_label_recipe(
@@ -283,7 +304,7 @@ def deck_card_mask_recipe(metric: type[VocabularyGameFileMetricClass]) -> Metric
     Where the label names the target itself (a hero, a leader), a
     VALIDATION or TEST target's class never occurs on TRAIN, so such a
     recipe cannot learn its held-out examples (not registered for that
-    reason; plans/resident_metric_dojos.md).
+    reason; plans/resident_metric_followups.md).
 
     Inputs: metric (class). Output: MetricRecipe. Side effects: none.
     Exceptions: as ClassLabel (no values).
@@ -364,17 +385,9 @@ def _masked_field_recipe(
     Inputs: metric, label, extra_paths. Output: MetricRecipe.
     Side effects: none. Exceptions: as MaskedFields.of_paths.
     """
-    game, path = metric.SOURCE_GAME, metric.DEFAULT_OUTPUT_PATH
-    declaration = MetricDeclaration(
-        recipe_name(game, path.stem),
-        MetricSourceSpec(path, game),
-        (_card_input("nocab_uuid"),),
-        label,
-        ByCardTier(),
-        "card",
-    )
+    game = metric.SOURCE_GAME
     masked = MaskedFields.of_paths({game: [(metric.MASKED_FIELD[-1],), *extra_paths]})
-    return MetricRecipe(declaration, SingleCardShape("card"), masked)
+    return card_label_recipe(game, file_of(metric), label, masked)
 
 
 def _deck_label_recipe(

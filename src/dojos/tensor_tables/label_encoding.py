@@ -322,20 +322,19 @@ class MaskedVectorEncoding:
             array([12,  9])
         """
         label = self._label
-        offsets, buckets = list_parts_of(batch.column(label.buckets_column))
-        for other in (label.counts_column, label.values_column):
+        offsets, value_entries = list_parts_of(batch.column(label.values_column))
+        others = [label.counts_column]
+        if label.buckets_column is not None:
+            others.append(label.buckets_column)
+        for other in others:
             other_offsets, _ = list_parts_of(batch.column(other))
             if not np.array_equal(offsets, other_offsets):
-                raise ValueError(
-                    f"{other!r} does not parallel {label.buckets_column!r}"
-                )
-        bucket_values = np.nan_to_num(float_values_of(buckets), nan=-1.0).astype(
-            np.int64
-        )
+                raise ValueError(f"{other!r} does not parallel {label.values_column!r}")
+        bucket_values = _bucket_indices(batch, label, offsets)
         counts = np.nan_to_num(
             float_values_of(list_parts_of(batch.column(label.counts_column))[1])
         )
-        values = float_values_of(list_parts_of(batch.column(label.values_column))[1])
+        values = float_values_of(value_entries)
 
         # The observed entries, scattered into each row's vector
         observed = (
@@ -560,3 +559,20 @@ def _summed_statistics(labels: ExampleLabels) -> LabelStatistics:
     return LabelStatistics(
         len(labels.values), None, None, tuple(float(s) for s in sums)
     )
+
+
+def _bucket_indices(
+    batch: pa.RecordBatch, label: MaskedVectorLabel, offsets: np.ndarray
+) -> np.ndarray:
+    """Each list entry's bucket: its buckets_column value (null: -1, out of
+    range), or its position in its list when there is no such column.
+
+    Private helper - single caller is MaskedVectorEncoding.encoded.
+    Inputs: batch, label, offsets (the value lists' CSR offsets).
+    Output: int64 [entries]. Side effects: none. Exceptions: none.
+    """
+    if label.buckets_column is None:
+        owners = entries_of_lists(offsets)
+        return np.arange(len(owners), dtype=np.int64) - offsets[owners].astype(np.int64)
+    buckets = list_parts_of(batch.column(label.buckets_column))[1]
+    return np.nan_to_num(float_values_of(buckets), nan=-1.0).astype(np.int64)

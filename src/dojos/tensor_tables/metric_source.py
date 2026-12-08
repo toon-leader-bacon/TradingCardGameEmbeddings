@@ -179,7 +179,10 @@ def _label_columns(label: LabelColumn) -> list[str]:
         case DistributionLabel():
             return [label.classes_column, label.probabilities_column]
         case MaskedVectorLabel():
-            return [label.buckets_column, label.counts_column, label.values_column]
+            columns = [label.values_column, label.counts_column]
+            return columns + (
+                [] if label.buckets_column is None else [label.buckets_column]
+            )
         case PickIndexLabel():
             return [label.pick_column]
         case _:

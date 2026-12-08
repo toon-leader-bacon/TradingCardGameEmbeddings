@@ -7,8 +7,8 @@ index, where a card's uuid becomes a card snapshot row; the table
 store, a disk cache of stamped tables that dojos keep between runs; and
 the metric tables: a metric file's columns, declared once, tensorized
 into typed per-split tables (`MetricDeclaration` -> `Tensorizer` ->
-`SplitTables`). The metric dojos that read them are the next slice of
-`plans/resident_metric_dojos.md`.
+`SplitTables`). The metric dojos that read them are in
+`src/dojos/resident/metric/`.
 
 ## Files
 
@@ -67,7 +67,7 @@ into typed per-split tables (`MetricDeclaration` -> `Tensorizer` ->
   (`MissingCardPolicy`): `DropExample`, `DropCard`, `Placeholder`.
   Labels (`LabelColumn`): `FloatLabel`, `ClassLabel` (`Unmatched` drop or
   fold), `BucketedClassLabel`, `MultiHotLabel`, `DistributionLabel`,
-  `MaskedVectorLabel` (buckets, counts and values columns),
+  `MaskedVectorLabel` (values and counts columns, and a buckets column or list positions),
   `PickIndexLabel` (`can_skip`, `many`, `min_options`). Split rules
   (`SplitRule`): `ByCardTier`, `ByRow(seed)`, `ByDeck(input)`,
   `ByGroupColumn(column)`. Each refuses its own impossible values.

@@ -183,7 +183,9 @@ class TestLabels:
         assert encoded.labels.values[0].tolist() == pytest.approx([0.4, 0.6])
 
     def test_masked_vectors_keep_buckets_with_enough_samples(self) -> None:
-        label = MaskedVectorLabel("b", "n", "v", size=3, min_sample_count=5)
+        label = MaskedVectorLabel(
+            "v", "n", size=3, min_sample_count=5, buckets_column="b"
+        )
         batch = _batch(
             b=[[0, 2, 7], [1]], n=[[5, 9, 9], [1]], v=[[0.5, 0.25, 1.0], [0.1]]
         )
@@ -192,6 +194,17 @@ class TestLabels:
         assert encoded.labels.mask is not None
         assert encoded.labels.mask[0].tolist() == [True, False, True]
         assert encoded.labels.values[0].tolist() == [0.5, 0.0, 0.25]
+
+    def test_dense_masked_vectors_bucket_by_list_position(self) -> None:
+        label = MaskedVectorLabel("v", "n", size=2, min_sample_count=5)
+        batch = _batch(
+            n=[[5, 1, 9], [9, 6], [1]], v=[[0.5, 0.25, 1.0], [None, 0.75], [0.1]]
+        )
+        encoded = label_encoding_of(label).encoded(batch, {}, NO_CONTEXT)
+        assert encoded.source_rows.tolist() == [0, 1]
+        assert encoded.labels.mask is not None
+        assert encoded.labels.mask.tolist() == [[True, False], [False, True]]
+        assert encoded.labels.values.tolist() == [[0.5, 0.0], [0.0, 0.75]]
 
     def test_picks_index_the_options_and_fan_out(self, run: MetricRun) -> None:
         context = _context(run)

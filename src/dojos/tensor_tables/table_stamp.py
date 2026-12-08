@@ -2,7 +2,7 @@
 
 The TableStore (table_store.py) keeps a table only while its stamp
 equals the run's; any difference rebuilds. Metric tables
-(resident_metric_dojos.md) and contrastive dojos' own tables (teacher
+(src/dojos/resident/metric/) and contrastive dojos' own tables (teacher
 neighbours, staple frequencies) share it, so it has its own module.
 """
 
