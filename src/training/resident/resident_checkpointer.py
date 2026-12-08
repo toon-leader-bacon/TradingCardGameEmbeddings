@@ -6,7 +6,10 @@ replace_directory (a crash never leaves a half-written one). Retention as
 the object trainer: `<phase>_round<NNNN>/` holds the phase's best round
 (a new best deletes the previous one);
 `latest/` also holds state.pt (the encoder optimizer's state, every dojo
-head's weights and every head optimizer's state). No resume in v1.
+head's weights and every head optimizer's state). No resume in v1. Every
+checkpoint records the games trained so far: the games of the diet dojos
+of every phase up to and including the round's, less the held-out games
+(a dojo may read one, but it has no TRAIN rows to train on).
 """
 
 from pathlib import Path
@@ -16,6 +19,7 @@ import torch
 
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.schema.game_id import GameId
 from src.training.plan import TrainingPlan
 from src.training.recording.checkpoint_directories import PhaseBests, round_directory
 from src.utils.directory_swap import replace_directory
@@ -70,15 +74,22 @@ class DirectoryResidentCheckpointer:
     """Writes checkpoints under a run directory, with the run's model
     spec (so the saved spec is the one the model was built from)."""
 
-    def __init__(self, run_directory: Path, spec: ChunkedModelSpec) -> None:
-        """Inputs: run_directory (exists), spec (the config's model:).
+    def __init__(
+        self,
+        run_directory: Path,
+        spec: ChunkedModelSpec,
+        dojo_games: Mapping[str, frozenset[GameId]],
+    ) -> None:
+        """Inputs: run_directory (exists), spec (the config's model:),
+            dojo_games (each dojo's games, every diet dojo included).
         Output: none (constructor). Side effects: none. Exceptions: none.
 
         Example:
-            >>> DirectoryResidentCheckpointer(config.run.run_directory, config.model)
+            >>> DirectoryResidentCheckpointer(run.run_directory, config.model, dojo_games)
         """
         self._run_directory = run_directory
         self._spec = spec
+        self._dojo_games = dict(dojo_games)
         self._bests = PhaseBests()
 
     def save(
@@ -103,7 +114,7 @@ class DirectoryResidentCheckpointer:
             >>> record = checkpointer.save(model, heads, dojos, optimizer, plan, report)
         """
         directory = round_directory(self._run_directory, report)
-        self._write(directory, model, plan, state=None)
+        self._write(directory, model, plan, report.phase, state=None)
         self._bests.replace(report.phase, directory)
         return _record_of(directory, report)
 
@@ -126,7 +137,7 @@ class DirectoryResidentCheckpointer:
         """
         directory = self._run_directory / LATEST_DIRECTORY
         state = _training_state(heads, dojos, optimizer)
-        self._write(directory, model, plan, state)
+        self._write(directory, model, plan, report.phase, state)
         return _record_of(directory, report)
 
     def _write(
@@ -134,24 +145,47 @@ class DirectoryResidentCheckpointer:
         directory: Path,
         model: ChunkedCardModel,
         plan: TrainingPlan,
+        phase: str,
         state: dict[str, Any] | None,
     ) -> None:
         """Write the checkpoint through replace_directory.
 
         Private helper - consumers are save and save_latest.
-        Inputs: directory, model, plan (its holdout), state (state.pt's
-            contents, or None). Output: none.
+        Inputs: directory, model, plan (its holdout and phases), phase (the
+            round's), state (state.pt's contents, or None). Output: none.
         Side effects: replaces directory. Exceptions: OSError (the staging
             directory is removed; directory is left as it was unless the
             final swap fails).
         """
 
+        trained = _trained_games(plan, phase, self._dojo_games)
+
         def write(staging: Path) -> None:
-            save_chunked_model(staging, model, self._spec, plan.holdout)
+            save_chunked_model(staging, model, self._spec, plan.holdout, trained)
             if state is not None:
                 torch.save(state, staging / STATE_FILE)
 
         replace_directory(directory, write)
+
+
+def _trained_games(
+    plan: TrainingPlan, phase: str, dojo_games: Mapping[str, frozenset[GameId]]
+) -> frozenset[GameId]:
+    """The games of the diet dojos of plan's phases up to and including
+    phase, less plan.holdout's held-out games (never trained on).
+
+    Private helper - single caller is DirectoryResidentCheckpointer._write.
+    Inputs: plan, phase (one of its phases), dojo_games.
+    Output: frozenset. Side effects: none.
+    Exceptions: KeyError for a diet dojo dojo_games lacks; ValueError for
+        a phase the plan lacks.
+    """
+    names = [p.name for p in plan.phases]
+    if phase not in names:
+        raise ValueError(f"phase {phase!r} is not in the plan")
+    phases = plan.phases[: names.index(phase) + 1]
+    read = {game for p in phases for name in p.dojo_names for game in dojo_games[name]}
+    return frozenset(read - plan.holdout.held_out_games)
 
 
 def _training_state(

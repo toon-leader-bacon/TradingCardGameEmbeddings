@@ -24,6 +24,7 @@ from pathlib import Path
 from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
+from src.schema.splits import Split
 from src.training.config_parsing.config_section import ConfigSection, construct_at
 from src.training.config_parsing.plan_parsing import parse_game
 from src.training.resident.checkpoint_selection import (
@@ -89,17 +90,8 @@ def parse_scoring(
     _require_scorable(games, allowed, holdout, section.location_of("games"))
 
     # The decks, the labels and the selection over them
-    decks_section = section.optional_section("decks")
-    decks = construct_at(
-        decks_section.where,
-        lambda: EvaluationDeckSpec(
-            decks_section.optional("count", int, DEFAULT_SCORING_DECKS.count),
-            decks_section.optional("seed", int, DEFAULT_SCORING_DECKS.seed),
-            decks_section.optional("min_cards", int, DEFAULT_SCORING_DECKS.min_cards),
-        ),
-    )
-    decks_section.reject_unread_keys()
-    labels = _parsed_labels(section, games)
+    decks = parse_deck_sample(section)
+    labels = parse_label_sources(section, games)
     groupings = {
         game: {label.grouping for label in labels if label.game is game}
         for game in games
@@ -127,7 +119,9 @@ def _require_scorable(
     """
     if not games:
         raise ValueError(f"{where}: round scoring needs a game")
-    test = games & holdout.test_games
+    test = {
+        game for game in games if Split.VALIDATION not in holdout.scored_splits(game)
+    }
     if test:
         raise ValueError(
             f"{where}: {sorted(g.value for g in test)} are TEST-tier held-out games, "
@@ -141,16 +135,45 @@ def _require_scorable(
         )
 
 
-def _parsed_labels(
+def parse_deck_sample(section: ConfigSection) -> EvaluationDeckSpec:
+    """section's optional `decks: {count, seed, min_cards}` (defaults:
+    DEFAULT_SCORING_DECKS). Shared with final_check_parsing.
+
+    Inputs: section (the one holding `decks:`). Output: EvaluationDeckSpec.
+    Side effects: marks keys read.
+    Exceptions: ValueError naming the location for a bad value or an
+        unread key.
+
+    Example:
+        >>> parse_deck_sample(section).count
+        512
+    """
+    decks_section = section.optional_section("decks")
+    result = construct_at(
+        decks_section.where,
+        lambda: EvaluationDeckSpec(
+            decks_section.optional("count", int, DEFAULT_SCORING_DECKS.count),
+            decks_section.optional("seed", int, DEFAULT_SCORING_DECKS.seed),
+            decks_section.optional("min_cards", int, DEFAULT_SCORING_DECKS.min_cards),
+        ),
+    )
+    decks_section.reject_unread_keys()
+    return result
+
+
+def parse_label_sources(
     section: ConfigSection, games: frozenset[GameId]
 ) -> tuple[LabelSource, ...]:
-    """section's label entries, each of a scored game, no (game, grouping)
-    twice.
+    """section's optional `labels:` entries, each of one of games, no
+    (game, grouping) twice. Shared with final_check_parsing.
 
-    Private helper - single caller is parse_scoring.
     Inputs: section, games (the scored ones). Output: tuple.
     Side effects: marks keys read.
     Exceptions: as _parse_label; ValueError naming the repeated pair.
+
+    Example:
+        >>> parse_label_sources(section, frozenset({GameId.GWENT}))[0].grouping
+        'faction'
     """
     result: list[LabelSource] = []
     seen: set[tuple[GameId, str]] = set()
@@ -168,7 +191,7 @@ def _parsed_labels(
 def _label_sections(section: ConfigSection) -> list[ConfigSection]:
     """section's label entries (none when absent).
 
-    Private helper - single caller is _parsed_labels.
+    Private helper - single caller is parse_label_sources.
     Inputs: section. Output: list. Side effects: marks the key read.
     Exceptions: ValueError for a non-list.
     """
@@ -178,7 +201,7 @@ def _label_sections(section: ConfigSection) -> list[ConfigSection]:
 def _parse_label(entry: ConfigSection, games: frozenset[GameId]) -> LabelSource:
     """One `{game, grouping, parquets}` entry -> LabelSource of a scored game.
 
-    Private helper - single caller is _parsed_labels.
+    Private helper - single caller is parse_label_sources.
     Inputs: entry, games (the scored ones). Output: LabelSource.
     Side effects: marks keys read.
     Exceptions: ValueError naming the entry for an unknown or unscored

@@ -116,14 +116,25 @@ class TestBuildGameChunks:
         assert chunks.card_chunks.shape[1] == 1
         assert torch.equal(chunks.chunk_key_ids, torch.zeros_like(chunks.chunk_key_ids))
 
-    def test_a_registry_missing_a_key_is_refused(self, tmp_path: Path) -> None:
+    def test_a_registry_holding_some_of_a_games_keys_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
+        partial = KeyRegistry([(GameId.GUNDAM, snapshot.key_texts[0])])
+
+        with pytest.raises(ValueError, match="lacks gundam keys"):
+            build_game_chunks(snapshot, frozen_encoder(), partial, CPU)
+
+    def test_a_game_the_registry_never_saw_has_no_keys(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
         mtg_only = key_registry_of({GameId.MTG: files[GameId.MTG].chunk_snapshot})
 
-        with pytest.raises(ValueError, match="lacks gundam keys"):
-            build_game_chunks(
-                files[GameId.GUNDAM].chunk_snapshot, frozen_encoder(), mtg_only, CPU
-            )
+        chunks = build_game_chunks(
+            files[GameId.GUNDAM].chunk_snapshot, frozen_encoder(), mtg_only, CPU
+        )
+
+        assert torch.equal(chunks.chunk_key_ids, torch.zeros_like(chunks.chunk_key_ids))
+        assert chunks.masked_chunk_ids.tolist() == [chunks.pad_row] * len(mtg_only)
 
 
 class TestChunkTables:
@@ -163,6 +174,21 @@ class TestChunkTables:
 
         with pytest.raises(ValueError, match="another registry"):
             ChunkTables(tables.registry, tables.frozen_stages, {GameId.GUNDAM: foreign})
+
+    def test_build_for_model_keeps_the_models_registry(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        snapshots = {g: f.chunk_snapshot for g, f in files.items()}
+        mtg_only = key_registry_of({GameId.MTG: files[GameId.MTG].chunk_snapshot})
+        encoder = frozen_encoder()
+
+        tables = ChunkTables.build_for_model(snapshots, encoder, mtg_only, CPU)
+
+        assert tables.registry == mtg_only
+        assert tables.frozen_stages == encoder.fingerprint
+        mtg = tables.chunks_of(GameId.MTG)
+        assert bool((mtg.chunk_key_ids[:-1] != KeyRegistry.NO_KEY).any())
+        gundam = tables.chunks_of(GameId.GUNDAM).chunk_key_ids
+        assert torch.equal(gundam, torch.zeros_like(gundam))
 
     def test_no_games_are_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="no games"):

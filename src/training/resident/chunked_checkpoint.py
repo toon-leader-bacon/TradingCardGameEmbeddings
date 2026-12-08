@@ -9,6 +9,8 @@ the directory alone.
                          (text encoder revision included)
     key_registry.json    the KeyRegistry's names, in id order
     holdout.json         the run's HoldoutSpec
+    trained_games.json   the games the diets trained so far (sorted
+                         values): what the final check may score as trained
     whitening_stats.pt   a copy of the run's whitening stats (if any)
     key_statistics.pt    a copy of the run's key statistics (if any)
 
@@ -37,6 +39,7 @@ from src.encoder_model.chunked.key_statistics import KeyStatistics
 from src.encoder_model.feature_cache.frozen_stage_fingerprint import (
     FrozenStageFingerprint,
 )
+from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.training.config_parsing.chunked_model_parsing import (
     model_config_of,
@@ -58,6 +61,7 @@ MODEL_SPEC_FILE = "model_spec.yaml"
 FROZEN_STAGES_FILE = "frozen_stages.json"
 KEY_REGISTRY_FILE = "key_registry.json"
 HOLDOUT_FILE = "holdout.json"
+TRAINED_GAMES_FILE = "trained_games.json"
 WHITENING_STATS_FILE = "whitening_stats.pt"
 KEY_STATISTICS_FILE = "key_statistics.pt"
 
@@ -70,13 +74,15 @@ def save_chunked_model(
     model: ChunkedCardModel,
     spec: ChunkedModelSpec,
     holdout: HoldoutSpec,
+    trained_games: frozenset[GameId],
 ) -> None:
     """Write model's checkpoint files into directory (created if needed;
     existing files of the same names are replaced). The caller stages
     and renames the directory for atomicity.
 
     Inputs: directory, model (built from spec), spec (its stats paths
-        readable now: they are copied), holdout (the run's).
+        readable now: they are copied), holdout (the run's),
+        trained_games (the games its diets trained up to this round).
     Output: none.
     Side effects: creates directory; writes the files listed in the
         module docstring; copies the stats files spec names.
@@ -84,7 +90,7 @@ def save_chunked_model(
         write failure.
 
     Example:
-        >>> save_chunked_model(run_dir / "latest", model, config.model, plan.holdout)
+        >>> save_chunked_model(run_dir / "latest", model, config.model, plan.holdout, games)
     """
     directory.mkdir(parents=True, exist_ok=True)
 
@@ -102,6 +108,32 @@ def save_chunked_model(
         json.dumps(key_name_pairs(model.registry.names())),
     )
     _write_text(directory / HOLDOUT_FILE, holdout.to_json())
+    _write_text(
+        directory / TRAINED_GAMES_FILE,
+        json.dumps(sorted(game.value for game in trained_games)),
+    )
+
+
+def load_trained_games(directory: Path) -> frozenset[GameId]:
+    """The games a checkpoint's diets trained (trained_games.json).
+
+    Inputs: directory (save_chunked_model's). Output: frozenset.
+    Side effects: reads the file.
+    Exceptions: FileNotFoundError; ValueError for a malformed file or an
+        unknown game.
+
+    Example:
+        >>> load_trained_games(Path("runs/x/phase1_round0004"))
+        frozenset({<GameId.MTG: 'mtg'>})
+    """
+    path = directory / TRAINED_GAMES_FILE
+    values = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+        raise ValueError(f"{path}: need a list of game names")
+    try:
+        return frozenset(GameId(value) for value in values)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from error
 
 
 def load_chunked_checkpoint(

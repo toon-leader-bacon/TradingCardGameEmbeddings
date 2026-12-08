@@ -1,9 +1,11 @@
 """ChunkTables: a run's X, every game's GameChunks built by one frozen
 chunk encoder against one KeyRegistry, under one chunker, on one device.
 
-build() is the way to make one: it builds the registry from the games'
-snapshots and each game's X against it, so a GameChunks of another
-registry or other frozen stages cannot get in.
+build() is the way a run makes one: it builds the registry from the
+games' snapshots and each game's X against it, so a GameChunks of
+another registry or other frozen stages cannot get in. build_for_model()
+builds X for a trained model, against the model's registry and frozen
+stages; keys of games the model never saw are NO_KEY.
 """
 
 from dataclasses import dataclass
@@ -36,7 +38,8 @@ _TRAIN_TIER = frozenset({CardTier.TRAIN})
 class ChunkTables:
     """A run's X.
 
-    registry: the run's KeyRegistry (every game's keys).
+    registry: the run's KeyRegistry (every game's keys), or a trained
+        model's (build_for_model: none of a game it never saw).
     frozen_stages: the stages that encoded every table.
     games: game -> its GameChunks (at least one).
     """
@@ -101,6 +104,35 @@ class ChunkTables:
             for game, snapshot in snapshots.items()
         }
         # Read-only, so the checked games cannot change after construction
+        return cls(registry, encoder.fingerprint, MappingProxyType(games))
+
+    @classmethod
+    def build_for_model(
+        cls,
+        snapshots: Mapping[GameId, ChunkSnapshot],
+        encoder: FrozenChunkEncoder,
+        registry: KeyRegistry,
+        device: torch.device,
+    ) -> "ChunkTables":
+        """X for a trained model: each game's X against the model's
+        registry (a game it holds no key of has NO_KEY keys, as on the
+        model's live path), encoded by the model's frozen stages.
+
+        Inputs: snapshots (one chunker: the model's), encoder (the
+            model's), registry (the model's), device.
+        Output: ChunkTables on device, registry the model's.
+        Side effects: as build_game_chunks per game.
+        Exceptions: ValueError if registry holds some but not all of a
+            game's keys, or the snapshots disagree (__post_init__);
+            whatever the encoder raises.
+
+        Example:
+            >>> X = ChunkTables.build_for_model(snapshots, model.encoder, model.registry, device)
+        """
+        games = {
+            game: build_game_chunks(snapshot, encoder, registry, device)
+            for game, snapshot in snapshots.items()
+        }
         return cls(registry, encoder.fingerprint, MappingProxyType(games))
 
     @property

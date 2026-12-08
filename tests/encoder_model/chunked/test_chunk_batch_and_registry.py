@@ -80,6 +80,12 @@ class TestKeyRegistry:
         assert registry.id_of(GameId.MTG, "power") == KeyRegistry.NO_KEY
         assert registry.id_of(GameId.POKEMON, "cost") == KeyRegistry.NO_KEY
 
+    def test_holds_game_names_the_games_with_keys(self) -> None:
+        registry = KeyRegistry(self._NAMES)
+
+        assert registry.holds_game(GameId.MTG) and registry.holds_game(GameId.GUNDAM)
+        assert not registry.holds_game(GameId.POKEMON)
+
     def test_an_empty_registry_holds_only_no_key(self) -> None:
         assert len(KeyRegistry([])) == 1
 

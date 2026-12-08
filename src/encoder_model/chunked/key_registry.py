@@ -32,6 +32,7 @@ class KeyRegistry:
         self._id_of_name = {
             name: key_id for key_id, name in enumerate(self._names, start=1)
         }
+        self._games = frozenset(game for game, _ in self._names)
         if len(self._id_of_name) != len(self._names):
             repeated = sorted(
                 {
@@ -64,6 +65,17 @@ class KeyRegistry:
         Side effects: none. Exceptions: none.
         """
         return self._names
+
+    def holds_game(self, game: GameId) -> bool:
+        """Whether some name is game's (the model's run had game's keys).
+
+        Inputs: game. Output: bool. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> registry.holds_game(GameId.GUNDAM)
+            False
+        """
+        return game in self._games
 
     def __len__(self) -> int:
         """K: the id count, NO_KEY included. Inputs: none. Output: int.

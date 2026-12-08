@@ -7,6 +7,15 @@ and each card row's chunk ids padded with the pad row. Snapshot key ids
 are local; GameChunks holds registry ids, mapped by key text. X has a
 row for every card snapshot row whatever its tier: visibility is the
 consumer's job.
+
+A run builds X against the registry of its own games, so every key has
+an id. Scoring a trained model builds X against the model's registry
+instead: a game it holds keys of must have all of them (a key it lacks
+is refused: X rebuilt for a game the model trained on must not hold keys
+the model has no id for), and
+a game it holds no key of (one the model never saw) has NO_KEY keys, as
+it would on the model's live path. The check is one way: a registry key
+the snapshot no longer has (removed by a re-ingest) just has no chunks.
 """
 
 from dataclasses import dataclass
@@ -148,20 +157,21 @@ def build_game_chunks(
     tier, when it has one), so a later live embed reads the same rows.
 
     Inputs: snapshot (the game's chunk snapshot), encoder (the run's
-        frozen chunk encoder), registry (the run's; must hold every key of
-        the snapshot), device (where X goes).
+        frozen chunk encoder), registry (the run's, or a trained model's:
+        every key of the game, or none, whose keys are then NO_KEY),
+        device (where X goes).
     Output: GameChunks on device.
     Side effects: runs the frozen stages on texts the encoder's cache
         lacks; the cache stores them durably.
-    Exceptions: ValueError if registry lacks one of the snapshot's keys;
-        whatever the encoder raises.
+    Exceptions: ValueError if registry holds some of the game's keys but
+        not all; whatever the encoder raises.
 
     Example:
         >>> chunks = build_game_chunks(gundam_chunks, encoder, registry, torch.device("cuda"))
         >>> chunks.table.shape
         torch.Size([2228, 768])
     """
-    # Validate: every key of the game has a registry id
+    # Validate: every key of the game has a registry id (or the game none)
     registry_ids_of_local_keys = _registry_ids_of_keys(snapshot, registry)
 
     # The table: every chunk text encoded once, then the zero pad row
@@ -192,12 +202,14 @@ def build_game_chunks(
 
 
 def _registry_ids_of_keys(snapshot: ChunkSnapshot, registry: KeyRegistry) -> np.ndarray:
-    """Each local key id's registry id.
+    """Each local key id's registry id; all NO_KEY when registry holds no
+    key of the game (a game the model never saw).
 
     Private helper - single consumer is build_game_chunks.
     Inputs: snapshot, registry. Output: int32 [K_local].
     Side effects: none.
-    Exceptions: ValueError naming the keys registry lacks.
+    Exceptions: ValueError naming the keys registry lacks, when it holds
+        some of the game's.
     """
     game = snapshot.source_game
     result = np.array(
@@ -208,7 +220,7 @@ def _registry_ids_of_keys(snapshot: ChunkSnapshot, registry: KeyRegistry) -> np.
         for key, key_id in zip(snapshot.key_texts, result)
         if key_id == KeyRegistry.NO_KEY
     ]
-    if missing:
+    if missing and registry.holds_game(game):
         raise ValueError(
             f"the key registry lacks {game.value} keys {missing[:10]}"
             f"{'...' if len(missing) > 10 else ''}"
@@ -262,7 +274,8 @@ def _masked_chunks_by_registry_id(
     key_count: int,
     pad_row: int,
 ) -> np.ndarray:
-    """Registry id -> this game's masked chunk id (pad_row where absent).
+    """Registry id -> this game's masked chunk id (pad_row where absent;
+    a local key mapped to NO_KEY gives none, so NO_KEY stays pad_row).
 
     Private helper - single consumer is build_game_chunks.
     Inputs: masked_chunk_ids (local key id -> chunk id),
@@ -270,5 +283,6 @@ def _masked_chunks_by_registry_id(
     Output: int32 [K]. Side effects: none. Exceptions: none.
     """
     result = np.full(key_count, pad_row, dtype=np.int32)
-    result[registry_ids_of_local_keys] = masked_chunk_ids
+    known = registry_ids_of_local_keys != KeyRegistry.NO_KEY
+    result[registry_ids_of_local_keys[known]] = masked_chunk_ids[known]
     return result

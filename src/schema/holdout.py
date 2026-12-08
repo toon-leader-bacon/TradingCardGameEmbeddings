@@ -76,6 +76,9 @@ _VISIBLE_TIERS: dict[Split, frozenset[CardTier]] = {
     Split.TEST: frozenset(CardTier),
 }
 
+# The splits embeddings are scored on (TRAIN never: it is trained on)
+_SCORED_SPLITS = frozenset({Split.VALIDATION, Split.TEST})
+
 # Each split's own tier: its anchors' (cards first seen on that split)
 _OWN_TIER: dict[Split, CardTier] = {
     Split.TRAIN: CardTier.TRAIN,
@@ -177,6 +180,23 @@ class HoldoutSpec:
         if source_game in self.validation_games:
             return CardTier.VALIDATION
         return CardTier.TEST
+
+    def scored_splits(self, source_game: GameId) -> frozenset[Split]:
+        """The splits source_game's embeddings may be scored on: a held-out
+        game only its own tier's split (VALIDATION-tier: per round;
+        TEST-tier: the final check), any other game VALIDATION and TEST.
+
+        Inputs: source_game. Output: frozenset of VALIDATION and/or TEST.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> spec.scored_splits(GameId.GUNDAM)   # a TEST-tier held-out game
+            frozenset({<Split.TEST: 'test'>})
+        """
+        held_out = self.held_out_tier(source_game)
+        if held_out is not None:
+            return frozenset({_split_of_tier(held_out)})
+        return _SCORED_SPLITS
 
     @classmethod
     def no_holdout(cls, seed: int = 0) -> "HoldoutSpec":
@@ -461,7 +481,8 @@ def _split_of_tier(tier: CardTier) -> Split:
     """The split whose own tier is tier (TIER_ORDER and SPLIT_ORDER are
     positional twins).
 
-    Private helper - callers are deck_split_of and split_codes_of.
+    Private helper - callers are deck_split_of, split_codes_of and
+    scored_splits.
     Inputs: tier. Output: Split. Side effects: none. Exceptions: none.
     """
     return SPLIT_ORDER[TIER_ORDER.index(tier)]

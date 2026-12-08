@@ -47,6 +47,7 @@ TIERED = HoldoutSpec(0, (1, 1, 1), frozenset(), (1, 0, 0))
 MTG_VALIDATION = HoldoutSpec(
     0, (1, 0, 0), frozenset({GameId.MTG}), (1, 0, 0), frozenset({GameId.MTG})
 )
+MTG_TEST = HoldoutSpec(0, (1, 0, 0), frozenset({GameId.MTG}), (1, 0, 0))
 SPEC = EvaluationDeckSpec(count=8, seed=0, min_cards=2)
 
 
@@ -148,6 +149,46 @@ class TestScoringSets:
         assert not scoring_set.rows.train_tier.any()
         assert not scoring_set.rows.played.any()
         assert scoring_set.decks is not None and scoring_set.decks.deck_count == 2
+
+    def test_test_scores_every_tier_and_the_test_decks(self) -> None:
+        cards = card_snapshot(40)
+        test = torch.from_numpy(cards.tier_mask(TIERED, frozenset({CardTier.TEST})))
+        decks = _decks(
+            cards,
+            [list(range(1, 21)), list(range(21, 41)), [1, 2, 3]],
+            [Split.TEST, Split.TEST, Split.VALIDATION],
+            TIERED,
+        )
+
+        scoring_set = scoring_set_of(cards, TIERED, decks, (), SPEC, Split.TEST)
+
+        assert scoring_set.rows.negative_pool[1:].all()
+        assert (scoring_set.population & test).any()
+        assert scoring_set.decks is not None and scoring_set.decks.deck_count == 2
+
+    def test_a_test_held_out_game_is_scored_whole_on_test(self) -> None:
+        cards = card_snapshot(6)
+        decks = _decks(cards, [[1, 2, 3], [4, 5, 6]], [Split.TEST] * 2, MTG_TEST)
+
+        scoring_set = scoring_set_of(cards, MTG_TEST, decks, (), SPEC, Split.TEST)
+
+        assert scoring_set.rows.negative_pool[1:].all()
+        assert not scoring_set.rows.train_tier.any()
+        assert scoring_set.decks is not None and scoring_set.decks.deck_count == 2
+
+    @pytest.mark.parametrize(
+        ("holdout", "split"),
+        [
+            (ALL_TRAIN, Split.TRAIN),
+            (MTG_VALIDATION, Split.TEST),
+            (MTG_TEST, Split.VALIDATION),
+        ],
+    )
+    def test_a_split_the_game_is_never_scored_on_is_refused(
+        self, holdout: HoldoutSpec, split: Split
+    ) -> None:
+        with pytest.raises(ValueError, match="never scored on"):
+            scoring_set_of(card_snapshot(4), holdout, None, (), SPEC, split)
 
 
 class TestLabelColumns:

@@ -139,7 +139,10 @@ def main() -> int:
         ),
         RoundScoresCsvListener(run.run_directory / _SCORES_CSV_NAME),
     ]
-    checkpointer = DirectoryResidentCheckpointer(run.run_directory, config.model)
+    dojo_games = {spec.name: frozenset(spec.games) for spec in config.dojos}
+    checkpointer = DirectoryResidentCheckpointer(
+        run.run_directory, config.model, dojo_games
+    )
     trainer = ResidentTrainer(
         config.plan, assembled.parts, settings, checkpointer, listeners
     )

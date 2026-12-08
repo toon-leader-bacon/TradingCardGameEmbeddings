@@ -10,6 +10,7 @@ import torch
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.key_statistics import KeyStatistics
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.training.recording.checkpointer import load_checkpoint_holdout
 from src.training.resident.chunked_checkpoint import (
@@ -38,6 +39,7 @@ from tests.training.resident.model_fakes import (
 pytestmark = pytest.mark.usefixtures("fake_text_encoders")
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset())
+_TRAINED = frozenset({GameId.MTG})
 
 
 def _normalized(tmp_path: Path) -> tuple[ChunkedModelSpec, KeyStatistics]:
@@ -66,7 +68,7 @@ class TestRoundTrip:
         model.eval()
         expected = model.embed(cards)
 
-        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT, _TRAINED)
         (tmp_path / "fitted" / "stats.pt").unlink()  # the copy is what loads
         torch.manual_seed(99)
         loaded = load_chunked_checkpoint(tmp_path / "ckpt", CPU)
@@ -77,7 +79,7 @@ class TestRoundTrip:
 
     def test_a_model_without_key_normalization(self, tmp_path: Path) -> None:
         model = _trained(model_spec(), None)
-        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT, _TRAINED)
 
         loaded = load_chunked_checkpoint(tmp_path / "ckpt", CPU)
 
@@ -88,7 +90,9 @@ class TestRoundTrip:
         self, tmp_path: Path
     ) -> None:
         spec, stats = _normalized(tmp_path)
-        save_chunked_model(tmp_path / "ckpt", _trained(spec, stats), spec, _HOLDOUT)
+        save_chunked_model(
+            tmp_path / "ckpt", _trained(spec, stats), spec, _HOLDOUT, _TRAINED
+        )
 
         written = (tmp_path / "ckpt" / MODEL_SPEC_FILE).read_text(encoding="utf-8")
 
@@ -105,7 +109,7 @@ class TestRoundTrip:
         cards = [card({"name": "Bolt"})]
         expected = model.embed(cards)
 
-        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT, _TRAINED)
         stats.unlink()  # the copy is what loads
         loaded = load_chunked_checkpoint(tmp_path / "ckpt", CPU)
 
@@ -116,7 +120,7 @@ class TestRoundTrip:
 class TestRefuses:
     def test_frozen_stages_that_now_build_differently(self, tmp_path: Path) -> None:
         model = _trained(model_spec(), None)
-        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT, _TRAINED)
         other = fingerprint(HIDDEN, FeatureStorageDtype.FP16, "fp32")  # a pinned source
         (tmp_path / "ckpt" / FROZEN_STAGES_FILE).write_text(other.to_json())
 
@@ -131,14 +135,14 @@ class TestRefuses:
         assert model.normalization is not None
         with torch.no_grad():
             model.normalization.centres.add_(1.0)
-        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT, _TRAINED)
 
         with pytest.raises(ValueError, match="differs from its key statistics"):
             load_chunked_checkpoint(tmp_path / "ckpt", CPU)
 
     def test_another_chunker_version(self, tmp_path: Path) -> None:
         model = _trained(model_spec(), None)
-        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT, _TRAINED)
         spec_file = tmp_path / "ckpt" / MODEL_SPEC_FILE
         text = spec_file.read_text(encoding="utf-8")
         spec_file.write_text(text.replace("chunker_version: 1", "chunker_version: 2"))
@@ -148,7 +152,7 @@ class TestRefuses:
 
     def test_a_malformed_registry(self, tmp_path: Path) -> None:
         model = _trained(model_spec(), None)
-        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT)
+        save_chunked_model(tmp_path / "ckpt", model, model_spec(), _HOLDOUT, _TRAINED)
         (tmp_path / "ckpt" / "key_registry.json").write_text(
             json.dumps([["chess", "x"]])
         )

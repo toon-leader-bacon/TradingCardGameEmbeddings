@@ -27,10 +27,16 @@ the config's chains) use it. It imports `data_refinement`,
   (snapshots)` (every game's keys, sorted by game then key) and
   `build_game_chunks(snapshot, encoder, registry, device)`, which encodes
   the chunk texts durably (through the encoder's cache to its disk tier).
+  A registry holding some of a game's keys must hold all of them; one
+  holding none (a trained model's, for a game it never saw) gives every
+  key `NO_KEY`.
 - `chunk_tables.py`: `ChunkTables(registry, frozen_stages, games)`, a
   run's X: one registry, one set of frozen stages, one chunker, one
   device, checked at construction. `ChunkTables.build(snapshots, encoder,
-  device)` is the way to make one; `chunks_of(game)`, `chunker`, `device`.
+  device)` is the way a run makes one; `ChunkTables.build_for_model(
+  snapshots, encoder, registry, device)` builds X for a trained model
+  over its registry and frozen stages (the final check);
+  `chunks_of(game)`, `chunker`, `device`.
 - `card_assembler.py`: the `ChunkMod` Strategy (`applied_to(batch, game,
   tables, generator)` returns a new batch, draws only from the generator,
   reads no device value; `draws_randomly`, False when the output is the

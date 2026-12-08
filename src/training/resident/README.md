@@ -37,12 +37,14 @@ deck tables (step 5 of `plans/resident_training.md`).
     `KeyStatisticsStamp.require_fits`, at assembly.
 - `chunked_checkpoint.py`: a checkpoint directory that rebuilds the model
   from its files alone. `save_chunked_model(directory, model, spec,
-  holdout)` writes `encoder.pt` (the model's state), `model_spec.yaml`
-  (the spec, its stats paths naming the copies), `frozen_stages.json`
-  (the encoder's fingerprint, text encoder revision included),
-  `key_registry.json`, `holdout.json` (readable by the object path's
-  `load_checkpoint_holdout`) and copies of the whitening and key
-  statistics files. The caller stages and renames the directory.
+  holdout, trained_games)` writes `encoder.pt` (the model's state),
+  `model_spec.yaml` (the spec, its stats paths naming the copies),
+  `frozen_stages.json` (the encoder's fingerprint, text encoder revision
+  included), `key_registry.json`, `holdout.json` (readable by the object
+  path's `load_checkpoint_holdout`), `trained_games.json` (the games its
+  diets trained so far; `load_trained_games`) and copies of the
+  whitening and key statistics files. The caller stages and renames the
+  directory.
   `load_chunked_checkpoint(directory, device, feature_cache=None)`
   rebuilds the model in eval mode and refuses frozen stages that now
   build differently (e.g. a text encoder the Hub serves at another
@@ -140,18 +142,21 @@ deck tables (step 5 of `plans/resident_training.md`).
   cover the same examples); then the training window is entered again.
 
 - `game_scoring.py`: one game -> what the device scorer
-  (`../../evaluation/device_scoring/`) scores it on at VALIDATION.
+  (`../../evaluation/device_scoring/`) scores it on at a split
+  (VALIDATION per round; TEST in the final check; a held-out game only
+  on its own tier's split, `HoldoutSpec.scored_splits`, else refused).
   `LabelSource(game, grouping, parquets)` (a metric parquet's
   `nocab_uuid -> label`); `GameDecks(snapshot, split_index)` (the main
   deck snapshot and its split index, refused when the index is another
-  snapshot's); `scoring_set_of(cards, holdout, decks, labels, spec) ->
-  GameScoringSet` over the card snapshot's rows (the row space of X):
-  the negative pool and population are the rows VALIDATION sees (TRAIN
-  and VALIDATION tiers, never the sentinel; a TEST-tier card is never
-  scored), `train_tier` the TRAIN-tier rows, `played` the rows of some
-  TRAIN-split deck, and up to `spec.count` VALIDATION decks with their
-  visible members. A VALIDATION-tier held-out game is scored whole (every
-  deck VALIDATION, nothing TRAIN-tier or played). `label_column_of`
+  snapshot's); `scoring_set_of(cards, holdout, decks, labels, spec,
+  split=VALIDATION) -> GameScoringSet` over the card snapshot's rows
+  (the row space of X): the negative pool and population are the rows
+  the split sees (at VALIDATION the TRAIN and VALIDATION tiers, so a
+  TEST-tier card is never scored per round; at TEST every tier; never
+  the sentinel), `train_tier` the TRAIN-tier rows, `played` the rows of
+  some TRAIN-split deck, and up to `spec.count` of the split's decks
+  with their visible members. A held-out game is scored whole on its
+  tier's split (every deck of that split, nothing TRAIN-tier or played). `label_column_of`
   codes each row's label in sorted order (-1: none).
 - `round_scoring.py`: plug-in scorers of the model as a whole, run on
   swept rounds. `RoundScorer` (Strategy) declares `scalar_names` (every
@@ -175,6 +180,21 @@ deck tables (step 5 of `plans/resident_training.md`).
   selectable; with share 1 the loss matches the dojo's swept loss in
   expectation, exactly when the sweep scores the whole split). `option_novelty_scorer_of(dojos, card_snapshots,
   holdout)`: None when no metric dojo has a baseline.
+- `final_check.py`: the offline final check, TEST scored once per
+  checkpoint (`scripts/score_encoders.py`; YAML parsed by
+  `../config_parsing/final_check_parsing.py`). `run_final_check(config,
+  shelf, root)`: checkpoints must share one holdout; every game must have
+  a TEST split (a VALIDATION-tier held-out game is refused) and be one
+  each checkpoint trained or a TEST-tier held-out game. The games' TEST
+  scoring sets are built once; each checkpoint's model scores over its
+  own X (`ChunkTables.build_for_model`: its registry, so a game it never
+  saw has `NO_KEY` keys) through `GameEmbeddingScorer`. Output
+  `<root>/<name>/`: `settings.json` (holdout, sorted games, deck sample,
+  labels, each game's card and deck snapshot stamps; other settings are
+  refused) and `scores.csv` (`checkpoint, directory, scalar, value`, one
+  write per checkpoint; the script adds one `run_<time>.log` per
+  invocation); a scored label is skipped, a label reused for
+  another directory refused.
 - `score_listener.py`: `RoundScoresCsvListener(path)`, a
   `ResidentRunListener` appending each swept round's scores to a CSV
   (`phase, round_index, scalar, value`; a run's `scores.csv`).
@@ -283,7 +303,8 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
   are `ResidentRunListener`s (a `RunListener` with
   `on_resident_round`), beside the object path's `RoundReport`.
 - `resident_checkpointer.py`: `DirectoryResidentCheckpointer(
-  run_directory, spec)`: `save` writes a phase's new best to
+  run_directory, spec, dojo_games)` (each checkpoint records the games
+  of the diet dojos of every phase up to its round's): `save` writes a phase's new best to
   `<phase>_round<NNNN>/` (the chunked checkpoint files) and deletes the
   previous one; `save_latest` writes `latest/` with `state.pt` (the
   encoder optimizer's state, every head's weights and every head
@@ -438,6 +459,23 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml -
 # Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv, scores.csv and the checkpoints
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
     --set run.run_directory=data/runs/resident_2
+# The final check: TEST, once per checkpoint (data/evaluations/<name>/)
+PYTHONPATH=. python scripts/score_encoders.py configs/evaluation/final.yaml
+```
+
+The final check's YAML:
+
+```yaml
+name: final_2026_12
+device: cuda
+feature_cache: {disk: {path: data/feature_cache/chunks.sqlite}}  # optional
+embed_rows: 4096                     # optional: rows per model call
+checkpoints:
+  - {label: base_s0, directory: data/runs/resident_2/<phase>_round<NNNN>}
+games: [mtg, lorcana, gundam]        # trained, or TEST-tier held out
+decks: {count: 1000, seed: 0, min_cards: 4}
+labels:
+  - {game: gundam, grouping: color, parquets: [data/metrics/...parquet]}
 ```
 
 The model alone:
@@ -450,6 +488,6 @@ from src.training.resident.chunked_model_spec import build_chunked_model, build_
 encoder = build_frozen_chunk_encoder(spec.frozen, device)
 torch.manual_seed(seed)
 model = build_chunked_model(spec, encoder, tables.registry, statistics, device)
-save_chunked_model(run_dir / "latest", model, spec, holdout)
+save_chunked_model(run_dir / "latest", model, spec, holdout, trained_games)
 model = load_chunked_checkpoint(run_dir / "latest", device)
 ```

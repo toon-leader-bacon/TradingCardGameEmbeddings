@@ -339,6 +339,13 @@ class TestValidationGames:
         codes = spec.split_codes_of(np.array([0, 2**40], dtype=np.uint64), GameId.GWENT)
         assert codes.tolist() == [SPLIT_ORDER.index(Split.VALIDATION)] * 2
 
+    def test_a_held_out_game_is_scored_on_its_own_tiers_split_only(self) -> None:
+        spec = self._spec()
+
+        assert spec.scored_splits(GameId.GWENT) == {Split.VALIDATION}
+        assert spec.scored_splits(GameId.GUNDAM) == {Split.TEST}
+        assert spec.scored_splits(GameId.MTG) == {Split.VALIDATION, Split.TEST}
+
     def test_a_validation_game_must_be_held_out(self) -> None:
         with pytest.raises(ValueError, match="not held_out_games"):
             HoldoutSpec(

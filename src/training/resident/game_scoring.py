@@ -1,4 +1,4 @@
-"""One game -> what the device scorer scores it on.
+"""One game -> what the device scorer scores it on, at a split.
 
 evaluation.device_scoring knows rows as integers; this module knows them
 as a game's card snapshot rows under the run's holdout, its main deck
@@ -6,16 +6,17 @@ snapshot and split index, and its label parquets. Rows are the card
 snapshot's (the row space of X), so a game's canonical embeddings are
 every row of X through the model.
 
-- negative_pool: the rows VALIDATION sees (TRAIN and VALIDATION tiers,
-  never the sentinel); train_tier: TRAIN-tier rows; played: rows in some
-  TRAIN-split deck.
-- decks: up to spec.count of VALIDATION's decks, each keeping its
+- negative_pool: the rows the split sees (VALIDATION: TRAIN and
+  VALIDATION tiers; TEST: every tier; never the sentinel); train_tier:
+  TRAIN-tier rows; played: rows in some TRAIN-split deck.
+- decks: up to spec.count of the split's decks, each keeping its
   visible members (sample_scoring_decks).
 - population: every visible row (label recovery and effective rank).
 - labels: each label source of the game, as codes over rows.
 
-Only VALIDATION is scored per round (selection); a VALIDATION-tier
-held-out game is scored whole, its every deck a VALIDATION deck.
+VALIDATION is scored per round (selection), a VALIDATION-tier held-out
+game whole (its every deck a VALIDATION deck); TEST only by the final
+check (final_check.py), a TEST-tier held-out game whole.
 """
 
 from dataclasses import dataclass
@@ -93,35 +94,40 @@ def scoring_set_of(
     decks: GameDecks | None,
     labels: Sequence[LabelSource],
     spec: EvaluationDeckSpec,
+    split: Split = Split.VALIDATION,
 ) -> GameScoringSet:
-    """What cards' game is scored on at VALIDATION (module docstring).
+    """What cards' game is scored on at split (module docstring).
 
     Inputs: cards (the game's card snapshot: the row space); holdout (the
         run's); decks (None: the game has no deck snapshot, so no deck
-        AUC); labels (this game's sources); spec (the deck sample).
+        AUC); labels (this game's sources); spec (the deck sample);
+        split (VALIDATION or TEST).
     Output: GameScoringSet on the CPU (decks None without deck snapshot or
         without a qualifying deck).
     Side effects: reads the label parquets.
-    Exceptions: ValueError for decks over another card snapshot or split
-        under another holdout, or a label source of another game;
-        whatever the parquets raise.
+    Exceptions: ValueError for a split the game is never scored on
+        (HoldoutSpec.scored_splits: TRAIN, or a held-out game off its own
+        tier's split), decks over another card snapshot or split under
+        another holdout, or a label source of another game; whatever the
+        parquets raise.
 
     Example:
         >>> scoring_set_of(cards, holdout, decks, (), EvaluationDeckSpec(512, 0))
     """
     game = cards.source_game
 
-    # Validate inputs: decks and labels of this game's row space
+    # Validate inputs: a scored split; decks and labels of this game's row space
+    _require_scored_split(split, game, holdout)
     _require_game_inputs(cards, holdout, decks, labels)
 
-    # The row roles: what VALIDATION sees, the TRAIN tier, the played rows
-    visible = cards.tier_mask(holdout, holdout.visible_tiers(Split.VALIDATION))
+    # The row roles: what the split sees, the TRAIN tier, the played rows
+    visible = cards.tier_mask(holdout, holdout.visible_tiers(split))
     train_tier = cards.tier_mask(holdout, frozenset({CardTier.TRAIN}))
     played = np.zeros(cards.card_count, dtype=bool)
     sampled = None
     if decks is not None:
         sampled = sample_scoring_decks(
-            decks.snapshot, decks.split_index.rows_of(Split.VALIDATION), visible, spec
+            decks.snapshot, decks.split_index.rows_of(split), visible, spec
         )
         played = _played_rows(decks, cards.card_count)
     rows = ScoringRows(
@@ -180,6 +186,21 @@ def row_space_key_of(cards: CardSnapshot, holdout: HoldoutSpec) -> RowSpaceKey:
         True
     """
     return RowSpaceKey(cards.source_game, cards.stamp, holdout, cards.card_count)
+
+
+def _require_scored_split(split: Split, game: GameId, holdout: HoldoutSpec) -> None:
+    """Raise unless game may be scored on split (HoldoutSpec.scored_splits).
+
+    Private helper - single caller is scoring_set_of.
+    Inputs: split, game, holdout. Output: none. Side effects: none.
+    Exceptions: ValueError naming the game, the split and its splits.
+    """
+    allowed = holdout.scored_splits(game)
+    if split not in allowed:
+        raise ValueError(
+            f"{game.value} is never scored on {split.value}; its splits: "
+            f"{sorted(s.value for s in allowed)}"
+        )
 
 
 def _require_game_inputs(
