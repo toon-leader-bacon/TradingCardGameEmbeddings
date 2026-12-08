@@ -105,6 +105,33 @@ class TestAccumulateWithValidTarget:
         assert deck.card_nocab_uuids == [leader_uuid, unit_uuid, unit_uuid]
 
 
+class TestCandidates:
+    def test_every_row_lists_every_leader_the_file_names(self, tmp_path: Path) -> None:
+        binder = _card_binder({1: LEADER_NAMES[0], 2: LEADER_NAMES[1], 3: "Some Unit"})
+        rows = [
+            _guide_row(10, leader_id=1, other_card_ids=[3]),
+            _guide_row(11, leader_id=2, other_card_ids=[3]),
+            _guide_row(12, leader_id=1, other_card_ids=[3, 3]),
+        ]
+        box = _published_box(binder, rows)
+        output_path = tmp_path / "leader_mask.parquet"
+        metric = LeaderMaskedFromDeckMetric(binder, box, output_path=output_path)
+
+        for row in rows:
+            metric.accumulate(row)
+        metric.finalize()
+        metric.finalize()
+
+        df = pd.read_parquet(output_path)
+        leaders = sorted(
+            str(binder.get_by_alias(GameId.GWENT, DataSource.GWENT_ONE, i).nocab_uuid)
+            for i in ("1", "2")
+        )
+        assert len(df) == 3
+        assert all(list(candidates) == leaders for candidates in df["candidate_uuids"])
+        assert set(df["target_card_uuid"]) == set(leaders)
+
+
 class TestLabelFallback:
     def test_name_outside_leader_names_falls_back_to_other(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture

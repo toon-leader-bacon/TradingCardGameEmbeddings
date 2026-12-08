@@ -32,7 +32,9 @@ from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.deck_box.play_gwent.extraction_stage import (
     PlayGwentDeckExtractionStage,
 )
-from src.data_refinement.metrics.generic.deck_card_mask_metric import DeckCardMaskMetric
+from src.data_refinement.metrics.generic.deck_card_mask_metric import (
+    IdentityDeckCardMaskMetric,
+)
 from src.data_refinement.metrics.generic.masked_field_metric import OTHER_LABEL
 from src.data_refinement.metrics.play_gwent.leader_labels import LEADER_NAMES
 from src.schema.card import GenericCard
@@ -42,7 +44,7 @@ from src.schema.game_id import GameId
 _logger = logging.getLogger(__name__)
 
 
-class LeaderMaskedFromDeckMetric(DeckCardMaskMetric):
+class LeaderMaskedFromDeckMetric(IdentityDeckCardMaskMetric):
     """Deck -> its leader card, masked. Every real gwent guide's deck
     has exactly one leader, addressed directly via the guide's own
     "leaderId" field - a row with none/unresolvable is a data-quality

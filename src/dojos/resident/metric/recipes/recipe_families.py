@@ -14,11 +14,9 @@ second spelling.
   card_average_recipe: a card -> LABEL_COLUMN (a number); card tier.
 - deck_label_recipe, deck_class_recipe: a deck (deck_uuid) ->
   LABEL_COLUMN (a number or a bool; one of LABEL_VALUES); split by deck.
-- deck_card_mask_recipe: a deck less its target card -> the target's
-  label; split by the target's tier.
-- held_out_deck_card_recipe: a deck less its target, and candidates ->
+- deck_card_pick_recipe: a deck less its target, and candidates ->
   which candidate is the target (options against the deck); split by
-  the candidates' tier.
+  the target's tier.
 
 A recipe's name is "<game>.<metric>" (the metric: its file's stem;
 17lands: OUTPUT_STEM), unique where stems repeat across games. A binary
@@ -94,12 +92,6 @@ class MaskedFieldMetricClass(GameFileMetricClass, Protocol):
 class VocabularyMaskedFieldMetricClass(MaskedFieldMetricClass, Protocol):
     """A masked-field metric class whose label is drawn from LABEL_VALUES
     (one value, or a subset)."""
-
-    LABEL_VALUES: ClassVar[tuple[str, ...]]
-
-
-class VocabularyGameFileMetricClass(GameFileMetricClass, Protocol):
-    """A one-game, one-file metric class with LABEL_VALUES."""
 
     LABEL_VALUES: ClassVar[tuple[str, ...]]
 
@@ -297,51 +289,21 @@ def deck_class_recipe(
     )
 
 
-def deck_card_mask_recipe(metric: type[VocabularyGameFileMetricClass]) -> MetricRecipe:
-    """A deck without its target card -> the label (one of LABEL_VALUES)
-    of the card it lost; split by the target's tier.
+def deck_card_pick_recipe(metric: type[GameFileMetricClass]) -> MetricRecipe:
+    """A deck without its target card, and candidates -> which candidate
+    it lost: a held-out card among decoys, or a role card (a FaB hero, a
+    Gwent leader) among every one the file names.
 
-    Where the label names the target itself (a hero, a leader), a
-    VALIDATION or TEST target's class never occurs on TRAIN, so such a
-    recipe cannot learn its held-out examples (not registered for that
-    reason; plans/resident_metric_followups.md).
+    Split by the picked target's tier, off-tier candidates dropped: a
+    VALIDATION or TEST target is only ever an Unknown row on TRAIN, so
+    no TRAIN input shows it.
 
-    Inputs: metric (class). Output: MetricRecipe. Side effects: none.
-    Exceptions: as ClassLabel (no values).
-
-    Example:
-        >>> deck_card_mask_recipe(LeaderMaskedFromDeckMetric).declaration.anchor
-        'target'
-    """
-    game, path = metric.SOURCE_GAME, metric.DEFAULT_OUTPUT_PATH
-    declaration = MetricDeclaration(
-        recipe_name(game, path.stem),
-        MetricSourceSpec(path, game),
-        (
-            _deck_input("deck_uuid", excluding="target"),
-            InputColumn("target", CardColumn("target_card_uuid"), DropExample()),
-        ),
-        ClassLabel("label", metric.LABEL_VALUES),
-        ByCardTier(),
-        "target",
-    )
-    return MetricRecipe(declaration, DeckShape("deck"))
-
-
-def held_out_deck_card_recipe(metric: type[GameFileMetricClass]) -> MetricRecipe:
-    """A deck without its target card, and candidates (the target and
-    decoys) -> which candidate it lost.
-
-    Split by the candidates' tier (the object path grouped by deck): the
-    target is the example's subject, and a deck's VALIDATION or TEST
-    target is only ever an Unknown row of that deck on TRAIN, so no
-    TRAIN input shows it.
-
-    Inputs: metric (class). Output: MetricRecipe. Side effects: none.
+    Inputs: metric (class; its file has deck_uuid, target_card_uuid and
+        candidate_uuids). Output: MetricRecipe. Side effects: none.
     Exceptions: none.
 
     Example:
-        >>> held_out_deck_card_recipe(MtgHeldOutCardMetric).declaration.label.options
+        >>> deck_card_pick_recipe(MtgHeldOutCardMetric).declaration.label.options
         'candidates'
     """
     game, path = metric.SOURCE_GAME, metric.DEFAULT_OUTPUT_PATH

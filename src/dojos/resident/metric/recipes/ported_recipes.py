@@ -4,10 +4,11 @@ masked-field, card average and deck metric whose wrapper only named its
 metric class. A 17lands metric reads its all-data slice file, which the
 17lands refinement builds (SeventeenLandsSliceFile.build).
 
-Not registered: the deck card mask metrics (FaB hero, Gwent leader
-masked from a deck). Their label names the masked card itself, so under
-the card tier rule a held-out hero's class never occurs on TRAIN
-(plans/resident_metric_followups.md); deck_card_mask_recipe builds them.
+The deck card mask metrics whose target is a role card (FaB hero, Gwent
+leader masked from a deck) are picks among the file's role cards
+(deck_card_pick_recipe), not classes over their names: a held-out
+hero's name never occurs on TRAIN, while a pick drops off-tier
+candidates.
 """
 
 from src.data_refinement.metrics.cardvault_fabtcg import (
@@ -18,6 +19,9 @@ from src.data_refinement.metrics.dominiontabs import (
 )
 from src.data_refinement.metrics.fabtcg_decklists import (
     card_inclusion_metrics as fab_decks_card_inclusion,
+)
+from src.data_refinement.metrics.fabtcg_decklists import (
+    hero_masked_from_deck_metric as fab_decks_hero_masked,
 )
 from src.data_refinement.metrics.final_decks import held_out_card_metrics as held_out
 from src.data_refinement.metrics.gwent_one import (
@@ -50,6 +54,9 @@ from src.data_refinement.metrics.play_gwent import (
 )
 from src.data_refinement.metrics.play_gwent import (
     guide_votes_metric as play_gwent_guide_votes,
+)
+from src.data_refinement.metrics.play_gwent import (
+    leader_masked_from_deck_metric as play_gwent_leader_masked,
 )
 from src.data_refinement.metrics.pokemon_tcg import (
     card_mask_metrics as pokemon_tcg_card_mask,
@@ -123,7 +130,7 @@ from src.dojos.resident.metric.recipes.recipe_families import (
     deck_class_recipe,
     deck_label_recipe,
     file_of,
-    held_out_deck_card_recipe,
+    deck_card_pick_recipe,
     masked_class_recipe,
     masked_multi_label_recipe,
     masked_regression_recipe,
@@ -446,12 +453,14 @@ DECK_RECIPES: tuple[MetricRecipe, ...] = (
         file_of(sts_gg_deck_label.TotalTurnsMetric),
         DeckLabelKind.NUMBER,
     ),
-    held_out_deck_card_recipe(held_out.DominionHeldOutCardMetric),
-    held_out_deck_card_recipe(held_out.FleshAndBloodHeldOutCardMetric),
-    held_out_deck_card_recipe(held_out.GwentHeldOutCardMetric),
-    held_out_deck_card_recipe(held_out.MtgHeldOutCardMetric),
-    held_out_deck_card_recipe(held_out.PokemonHeldOutCardMetric),
-    held_out_deck_card_recipe(held_out.SlayTheSpire2HeldOutCardMetric),
+    deck_card_pick_recipe(held_out.DominionHeldOutCardMetric),
+    deck_card_pick_recipe(held_out.FleshAndBloodHeldOutCardMetric),
+    deck_card_pick_recipe(held_out.GwentHeldOutCardMetric),
+    deck_card_pick_recipe(held_out.MtgHeldOutCardMetric),
+    deck_card_pick_recipe(held_out.PokemonHeldOutCardMetric),
+    deck_card_pick_recipe(held_out.SlayTheSpire2HeldOutCardMetric),
+    deck_card_pick_recipe(fab_decks_hero_masked.HeroMaskedFromDeckMetric),
+    deck_card_pick_recipe(play_gwent_leader_masked.LeaderMaskedFromDeckMetric),
     deck_label_recipe(
         sl_game_game_deck_label.DeckWinPredictionMetric,
         GameId.MTG,

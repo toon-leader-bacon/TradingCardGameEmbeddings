@@ -78,15 +78,16 @@ built (never cached).
   give it away masked), `card_average_recipe` (a card -> a number),
   `deck_label_recipe` (a deck -> a number, or a bool read as
   `("false", "true")`), `deck_class_recipe` (a deck -> a class),
-  `deck_card_mask_recipe` (a deck less its target -> the target's class)
-  and `held_out_deck_card_recipe` (a deck less its target -> which
-  candidate). A recipe is named `<game>.<metric file stem>`
+  and `deck_card_pick_recipe` (a deck less its target -> which
+  candidate: a held-out card among decoys, or a FaB hero or Gwent
+  leader among every one its file names). A recipe is named `<game>.<metric file stem>`
   (`recipe_name`; 17lands: `OUTPUT_STEM` and its all-data slice file,
   `seventeenlands_file_of`; the object path's `data_slice` knob is not
-  offered). `ported_recipes.py` lists 92 object-path wrappers that only
-  named their metric (38 masked-field, 30 card, 24 deck); the two deck
-  card mask metrics are left out, since their label names the masked
-  card and a held-out hero's class never occurs on TRAIN.
+  offered). `ported_recipes.py` lists 94 object-path wrappers that only
+  named their metric (38 masked-field, 30 card, 26 deck). The FaB hero
+  and Gwent leader masked from a deck are picks among the role cards,
+  not classes over their names: a held-out hero's name never occurs on
+  TRAIN, while a pick drops off-tier candidates.
   `hand_written_recipes.py` spells out the 14 wrappers no family
   covers: cross-game rarity tiers (a multi-game file, each game's rarity
   masked, OTHER dropped), Dominion set (nothing to mask) and cost,

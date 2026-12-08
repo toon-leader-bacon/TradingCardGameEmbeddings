@@ -24,11 +24,10 @@ from src.dojos.resident.metric.recipes.recipe_families import (
     DeckLabelKind,
     MetricFile,
     card_average_recipe,
-    deck_card_mask_recipe,
     deck_class_recipe,
     deck_label_recipe,
     file_of,
-    held_out_deck_card_recipe,
+    deck_card_pick_recipe,
     masked_class_recipe,
     masked_multi_label_recipe,
     masked_regression_recipe,
@@ -41,7 +40,6 @@ from src.dojos.tensor_tables.columns import (
     ByDeck,
     ByGroupColumn,
     ClassLabel,
-    DeckColumn,
     FloatLabel,
     MaskedVectorLabel,
     MultiHotLabel,
@@ -132,15 +130,8 @@ class TestFamilies:
         recipe = deck_class_recipe(_WinRate, GameId.GWENT, file_of(_WinRate))
         assert recipe.declaration.label == ClassLabel("win_rate", ("a", "b"))
 
-    def test_a_deck_card_mask_excludes_its_target(self) -> None:
-        recipe = deck_card_mask_recipe(_Leader)
-
-        deck = recipe.declaration.inputs[0].encoder
-        assert isinstance(deck, DeckColumn) and deck.excluding == "target"
-        assert recipe.declaration.anchor == "target"
-
-    def test_a_held_out_card_is_picked_among_candidates_against_the_deck(self) -> None:
-        recipe = held_out_deck_card_recipe(_Leader)
+    def test_a_deck_card_is_picked_among_candidates_against_the_deck(self) -> None:
+        recipe = deck_card_pick_recipe(_Leader)
 
         assert recipe.declaration.label == PickIndexLabel(
             "target_card_uuid", "candidates"
@@ -154,7 +145,7 @@ class TestFamilies:
 
 class TestRegistered:
     def test_every_port_is_registered_under_its_game(self) -> None:
-        assert len(METRIC_RECIPES) == 92 + 14
+        assert len(METRIC_RECIPES) == 94 + 14
         for name, recipe in METRIC_RECIPES.items():
             assert name == recipe.declaration.name
             game = recipe.declaration.source.game
@@ -171,9 +162,14 @@ class TestRegistered:
                 assert recipe.masked is not None
                 assert recipe.masked.keys.games == {game}
 
-    def test_deck_card_masks_are_not_registered(self) -> None:
-        assert "gwent.leader_masked_from_deck" not in METRIC_RECIPES
-        assert "flesh_and_blood.hero_masked_from_deck" not in METRIC_RECIPES
+    def test_role_card_masks_are_picks(self) -> None:
+        for name in (
+            "gwent.leader_masked_from_deck",
+            "flesh_and_blood.hero_masked_from_deck",
+        ):
+            declaration = METRIC_RECIPES[name].declaration
+            assert declaration.label == PickIndexLabel("target_card_uuid", "candidates")
+            assert declaration.anchor_is_pick()
 
     def test_the_replay_tutor_twin_has_its_own_name(self) -> None:
         assert {"mtg.tutor_target_rate", "mtg.replay_tutor_target_rate"} <= set(

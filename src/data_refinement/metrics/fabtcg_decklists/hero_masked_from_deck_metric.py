@@ -2,7 +2,7 @@
 predicted by IDENTITY (which hero), the FaB twin of
 ../play_gwent/leader_masked_from_deck_metric.py.
 
-Built on ../generic/deck_card_mask_metric.py's DeckCardMaskMetric. Two
+Built on ../generic/deck_card_mask_metric.py's IdentityDeckCardMaskMetric. Two
 differences from the Gwent leader metric, both because the published
 deck box is read-only:
 
@@ -29,13 +29,15 @@ from src.data_refinement.metrics.fabtcg_decklists.hero_labels import HERO_NAMES
 from src.data_refinement.metrics.fabtcg_decklists.published_decklists import (
     PublishedDecklists,
 )
-from src.data_refinement.metrics.generic.deck_card_mask_metric import DeckCardMaskMetric
+from src.data_refinement.metrics.generic.deck_card_mask_metric import (
+    IdentityDeckCardMaskMetric,
+)
 from src.data_refinement.metrics.generic.masked_field_metric import OTHER_LABEL
 from src.schema.card import GenericCard
 from src.schema.game_id import GameId
 
 
-class HeroMaskedFromDeckMetric(DeckCardMaskMetric):
+class HeroMaskedFromDeckMetric(IdentityDeckCardMaskMetric):
     """Published FaB deck (hero masked) -> the hero's name.
 
     Rows are raw decklist rows {"slug": str} (see scanner.py); one

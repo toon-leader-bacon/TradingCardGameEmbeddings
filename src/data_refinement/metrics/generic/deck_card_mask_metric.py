@@ -36,7 +36,10 @@ A subclass fixes:
     there is no shared MASKED_FIELD-path convention here.
 
 accumulate() owns the shared per-row sequence; finalize() just closes
-the writer. Mirrors DeckLabelMetric's streaming shape exactly - see
+the writer. IdentityDeckCardMaskMetric is the family whose target is a
+role card named by identity (a hero, a leader): its rows also list every
+target the file names (candidate_uuids), so they are held until
+finalize. Mirrors DeckLabelMetric's streaming shape exactly - see
 that class's own docstring for why this satisfies Metric[dict]
 (../metric.py) structurally rather than CorpusScanMetric.
 """
@@ -109,13 +112,7 @@ class DeckCardMaskMetric(ABC):
         self._deck_box = deck_box
         self._output_path = output_path or self.DEFAULT_OUTPUT_PATH
         self._output_schema = schema_with_version_metadata(
-            pa.schema(
-                [
-                    ("deck_uuid", pa.string()),
-                    ("target_card_uuid", pa.string()),
-                    ("label", pa.string()),
-                ]
-            ),
+            pa.schema(self._output_fields()),
             MetricVersionMetadata(
                 game=self.SOURCE_GAME,
                 card_binder_version=card_lookup.version_for(self.SOURCE_GAME),
@@ -186,7 +183,7 @@ class DeckCardMaskMetric(ABC):
             "target_card_uuid": str(target_uuid),
             "label": label,
         }
-        self._writer.write_row(output_row)
+        self._emit(output_row)
 
     def finalize(self) -> Path:
         """Flush any buffered rows and close the underlying writer.
@@ -207,6 +204,27 @@ class DeckCardMaskMetric(ABC):
         """
         self._writer.close()
         return self._output_path
+
+    def _output_fields(self) -> list[tuple[str, pa.DataType]]:
+        """The output file's columns (a family adding one overrides it).
+
+        Inputs: none. Output: (name, type) pairs.
+        Side effects: none. Exceptions: none.
+        """
+        return [
+            ("deck_uuid", pa.string()),
+            ("target_card_uuid", pa.string()),
+            ("label", pa.string()),
+        ]
+
+    def _emit(self, output_row: dict[str, str]) -> None:
+        """Write one output row (a family that writes at finalize buffers).
+
+        Inputs: output_row (deck_uuid, target_card_uuid, label).
+        Output: none. Side effects: buffers the row in the writer.
+        Exceptions: none of its own.
+        """
+        self._writer.write_row(output_row)
 
     @abstractmethod
     def _deck_uuid_for_row(self, row: dict, deck_box: DeckBox) -> UUID | None:
@@ -287,3 +305,59 @@ class DeckCardMaskMetric(ABC):
         Exceptions: implementation-defined.
         """
         raise NotImplementedError
+
+
+class IdentityDeckCardMaskMetric(DeckCardMaskMetric):
+    """A deck card mask whose target is a role card predicted by identity
+    (a FaB hero, a Gwent leader): each row also lists, as
+    candidate_uuids, every target the file names, so a dojo can pick the
+    target among the game's role cards with the deck as context. Rows
+    are held until finalize, which knows every target.
+    """
+
+    def __init__(
+        self,
+        card_lookup: CardLookup,
+        deck_box: DeckBox,
+        output_path: Path | None = None,
+    ) -> None:
+        """See DeckCardMaskMetric.__init__; also starts the held rows.
+
+        Example:
+            >>> LeaderMaskedFromDeckMetric(card_lookup, deck_box)
+        """
+        self._held_rows: list[dict[str, str]] = []
+        super().__init__(card_lookup, deck_box, output_path)
+
+    def finalize(self) -> Path:
+        """Write the held rows, each listing every target (sorted), then
+        close (DeckCardMaskMetric.finalize). Idempotent.
+
+        Inputs: none. Output: the output path.
+        Side effects: writes the file. Exceptions: as ParquetBuilder.
+
+        Example:
+            >>> metric.finalize()
+            PosixPath('data/metrics/play_gwent/leader_masked_from_deck.parquet')
+        """
+        candidates = sorted({row["target_card_uuid"] for row in self._held_rows})
+        rows, self._held_rows = self._held_rows, []
+        for row in rows:
+            self._writer.write_row({**row, "candidate_uuids": candidates})
+        return super().finalize()
+
+    def _output_fields(self) -> list[tuple[str, pa.DataType]]:
+        """See DeckCardMaskMetric: its columns plus candidate_uuids.
+
+        Inputs: none. Output: (name, type) pairs.
+        Side effects: none. Exceptions: none.
+        """
+        return [*super()._output_fields(), ("candidate_uuids", pa.list_(pa.string()))]
+
+    def _emit(self, output_row: dict[str, str]) -> None:
+        """Hold the row until finalize.
+
+        Inputs: output_row. Output: none. Side effects: holds it.
+        Exceptions: none.
+        """
+        self._held_rows.append(output_row)
