@@ -31,7 +31,7 @@ from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLa
 from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -50,6 +50,75 @@ class NeighbourTensors(NamedTuple):
     members: torch.Tensor
     weights: torch.Tensor
     targets: torch.Tensor | None
+
+
+class NeighbourSlicer:
+    """Satisfies TableSlicer[NeighbourTensors]: a slice is a set of
+    anchors with their neighbour lists (members and weights re-packed,
+    offsets rebuilt); targets (per card row) stay whole."""
+
+    def require_shaped(self, tensors: NeighbourTensors) -> None:
+        """See TableSlicer: offsets one longer than anchors, members and
+        weights as long as the last offset.
+
+        Example:
+            >>> NeighbourSlicer().require_shaped(tensors)
+        """
+        anchors = int(tensors.anchors.shape[0])
+        if tensors.offsets.shape != (anchors + 1,):
+            raise ValueError(f"{anchors} anchors need {anchors + 1} offsets")
+        entries = int(tensors.offsets[-1])
+        if tensors.members.shape != (entries,) or tensors.weights.shape != (entries,):
+            raise ValueError(f"members and weights need {entries} entries")
+
+    def example_count(self, tensors: NeighbourTensors) -> int:
+        """See TableSlicer: the anchors.
+
+        Example:
+            >>> NeighbourSlicer().example_count(tensors)
+            7800
+        """
+        return int(tensors.anchors.shape[0])
+
+    def sliced(self, tensors: NeighbourTensors, ids: torch.Tensor) -> NeighbourTensors:
+        """See TableSlicer: anchors ids with their lists, in ids order.
+
+        Example:
+            >>> NeighbourSlicer().sliced(tensors, torch.tensor([0, 3])).anchors
+            tensor([17, 402])
+        """
+        starts = tensors.offsets[ids]
+        lengths = tensors.offsets[ids + 1] - starts
+        offsets = torch.zeros(len(ids) + 1, dtype=tensors.offsets.dtype)
+        offsets[1:] = torch.cumsum(lengths, 0)
+
+        # Each kept entry's source position: its list's start plus its rank
+        shift = torch.repeat_interleave(starts - offsets[:-1], lengths)
+        entries = shift + torch.arange(int(offsets[-1]), dtype=shift.dtype)
+        return NeighbourTensors(
+            anchors=tensors.anchors[ids],
+            offsets=offsets,
+            members=tensors.members[entries],
+            weights=tensors.weights[entries],
+            targets=tensors.targets,
+        )
+
+    def sliced_bytes(self, tensors: NeighbourTensors, ids: torch.Tensor) -> int:
+        """See TableSlicer: from the offsets (no copy).
+
+        Example:
+            >>> NeighbourSlicer().sliced_bytes(tensors, torch.tensor([0, 3]))
+            112
+        """
+        entries = int((tensors.offsets[ids + 1] - tensors.offsets[ids]).sum())
+        result = len(ids) * tensors.anchors.element_size()
+        result += (len(ids) + 1) * tensors.offsets.element_size()
+        result += entries * (
+            tensors.members.element_size() + tensors.weights.element_size()
+        )
+        if tensors.targets is not None:
+            result += tensors.targets.numel() * tensors.targets.element_size()
+        return result
 
 
 class TeacherNeighbourPositives:
@@ -98,7 +167,9 @@ class TeacherNeighbourPositives:
             split: tables.card_rows_used(split, card_count) for split in Split
         }
         self._tensors = SplitTensors(
-            {split: _tensors_of(tables, split, device) for split in Split}, device
+            {split: _tensors_of(tables, split, device) for split in Split},
+            device,
+            NeighbourSlicer(),
         )
 
     @property
@@ -173,7 +244,7 @@ class TeacherNeighbourPositives:
             >>> source.example_count(Split.TRAIN)
             7800
         """
-        return int(self._tensors.host(split).anchors.shape[0])
+        return self._tensors.example_count(split)
 
     def card_rows_used(self, split: Split) -> np.ndarray:
         """See PositiveSource: split's anchors and their neighbours.
@@ -202,13 +273,27 @@ class TeacherNeighbourPositives:
         """
         return self._tensors.footprint()
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        """See PositiveSource.
+
+        Example:
+            >>> source.train_slice_bytes(ExampleSlice(0, 1000))
+            8000
+        """
+        return self._tensors.train_slice_bytes(train_slice)
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
         """See PositiveSource.
 
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
-        self._tensors.move_to(tier, parts)
+        self._tensors.move_to(tier, parts, train_slice)
 
 
 def _neighbour_slots(

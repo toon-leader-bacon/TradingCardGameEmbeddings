@@ -39,9 +39,10 @@ from src.dojos.resident.contrastive.host_spans import (
     span_positions,
 )
 from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
+from src.dojos.resident.table_slicers import RowSlicer
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
@@ -107,6 +108,8 @@ class DeckPositives:
                 for split, decks in usable.items()
             },
             device,
+            # A slice is a set of usable deck ids; keep is per card (whole)
+            RowSlicer(frozenset({"decks"})),
         )
 
     @property
@@ -194,7 +197,7 @@ class DeckPositives:
             >>> source.example_count(Split.TRAIN)
             1289627
         """
-        return int(self._tensors.host(split).decks.shape[0])
+        return self._tensors.example_count(split)
 
     def card_rows_used(self, split: Split) -> np.ndarray:
         """See PositiveSource: rows in a usable deck's visible prefix.
@@ -224,13 +227,27 @@ class DeckPositives:
         """
         return self._tensors.footprint()
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        """See PositiveSource.
+
+        Example:
+            >>> source.train_slice_bytes(ExampleSlice(0, 1000))
+            8000
+        """
+        return self._tensors.train_slice_bytes(train_slice)
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
         """See PositiveSource.
 
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
-        self._tensors.move_to(tier, parts)
+        self._tensors.move_to(tier, parts, train_slice)
 
     def _kept_positions(
         self,

@@ -26,7 +26,7 @@ from torch import Tensor
 
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -129,7 +129,10 @@ class PositiveSource(Protocol):
         ...
 
     def example_count(self, split: Split) -> int:
-        """split's examples (usable decks, anchor cards), from the host.
+        """split's examples (usable decks, anchor cards), whole whatever
+        slice is resident, from the host. A slice's example ids are
+        positions in this list (for decks: in the usable-deck table, not
+        DeckTable deck ids, which BlockDraw.example_ids hold).
         Inputs: split. Output: int >= 0. Side effects: none.
         Exceptions: none.
 
@@ -171,10 +174,29 @@ class PositiveSource(Protocol):
         """
         ...
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
-        """Move its own tables' parts to tier (HEAD ignored). Inputs:
-        tier, parts. Output: none. Side effects: host/device copies.
-        Exceptions: torch.OutOfMemoryError.
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        """Its TRAIN tables' bytes as train_slice (from shapes).
+        Inputs: train_slice. Output: int. Side effects: none.
+        Exceptions: ValueError for a slice outside its TRAIN examples.
+
+        Example:
+            >>> source.train_slice_bytes(ExampleSlice(0, 1000))
+            8000
+        """
+        ...
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
+        """Move its own tables' parts to tier (HEAD ignored), TRAIN as
+        train_slice when given (ResidentDojo.move_to). Inputs: tier,
+        parts, train_slice. Output: none. Side effects: host/device
+        copies. Exceptions: ValueError for a slice outside its TRAIN
+        examples, or one the move cannot use (tier PINNED, or no
+        TRAIN_TABLES in parts); torch.OutOfMemoryError.
 
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))

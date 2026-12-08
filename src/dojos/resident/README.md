@@ -47,18 +47,38 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   resident whenever the dojo is), `footprint()` (`ResidentFootprint`:
   its own TRAIN table bytes, scoring table bytes, head parameters, from
   shapes; never the deck tables),
-  `move_to(tier, parts)`, `chain_pairs()` (every `ChainPair` its
+  `move_to(tier, parts, train_slice=None)` (TRAIN's tables as an
+  `ExampleSlice` of their examples when given; TRAIN orders then draw
+  from the slice alone), `train_slice_bytes(train_slice)`,
+  `chain_pairs()` (every `ChainPair` its
   segments use; assembly refuses a TRAIN chain that can add more chunks
-  to a card than the run's `extra_slots`), `example_count(split)` and
+  to a card than the run's `extra_slots`), `example_count(split)` (whole,
+  whatever slice is resident) and
   `card_rows_used(split)` (per game, the rows its task data covers; what
   derived dojos leave out). `require_scoring_request(split,
   max_examples)` is the check every `scoring_orders` makes first.
-- `split_tensors.py`: `SplitTensors`, a dojo's own per-split tables (one
-  NamedTuple of tensors per split), pinned on the host for life and
-  moved by `DojoPart` (`DojoPart.splits`); `SplitIds`, one int64 table
-  per split with a uniform draw; `drawn_positions`, the uniform
-  with-replacement draw. Shared by the contrastive positive sources and
-  the metric dojos' labels.
+- `split_tensors.py`: `SplitTensors(host, device, slicer)`, a dojo's own
+  per-split tables (one NamedTuple of tensors per split), pinned on the
+  host for life and moved by `DojoPart` (`DojoPart.splits`). TRAIN may
+  be resident as a slice of its fixed order (`example_order.py`),
+  gathered by the tables' slicer (`table_slicers.py`). Moving to another slice drops the old
+  device copy first (the peak is the larger, never the sum); a slice of
+  every example counts as whole; a slice the move cannot use is
+  refused. `resident_ids` and `resident_rows(split, ids)` map ids into
+  the resident slice; `example_count` and `train_slice_bytes` size it.
+  `SplitIds`, one int64 table per split with a uniform draw;
+  `drawn_positions`, the uniform with-replacement draw. Shared by the
+  contrastive positive sources and the metric dojos' labels.
+- `example_order.py`: `example_order(split, count)`, a split's fixed
+  order (a permutation seeded by the split and count alone: dojos with
+  the same example list slice alike, and the run seed never changes a
+  slice), and `slice_ids(order, example_slice)`, a slice's ids
+  ascending.
+- `table_slicers.py`: `TableSlicer` (Strategy) cuts one split's tables to
+  some examples (`require_shaped`, `example_count`, `sliced`,
+  `sliced_bytes`); `RowSlicer(per_example)` gathers named per-example
+  fields (checked against the tables at construction) and keeps per-card
+  ones whole. Teacher neighbour lists bring `NeighbourSlicer`.
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
@@ -93,7 +113,8 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
   (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves;
   `DojoPart.splits` names the splits whose tables a part holds (none for
-  `HEAD`).
+  `HEAD`); `ExampleSlice(start, stop)`, a range of a split's fixed
+  example order (`require_within(count)` checks it).
 - `head_reset_policy.py`: `HeadResetPolicy` (Strategy) with
   `resets_now(round_index, newly_saturated)`: `NeverReset`,
   `ResetEveryRounds(every)` (after rounds `every - 1`, `2 * every - 1`,

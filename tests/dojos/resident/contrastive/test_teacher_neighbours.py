@@ -29,10 +29,14 @@ from src.dojos.resident.contrastive.pair_objectives import (
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
+    NeighbourSlicer,
+    NeighbourTensors,
     TeacherNeighbourPositives,
 )
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import NeverReset
+from src.dojos.resident.example_order import example_order, slice_ids
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.training.config_parsing.config_section import ConfigSection
@@ -192,6 +196,32 @@ class TestTeacherNeighbourPositives:
         assert set(rows[:, 0].tolist()) <= set(OWN_TIER_ROWS[Split.VALIDATION])
         for row in rows.tolist():
             assert len(set(row)) == 3 and set(row[1:]) <= VISIBLE[Split.VALIDATION]
+
+    def test_a_train_slice_draws_only_its_anchors(self, tmp_path: Path) -> None:
+        tables = _tables(tmp_path, k=3)
+        source = TeacherNeighbourPositives(
+            GameId.MTG,
+            tables,
+            13,
+            3,
+            torch.device("cpu"),
+            weighted_draw=False,
+            weighted_positives=False,
+        )
+        whole = source.example_count(Split.TRAIN)
+        cut = ExampleSlice(0, max(1, whole // 2))
+        kept = set(
+            tables.lists[Split.TRAIN]
+            .anchors[slice_ids(example_order(Split.TRAIN, whole), cut)]
+            .tolist()
+        )
+
+        source.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        rows = source.draw(Split.TRAIN, 64, draws()).rows
+
+        assert source.example_count(Split.TRAIN) == whole
+        assert set(rows[:, 0].tolist()) <= kept
+        assert source.train_slice_bytes(cut) <= source.footprint().train_table_bytes
 
     def test_weighted_positives_put_the_anchor_at_one(self, tmp_path: Path) -> None:
         draw = self._source(tmp_path, weighted_positives=True).draw(
@@ -410,3 +440,45 @@ class TestParsing:
         }
         with pytest.raises(ValueError, match="dojos.0"):
             parse_dojo_specs([ConfigSection(entry, "dojos.0")], RESIDENT_DOJO_KINDS)
+
+
+class TestNeighbourSlicer:
+    def _tensors(self) -> NeighbourTensors:
+        # Anchors 10, 11, 12 with lists [1, 2], [], [3]
+        return NeighbourTensors(
+            anchors=torch.tensor([10, 11, 12]),
+            offsets=torch.tensor([0, 2, 2, 3]),
+            members=torch.tensor([1, 2, 3]),
+            weights=torch.tensor([0.5, 0.25, 1.0]),
+            targets=torch.zeros(4, 2),
+        )
+
+    def test_anchors_keep_their_lists(self) -> None:
+        tensors = self._tensors()
+
+        sliced = NeighbourSlicer().sliced(tensors, torch.tensor([0, 2]))
+
+        assert sliced.anchors.tolist() == [10, 12]
+        assert sliced.offsets.tolist() == [0, 2, 3]
+        assert sliced.members.tolist() == [1, 2, 3]
+        assert sliced.weights.tolist() == [0.5, 0.25, 1.0]
+        assert sliced.targets is tensors.targets
+        one = NeighbourSlicer().sliced(tensors, torch.tensor([2]))
+        assert one.members.tolist() == [3] and one.offsets.tolist() == [0, 1]
+
+    def test_bytes_and_count_come_from_shapes(self) -> None:
+        tensors = self._tensors()
+        sliced = NeighbourSlicer().sliced(tensors, torch.tensor([0, 1]))
+
+        expected = sum(
+            value.numel() * value.element_size()
+            for value in sliced
+            if value is not None
+        )
+        assert NeighbourSlicer().sliced_bytes(tensors, torch.tensor([0, 1])) == expected
+        assert NeighbourSlicer().example_count(tensors) == 3
+
+    def test_ragged_tables_are_refused(self) -> None:
+        bad = self._tensors()._replace(offsets=torch.tensor([0, 2, 3]))
+        with pytest.raises(ValueError, match="offsets"):
+            NeighbourSlicer().require_shaped(bad)

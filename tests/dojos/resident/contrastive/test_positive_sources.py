@@ -14,7 +14,7 @@ from src.dojos.resident.contrastive.deck_positives import DeckPositives
 from src.dojos.resident.contrastive.distinct_draws import distinct_positions
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
 from src.dojos.resident.split_tensors import SplitIds
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -104,6 +104,17 @@ class TestDeckPositives:
         assert decks.deck_sources() == frozenset({MTG})
         assert decks.footprint().train_table_bytes == 16
         assert decks.footprint().scoring_table_bytes == 16
+
+    def test_a_train_slice_of_one_deck_draws_only_it(
+        self, decks: DeckPositives
+    ) -> None:
+        decks.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 1))
+
+        rows = set(decks.draw(Split.TRAIN, 100, draws()).rows.flatten().tolist())
+
+        assert any(rows <= set(deck) for deck in DECKS[:2])
+        assert decks.train_slice_bytes(ExampleSlice(0, 1)) == 8
+        assert decks.example_count(Split.TRAIN) == 2
 
     def test_draws_are_reproducible(self, decks: DeckPositives) -> None:
         first = decks.draw(Split.TRAIN, 50, draws(3)).rows

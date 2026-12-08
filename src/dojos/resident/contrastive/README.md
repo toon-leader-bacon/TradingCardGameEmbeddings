@@ -46,7 +46,12 @@ toward evaluation: attention that ignores context wins it outright.
   (does example g hold card row r in any entry). `DeckPositives` is one
   (its example ids are deck ids), which odd one out needs.
 - `../split_tensors.py` (shared with the metric dojos): `SplitTensors`,
-  `SplitIds` and `drawn_positions`, the sources' per-split tables.
+  `SplitIds` and `drawn_positions`, the sources' per-split tables. Each
+  source's TRAIN tables slice (`move_to(..., train_slice)`): decks slice
+  their usable deck ids (positions in that list; the shared `DeckTable`
+  and the per-card keep weights stay whole), self pairs and misfits
+  their anchor rows, teacher neighbours a set of anchors with their
+  lists (`NeighbourSlicer`: offsets rebuilt, per-card targets whole).
 - `distinct_draws.py`: the device draws per block row. `row_shuffles`
   gives a uniformly random permutation of every row's columns (the
   group styles' shuffles). `distinct_positions` is uniform over

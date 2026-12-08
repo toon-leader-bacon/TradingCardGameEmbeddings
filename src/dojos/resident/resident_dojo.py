@@ -13,7 +13,10 @@ leaks from a higher tier into a lower one.
 Residency: a built dojo's parts (DojoPart) start in host memory
 (StageTier.PINNED); the StageManager moves them with move_to. Its head
 keeps its Parameter objects for life (moves and resets change their
-data in place), so an optimizer registered over them stays bound.
+data in place), so an optimizer registered over them stays bound. Its
+TRAIN tables may be resident as a slice of their examples
+(ExampleSlice, in the dojo's fixed order); TRAIN orders then draw from
+the slice alone, and train_slice_bytes sizes it.
 """
 
 from typing import Iterator, Mapping, NamedTuple, Protocol
@@ -28,7 +31,7 @@ from src.dojos.resident.orders import (
     StepDraws,
     TaskT,
 )
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -169,15 +172,37 @@ class ResidentDojo(Protocol[TaskT]):
         """
         ...
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
-        """Move parts to tier. Idempotent (a part already there stays); a
-        head moves its parameters' data in place (Module.to), keeping
-        their identity. A headless dojo ignores HEAD. The caller sets the
-        stream and moves the head's optimizer state.
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        """The bytes its TRAIN tables hold as train_slice (from shapes).
 
-        Inputs: tier, parts. Output: none.
+        Inputs: train_slice (within example_count(TRAIN)). Output: int.
+        Side effects: none.
+        Exceptions: ValueError for a slice outside its TRAIN examples.
+
+        Example:
+            >>> dojo.train_slice_bytes(ExampleSlice(0, 1000))
+            48000
+        """
+        ...
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
+        """Move parts to tier. Idempotent (a part already there, as the
+        same slice, stays); TRAIN_TABLES moving to DEVICE as train_slice
+        (None: whole) replaces another resident slice. A head moves its
+        parameters' data in place (Module.to), keeping their identity. A
+        headless dojo ignores HEAD. The caller sets the stream and moves
+        the head's optimizer state.
+
+        Inputs: tier, parts, train_slice. Output: none.
         Side effects: copies tensors between host and device.
-        Exceptions: torch.OutOfMemoryError if the device is full.
+        Exceptions: ValueError for a slice outside its TRAIN examples, or
+            one the move cannot use (tier PINNED, or no TRAIN_TABLES in
+            parts); torch.OutOfMemoryError if the device is full.
 
         Example:
             >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart))
@@ -185,7 +210,8 @@ class ResidentDojo(Protocol[TaskT]):
         ...
 
     def example_count(self, split: Split) -> int:
-        """Examples on split (the diet's weights use TRAIN's).
+        """Examples on split, whole whatever slice is resident (the diet's
+        weights use TRAIN's; slice bounds are checked against it).
         Inputs: split. Output: int >= 0. Side effects: none.
         Exceptions: none.
 

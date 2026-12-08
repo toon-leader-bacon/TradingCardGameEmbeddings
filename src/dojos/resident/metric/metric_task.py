@@ -2,7 +2,7 @@
 the device. Rows of the order belong to units (a pooled group of rows:
 an example's card or deck, one side of a pair, one option, a context);
 each unit belongs to one example of the order and has a role in it.
-Labels never enter the order: the loss gathers them by example_ids.
+Labels never enter the order: the loss gathers them by label_rows.
 """
 
 from dataclasses import dataclass
@@ -22,7 +22,12 @@ class MetricTask:
     its example (the shape's: 0 for the example's own unit, an option,
     or a pair's first side; 1 for a pair's second side or a context).
     swapped: bool [E] for a pair shape on TRAIN (the sides exchanged and
-    the label to flip), else None. Units are numbered in row order, an
+    the label to flip), else None. label_rows: int64 [E], each example's
+    row in the split's resident label table (its id when the table is
+    whole; its position in the resident slice otherwise), so an order is
+    valid only while the slice it was built for stays resident.
+    example_ids stay global (the host's example tables are whole); on the
+    device they give example_count. Units are numbered in row order, an
     example's units contiguous; a unit may have no rows (an empty deck).
     """
 
@@ -32,6 +37,7 @@ class MetricTask:
     unit_examples: Tensor
     unit_roles: Tensor
     swapped: Tensor | None
+    label_rows: Tensor
 
     @property
     def example_count(self) -> int:

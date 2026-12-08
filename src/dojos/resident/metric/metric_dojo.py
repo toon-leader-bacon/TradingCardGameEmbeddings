@@ -3,15 +3,18 @@ MetricHead (Bridge: its tables, an example shape, a readout, its
 ChainPair).
 
 Orders are built on the host from the split's example tables: the
-examples are drawn (TRAIN: uniformly with replacement, by default
-game-balanced: a game uniformly among those with TRAIN examples, then an
-example of it; scoring: a fixed permutation of the split, cut at
-max_examples), packed in draw order while their row bounds fit the
-budget (example_inputs.row_bounds), sorted by id (so by game), and laid
-out by the shape as one segment per game; absent rows fill the rest.
-The labels live on the device (one table per split, moved by DojoPart);
-the loss gathers them by the task's example ids. The example tables
-stay on the host.
+examples are drawn (TRAIN: uniformly with replacement from the resident
+labels, the whole split or the resident slice's ids, by default
+game-balanced: a game uniformly among those with resident TRAIN
+examples, then an example of it, so a slice holding few of a game's
+examples draws those often; scoring: a fixed permutation of the split,
+cut at max_examples), packed in draw order while their row bounds fit
+the budget (example_inputs.row_bounds), sorted by id (so by game), and
+laid out by the shape as one segment per game; absent rows fill the
+rest. The labels live on the device (one table per split, moved by
+DojoPart, TRAIN possibly as a slice); the loss gathers them by the
+task's label_rows. The example tables stay on the host, so a slice
+saves only label bytes.
 """
 
 from typing import Any, Iterator, Mapping, NamedTuple
@@ -38,7 +41,8 @@ from src.dojos.resident.orders import (
 )
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.split_tensors import SplitTensors
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.table_slicers import RowSlicer
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.columns import InputColumn
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
@@ -107,6 +111,8 @@ class MetricDojo:
                 for split, table in tables.splits.items()
             },
             self._device,
+            # Labels share the example tables' ids; a slice gathers both
+            RowSlicer(frozenset({"values", "mask"})),
         )
         self._bounds = {split: self._row_bounds_of(split) for split in Split}
 
@@ -176,8 +182,8 @@ class MetricDojo:
         """
         task = order.task
         labels = self._labels.of(task.split)
-        values = labels.values[task.example_ids]
-        mask = None if labels.mask is None else labels.mask[task.example_ids]
+        values = labels.values[task.label_rows]
+        mask = None if labels.mask is None else labels.mask[task.label_rows]
         if task.swapped is not None and self._shape.flip is not None:
             values = self._shape.flip.flipped(values, task.swapped)
         return self._head.loss(embeddings, task, LabelTensors(values, mask))
@@ -208,9 +214,29 @@ class MetricDojo:
         tables = self._labels.footprint()
         return tables._replace(head_parameters=self._head.parameter_count())
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
-        """See ResidentDojo: labels by part; HEAD in place (Module.to)."""
-        self._labels.move_to(tier, parts)
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        """See ResidentDojo: the slice's labels (the example tables stay on
+        the host).
+
+        Example:
+            >>> dojo.train_slice_bytes(ExampleSlice(0, 1000))
+            4000
+        """
+        return self._labels.train_slice_bytes(train_slice)
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
+        """See ResidentDojo: labels by part (TRAIN as train_slice); HEAD in
+        place (Module.to). TRAIN orders then draw from the slice's ids.
+
+        Example:
+            >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 512))
+        """
+        self._labels.move_to(tier, parts, train_slice)
         if DojoPart.HEAD in parts:
             device = self._device if tier is StageTier.DEVICE else torch.device("cpu")
             self._head.to(device)
@@ -291,22 +317,26 @@ class MetricDojo:
     def _drawn_ids(
         self, split: Split, count: int, rng: np.random.Generator
     ) -> np.ndarray:
-        """count example ids of split, with replacement: uniform, or a
-        game uniformly among those with examples, then an example of it.
+        """count example ids of split, with replacement, from its resident
+        labels (the whole split, or the resident slice's ids): uniform, or
+        a game uniformly among those with resident examples, then an
+        example of it.
 
         Private helper - single caller is train_order.
         Inputs: split, count (>= 1), rng. Output: int64 [count].
         Side effects: advances rng. Exceptions: none.
         """
         table = self._tables.splits[split]
-        if not self._game_balanced:
-            return rng.integers(0, table.count, size=count, dtype=np.int64)
-        spans = np.array(
-            [span for span in table.game_ranges.values() if span[1] > span[0]],
-            dtype=np.int64,
-        )
-        games = rng.integers(0, len(spans), size=count)
-        return rng.integers(spans[games, 0], spans[games, 1], dtype=np.int64)
+        resident = self._labels.resident_ids(split)
+        spans = np.array([[0, table.count]], dtype=np.int64)
+        if self._game_balanced:
+            spans = np.array(list(table.game_ranges.values()), dtype=np.int64)
+
+        # Spans as positions in the resident ids (ids themselves when whole)
+        if resident is not None:
+            spans = np.searchsorted(resident, spans).astype(np.int64)
+        positions = _balanced_positions(spans, count, rng)
+        return positions if resident is None else resident[positions]
 
     def _order_of(
         self,
@@ -360,6 +390,7 @@ class MetricDojo:
             self._on_device(_concatenated(unit_examples)),
             self._on_device(_concatenated(roles)),
             None if flips is None else torch.as_tensor(flips).to(self._device),
+            self._on_device(self._labels.resident_rows(split, ids)),
         )
         return CardOrder(filled, taken, task)
 
@@ -468,6 +499,22 @@ def _label_tensors(labels: ExampleLabels, device: torch.device) -> LabelTensors:
     """
     mask = None if labels.mask is None else pinned_host_tensor(labels.mask, device)
     return LabelTensors(pinned_host_tensor(labels.values, device), mask)
+
+
+def _balanced_positions(
+    spans: np.ndarray, count: int, rng: np.random.Generator
+) -> np.ndarray:
+    """count positions, with replacement: a non-empty span uniformly,
+    then a position in it uniformly.
+
+    Private helper - single caller is MetricDojo._drawn_ids.
+    Inputs: spans (int64 [S, 2], [start, stop) each; one non-empty at
+        least: the caller's check), count, rng. Output: int64 [count].
+    Side effects: advances rng. Exceptions: none.
+    """
+    filled = spans[spans[:, 1] > spans[:, 0]]
+    picks = rng.integers(0, len(filled), size=count)
+    return rng.integers(filled[picks, 0], filled[picks, 1], dtype=np.int64)
 
 
 def _games_of_ids(table: ExampleTable, ids: np.ndarray) -> list[tuple[GameId, slice]]:

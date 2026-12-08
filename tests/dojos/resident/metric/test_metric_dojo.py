@@ -19,7 +19,8 @@ from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.resident.orders import Groups, Singletons
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.example_order import example_order, slice_ids
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.columns import (
     ByCardTier,
     ByDeck,
@@ -143,6 +144,26 @@ class TestSingleCard:
 
         assert footprint.train_table_bytes == 4 * 4
         assert footprint.head_parameters == sum(p.numel() for p in head.parameters())
+
+    def test_a_train_slice_draws_its_examples_and_their_labels(
+        self, fixture: MetricFixture
+    ) -> None:
+        dojo = _card_dojo(fixture)
+        cut = ExampleSlice(0, 2)
+        kept = slice_ids(
+            example_order(Split.TRAIN, dojo.example_count(Split.TRAIN)), cut
+        )
+
+        dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        order = dojo.train_order(8, draws())
+        loss = dojo.loss(embeddings(8), order)
+
+        ids = order.task.example_ids.tolist()
+        assert set(ids) <= set(kept.tolist())
+        assert order.task.label_rows.tolist() == np.searchsorted(kept, ids).tolist()
+        assert torch.isfinite(loss.value)
+        assert dojo.train_slice_bytes(cut) == 2 * 4
+        assert dojo.example_count(Split.TRAIN) == 4
 
     def test_a_huber_run_and_attention_pooling_build(
         self, fixture: MetricFixture
@@ -397,6 +418,23 @@ class TestTwoGames:
             ids = order.task.example_ids.tolist()
             assert ids == sorted(ids)
             assert torch.isfinite(dojo.loss(embeddings(order.size), order).value)
+
+    def test_a_slice_balances_over_the_games_it_holds(
+        self, fixture: MetricFixture
+    ) -> None:
+        dojo = _two_game_dojo(fixture)
+        whole = dojo.example_count(Split.TRAIN)
+        cut = ExampleSlice(0, whole - 1)
+        kept = set(slice_ids(example_order(Split.TRAIN, whole), cut).tolist())
+
+        dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        ids = [
+            i
+            for _ in range(5)
+            for i in dojo.train_order(16, draws()).task.example_ids.tolist()
+        ]
+
+        assert set(ids) <= kept
 
     def test_card_rows_used_covers_each_game(self, fixture: MetricFixture) -> None:
         dojo = _two_game_dojo(fixture)
