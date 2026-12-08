@@ -258,6 +258,30 @@ class GameScoringSet:
         none. Exceptions: none."""
         return self.rows.game
 
+    @property
+    def byte_count(self) -> int:
+        """The bytes its tensors hold (what the set keeps on its device).
+
+        Inputs: none. Output: int. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> scoring_set.byte_count > 0
+            True
+        """
+        tensors = [
+            self.rows.negative_pool,
+            self.rows.train_tier,
+            self.rows.played,
+            self.population,
+            self.population_rows,
+            *self.labelled_rows,
+            *(column.codes for column in self.labels),
+        ]
+        if self.decks is not None:
+            decks = self.decks
+            tensors += [decks.offsets, decks.members, decks.padded, decks.member_decks]
+        return sum(tensor.numel() * tensor.element_size() for tensor in tensors)
+
     def moved_to(self, device: torch.device) -> "GameScoringSet":
         """This set on device (copies, once). Inputs: device.
         Output: GameScoringSet. Side effects: host reads while deriving

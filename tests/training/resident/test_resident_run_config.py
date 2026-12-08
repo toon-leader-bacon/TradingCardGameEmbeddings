@@ -279,21 +279,34 @@ class TestTeachers:
 
 
 class TestScoring:
-    def test_absent_scoring_is_off_with_the_diet_loss(self) -> None:
-        scoring = _parse(DOCUMENT).scoring
-        assert not scoring.enabled and scoring.selection.name == "diet_loss"
+    def test_absent_scoring_is_off(self) -> None:
+        assert _parse(DOCUMENT).scoring is None
 
     def test_default_games_leave_out_test_held_out_games(self) -> None:
         scoring = _parse(_with(["scoring"], {"selection": "mean.deck_auc.all"})).scoring
 
-        assert scoring.enabled
+        assert scoring is not None
         assert scoring.games == {GameId.MTG, GameId.GUNDAM}
         assert scoring.selection.scalar == "mean.deck_auc.all"
 
     def test_validation_games_are_scored_by_default(self) -> None:
         document = _with(["holdout", "validation_games"], ["gwent"])
         document["scoring"] = {}
-        assert GameId.GWENT in _parse(document).scoring.games
+        scoring = _parse(document).scoring
+        assert scoring is not None and GameId.GWENT in scoring.games
+
+        document["scoring"] = {"games": ["gwent", "mtg"]}
+        scoring = _parse(document).scoring
+        assert scoring is not None and scoring.games == {GameId.GWENT, GameId.MTG}
+
+    def test_a_game_no_dojo_trains_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="no dojo trains"):
+            _parse(_with(["scoring"], {"games": ["hearthstone"]}))
+
+    def test_a_repeated_label_grouping_is_refused(self) -> None:
+        label = {"game": "mtg", "grouping": "color", "parquets": ["a.parquet"]}
+        with pytest.raises(ValueError, match="twice"):
+            _parse(_with(["scoring"], {"labels": [label, label]}))
 
     def test_a_test_held_out_game_is_never_scored(self) -> None:
         with pytest.raises(ValueError, match="TEST-tier"):
@@ -307,6 +320,7 @@ class TestScoring:
         }
         scoring = _parse(_with(["scoring"], section)).scoring
 
+        assert scoring is not None
         assert scoring.decks.count == 64 and scoring.decks.min_cards == 3
         assert scoring.labels[0].grouping == "color"
         assert scoring.selection.name == "mtg.label.color.nearest_centroid"
@@ -324,3 +338,11 @@ class TestScoring:
     def test_an_unknown_selection_is_refused(self) -> None:
         with pytest.raises(ValueError, match="selection"):
             _parse(_with(["scoring"], {"selection": "mean.mean_cosine"}))
+
+    def test_a_label_selection_needs_that_games_grouping(self) -> None:
+        section = {
+            "labels": [{"game": "mtg", "grouping": "color", "parquets": ["a.parquet"]}],
+            "selection": "gundam.label.color.nearest_centroid",
+        }
+        with pytest.raises(ValueError, match="selection"):
+            _parse(_with(["scoring"], section))

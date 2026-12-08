@@ -13,11 +13,10 @@ scoring.selection (selection_of):
   the trainer).
 """
 
-import math
+from dataclasses import dataclass
 from typing import Collection, Mapping, NamedTuple, Protocol
 
 from src.evaluation.device_scoring.game_scores import (
-    MEAN_PREFIX,
     SelectionScalar,
     selectable_scalar_names,
 )
@@ -29,7 +28,11 @@ DIET_LOSS = "diet_loss"
 
 
 class SelectionEntry(NamedTuple):
-    """A swept round's report and round scores (empty without scorers)."""
+    """A swept round's report and round scores (empty without scorers).
+
+    Inputs: none (data holder). Output: n/a. Side effects: none.
+    Exceptions: none.
+    """
 
     report: RoundReport
     scores: Mapping[str, float]
@@ -64,6 +67,7 @@ class CheckpointSelection(Protocol):
         ...
 
 
+@dataclass(frozen=True)
 class DietLossSelection:
     """Satisfies CheckpointSelection: is_new_best over the diet dojos."""
 
@@ -99,25 +103,26 @@ class DietLossSelection:
         )
 
 
+@dataclass(frozen=True)
 class ScalarSelection:
-    """Satisfies CheckpointSelection: a round scalar, higher is better."""
+    """Satisfies CheckpointSelection: a round scalar, higher is better.
 
-    def __init__(self, selected: SelectionScalar) -> None:
-        """Inputs: selected (a parsed selectable scalar). Output: none.
-        Side effects: none. Exceptions: none."""
-        self._selected = selected
+    selected: the parsed selectable scalar.
+    """
+
+    selected: SelectionScalar
 
     @property
     def name(self) -> str:
         """See CheckpointSelection: the scalar's name.
         Inputs: none. Output: str. Side effects: none. Exceptions: none."""
-        return self._selected.name
+        return self.selected.name
 
     @property
     def scalar(self) -> str | None:
         """See CheckpointSelection: the scalar's name.
         Inputs: none. Output: str. Side effects: none. Exceptions: none."""
-        return self._selected.name
+        return self.selected.name
 
     def is_new_best(
         self,
@@ -135,50 +140,43 @@ class ScalarSelection:
             >>> ScalarSelection(SelectionScalar(None, "deck_auc.all")).is_new_best(entry, None, ())
             True
         """
-        value = self._value_in(candidate)
+        value = self.selected.value_in(candidate.scores)
         if value is None:
             return False
-        incumbent = None if best is None else self._value_in(best)
+        incumbent = None if best is None else self.selected.value_in(best.scores)
         return incumbent is None or value > incumbent
-
-    def _value_in(self, entry: SelectionEntry) -> float | None:
-        """entry's finite value of the scalar, or None.
-
-        Private helper - single caller is is_new_best.
-        Inputs: entry. Output: float or None. Side effects: none.
-        Exceptions: none.
-        """
-        value = entry.scores.get(self._selected.name)
-        return value if value is not None and math.isfinite(value) else None
 
 
 def selection_of(
-    name: str, games: Collection[GameId], groupings: Collection[str]
+    name: str, groupings: Mapping[GameId, Collection[str]]
 ) -> CheckpointSelection:
-    """A config name -> its selection: DIET_LOSS, or "mean.<scalar>" /
-    "<game>.<scalar>" with a selectable scalar of a scored game.
+    """A config name -> its selection: DIET_LOSS, "<game>.<scalar>" with a
+    selectable scalar of that scored game (its own label groupings), or
+    "mean.<scalar>" with one of any scored game.
 
-    Inputs: name; games (the scored games); groupings (their label
-        groupings).
+    Inputs: name; groupings (every scored game -> its label groupings).
     Output: CheckpointSelection. Side effects: none.
     Exceptions: ValueError for any other name, listing the choices.
 
     Example:
-        >>> selection_of("mean.deck_auc.all", {GameId.MTG}, ()).name
+        >>> selection_of("mean.deck_auc.all", {GameId.MTG: ()}).name
         'mean.deck_auc.all'
     """
     if name == DIET_LOSS:
         return DietLossSelection()
-    selectable = selectable_scalar_names(groupings)
-    prefix, _, scalar = name.partition(".")
-    game: GameId | None = None
-    if name.startswith(MEAN_PREFIX):
-        scalar = name[len(MEAN_PREFIX) :]
+    try:
+        selected = SelectionScalar.parsed(name, groupings)
+    except ValueError as error:
+        raise ValueError(f"selection: {error}, or {DIET_LOSS!r}") from None
+
+    # The scalar: selectable for the named game, or for some game
+    if selected.game is None:
+        own: Collection[str] = {g for game in groupings for g in groupings[game]}
     else:
-        game = next((g for g in games if g.value == prefix), None)
-    if scalar not in selectable or (game is None and not name.startswith(MEAN_PREFIX)):
+        own = groupings[selected.game]
+    selectable = selectable_scalar_names(own)
+    if selected.scalar not in selectable:
         raise ValueError(
-            f"selection {name!r} is neither {DIET_LOSS!r} nor 'mean.' or a scored game "
-            f"({sorted(g.value for g in games)}) followed by one of {sorted(selectable)}"
+            f"selection {name!r}: {selected.scalar!r} is not one of {sorted(selectable)}"
         )
-    return ScalarSelection(SelectionScalar(game, scalar))
+    return ScalarSelection(selected)

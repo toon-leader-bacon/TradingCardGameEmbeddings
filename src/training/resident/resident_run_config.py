@@ -144,8 +144,8 @@ class ResidentRunConfig:
     staging: the staging policy and sweeps (defaults when absent).
     teachers: the named teachers (teacher neighbour dojos name one);
         empty when the config has no teachers: section.
-    scoring: round scoring and checkpoint selection (off, diet loss, when
-        the config has no scoring: section).
+    scoring: round scoring and checkpoint selection; None (no scoring:
+        section): no round scoring, the best chosen by the diet loss.
     """
 
     run: RunSettings
@@ -157,7 +157,7 @@ class ResidentRunConfig:
     dojos: tuple[ResidentDojoSpec, ...]
     staging: StagingSpec
     teachers: Mapping[str, TeacherViews]
-    scoring: ScoringConfig = ScoringConfig()
+    scoring: ScoringConfig | None = None
 
 
 def parse_resident_run_config(

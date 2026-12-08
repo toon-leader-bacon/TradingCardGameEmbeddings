@@ -139,22 +139,65 @@ deck tables (step 5 of `plans/resident_training.md`).
   `resident` lacks also on its fixed subset (one pass when both caps
   cover the same examples); then the training window is entered again.
 
+- `game_scoring.py`: one game -> what the device scorer
+  (`../../evaluation/device_scoring/`) scores it on at VALIDATION.
+  `LabelSource(game, grouping, parquets)` (a metric parquet's
+  `nocab_uuid -> label`); `GameDecks(snapshot, split_index)` (the main
+  deck snapshot and its split index, refused when the index is another
+  snapshot's); `scoring_set_of(cards, holdout, decks, labels, spec) ->
+  GameScoringSet` over the card snapshot's rows (the row space of X):
+  the negative pool and population are the rows VALIDATION sees (TRAIN
+  and VALIDATION tiers, never the sentinel; a TEST-tier card is never
+  scored), `train_tier` the TRAIN-tier rows, `played` the rows of some
+  TRAIN-split deck, and up to `spec.count` VALIDATION decks with their
+  visible members. A VALIDATION-tier held-out game is scored whole (every
+  deck VALIDATION, nothing TRAIN-tier or played). `label_column_of`
+  codes each row's label in sorted order (-1: none).
+- `round_scoring.py`: plug-in scorers of the model as a whole, run on
+  swept rounds. `RoundScorer` (Strategy) declares `scalar_names` (every
+  name it may give) and `device_bytes`, and gives `scalars(model)`.
+  `RoundScoring(scorers)` refuses two scorers declaring one name, and
+  `scores(model)` runs them in eval mode under `no_grad` (the mode
+  restored after); a scorer that raises is logged and left out of the
+  round. `GameEmbeddingScorer(assembler, sets, embed_rows)` embeds every
+  row of each scored game's X canonically (no mods, each card alone,
+  `embed_rows` per call: the run's step budget) and scores it with
+  `score_game`, naming `<game>.<scalar>` and `mean.<scalar>` (macro
+  means over the games that give it). It declares only what each set can
+  give (`scalar_names_of`: deck AUC with decks and in the views its rows
+  fill, its own groupings' labels) and refuses a set over another card
+  snapshot, row count or device than its game's X.
+- `checkpoint_selection.py`: which swept round becomes a phase's best
+  (Strategy over `SelectionEntry(report, scores)`). `DietLossSelection`
+  (`diet_loss`, the default): `is_new_best` over the diet dojos.
+  `ScalarSelection(SelectionScalar)`: a selectable round scalar (deck
+  AUC in any view, a grouping's nearest centroid, effective rank),
+  higher is better; a round without a finite value of it is never the
+  best. `selection_of(name, groupings)` parses a config name once,
+  checking a game's label scalar against that game's own groupings.
 - `resident_run_config.py`: `parse_resident_run_config(document,
   kinds=RESIDENT_DOJO_KINDS)` -> `ResidentRunConfig(run, plan, model,
-  feature_cache, regression_loss, chunk_mods, dojos, staging)`, parsed strictly
+  feature_cache, regression_loss, chunk_mods, dojos, staging, teachers,
+  scoring)`, parsed strictly
   (unknown and unread keys raise, naming their location). `RunSettings`
   is the `run:` section. The plan (phases, holdout, held-out dojos,
   seed, eval cap, faults, loss weighting) is the object trainer's
   `TrainingPlan`, read by the same shared parsers; a phase without
   `dojos:` trains every dojo not held out. `staging:` is resident-only
-  (`../config_parsing/staging_parsing.py`, defaults when absent). The config alone refuses a
+  (`../config_parsing/staging_parsing.py`, defaults when absent), and so
+is `scoring:` (`../config_parsing/scoring_parsing.py`: `ScoringConfig(
+games, decks, labels, selection)`, None when absent). The config alone refuses a
   phase or `held_out_dojos` name that is no dojo, an augmentation
   chain not in `chunk_mods:`, a same-game borrow on a dojo reading a
   held-out game (which has no TRAIN rows to lend), a `teachers:` entry
   building a held-out game or keeping cards a view's split cannot see
   (`require_teacher_views_fit`), and a teacher neighbour dojo naming a
-  teacher that is not configured or builds no teacher of its game. See
-  the example below.
+  teacher that is not configured or builds no teacher of its game, and a
+  scored game outside the default set (a TEST-tier held-out game; a game
+  no dojo trains that is not a VALIDATION-tier held-out game, since a
+  training game in X is lent from by mods and fitted on by statistics),
+  a label grouping twice for one game, or a selection no scored game can
+  give. See the example below.
 - `dojo_catalog.py`: `RESIDENT_DOJO_KINDS`, each dojo kind's parser
   (`DojoSpecParser`, `../config_parsing/resident_dojo_parsing.py`): an
   entry's own keys and its shared ones (`DojoEntry(name, augmentation,
@@ -170,7 +213,7 @@ deck tables (step 5 of `plans/resident_training.md`).
 - `run_assembly.py`: a parsed config -> the trainer's parts, once, on
   the host. `open_run_tables(config, shelf)` refuses whitening stats
   fitted for another run, opens the card and chunk snapshots of every
-  game the dojos read, builds the frozen encoder and X (`RunTables`;
+  game the dojos read or `scoring:` scores, builds the frozen encoder and X (`RunTables`;
   shared with `scripts/fit_key_statistics.py`).
   `assemble_resident_run(config, shelf)` then loads the key statistics
   (`ChunkModContext.of` checks them against the run), seeds torch from
@@ -179,11 +222,13 @@ deck tables (step 5 of `plans/resident_training.md`).
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec, built under another holdout, or
-  whose TRAIN chain can add more chunks than `extra_slots`, registers
+  whose TRAIN chain can add more chunks than `extra_slots`, builds the
+  round scorers (each scored game's set from its main deck box, when it
+  has one, and label parquets, moved to the device once), registers
   every head,
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
-  device, the activation reserve), builds the StageManager over the
+  device, the scorers' device bytes, the activation reserve), builds the StageManager over the
   dojos, `DeckTables.built()` and the staging policy, and runs its
   `check_phase` on every phase. Everything that can be refused is refused
   here, before a run directory exists.
@@ -210,16 +255,18 @@ deck tables (step 5 of `plans/resident_training.md`).
   baseline_floor).scored(dojo, split, max_examples, draws)`, the split's
   example-weighted loss and floored baseline, one read per dojo.
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
-  dojos, composer, stage, heads, head_resets), TrainerSettings(budget,
-  log_every, sweep), checkpointer, listeners).run()`. The constructor refuses a
+  dojos, composer, stage, heads, head_resets, scoring=RoundScoring(),
+  selection=DietLossSelection()), TrainerSettings(budget, log_every,
+  sweep), checkpointer, listeners).run()`. The constructor refuses a
   `head_resets` not naming exactly the dojos, a dojo built under
   another holdout, a plan name that is no dojo, a head
-  reset policy on a headless dojo, and a phase freezing the encoder that
-  trains a headless dojo (its steps would train nothing).
+  reset policy on a headless dojo, a phase freezing the encoder that
+  trains a headless dojo (its steps would train nothing), and a
+  selection scalar no round scorer declares.
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
-  windows, sweep, tiers, vram_peak_bytes)` (the training windows in
-  force during the round, in order; the sweep's `RoundReport` on a swept
-  round), given each round to listeners that
+  windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in
+  force during the round, in order; the sweep's `RoundReport` and the
+  round scores on a swept round), given each round to listeners that
   are `ResidentRunListener`s (a `RunListener` with
   `on_resident_round`), beside the object path's `RoundReport`.
 - `resident_checkpointer.py`: `DirectoryResidentCheckpointer(
@@ -292,6 +339,13 @@ staging:                        # optional; these are the defaults
   sweep:
     every_rounds: 1             # counted within a phase
     examples_per_dojo: null     # null: the whole VALIDATION tables
+scoring:                        # optional: round scoring on swept rounds
+  games: [mtg]                  # default: the dojos' games less TEST-tier held-out
+                                #   ones, plus holdout.validation_games
+  decks: {count: 512, seed: 0, min_cards: 4}   # the defaults
+  labels:                       # optional: label recovery per game and grouping
+    - {game: mtg, grouping: color, parquets: [data/metrics/.../color_mask.parquet]}
+  selection: mean.deck_auc.all  # or diet_loss (the default), <game>.<scalar>
 ```
 
 With the defaults every round sweeps every dojo's whole VALIDATION
@@ -339,19 +393,22 @@ its tracker, sampler and ledger. A round is a heartbeat of
    quarantined, `phase_done`, or its round cap); a phase ending on an
    unswept round is swept now (every dojo quarantined included), and
    that sweep no longer updates the tracker.
-6. Reports and listeners: the round's `RoundReport` holds the resident
+6. Round scoring, on a swept round with scorers: the scorers' scalars
+   (logged), every dojo scored at the same weights.
+7. Reports and listeners: the round's `RoundReport` holds the resident
    losses (its `step` is the phase's step attempts); a swept round's
-   sweep `RoundReport` rides in the `ResidentRoundRecord`. On CUDA, log
+   sweep `RoundReport` and scores ride in the `ResidentRoundRecord`. On CUDA, log
    the round's peak allocated and reserved VRAM beside the window's
    planned bytes, the bytes resident and the budget (the peak is reset
    when a phase opens and after each round).
-7. Checkpoints: a new phase best only on a sweep report (`is_new_best`
-   over the diet dojos; the best is stored under its sweep report, so
-   sweeps compare with sweeps: every dojo scored at the same weights);
-   `latest/` every round under the round's report.
-8. Reset heads by their policies (after saving, so a checkpoint holds
+8. Checkpoints: a new phase best only on a swept round, as the
+   selection judges its sweep report and scores (the best is stored
+   under its sweep report, so sweeps compare with sweeps); a phase
+   whose swept rounds never give the selection's scalar saves no best
+   (a warning). `latest/` every round under the round's report.
+9. Reset heads by their policies (after saving, so a checkpoint holds
    the heads its round scored); a reset head gets a fresh optimizer.
-9. Unless the phase ends, the candidates (diet dojos neither SATURATED
+10. Unless the phase ends, the candidates (diet dojos neither SATURATED
    nor quarantined) go to the StageManager, which may change the window;
    a dojo reactivated by the sweep can rejoin at once.
 

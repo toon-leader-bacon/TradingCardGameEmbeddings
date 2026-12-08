@@ -1,10 +1,12 @@
 """Tests for ResidentTrainer over real small parts and fake dojos: a run
 trains, scores, checkpoints and notifies; sweeps run on schedule and
-alone choose the best; a rotating policy changes windows mid-round and
-dojos waiting outside it stay idle; failing dojos are quarantined; heads
-reset by policy after the round is saved; bad parts are refused."""
+alone choose the best (by the diet loss or a round scalar); a rotating
+policy changes windows mid-round and dojos waiting outside it stay idle;
+failing dojos are quarantined; heads reset by policy after the round is
+saved; bad parts are refused."""
 
 import dataclasses
+import logging
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -20,11 +22,13 @@ from src.dojos.resident.head_reset_policy import (
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.evaluation.device_scoring.game_scores import SelectionScalar
 from src.schema.holdout import HoldoutSpec
 from src.training.learning_rate_schedule import LearningRateSchedule
 from src.training.plan import FaultPolicy, Phase, SaturationSpec, TrainingPlan
 from src.training.recording.reports import CheckpointRecord, DojoStatus, RoundReport
 from src.training.recording.run_listener import RunListener
+from src.training.resident.checkpoint_selection import ScalarSelection
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.resident_records import ResidentRoundRecord
 from src.training.resident.resident_trainer import (
@@ -32,6 +36,7 @@ from src.training.resident.resident_trainer import (
     TrainerParts,
     TrainerSettings,
 )
+from src.training.resident.round_scoring import RoundScoring
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_units import DojoUnit
 from src.training.resident.stage_windows import TrainingWindow
@@ -359,6 +364,85 @@ class TestSweeps:
         # a: resident validation's subset, then the sweep's cap
         assert [n for _, n in dojos["a"].scorings] == [4, cap or 12]
         assert [n for _, n in dojos["b"].scorings] == b_passes
+
+
+_RANK = "mean.effective_rank"
+_BY_RANK = ScalarSelection(SelectionScalar(None, "effective_rank"))
+
+
+class _Scripted:
+    """A round scorer giving _RANK from a script, one value per call (None:
+    the scalar left out)."""
+
+    def __init__(self, values: list[float | None]) -> None:
+        self._values = list(values)
+        self.calls = 0
+
+    @property
+    def scalar_names(self) -> frozenset[str]:
+        return frozenset({_RANK})
+
+    @property
+    def device_bytes(self) -> int:
+        return 0
+
+    def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
+        value = self._values[self.calls]
+        self.calls += 1
+        return {} if value is None else {_RANK: value}
+
+
+def _scored(run: _Run, scorer: _Scripted) -> None:
+    """run's parts with scorer and selection by _RANK."""
+    run.parts = dataclasses.replace(
+        run.parts, scoring=RoundScoring([scorer]), selection=_BY_RANK
+    )
+
+
+class TestRoundScoring:
+    def test_a_round_scalar_chooses_the_best(self, tmp_path: Path) -> None:
+        patient = SaturationSpec(0.0, 100, 1.0, 1.0)
+        run = _Run(tmp_path, (phase("a", max_rounds=3, saturation=patient),))
+        _scored(run, _Scripted([0.5, 0.9, 0.7]))
+
+        result = run.trainer().run()
+
+        assert [kind for kind, _ in run.save_kinds()].count("best") == 2
+        assert result.best_checkpoint is not None
+        assert result.best_checkpoint.report.round_index == 1
+        assert [r.scores for r in run.listener.records] == [
+            {_RANK: 0.5},
+            {_RANK: 0.9},
+            {_RANK: 0.7},
+        ]
+
+    def test_unswept_rounds_are_not_scored(self, tmp_path: Path) -> None:
+        scorer = _Scripted([0.5])
+        run = _Run(tmp_path, (phase("a", max_rounds=2),), sweep=SweepSpec(2))
+        _scored(run, scorer)
+
+        run.trainer().run()
+
+        assert scorer.calls == 1
+        assert [dict(r.scores) for r in run.listener.records] == [{}, {_RANK: 0.5}]
+
+    def test_a_phase_without_the_scalar_saves_no_best(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        run = _Run(tmp_path, (phase("a", max_rounds=1),))
+        _scored(run, _Scripted([None]))
+
+        with caplog.at_level(logging.WARNING):
+            result = run.trainer().run()
+
+        assert result.best_checkpoint is None
+        assert "saved no best" in caplog.text
+
+    def test_a_selection_no_scorer_gives_is_refused(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path, (phase("a"),))
+        run.parts = dataclasses.replace(run.parts, selection=_BY_RANK)
+        with pytest.raises(ValueError, match="round scorers"):
+            run.trainer()
 
 
 class TestRotation:

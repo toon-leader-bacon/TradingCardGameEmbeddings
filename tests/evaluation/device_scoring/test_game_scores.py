@@ -7,8 +7,10 @@ import torch
 from src.evaluation.device_scoring.deck_auc import DeckAucView, deck_aucs
 from src.evaluation.device_scoring.game_scores import (
     GameScores,
+    SelectionScalar,
     game_scalar_names,
     macro_means,
+    scalar_names_of,
     score_game,
 )
 from src.schema.game_id import GameId
@@ -93,3 +95,53 @@ class TestScalarNames:
         assert "label.rarity.majority" in names
         assert "deck_auc.played" in names
         assert "label.cost.majority" not in names
+
+
+class TestScalarNamesOf:
+    def test_a_full_set_can_give_every_name(self) -> None:
+        full = scoring_set(
+            12,
+            decks=[[1, 2, 3], [4, 5, 6, 7]],
+            labels=(label_column([r % 3 for r in range(12)]),),
+            rows=scoring_rows(12, train_tier=[1, 2, 4, 5]),
+        )
+        assert scalar_names_of(full) == game_scalar_names(["class"])
+
+    def test_a_set_names_only_what_its_rows_fill(self) -> None:
+        held_out = scoring_set(
+            6, decks=[[1, 2, 3]], rows=scoring_rows(6, train_tier=[], played=[])
+        )
+        all_train = scoring_set(6, decks=[[1, 2, 3]])
+
+        assert scalar_names_of(held_out) == {
+            "deck_auc.all",
+            "deck_auc.heldout_anchor",
+            "effective_rank",
+            "mean_cosine",
+        }
+        assert "deck_auc.heldout_anchor" not in scalar_names_of(all_train)
+        assert scalar_names_of(scoring_set(6)) == {"effective_rank", "mean_cosine"}
+
+    def test_a_scored_set_gives_no_name_it_did_not_declare(self) -> None:
+        held_out = scoring_set(
+            8, decks=[[1, 2, 3], [4, 5]], rows=scoring_rows(8, train_tier=[], played=[])
+        )
+        scores = score_game(_embeddings(8, 3, seed=5), held_out).host_scalars()
+        assert set(scores) <= scalar_names_of(held_out)
+
+
+class TestSelectionScalar:
+    def test_names_round_trip(self) -> None:
+        for name in ("mean.deck_auc.all", "mtg.label.class.nearest_centroid"):
+            assert SelectionScalar.parsed(name, {GameId.MTG}).name == name
+
+    @pytest.mark.parametrize("name", ["deck_auc.all", "gwent.effective_rank", "mtg"])
+    def test_an_unknown_prefix_is_refused(self, name: str) -> None:
+        with pytest.raises(ValueError, match="neither"):
+            SelectionScalar.parsed(name, {GameId.MTG})
+
+    def test_value_in_reads_finite_values_only(self) -> None:
+        scalar = SelectionScalar(GameId.MTG, "effective_rank")
+        assert scalar.value_in({"mtg.effective_rank": 3.0}) == 3.0
+        assert scalar.value_in({"mtg.effective_rank": math.nan}) is None
+        assert scalar.value_in({}) is None

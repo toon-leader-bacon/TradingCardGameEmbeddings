@@ -11,13 +11,15 @@ on the host.
    rows the others cover. Each dojo's deck tables are built on its first
    request. Refuse a dojo whose TRAIN chains need more chunk slots than
    extra_slots.
-4. Register every head; size the fixed part; build the StageManager
-   over the dojos and the deck tables they asked for (refusing a dojo
-   that reads a table it never asked for) and check every phase's
-   window fits.
+4. Build the round scorers over the scored games (config scoring:),
+   their sets moved to the device once.
+5. Register every head; size the fixed part (the scorers' device bytes
+   included); build the StageManager over the dojos and the deck tables
+   they asked for (refusing a dojo that reads a table it never asked
+   for) and check every phase's window fits.
 
-The run's games are every game its dojos read. The card row index and
-the tensorizer join assembly with the metric dojos.
+The run's games are every game its dojos read and every scored game (a
+VALIDATION-tier held-out game may be scored without a dojo).
 """
 
 import dataclasses
@@ -46,6 +48,7 @@ from src.training.resident.chunked_model_spec import (
     build_frozen_chunk_encoder,
 )
 from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX, deck_box_path
+from src.training.resident.checkpoint_selection import DietLossSelection
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
@@ -80,8 +83,8 @@ class AssembledRun(NamedTuple):
 
 def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
     """Step 1 of assembly: the whitening check, the snapshots of every
-    game the config's dojos read, the frozen encoder and X. Shared with
-    scripts/fit_key_statistics.py.
+    game the config's dojos read or its scoring scores, the frozen
+    encoder and X. Shared with scripts/fit_key_statistics.py.
 
     Inputs: config, shelf (opens binders and card snapshots once).
     Output: RunTables on config.run.device.
@@ -103,7 +106,9 @@ def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
         )
 
     # The run's games, their snapshots, and X
-    games = _run_games(config.dojos) | config.scoring.games
+    games = _run_games(config.dojos)
+    if config.scoring is not None:
+        games |= config.scoring.games
     card_snapshots = {game: shelf.card_snapshot(game) for game in games}
     chunk_snapshots = _chunk_snapshots(config, card_snapshots)
     encoder = build_frozen_chunk_encoder(
@@ -120,12 +125,16 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     Output: AssembledRun, the dojos' parts still in host memory (the
         trainer enters each phase's window).
     Side effects: as open_run_tables; seeds torch's global RNG from the
-        plan's seed (model and head initialization); builds dojos.
+        plan's seed (model and head initialization); builds dojos; with
+        scoring, opens each scored game's main deck snapshot and split
+        index, reads the label parquets and copies the scoring sets to
+        the device.
     Exceptions: as open_run_tables; ValueError for key statistics that do
         not fit the run, a built dojo another than its spec's or with a
         TRAIN chain needing more than extra_slots, a fixed part or a
-        phase's window over the VRAM budget; whatever a dojo's build
-        raises.
+        phase's window over the VRAM budget, or a scoring set that does
+        not fit X; whatever a dojo's build or a label parquet raises.
+        (ResidentTrainer refuses a selection no scorer can give.)
 
     Example:
         >>> run = assemble_resident_run(config, CardShelf())
@@ -163,12 +172,10 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     )
     dojos = _built_dojos(config.dojos, context)
 
-    # Heads, the StageManager, and every phase's window checked
-    parts = _trainer_parts(config, model, dojos, run_tables, deck_tables.built())
+    # The round scorers, then heads, the StageManager and every window
     scoring = _round_scoring(config, shelf, run_tables)
-    _require_selectable(config, scoring)
-    parts = dataclasses.replace(
-        parts, scoring=scoring, selection=config.scoring.selection
+    parts = _trainer_parts(
+        config, model, dojos, run_tables, deck_tables.built(), scoring
     )
     return AssembledRun(parts, run_tables)
 
@@ -188,7 +195,7 @@ def _round_scoring(
     Exceptions: as game_scoring.scoring_set_of and GameEmbeddingScorer.
     """
     scoring = config.scoring
-    if not scoring.enabled:
+    if scoring is None:
         return RoundScoring()
     holdout = config.plan.holdout
     device = run_tables.tables.device
@@ -207,23 +214,8 @@ def _round_scoring(
         )
         sets.append(scoring_set.moved_to(device))
     assembler = CardAssembler(run_tables.tables, 0)
-    return RoundScoring([GameEmbeddingScorer(assembler, sets)])
-
-
-def _require_selectable(config: ResidentRunConfig, scoring: RoundScoring) -> None:
-    """Raise unless the selection's scalar (if any) is one the round
-    scorers can give.
-
-    Private helper - single caller is assemble_resident_run.
-    Inputs: config, scoring. Output: none. Side effects: none.
-    Exceptions: ValueError naming the scalar.
-    """
-    scalar = config.scoring.selection.scalar
-    if scalar is not None and scalar not in scoring.scalar_names:
-        raise ValueError(
-            f"scoring.selection {scalar!r} is no scalar the round scorers give "
-            "(a deck AUC needs a scored game with a main deck box)"
-        )
+    scorer = GameEmbeddingScorer(assembler, sets, config.run.step_budget)
+    return RoundScoring([scorer])
 
 
 def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:
@@ -244,20 +236,22 @@ def fixed_bytes_of(
     model: ChunkedCardModel,
     encoder: FrozenChunkEncoder,
     activation_reserve: int,
+    scoring_bytes: int = 0,
 ) -> int:
     """The always-resident bytes: X's tensors, the model's parameters and
     buffers, a gradient and two AdamW state tensors per trainable
-    parameter, the frozen stages on the device, and the activation
-    reserve. From shapes, never measured.
+    parameter, the frozen stages on the device, the round scorers' sets,
+    and the activation reserve. From shapes, never measured.
 
-    Inputs: tables, model, encoder, activation_reserve (bytes >= 0).
+    Inputs: tables, model, encoder, activation_reserve (bytes >= 0),
+        scoring_bytes (RoundScoring.device_bytes; 0 without scoring).
     Output: int. Side effects: none. Exceptions: none.
 
     Example:
         >>> fixed_bytes_of(tables, model, encoder, 2 * 2**30)
     """
     # X, then the model with a gradient and two AdamW states per parameter
-    total = activation_reserve
+    total = activation_reserve + scoring_bytes
     for chunks in tables.games.values():
         total += sum(
             _tensor_bytes(tensor)
@@ -407,14 +401,16 @@ def _trainer_parts(
     dojos: dict[str, ResidentDojo[Any]],
     run_tables: RunTables,
     deck_tables: Mapping[DeckSourceId, DeckTable],
+    scoring: RoundScoring,
 ) -> TrainerParts:
     """Register every head, build the composer and the StageManager, and
-    check every phase's window (head reset policies are checked by
-    ResidentTrainer, which every run builds).
+    check every phase's window (head reset policies and the selection are
+    checked by ResidentTrainer, which every run builds).
 
     Private helper - single caller is assemble_resident_run.
     Inputs: config, model, dojos, run_tables, deck_tables (every table
-        the dojos asked for). Output: TrainerParts.
+        the dojos asked for), scoring (the round scorers). Output:
+        TrainerParts.
     Side effects: creates optimizers. Exceptions: ValueError for a fixed
         part over the VRAM budget, a phase StageManager.check_phase
         refuses (a dojo that cannot fit alone; FixedWindow over a phase
@@ -428,7 +424,11 @@ def _trainer_parts(
     # The StageManager, every phase's window checked now rather than mid-run
     tables = run_tables.tables
     fixed = fixed_bytes_of(
-        tables, model, run_tables.encoder, config.run.activation_reserve_bytes
+        tables,
+        model,
+        run_tables.encoder,
+        config.run.activation_reserve_bytes,
+        scoring.device_bytes,
     )
     stage = StageManager(
         config.run.vram_budget_bytes,
@@ -447,6 +447,10 @@ def _trainer_parts(
         stage=stage,
         heads=heads,
         head_resets={spec.name: spec.head_reset for spec in config.dojos},
+        scoring=scoring,
+        selection=(
+            DietLossSelection() if config.scoring is None else config.scoring.selection
+        ),
     )
 
 

@@ -3,7 +3,8 @@ rounds beside the dojo losses (the device scoring suite).
 
 RoundScorer is a Strategy: each declares the scalar names it may give
 (dotted, unique across a run's scorers, checked when RoundScoring is
-made) and scores the model in eval mode without gradients. RoundScoring
+made) and the device bytes it holds (counted in the run's fixed part),
+and scores the model in eval mode without gradients. RoundScoring
 runs a run's scorers in order; a scorer that raises is logged and its
 scalars left out of the round, never failing the run.
 
@@ -11,7 +12,9 @@ GameEmbeddingScorer is the built-in suite: each scored game's canonical
 embeddings (every row of X, no mods, each card alone) scored by
 evaluation.device_scoring (deck AUC views, label nearest centroid and
 majority, effective rank, mean cosine), named "<game>.<scalar>", with
-"mean.<scalar>" macro means over the games that have it.
+"mean.<scalar>" macro means over the games that have it. It declares
+only the names each game's set can give (scalar_names_of), so a
+selection naming a scalar no game can give is refused before training.
 """
 
 import logging
@@ -24,8 +27,9 @@ from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import (
     MEAN_PREFIX,
-    game_scalar_names,
+    game_scalar_name,
     macro_means,
+    scalar_names_of,
     score_game,
 )
 from src.evaluation.device_scoring.scoring_sets import GameScoringSet
@@ -34,8 +38,8 @@ from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 logger = logging.getLogger(__name__)
 
-# Canonical rows embedded per model call
-DEFAULT_EMBED_ROWS = 4096
+# Canonical rows embedded per model call (a run passes its step budget)
+DEFAULT_EMBED_ROWS = 1024
 
 
 class RoundScorer(Protocol):
@@ -46,6 +50,12 @@ class RoundScorer(Protocol):
         """Every name scalars may give (a round may give fewer).
         Inputs: none. Output: frozenset. Side effects: none.
         Exceptions: none."""
+        ...
+
+    @property
+    def device_bytes(self) -> int:
+        """The bytes it keeps on the device between rounds.
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         ...
 
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
@@ -70,12 +80,13 @@ class GameEmbeddingScorer:
     ) -> None:
         """Inputs: assembler (the run's, over X); sets (at least one, on
             X's device, no game twice, each over its game's X rows);
-            embed_rows (rows per model call, >= 1).
+            embed_rows (rows per model call, >= 1: the run's step budget,
+            so scoring's activations stay within what training uses).
         Output: none. Side effects: allocates each game's row index on
-            the device.
+            the device; one host read per set with decks (its names).
         Exceptions: ValueError for no set, a game twice, a game X lacks,
-            a set whose row count is not its game's X, a set on another
-            device, or embed_rows < 1.
+            a set over another card snapshot or row count than its
+            game's X, a set on another device, or embed_rows < 1.
 
         Example:
             >>> GameEmbeddingScorer(assembler, [scoring_set.moved_to(device)])
@@ -92,10 +103,18 @@ class GameEmbeddingScorer:
             )
             for scoring_set in sets
         )
-        groupings = {column.grouping for s in sets for column in s.labels}
-        per_game = game_scalar_names(groupings)
-        names = {f"{s.game.value}.{name}" for s in sets for name in per_game}
-        self._names = frozenset(names | {MEAN_PREFIX + name for name in per_game})
+
+        # The names each game's set can give, and their means
+        per_game = [scalar_names_of(scoring_set) for scoring_set in sets]
+        names = {
+            game_scalar_name(scoring_set.game, name)
+            for scoring_set, own in zip(sets, per_game)
+            for name in own
+        }
+        means = {MEAN_PREFIX + name for own in per_game for name in own}
+        self._names = frozenset(names | means)
+        self._bytes = sum(scoring_set.byte_count for scoring_set in sets)
+        self._bytes += sum(rows.numel() * rows.element_size() for rows in self._rows)
 
     @property
     def scalar_names(self) -> frozenset[str]:
@@ -103,6 +122,12 @@ class GameEmbeddingScorer:
         Inputs: none. Output: frozenset. Side effects: none.
         Exceptions: none."""
         return self._names
+
+    @property
+    def device_bytes(self) -> int:
+        """See RoundScorer: the scoring sets and row indexes.
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return self._bytes
 
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
         """See RoundScorer: "<game>.<scalar>" per game, then "mean.<scalar>".
@@ -123,8 +148,10 @@ class GameEmbeddingScorer:
             embeddings = self._embedded(model, scoring_set, rows)
             scalars = score_game(embeddings, scoring_set).host_scalars()
             per_game.append(scalars)
-            game = scoring_set.game.value
-            result.update({f"{game}.{name}": value for name, value in scalars.items()})
+            game = scoring_set.game
+            result.update(
+                {game_scalar_name(game, name): value for name, value in scalars.items()}
+            )
 
         # Macro means over the games that have each scalar
         result.update(macro_means(per_game))
@@ -180,6 +207,12 @@ class RoundScoring:
         """Every name a round may give. Inputs: none. Output: frozenset.
         Side effects: none. Exceptions: none."""
         return self._names
+
+    @property
+    def device_bytes(self) -> int:
+        """Every scorer's device bytes (the run's fixed part counts them).
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return sum(scorer.device_bytes for scorer in self._scorers)
 
     def scores(self, model: ChunkedCardModel) -> dict[str, float]:
         """Every scorer's scalars, the model in eval mode under no_grad
@@ -245,6 +278,13 @@ def _require_scored_sets(
             raise ValueError(f"{game.value} is scored but not in the run's X")
         if scoring_set.population.device != tables.device:
             raise ValueError(f"{game.value}'s scoring set is not on X's device")
+        if (
+            scoring_set.rows.key.snapshot_stamp
+            != tables.games[game].stamp.card_snapshot
+        ):
+            raise ValueError(
+                f"{game.value}'s scoring set is over another card snapshot than its X"
+            )
         x_rows = tables.chunks_of(game).card_chunks.shape[0]
         if x_rows != scoring_set.rows.key.row_count:
             raise ValueError(

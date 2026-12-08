@@ -6,6 +6,8 @@ from pathlib import Path
 from typing import Mapping
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 import torch
 
@@ -14,7 +16,7 @@ from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
 from src.evaluation.device_scoring.game_scores import SelectionScalar
 from src.schema.game_id import GameId
-from src.schema.holdout import HoldoutSpec
+from src.schema.holdout import CardTier, HoldoutSpec
 from src.schema.splits import SPLIT_ORDER, Split
 from src.training.recording.reports import RoundReport, SplitLoss
 from src.training.resident.checkpoint_selection import (
@@ -27,6 +29,7 @@ from src.training.resident.checkpoint_selection import (
 from src.training.resident.game_scoring import (
     GameDecks,
     LabelSource,
+    label_column_of,
     scoring_set_of,
 )
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
@@ -40,6 +43,10 @@ from tests.training.resident.resident_fakes import chunked_model, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 ALL_TRAIN = HoldoutSpec(0, (1, 0, 0), frozenset(), (1, 0, 0))
+TIERED = HoldoutSpec(0, (1, 1, 1), frozenset(), (1, 0, 0))
+MTG_VALIDATION = HoldoutSpec(
+    0, (1, 0, 0), frozenset({GameId.MTG}), (1, 0, 0), frozenset({GameId.MTG})
+)
 SPEC = EvaluationDeckSpec(count=8, seed=0, min_cards=2)
 
 
@@ -107,6 +114,64 @@ class TestScoringSets:
         with pytest.raises(ValueError, match="names no parquet"):
             LabelSource(GameId.MTG, "color", ())
 
+    def test_test_tier_rows_are_never_scored(self) -> None:
+        cards = card_snapshot(40)
+        test = cards.tier_mask(TIERED, frozenset({CardTier.TEST}))
+        assert test.any()
+        decks = _decks(
+            cards,
+            [list(range(1, 21)), list(range(21, 41))],
+            [Split.VALIDATION, Split.VALIDATION],
+            TIERED,
+        )
+
+        scoring_set = scoring_set_of(cards, TIERED, decks, (), SPEC)
+
+        test_rows = torch.from_numpy(test)
+        assert not (scoring_set.rows.negative_pool & test_rows).any()
+        assert not (scoring_set.population & test_rows).any()
+        assert scoring_set.decks is not None
+        assert not test_rows[scoring_set.decks.members].any()
+
+    def test_a_validation_held_out_game_is_scored_whole(self) -> None:
+        cards = card_snapshot(6)
+        decks = _decks(
+            cards,
+            [[1, 2, 3], [4, 5, 6]],
+            [Split.VALIDATION, Split.VALIDATION],
+            MTG_VALIDATION,
+        )
+
+        scoring_set = scoring_set_of(cards, MTG_VALIDATION, decks, (), SPEC)
+
+        assert scoring_set.rows.negative_pool[1:].all()
+        assert not scoring_set.rows.train_tier.any()
+        assert not scoring_set.rows.played.any()
+        assert scoring_set.decks is not None and scoring_set.decks.deck_count == 2
+
+
+class TestLabelColumns:
+    def test_codes_are_sorted_and_missing_cards_unlabelled(
+        self, tmp_path: Path
+    ) -> None:
+        cards = card_snapshot(4)
+        uuids = [str(uuid) for uuid in cards.card_uuids]
+        path = tmp_path / "labels.parquet"
+        pq.write_table(
+            pa.table(
+                {
+                    "nocab_uuid": [uuids[1], uuids[2], uuids[3]],
+                    "label": ["red", "blue", "red"],
+                }
+            ),
+            path,
+        )
+
+        column = label_column_of(cards, LabelSource(GameId.MTG, "color", (path,)))
+
+        assert column.names == ("blue", "red")
+        assert column.codes.tolist() == [-1, 1, 0, 1, -1]
+
 
 def _report() -> RoundReport:
     return RoundReport("p", 0, 1, 0.0, {"decks": SplitLoss(1.0, 2.0)}, {}, frozenset())
@@ -138,10 +203,16 @@ class TestSelection:
         assert selection.is_new_best(scored, nan, ())
 
     def test_names_parse_once(self) -> None:
-        assert selection_of(DIET_LOSS, (), ()).scalar is None
-        assert selection_of("mean.deck_auc.all", (), ()).scalar == "mean.deck_auc.all"
-        game = selection_of("mtg.label.color.nearest_centroid", {GameId.MTG}, {"color"})
+        assert selection_of(DIET_LOSS, {}).scalar is None
+        assert selection_of("mean.deck_auc.all", {}).scalar == "mean.deck_auc.all"
+        game = selection_of("mtg.label.color.nearest_centroid", {GameId.MTG: {"color"}})
         assert game.name == "mtg.label.color.nearest_centroid"
+
+    def test_selections_compare_by_value(self) -> None:
+        assert DietLossSelection() == DietLossSelection()
+        assert selection_of("mean.effective_rank", {}) == selection_of(
+            "mean.effective_rank", {}
+        )
 
     @pytest.mark.parametrize(
         "name",
@@ -150,11 +221,14 @@ class TestSelection:
             "gwent.deck_auc.all",
             "deck_auc.all",
             "mean.label.x.majority",
+            "mtg.label.y.nearest_centroid",
+            "mean.",
         ],
     )
     def test_unselectable_names_are_refused(self, name: str) -> None:
+        groupings = {GameId.MTG: {"x"}, GameId.GUNDAM: {"y"}}
         with pytest.raises(ValueError, match="selection"):
-            selection_of(name, {GameId.MTG}, {"x"})
+            selection_of(name, groupings)
 
 
 class _Fixed:
@@ -168,6 +242,10 @@ class _Fixed:
     @property
     def scalar_names(self) -> frozenset[str]:
         return frozenset(self._scalars)
+
+    @property
+    def device_bytes(self) -> int:
+        return 8
 
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
         self.saw_training = model.training
@@ -204,6 +282,10 @@ class TestRoundScoring:
 
     def test_no_scorer_is_disabled(self) -> None:
         assert not RoundScoring().enabled
+        assert RoundScoring().device_bytes == 0
+
+    def test_device_bytes_add_up(self) -> None:
+        assert RoundScoring([_Fixed({"a": 1.0}), _Fixed({"b": 1.0})]).device_bytes == 16
 
 
 def _tables(root: Path) -> ChunkTables:
@@ -218,11 +300,7 @@ def _tables(root: Path) -> ChunkTables:
 class TestGameEmbeddingScorer:
     def test_games_are_scored_and_averaged(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
-        tables = ChunkTables.build(
-            {game: f.chunk_snapshot for game, f in files.items()},
-            frozen_encoder(),
-            torch.device("cpu"),
-        )
+        tables = _tables(tmp_path)
         sets = [
             scoring_set_of(files[game].card_snapshot, ALL_TRAIN, None, (), SPEC)
             for game in (GameId.GUNDAM, GameId.MTG)
@@ -237,7 +315,8 @@ class TestGameEmbeddingScorer:
             "mean.effective_rank",
         } <= set(scores)
         assert set(scores) <= scorer.scalar_names
-        assert "mean.deck_auc.all" in scorer.scalar_names
+        assert "mean.deck_auc.all" not in scorer.scalar_names  # no decks
+        assert scorer.device_bytes > 0
 
     def test_a_game_outside_x_is_refused(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -252,7 +331,7 @@ class TestGameEmbeddingScorer:
         with pytest.raises(ValueError, match="not in the run's X"):
             GameEmbeddingScorer(CardAssembler(tables, 0), [gundam])
 
-    def test_a_set_of_another_row_count_is_refused(self, tmp_path: Path) -> None:
+    def test_a_set_of_another_snapshot_is_refused(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
         tables = ChunkTables.build(
             {GameId.MTG: files[GameId.MTG].chunk_snapshot},
@@ -260,5 +339,5 @@ class TestGameEmbeddingScorer:
             torch.device("cpu"),
         )
         wrong = scoring_set_of(card_snapshot(3), ALL_TRAIN, None, (), SPEC)
-        with pytest.raises(ValueError, match="rows"):
+        with pytest.raises(ValueError, match="another card snapshot"):
             GameEmbeddingScorer(CardAssembler(tables, 0), [wrong])

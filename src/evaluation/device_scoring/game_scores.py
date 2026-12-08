@@ -4,8 +4,11 @@ they are reported under.
 Scalar names follow one grammar, so a config can name one and be checked
 before anything runs (game_scalar_names): `deck_auc.<view>` per
 DeckAucView, `effective_rank`, `mean_cosine`,
-`label.<grouping>.nearest_centroid`, `label.<grouping>.majority`. Across
-games, macro_means prefixes each with `mean.`.
+`label.<grouping>.nearest_centroid`, `label.<grouping>.majority`. A
+round names one game's as `<game>.<scalar>` (game_scalar_name) and the
+mean over games as `mean.<scalar>` (macro_means); SelectionScalar parses
+both back. scalar_names_of narrows the names to those one scoring set
+can give.
 """
 
 import math
@@ -83,6 +86,59 @@ def game_scalar_names(groupings: Iterable[str]) -> frozenset[str]:
     return frozenset(result)
 
 
+def scalar_names_of(scoring_set: GameScoringSet) -> frozenset[str]:
+    """The per-game scalar names score_game can give for scoring_set: deck
+    AUC only with decks, and only in the views it has rows for
+    (HELDOUT_ANCHOR: a member not TRAIN-tier; TRAIN_TIER: a TRAIN-tier
+    member; PLAYED: a played row), its own groupings' label names, and
+    the geometry. A round may still leave one out (NaN).
+
+    Inputs: scoring_set (any device).
+    Output: frozenset of names, a subset of game_scalar_names.
+    Side effects: one host read with decks. Exceptions: none.
+
+    Example:
+        >>> "deck_auc.played" in scalar_names_of(held_out_game_set)
+        False
+    """
+    result = {EFFECTIVE_RANK, MEAN_COSINE}
+    for column in scoring_set.labels:
+        result |= set(label_scalar_names(column.grouping))
+
+    # Deck AUC in each view the decks and row roles can fill
+    decks = scoring_set.decks
+    if decks is not None:
+        member_train = scoring_set.rows.train_tier[decks.members]
+        held_out_member, train_member, played = torch.stack(
+            [
+                (~member_train).any(),
+                member_train.any(),
+                scoring_set.rows.played.any(),
+            ]
+        ).tolist()
+        fillable = {
+            DeckAucView.ALL: True,
+            DeckAucView.HELDOUT_ANCHOR: held_out_member,
+            DeckAucView.TRAIN_TIER: train_member,
+            DeckAucView.PLAYED: played,
+        }
+        result |= {deck_auc_name(view) for view in DeckAucView if fillable[view]}
+    return frozenset(result)
+
+
+def game_scalar_name(game: GameId, scalar: str) -> str:
+    """One game's scalar as a round names it.
+
+    Inputs: game, scalar (a per-game name). Output: "<game>.<scalar>".
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> game_scalar_name(GameId.MTG, "effective_rank")
+        'mtg.effective_rank'
+    """
+    return f"{game.value}.{scalar}"
+
+
 def selectable_scalar_names(groupings: Iterable[str]) -> frozenset[str]:
     """The per-game scalars a run may pick its best checkpoint by: the
     ones where higher is better and that depend on the embeddings (deck
@@ -117,37 +173,54 @@ class SelectionScalar:
     game: GameId | None
     scalar: str
 
+    @classmethod
+    def parsed(cls, name: str, games: Iterable[GameId]) -> "SelectionScalar":
+        """name ("mean.<scalar>" or "<game>.<scalar>", a game of games)
+        split into its parts; the scalar is not checked here.
+
+        Inputs: name, games (the ones it may name).
+        Output: SelectionScalar. Side effects: none.
+        Exceptions: ValueError when the prefix is neither "mean" nor one
+            of games, or no scalar follows it.
+
+        Example:
+            >>> SelectionScalar.parsed("mtg.effective_rank", {GameId.MTG}).game
+            <GameId.MTG: 'mtg'>
+        """
+        prefix, _, scalar = name.partition(".")
+        game = next((g for g in games if g.value == prefix), None)
+        if not scalar or (game is None and prefix + "." != MEAN_PREFIX):
+            raise ValueError(
+                f"{name!r} is neither 'mean.<scalar>' nor '<game>.<scalar>' of "
+                f"{sorted(g.value for g in games)}"
+            )
+        return cls(game, scalar)
+
     @property
     def name(self) -> str:
-        """ "mean.<scalar>" or "<game>.<scalar>" (scores.csv, manifests).
+        """ "mean.<scalar>" or "<game>.<scalar>", as a round names it.
         Inputs: none. Output: str. Side effects: none. Exceptions: none.
 
         Example:
             >>> SelectionScalar(None, "deck_auc.all").name
             'mean.deck_auc.all'
         """
-        prefix = MEAN_PREFIX if self.game is None else f"{self.game.value}."
-        return prefix + self.scalar
+        if self.game is None:
+            return MEAN_PREFIX + self.scalar
+        return game_scalar_name(self.game, self.scalar)
 
-    def value_in(
-        self,
-        by_game: Mapping[GameId, Mapping[str, float]],
-        means: Mapping[str, float],
-    ) -> float | None:
-        """This scalar's value in one round's host scores.
+    def value_in(self, scores: Mapping[str, float]) -> float | None:
+        """This scalar's finite value in one round's scores.
 
-        Inputs: by_game (game -> scalar -> value), means (macro_means').
-        Output: the finite value, or None when it is absent.
+        Inputs: scores (name -> value, as a round gives them).
+        Output: the value, or None when absent or not finite.
         Side effects: none. Exceptions: none.
 
         Example:
-            >>> SelectionScalar(None, "deck_auc.all").value_in({}, {"mean.deck_auc.all": 0.7})
+            >>> SelectionScalar(None, "deck_auc.all").value_in({"mean.deck_auc.all": 0.7})
             0.7
         """
-        if self.game is None:
-            value = means.get(self.name)
-        else:
-            value = by_game.get(self.game, {}).get(self.scalar)
+        value = scores.get(self.name)
         return value if value is not None and math.isfinite(value) else None
 
 

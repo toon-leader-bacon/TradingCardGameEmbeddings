@@ -1,6 +1,6 @@
 """What the resident trainer records per round beside the object path's
-RoundReport: the training windows, the sweep's report, every unit's tier
-and the VRAM peak."""
+RoundReport: the training windows, the sweep's report, every unit's tier,
+the VRAM peak and the round scores."""
 
 from typing import Mapping, NamedTuple, Protocol, runtime_checkable
 

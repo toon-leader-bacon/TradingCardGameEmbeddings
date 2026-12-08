@@ -8,8 +8,9 @@ the round is drawn over the new one. Round end, in order: the fault
 counters (a phase that gives up stops, with no sweep); the resident
 validation of the window's dojos; the sweep, when due (round_validation.py);
 one saturation update (losses of dojos outside the window are idle);
-reports and listeners; checkpoints (the best judged on sweep reports
-only, the latest every round); head resets (after every save, so a
+round scoring on a swept round (round_scoring.py); reports and
+listeners; checkpoints (the best judged on swept rounds only, by the
+parts' CheckpointSelection; the latest every round); head resets (after every save, so a
 checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
 one of the dojo's failures; fault decisions are made at round end.
@@ -171,7 +172,11 @@ class _RoundReports(NamedTuple):
 
 
 class _PhaseBest(NamedTuple):
-    """A phase's best checkpoint and the entry it was selected by."""
+    """A phase's best checkpoint and the entry it was selected by.
+
+    Inputs: none (data holder). Output: n/a. Side effects: none.
+    Exceptions: none.
+    """
 
     record: CheckpointRecord
     entry: SelectionEntry
@@ -351,7 +356,7 @@ class ResidentTrainer:
             )
         return _phase_outcome(report, best, None)
 
-    def _round_scores(self, validated: "_ValidatedRound") -> dict[str, float]:
+    def _round_scores(self, validated: _ValidatedRound) -> dict[str, float]:
         """The round scorers' scalars on a swept round (every dojo scored at
         the same weights); empty otherwise or without scorers.
 
@@ -940,6 +945,12 @@ def _require_consistent(
         )
     _require_plan_dojos(plan, parts.dojos)
     _require_trainable_heads(plan, parts)
+    scalar = parts.selection.scalar
+    if scalar is not None and scalar not in parts.scoring.scalar_names:
+        raise ValueError(
+            f"selection {scalar!r} is no scalar the round scorers can give (a deck "
+            "AUC needs a scored game with decks; a label, that game's grouping)"
+        )
 
 
 def _require_plan_dojos(

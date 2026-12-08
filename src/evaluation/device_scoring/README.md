@@ -27,7 +27,8 @@ rank; routing them through this package is a follow-up.
   as CSR over rows, int64, with deck uuids; derives `padded`,
   `member_decks` and `member_count` once); `LabelColumn` (codes per row,
   -1 = none); `GameScoringSet` (rows, decks or None, label columns, a
-  `population` mask; derives `population_rows` and `labelled_rows` once).
+  `population` mask; derives `population_rows` and `labelled_rows` once;
+  `byte_count`, the bytes its tensors hold).
   `moved_to(device)` copies a set once.
 - [deck_sampling.py](deck_sampling.py): `EvaluationDeckSpec` (count,
   seed, min_cards) and `deck_ordering_key` (sha256 of `f"{seed}:{uuid}"`),
@@ -45,12 +46,15 @@ rank; routing them through this package is a follow-up.
 - [game_scores.py](game_scores.py): `score_game(embeddings, set) ->
   GameScores` (device tensors; `host_scalars()` is the one read, NaN
   scalars left out), the scalar-name grammar (`game_scalar_names`,
-  `deck_auc_name`, `label_scalar_names`), `macro_means` (`mean.<name>`
-  over the games that have it), and `SelectionScalar` with
-  `selectable_scalar_names`: the scalars a run may pick its best
-  checkpoint by (higher is better and depends on the embeddings: deck
-  AUC, nearest centroid, effective rank; not majority baselines or mean
-  cosine).
+  `deck_auc_name`, `label_scalar_names`, `game_scalar_name` for
+  `<game>.<scalar>`), `scalar_names_of(set)` (the names one set can
+  give: deck AUC only with decks and in the views its rows fill, its own
+  groupings), `macro_means` (`mean.<name>` over the games that have
+  it), and `SelectionScalar(game | None, scalar)` (`parsed(name,
+  games)`, `name`, `value_in(scores)`) with `selectable_scalar_names`:
+  the scalars a run may pick its best checkpoint by (higher is better
+  and depends on the embeddings: deck AUC, nearest centroid, effective
+  rank; not majority baselines or mean cosine).
 
 ## How it works
 
@@ -108,5 +112,7 @@ scores = score_game(embeddings, scoring_set).host_scalars()
 print(scores["deck_auc.heldout_anchor"], macro_means([scores]))
 ```
 
-In practice `src/training/resident/game_scoring.py`'s `scoring_set_of`
-builds the set from a game's card snapshot, holdout and deck snapshot.
+This example scores TEST, as a final check does. In practice
+`src/training/resident/game_scoring.py`'s `scoring_set_of` builds the
+set from a game's card snapshot, holdout and deck snapshot, at
+VALIDATION (what the trainer scores every swept round).
