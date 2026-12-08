@@ -1,7 +1,7 @@
 """MetricDojoSpec: a MetricRecipe plus the run config's knobs, a
-ResidentDojoSpec; and METRIC_RECIPES, every registered recipe by
-declaration name (the resident dojo catalog offers each as a kind). The
-config chooses a recipe and sets its knobs, never its columns.
+ResidentDojoSpec; and recipes_by_name, recipes keyed by declaration name
+(recipes/registered_recipes.py registers them). The config chooses a
+recipe and sets its knobs, never its columns.
 """
 
 from dataclasses import dataclass
@@ -174,8 +174,3 @@ def recipes_by_name(recipes: tuple[MetricRecipe, ...]) -> Mapping[str, MetricRec
             raise ValueError(f"two metric recipes are named {name!r}")
         result[name] = recipe
     return MappingProxyType(result)
-
-
-# Every registered recipe by declaration name (filled by the ports of the
-# object path's metric dojos)
-METRIC_RECIPES: Mapping[str, MetricRecipe] = recipes_by_name(())

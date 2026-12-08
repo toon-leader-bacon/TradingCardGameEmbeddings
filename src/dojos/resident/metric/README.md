@@ -35,10 +35,8 @@ built (never cached).
   fields' chain, empty without) and `MetricKnobs(hidden=256, pooling=MEAN,
   game_balanced=True)`.
 - `metric_specs.py`: `MetricDojoSpec(name, recipe, games, augmentation,
-  head_reset, knobs)`, a `ResidentDojoSpec`; `METRIC_RECIPES`, every
-  registered recipe keyed by its declaration name (`recipes_by_name`;
-  the resident dojo catalog offers each as a kind; none is registered
-  yet). `built` fetches the
+  head_reset, knobs)`, a `ResidentDojoSpec`; `recipes_by_name` keys
+  recipes by declaration name. `built` fetches the
   declaration's `SplitTables` through the context's `TableStore`
   (entry `metric.<declaration name>`, stamped by the tensorizer),
   restricts them to its games (`SplitTables.of_games`, statistics refit),
@@ -71,6 +69,26 @@ built (never cached).
   declaration, lays some examples out as an `ExampleLayout` (rows,
   copies, each row's unit, each unit's example and role) and builds its
   head from a `HeadSpec`.
+- `recipes/`: the registered recipes. `recipe_families.py` has one
+  factory per family of metric files sharing a schema (each mirrors an
+  object-path wrapper base, reads its data constructor's columns, and
+  takes the metric class, whose constants give the label's values):
+  `masked_class_recipe`, `masked_regression_recipe` and
+  `masked_multi_label_recipe` (a card, its field and the fields that
+  give it away masked), `card_average_recipe` (a card -> a number),
+  `deck_label_recipe` (a deck -> a number, or a bool read as
+  `("false", "true")`), `deck_class_recipe` (a deck -> a class),
+  `deck_card_mask_recipe` (a deck less its target -> the target's class)
+  and `held_out_deck_card_recipe` (a deck less its target -> which
+  candidate). A recipe is named `<game>.<metric file stem>`
+  (`recipe_name`; 17lands: `OUTPUT_STEM` and its all-data slice file,
+  `seventeenlands_file_of`; the object path's `data_slice` knob is not
+  offered). `ported_recipes.py` lists 92 object-path wrappers that only
+  named their metric (38 masked-field, 30 card, 24 deck); the two deck
+  card mask metrics are left out, since their label names the masked
+  card and a held-out hero's class never occurs on TRAIN.
+  `registered_recipes.py` is `METRIC_RECIPES`, which the resident dojo
+  catalog offers as kinds.
 - `metric_task.py`: `MetricTask`, an order's device task data (example
   ids, each row's unit, -1 for padding, units' examples and roles, the
   pair swaps); `LabelTensors(values, mask)`.
@@ -123,15 +141,17 @@ counts), expanded in blocks of about 4M bounded rows.
 Not yet: the option choice readout's novelty baseline (the score of
 picking uniformly among non-TRAIN options) waits for the scoring plug-in
 (`plans/holdout_and_scoring.md`), since `DojoLoss` has no extra channel;
-recipes are registered as the object path's metric dojos are ported.
+the object path's hand-written metric dojos (cross-game rarity tiers,
+Dominion's set and cost, conditioned inclusion, the 17lands draft and
+combat dojos, the StS2 run picks) are not ported yet.
 
 ## How to run
 
 ```yaml
 dojos:
-  - name: card_average.mtg
-    kind: card_average          # a METRIC_RECIPES name
-    games: [mtg]                # required for a multi-game source
+  - name: card_win_rate
+    kind: slay_the_spire_2.card_win_rate   # a METRIC_RECIPES name
+    games: [slay_the_spire_2]   # required for a multi-game source
     hidden: 256
     pooling: attention          # mean | attention
     game_balanced: true

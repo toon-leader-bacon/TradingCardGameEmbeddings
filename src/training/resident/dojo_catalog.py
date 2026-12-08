@@ -13,7 +13,7 @@ from types import MappingProxyType
 from typing import Mapping
 
 from src.dojos.resident.contrastive.contrastive_specs import ContrastiveStyleKind
-from src.dojos.resident.metric.metric_specs import METRIC_RECIPES
+from src.dojos.resident.metric.recipes.registered_recipes import METRIC_RECIPES
 from src.training.config_parsing.contrastive_dojo_parsing import (
     decks_parser,
     parse_misfits_single_card,

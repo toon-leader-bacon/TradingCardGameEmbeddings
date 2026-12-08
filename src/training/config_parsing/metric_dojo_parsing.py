@@ -2,9 +2,9 @@
 registered recipe's declaration name (METRIC_RECIPES):
 
     dojos:
-      - name: card_average.mtg
-        kind: card_average            # a recipe
-        games: [mtg]                  # required for a multi-game source
+      - name: card_win_rate
+        kind: slay_the_spire_2.card_win_rate   # a recipe
+        games: [slay_the_spire_2]     # required for a multi-game source
         hidden: 256                   # optional
         pooling: mean                 # optional: mean | attention
         game_balanced: true           # optional
@@ -86,7 +86,7 @@ def metric_kinds(recipes: Mapping[str, MetricRecipe]) -> dict[str, DojoSpecParse
     Side effects: none. Exceptions: none.
 
     Example:
-        >>> sorted(metric_kinds(METRIC_RECIPES))
-        []
+        >>> sorted(metric_kinds(METRIC_RECIPES))[0]
+        'dominion.held_out_card_dominion'
     """
     return {name: metric_parser(recipe) for name, recipe in recipes.items()}
