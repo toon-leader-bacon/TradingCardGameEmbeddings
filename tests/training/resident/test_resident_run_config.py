@@ -276,3 +276,51 @@ class TestTeachers:
         document["teachers"]["ppmi"]["games"] = ["mtg", "gwent"]
         with pytest.raises(ValueError, match="teachers.ppmi.*held out"):
             self._parse(document)
+
+
+class TestScoring:
+    def test_absent_scoring_is_off_with_the_diet_loss(self) -> None:
+        scoring = _parse(DOCUMENT).scoring
+        assert not scoring.enabled and scoring.selection.name == "diet_loss"
+
+    def test_default_games_leave_out_test_held_out_games(self) -> None:
+        scoring = _parse(_with(["scoring"], {"selection": "mean.deck_auc.all"})).scoring
+
+        assert scoring.enabled
+        assert scoring.games == {GameId.MTG, GameId.GUNDAM}
+        assert scoring.selection.scalar == "mean.deck_auc.all"
+
+    def test_validation_games_are_scored_by_default(self) -> None:
+        document = _with(["holdout", "validation_games"], ["gwent"])
+        document["scoring"] = {}
+        assert GameId.GWENT in _parse(document).scoring.games
+
+    def test_a_test_held_out_game_is_never_scored(self) -> None:
+        with pytest.raises(ValueError, match="TEST-tier"):
+            _parse(_with(["scoring"], {"games": ["gwent"]}))
+
+    def test_labels_and_decks(self) -> None:
+        section = {
+            "decks": {"count": 64, "min_cards": 3},
+            "labels": [{"game": "mtg", "grouping": "color", "parquets": ["a.parquet"]}],
+            "selection": "mtg.label.color.nearest_centroid",
+        }
+        scoring = _parse(_with(["scoring"], section)).scoring
+
+        assert scoring.decks.count == 64 and scoring.decks.min_cards == 3
+        assert scoring.labels[0].grouping == "color"
+        assert scoring.selection.name == "mtg.label.color.nearest_centroid"
+
+    def test_a_label_of_an_unscored_game_is_refused(self) -> None:
+        section = {
+            "games": ["mtg"],
+            "labels": [
+                {"game": "gundam", "grouping": "color", "parquets": ["a.parquet"]}
+            ],
+        }
+        with pytest.raises(ValueError, match="not a scored game"):
+            _parse(_with(["scoring"], section))
+
+    def test_an_unknown_selection_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="selection"):
+            _parse(_with(["scoring"], {"selection": "mean.mean_cosine"}))

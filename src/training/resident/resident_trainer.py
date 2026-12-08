@@ -41,9 +41,13 @@ from src.training.recording.reports import (
     RoundReport,
     SplitLoss,
     TrainingResult,
-    is_new_best,
 )
 from src.training.recording.run_listener import RunListener
+from src.training.resident.checkpoint_selection import (
+    CheckpointSelection,
+    DietLossSelection,
+    SelectionEntry,
+)
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.order_composition import OrderComposer, OrderRunner
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
@@ -61,6 +65,7 @@ from src.training.resident.round_validation import (
     SweepLosses,
     ValidationSettings,
 )
+from src.training.resident.round_scoring import RoundScoring
 from src.training.resident.scoring import SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
@@ -80,6 +85,9 @@ class TrainerParts:
     stage: the StageManager (every phase's windows already checked).
     heads: the dojo heads' optimizers.
     head_resets: each dojo's policy (NeverReset for a headless dojo).
+    scoring: the round scorers run on swept rounds (none by default).
+    selection: how a swept round becomes a phase's best (the diet loss by
+        default).
     """
 
     model: ChunkedCardModel
@@ -88,6 +96,8 @@ class TrainerParts:
     stage: StageManager
     heads: HeadOptimizers
     head_resets: Mapping[str, HeadResetPolicy]
+    scoring: RoundScoring = field(default_factory=RoundScoring)
+    selection: CheckpointSelection = field(default_factory=DietLossSelection)
 
 
 class TrainerSettings(NamedTuple):
@@ -151,11 +161,20 @@ class _ValidatedRound(NamedTuple):
 
 
 class _RoundReports(NamedTuple):
-    """The round's report (resident losses) and the sweep's (same phase,
-    round and step; None: no sweep)."""
+    """The round's report (resident losses), the sweep's (same phase,
+    round and step; None: no sweep) and the round scores (empty unless
+    swept with round scorers)."""
 
     resident: RoundReport
     sweep: RoundReport | None
+    scores: Mapping[str, float]
+
+
+class _PhaseBest(NamedTuple):
+    """A phase's best checkpoint and the entry it was selected by."""
+
+    record: CheckpointRecord
+    entry: SelectionEntry
 
 
 class _PhaseOutcome(NamedTuple):
@@ -293,18 +312,23 @@ class ResidentTrainer:
         """
         phase = state.phase
         report: RoundReport | None = None
-        best: CheckpointRecord | None = None
+        best: _PhaseBest | None = None
+        swept = False
         for round_index in range(phase.max_rounds):
             self._train_round(state)
 
             # Round end: faults first (current weights may be corrupt; no sweep)
             if self._quarantine_or_give_up(state):
-                return _PhaseOutcome(
+                return _phase_outcome(
                     report, best, f"too many failures in {phase.name!r}"
                 )
             validated = self._validated_round(state, round_index)
-            reports = self._round_reports(state, round_index, started, validated)
+            scores = self._round_scores(validated)
+            reports = self._round_reports(
+                state, round_index, started, validated, scores
+            )
             report = reports.resident
+            swept = swept or reports.sweep is not None
 
             # Saved before head resets: a checkpoint holds the heads its round scored
             self._notify(state, reports)
@@ -313,13 +337,38 @@ class ResidentTrainer:
 
             # The phase's end, decided once in _validated_round
             if validated.end is _PhaseEnd.ALL_QUARANTINED:
-                return _PhaseOutcome(
+                return _phase_outcome(
                     report, best, f"every dojo quarantined in {phase.name!r}"
                 )
             if validated.end is not None:
                 break
             self._send_candidates(state)
-        return _PhaseOutcome(report, best, None)
+        if swept and best is None and self._checkpointer is not None:
+            logger.warning(
+                "phase %r saved no best: no swept round passed selection %r",
+                phase.name,
+                self._parts.selection.name,
+            )
+        return _phase_outcome(report, best, None)
+
+    def _round_scores(self, validated: "_ValidatedRound") -> dict[str, float]:
+        """The round scorers' scalars on a swept round (every dojo scored at
+        the same weights); empty otherwise or without scorers.
+
+        Private helper - single caller is _run_phase.
+        Inputs: validated. Output: name -> value.
+        Side effects: device work; logs the scores and a failed scorer.
+        Exceptions: none (RoundScoring logs a scorer's).
+        """
+        scoring = self._parts.scoring
+        if validated.sweep is None or not scoring.enabled:
+            return {}
+        scores = scoring.scores(self._parts.model)
+        logger.info(
+            "round scores: %s",
+            ", ".join(f"{k}={v:.4f}" for k, v in sorted(scores.items())),
+        )
+        return scores
 
     def _train_round(self, state: _PhaseState) -> None:
         """steps_per_round steps, drawn over the window's active dojos (the
@@ -634,12 +683,14 @@ class ResidentTrainer:
         round_index: int,
         started: float,
         validated: _ValidatedRound,
+        scores: Mapping[str, float],
     ) -> _RoundReports:
         """The round's RoundReport over the resident losses, and the sweep's
-        over the swept losses (same phase, round, step, time, statuses).
+        over the swept losses (same phase, round, step, time, statuses),
+        with the round scores.
 
         Private helper - single caller is _run_phase.
-        Inputs: state, round_index, started, validated.
+        Inputs: state, round_index, started, validated, scores.
         Output: _RoundReports. Side effects: none. Exceptions: none.
         """
         elapsed = time.monotonic() - started
@@ -660,6 +711,7 @@ class ResidentTrainer:
         return _RoundReports(
             report_of(validated.resident),
             None if sweep is None else report_of(sweep.swept),
+            scores,
         )
 
     def _send_candidates(self, state: _PhaseState) -> None:
@@ -742,6 +794,7 @@ class ResidentTrainer:
             reports.sweep,
             self._parts.stage.tiers(),
             peak,
+            reports.scores,
         )
         for listener in self._listeners:
             if not isinstance(listener, ResidentRunListener):
@@ -815,13 +868,14 @@ class ResidentTrainer:
         self,
         state: _PhaseState,
         reports: _RoundReports,
-        best: CheckpointRecord | None,
-    ) -> CheckpointRecord | None:
-        """On a swept round, save it as the phase best when its sweep report
-        beats best's (is_new_best over the diet dojos; the best is stored
-        under the sweep report, so sweeps are compared with sweeps),
-        notifying listeners; then save latest under the round's report.
-        Failures are logged; best is returned unchanged then.
+        best: _PhaseBest | None,
+    ) -> _PhaseBest | None:
+        """On a swept round, save it as the phase best when the run's
+        selection prefers it (SelectionEntry of the sweep report and the
+        round scores against best's; the best is stored under the sweep
+        report, so sweeps are compared with sweeps), notifying listeners;
+        then save latest under the round's report. Failures are logged;
+        best is returned unchanged then.
 
         Private helper - single caller is _run_phase.
         Inputs: state, reports, best. Output: the phase's best so far.
@@ -837,16 +891,34 @@ class ResidentTrainer:
 
         # A new best only on a sweep: every dojo scored at the same weights
         sweep = reports.sweep
-        if sweep is not None and is_new_best(
-            sweep, None if best is None else best.report, names
-        ):
-            best = self._saved_best(state, sweep) or best
+        if sweep is not None:
+            entry = SelectionEntry(sweep, reports.scores)
+            incumbent = None if best is None else best.entry
+            if parts.selection.is_new_best(entry, incumbent, names):
+                record = self._saved_best(state, sweep)
+                best = best if record is None else _PhaseBest(record, entry)
 
         try:
             checkpointer.save_latest(*saved, self._plan, reports.resident)
         except Exception:
             logger.error("latest checkpoint save failed", exc_info=True)
         return best
+
+
+def _phase_outcome(
+    report: RoundReport | None,
+    best: _PhaseBest | None,
+    stopped_early_reason: str | None,
+) -> _PhaseOutcome:
+    """A phase's outcome from its last report and best.
+
+    Private helper - single caller is ResidentTrainer._run_phase.
+    Inputs: report, best, stopped_early_reason. Output: _PhaseOutcome.
+    Side effects: none. Exceptions: none.
+    """
+    return _PhaseOutcome(
+        report, None if best is None else best.record, stopped_early_reason
+    )
 
 
 def _require_consistent(

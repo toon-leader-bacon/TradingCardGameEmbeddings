@@ -45,7 +45,10 @@ from src.training.resident.chunked_model_spec import (
     build_chunked_model,
     build_frozen_chunk_encoder,
 )
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX, deck_box_path
+from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.head_optimizers import HeadOptimizers
+from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
 from src.training.resident.order_composition import OrderComposer
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
@@ -100,7 +103,7 @@ def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
         )
 
     # The run's games, their snapshots, and X
-    games = _run_games(config.dojos)
+    games = _run_games(config.dojos) | config.scoring.games
     card_snapshots = {game: shelf.card_snapshot(game) for game in games}
     chunk_snapshots = _chunk_snapshots(config, card_snapshots)
     encoder = build_frozen_chunk_encoder(
@@ -162,7 +165,65 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
 
     # Heads, the StageManager, and every phase's window checked
     parts = _trainer_parts(config, model, dojos, run_tables, deck_tables.built())
+    scoring = _round_scoring(config, shelf, run_tables)
+    _require_selectable(config, scoring)
+    parts = dataclasses.replace(
+        parts, scoring=scoring, selection=config.scoring.selection
+    )
     return AssembledRun(parts, run_tables)
+
+
+def _round_scoring(
+    config: ResidentRunConfig, shelf: CardShelf, run_tables: RunTables
+) -> RoundScoring:
+    """The run's round scorers: the game embedding suite over the scored
+    games (none when scoring is off).
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: config, shelf (deck snapshots and split indices), run_tables.
+    Output: RoundScoring.
+    Side effects: opens each scored game's main deck snapshot and split
+        index (when the game has a main deck box); reads label parquets;
+        copies the scoring sets to the device.
+    Exceptions: as game_scoring.scoring_set_of and GameEmbeddingScorer.
+    """
+    scoring = config.scoring
+    if not scoring.enabled:
+        return RoundScoring()
+    holdout = config.plan.holdout
+    device = run_tables.tables.device
+    sets = []
+
+    # Each scored game's set, built on the host, then moved once
+    for game in sorted(scoring.games, key=lambda g: g.value):
+        cards = run_tables.card_snapshots[game]
+        decks = None
+        box_path = deck_box_path(game, MAIN_BOX)
+        if box_path.exists():
+            snapshot = shelf.deck_snapshot(game, box_path)
+            decks = GameDecks(snapshot, shelf.deck_split_index(snapshot, holdout))
+        scoring_set = scoring_set_of(
+            cards, holdout, decks, scoring.labels, scoring.decks
+        )
+        sets.append(scoring_set.moved_to(device))
+    assembler = CardAssembler(run_tables.tables, 0)
+    return RoundScoring([GameEmbeddingScorer(assembler, sets)])
+
+
+def _require_selectable(config: ResidentRunConfig, scoring: RoundScoring) -> None:
+    """Raise unless the selection's scalar (if any) is one the round
+    scorers can give.
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: config, scoring. Output: none. Side effects: none.
+    Exceptions: ValueError naming the scalar.
+    """
+    scalar = config.scoring.selection.scalar
+    if scalar is not None and scalar not in scoring.scalar_names:
+        raise ValueError(
+            f"scoring.selection {scalar!r} is no scalar the round scorers give "
+            "(a deck AUC needs a scored game with a main deck box)"
+        )
 
 
 def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:

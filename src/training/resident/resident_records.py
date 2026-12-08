@@ -23,6 +23,7 @@ class ResidentRoundRecord(NamedTuple):
         None otherwise.
     tiers: every unit's tier at round end.
     vram_peak_bytes: the device's peak allocation this round (0 off CUDA).
+    scores: the round scorers' scalars (empty unless swept with scorers).
     """
 
     phase: str
@@ -31,6 +32,7 @@ class ResidentRoundRecord(NamedTuple):
     sweep: RoundReport | None
     tiers: Mapping[StageUnit, StageTier]
     vram_peak_bytes: int
+    scores: Mapping[str, float] = {}
 
 
 @runtime_checkable

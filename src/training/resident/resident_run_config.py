@@ -27,6 +27,7 @@ wrong are refused before anything loads.
     regression_loss: mse          # optional
     staging: {...}                # optional: config_parsing/staging_parsing.py
     loss_weights: {...}           # optional, with baseline_floor, weight_by_baseline
+    scoring: {...}                # optional: config_parsing/scoring_parsing.py
 """
 
 from dataclasses import dataclass
@@ -63,6 +64,7 @@ from src.training.config_parsing.resident_dojo_parsing import (
     DojoSpecParser,
     parse_dojo_specs,
 )
+from src.training.config_parsing.scoring_parsing import ScoringConfig, parse_scoring
 from src.training.config_parsing.staging_parsing import parse_staging
 from src.training.config_parsing.teacher_parsing import (
     parse_named_teachers,
@@ -142,6 +144,8 @@ class ResidentRunConfig:
     staging: the staging policy and sweeps (defaults when absent).
     teachers: the named teachers (teacher neighbour dojos name one);
         empty when the config has no teachers: section.
+    scoring: round scoring and checkpoint selection (off, diet loss, when
+        the config has no scoring: section).
     """
 
     run: RunSettings
@@ -153,6 +157,7 @@ class ResidentRunConfig:
     dojos: tuple[ResidentDojoSpec, ...]
     staging: StagingSpec
     teachers: Mapping[str, TeacherViews]
+    scoring: ScoringConfig = ScoringConfig()
 
 
 def parse_resident_run_config(
@@ -201,6 +206,8 @@ def parse_resident_run_config(
     staging = parse_staging(top.optional_section("staging"))
     teachers = _parse_teachers(top, holdout)
     _require_known_teachers(dojos, teachers, top.location_of("dojos"))
+    dojo_games = frozenset(game for spec in dojos for game in spec.games)
+    scoring = parse_scoring(top, dojo_games, holdout)
     top.reject_unread_keys()
     return ResidentRunConfig(
         run,
@@ -212,6 +219,7 @@ def parse_resident_run_config(
         dojos,
         staging,
         teachers,
+        scoring,
     )
 
 
