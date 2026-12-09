@@ -18,7 +18,13 @@ from src.dojos.resident.orders import (
     StepDraws,
 )
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.game_id import GameId
@@ -169,16 +175,16 @@ class FakeDojo:
         head = (
             0 if self._head is None else sum(p.numel() for p in self._head.parameters())
         )
-        return ResidentFootprint(100, 50, head)
+        return ResidentFootprint(100, 50, 25, head)
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        return train_slice.length
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        return example_slice.length
 
     def move_to(
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         self.moves.append((tier, parts))
 

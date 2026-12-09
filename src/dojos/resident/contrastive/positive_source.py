@@ -26,7 +26,13 @@ from torch import Tensor
 
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -174,13 +180,15 @@ class PositiveSource(Protocol):
         """
         ...
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        """Its TRAIN tables' bytes as train_slice (from shapes).
-        Inputs: train_slice. Output: int. Side effects: none.
-        Exceptions: ValueError for a slice outside its TRAIN examples.
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        """A table part's bytes as example_slice (from shapes;
+        ResidentDojo.slice_bytes). Inputs: part, example_slice.
+        Output: int. Side effects: none.
+        Exceptions: ValueError for HEAD or a slice outside the split's
+            examples.
 
         Example:
-            >>> source.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> source.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             8000
         """
         ...
@@ -189,14 +197,14 @@ class PositiveSource(Protocol):
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
-        """Move its own tables' parts to tier (HEAD ignored), TRAIN as
-        train_slice when given (ResidentDojo.move_to). Inputs: tier,
-        parts, train_slice. Output: none. Side effects: host/device
-        copies. Exceptions: ValueError for a slice outside its TRAIN
-        examples, or one the move cannot use (tier PINNED, or no
-        TRAIN_TABLES in parts); torch.OutOfMemoryError.
+        """Move its own tables' parts to tier (HEAD ignored), a part in
+        slices as its slice (ResidentDojo.move_to). Inputs: tier, parts,
+        slices. Output: none. Side effects: host/device copies.
+        Exceptions: ValueError for a slice outside its split's examples,
+            or one the move cannot use (tier PINNED, HEAD, or a part not in
+            parts); torch.OutOfMemoryError.
 
         Example:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))

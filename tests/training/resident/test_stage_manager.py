@@ -10,7 +10,13 @@ import torch
 from torch import nn
 
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
@@ -30,12 +36,16 @@ from src.training.resident.staging_spec import (
     StagingPolicySpec,
 )
 
-ALL_PARTS = frozenset(DojoPart)
+# A trained dojo's parts (TEST tables never move)
+ALL_PARTS = frozenset(
+    {DojoPart.TRAIN_TABLES, DojoPart.VALIDATION_TABLES, DojoPart.HEAD}
+)
 MOVES: list[tuple[str, StageTier, frozenset[DojoPart]]] = []
 # Dojos whose move_to raises
 FAILING: set[str] = set()
-# The TRAIN slices moves carried, by dojo
+# The TRAIN slices moves carried, by dojo; the VALIDATION slices
 SLICES: list[tuple[str, ExampleSlice]] = []
+VALIDATION_SLICES: list[tuple[str, ExampleSlice]] = []
 MTG = DeckSourceId.main(GameId.MTG)
 GUNDAM = DeckSourceId.main(GameId.GUNDAM)
 
@@ -59,20 +69,22 @@ class _Dojo:
     def deck_sources(self) -> frozenset[DeckSourceId]:
         return self._sources
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        return self._footprint.train_table_bytes * train_slice.length // 10
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        return self._footprint.table_bytes(part) * example_slice.length // 10
 
     def move_to(
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         if self.name in FAILING:
             raise torch.OutOfMemoryError(f"no room for {self.name}")
         MOVES.append((self.name, tier, parts))
-        if train_slice is not None:
-            SLICES.append((self.name, train_slice))
+        if DojoPart.TRAIN_TABLES in slices:
+            SLICES.append((self.name, slices[DojoPart.TRAIN_TABLES]))
+        if DojoPart.VALIDATION_TABLES in slices:
+            VALIDATION_SLICES.append((self.name, slices[DojoPart.VALIDATION_TABLES]))
 
     def example_count(self, split: Split) -> int:
         return 10
@@ -112,22 +124,25 @@ def _manager(
     reads: dict[str, frozenset[DeckSourceId]] | None = None,
     tables: dict[DeckSourceId, int] | None = None,
     staging: StagingPolicySpec = FixedWindowSpec(),
+    subset: int = 10,
 ) -> StageManager:
     """Dojos a, b (headless) and held (each with 10 TRAIN examples); reads
     gives each dojo's deck sources, tables the built deck tables and their
-    sizes. Sizes: a 1296 (head 96), b 2300, held 5496 (scoring parts 496)."""
+    sizes; subset each dojo's VALIDATION subset (10: whole). Sizes: a 1296
+    (head 96), b 2300, held 5496 (scoring parts 496)."""
     MOVES.clear()
     FAILING.clear()
     SLICES.clear()
+    VALIDATION_SLICES.clear()
     reads = reads or {}
     heads = HeadOptimizers()
     heads.register("a", nn.Linear(2, 2))
     heads.register("b", None)
     heads.register("held", nn.Linear(2, 2))
     footprints = {
-        "a": ResidentFootprint(1000, 200, 6),
-        "b": ResidentFootprint(2000, 300, 0),
-        "held": ResidentFootprint(5000, 400, 6),
+        "a": ResidentFootprint(1000, 200, 50, 6),
+        "b": ResidentFootprint(2000, 300, 50, 0),
+        "held": ResidentFootprint(5000, 400, 50, 6),
     }
     dojos: dict[str, Any] = {
         name: _Dojo(name, footprint, reads.get(name, frozenset()))
@@ -138,12 +153,12 @@ def _manager(
         source: _Table(source, size) for source, size in (tables or {}).items()
     }
     deck_tables: dict[DeckSourceId, DeckTable] = built
-    return StageManager(budget, fixed, typed, heads, deck_tables, staging)
+    return StageManager(budget, fixed, typed, heads, deck_tables, staging, subset)
 
 
 A_BYTES, B_BYTES, HELD_SCORING_BYTES = 1296, 2300, 496
 HELD = frozenset({"held"})
-SCORING = frozenset({DojoPart.SCORING_TABLES, DojoPart.HEAD})
+SCORING = frozenset({DojoPart.VALIDATION_TABLES, DojoPart.HEAD})
 
 
 def _training(*names: str, scored: frozenset[str] = frozenset()) -> TrainingWindow:
@@ -166,9 +181,9 @@ class TestConstruction:
         assert DojoUnit("a", DojoPart.HEAD) in tiers
 
     def test_unregistered_dojo_is_refused(self) -> None:
-        dojos: dict[str, Any] = {"a": _Dojo("a", ResidentFootprint(1, 1, 0))}
+        dojos: dict[str, Any] = {"a": _Dojo("a", ResidentFootprint(1, 1, 1, 0))}
         with pytest.raises(ValueError, match="not registered"):
-            StageManager(100, 0, dojos, HeadOptimizers(), {}, FixedWindowSpec())
+            StageManager(100, 0, dojos, HeadOptimizers(), {}, FixedWindowSpec(), 10)
 
     @pytest.mark.parametrize("head_parameters, head", [(0, True), (6, False)])
     def test_head_must_match_its_registration(
@@ -177,10 +192,10 @@ class TestConstruction:
         heads = HeadOptimizers()
         heads.register("a", nn.Linear(2, 2) if head else None)
         dojos: dict[str, Any] = {
-            "a": _Dojo("a", ResidentFootprint(1, 1, head_parameters))
+            "a": _Dojo("a", ResidentFootprint(1, 1, 1, head_parameters))
         }
         with pytest.raises(ValueError, match="head parameters"):
-            StageManager(100, 0, dojos, heads, {}, FixedWindowSpec())
+            StageManager(100, 0, dojos, heads, {}, FixedWindowSpec(), 10)
 
 
 class TestCheckPhase:
@@ -425,7 +440,7 @@ class TestEnter:
             (
                 "b",
                 StageTier.PINNED,
-                frozenset({DojoPart.TRAIN_TABLES, DojoPart.SCORING_TABLES}),
+                frozenset({DojoPart.TRAIN_TABLES, DojoPart.VALIDATION_TABLES}),
             ),
             ("a", StageTier.DEVICE, ALL_PARTS),
         ]
@@ -465,8 +480,8 @@ class TestEnter:
 
         assert MOVES == [
             ("a", StageTier.PINNED, frozenset({DojoPart.TRAIN_TABLES})),
-            ("b", StageTier.DEVICE, frozenset({DojoPart.SCORING_TABLES})),
-            ("b", StageTier.PINNED, frozenset({DojoPart.SCORING_TABLES})),
+            ("b", StageTier.DEVICE, frozenset({DojoPart.VALIDATION_TABLES})),
+            ("b", StageTier.PINNED, frozenset({DojoPart.VALIDATION_TABLES})),
             ("a", StageTier.DEVICE, frozenset({DojoPart.TRAIN_TABLES})),
         ]
 
@@ -491,34 +506,116 @@ class TestEnter:
         assert stage.budget_bytes == 10_000
 
 
+def _whole(*names: str) -> dict[str, tuple[ExampleSlice, ...]]:
+    """Each dojo's whole VALIDATION order as one range."""
+    return {name: (ExampleSlice(0, 10),) for name in names}
+
+
+def _cut(name: str, start: int, stop: int) -> DojoSlice:
+    return DojoSlice(name, ExampleSlice(start, stop))
+
+
 class TestSweepWindows:
+    """VALIDATION bytes: a 20, b 30, held 40 per example (10 each);
+    heads: a and held 96, b none."""
+
     def test_everything_that_fits_is_one_window(self) -> None:
         stage = _manager()
-        assert stage.sweep_windows(frozenset({"a", "b", "held"})) == (
+        assert stage.sweep_windows(_whole("a", "b", "held")) == (
             ValidationWindow(frozenset({"a", "b", "held"})),
         )
 
     def test_packs_first_fit_in_config_order(self) -> None:
         # a 296 and b 300 scoring bytes fit together; held's 496 does not join them
         stage = _manager(budget=100 + 296 + 300 + 100)
-        assert stage.sweep_windows(frozenset({"a", "b", "held"})) == (
+        assert stage.sweep_windows(_whole("a", "b", "held")) == (
             ValidationWindow(frozenset({"a", "b"})),
             ValidationWindow(frozenset({"held"})),
         )
 
+    def test_a_range_that_does_not_fit_alone_is_cut(self) -> None:
+        # held's head and 4 examples fit, not 5
+        stage = _manager(budget=100 + 96 + 4 * 40)
+        assert stage.sweep_windows(_whole("held")) == tuple(
+            ValidationWindow(frozenset({"held"}), frozenset({_cut("held", a, b)}))
+            for a, b in [(0, 4), (4, 8), (8, 10)]
+        )
+
+    def test_a_dojo_has_one_cut_per_window(self) -> None:
+        ranges = {"a": (ExampleSlice(0, 4), ExampleSlice(4, 10))}
+        assert _manager().sweep_windows(ranges) == (
+            ValidationWindow(frozenset({"a"}), frozenset({_cut("a", 0, 4)})),
+            ValidationWindow(frozenset({"a"}), frozenset({_cut("a", 4, 10)})),
+        )
+
+    def test_cuts_pack_beside_other_dojos(self) -> None:
+        ranges = {"a": (ExampleSlice(0, 4), ExampleSlice(4, 10)), "b": _whole("b")["b"]}
+        assert _manager().sweep_windows(ranges) == (
+            ValidationWindow(frozenset({"a", "b"}), frozenset({_cut("a", 0, 4)})),
+            ValidationWindow(frozenset({"a"}), frozenset({_cut("a", 4, 10)})),
+        )
+
     def test_does_not_enter(self) -> None:
         stage = _manager()
-        stage.sweep_windows(frozenset({"a"}))
+        stage.sweep_windows(_whole("a"))
         assert MOVES == []
 
     def test_none_and_unknown(self) -> None:
-        assert _manager().sweep_windows(frozenset()) == ()
+        assert _manager().sweep_windows({}) == ()
         with pytest.raises(ValueError, match="not built"):
-            _manager().sweep_windows(frozenset({"x"}))
+            _manager().sweep_windows(_whole("x"))
 
-    def test_a_dojo_that_cannot_validate_alone_is_refused(self) -> None:
+    def test_a_range_outside_the_examples_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="not a non-empty range"):
+            _manager().sweep_windows({"a": (ExampleSlice(5, 11),)})
+
+    def test_a_dojo_whose_one_example_cannot_validate_alone_is_refused(self) -> None:
         with pytest.raises(ValueError, match=r"validating \['held'\] alone"):
-            _manager(budget=100 + 400).sweep_windows(frozenset({"held"}))
+            _manager(budget=100 + 96 + 39).sweep_windows(_whole("held"))
+
+
+class TestValidationSubset:
+    """subset 4: each dojo keeps 4 of its 10 VALIDATION examples beside
+    training (a: 4 x 20 bytes)."""
+
+    def test_the_subset_is_the_first_examples_or_whole(self) -> None:
+        assert _manager(subset=4).validation_subset_of("a") == ExampleSlice(0, 4)
+        assert _manager(subset=10).validation_subset_of("a") is None
+
+    def test_a_training_window_keeps_only_the_subset(self) -> None:
+        stage = _manager(subset=4)
+
+        stage.enter(_training("a", scored=HELD))
+
+        assert sorted(VALIDATION_SLICES) == [
+            ("a", ExampleSlice(0, 4)),
+            ("held", ExampleSlice(0, 4)),
+        ]
+        a_bytes = 1000 + 4 * 20 + 96
+        assert stage.resident_bytes() == 100 + a_bytes + 4 * 40 + 96
+
+    def test_a_sweep_swaps_the_subset_for_its_cut_and_back(self) -> None:
+        stage = _manager(subset=4)
+        stage.enter(_training("a"))
+        MOVES.clear()
+
+        stage.enter(ValidationWindow(frozenset({"a"})))
+        stage.enter(_training("a"))
+
+        validation = frozenset({DojoPart.VALIDATION_TABLES})
+        assert MOVES == [
+            ("a", StageTier.PINNED, validation),
+            ("a", StageTier.DEVICE, validation),
+            ("a", StageTier.PINNED, validation),
+            ("a", StageTier.DEVICE, validation),
+        ]
+        assert VALIDATION_SLICES[-1] == ("a", ExampleSlice(0, 4))
+
+    def test_test_tables_are_never_units(self) -> None:
+        assert all(
+            not isinstance(unit, DojoUnit) or unit.part is not DojoPart.TEST_TABLES
+            for unit in _manager().tiers()
+        )
 
 
 class TestDeckTables:

@@ -1,5 +1,6 @@
 """Round-end scoring of resident dojos: deterministic draws and one
-split's example-weighted loss.
+split's example-weighted loss, as sums that add across passes (a sweep
+scores a dojo slice by slice).
 
 Every round scores the same inputs: a dojo's scoring draws come from
 (run seed, dojo name, split) through a stable hash, not Python's hash,
@@ -7,7 +8,7 @@ which is salted per process.
 """
 
 import hashlib
-from typing import Any
+from typing import Any, Iterable, NamedTuple
 
 import numpy as np
 import torch
@@ -45,6 +46,40 @@ def scoring_draws(
     return StepDraws(host, generator)
 
 
+class LossSums(NamedTuple):
+    """A scoring pass's example-weighted sums: loss and baseline summed
+    over its examples (each order's mean times its examples), and the
+    examples. Passes add (sum_of); the mean is SplitScorer.loss_of's."""
+
+    loss: float
+    baseline: float
+    examples: int
+
+
+def sum_of(passes: Iterable[LossSums]) -> LossSums | None:
+    """passes added, or None when there are none.
+
+    Inputs: passes. Output: LossSums or None. Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> sum_of([LossSums(2.0, 4.0, 2), LossSums(1.0, 1.0, 1)])
+        LossSums(loss=3.0, baseline=5.0, examples=3)
+    """
+    result: LossSums | None = None
+    for sums in passes:
+        result = (
+            sums
+            if result is None
+            else LossSums(
+                result.loss + sums.loss,
+                result.baseline + sums.baseline,
+                result.examples + sums.examples,
+            )
+        )
+    return result
+
+
 class SplitScorer:
     """Scores dojos on a split for one run, through the run's
     OrderRunner (what a training step uses, less the generators)."""
@@ -63,28 +98,44 @@ class SplitScorer:
         self._runner = runner
         self._baseline_floor = baseline_floor
 
-    def scored(
+    def loss_of(self, sums: LossSums) -> SplitLoss:
+        """sums' means, the baseline clamped to the floor (SplitLoss
+        refuses one <= 0).
+
+        Inputs: sums (examples >= 1). Output: SplitLoss.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> scorer.loss_of(LossSums(3.0, 6.0, 3))
+            SplitLoss(loss=1.0, baseline_loss=2.0)
+        """
+        return SplitLoss(
+            sums.loss / sums.examples,
+            max(sums.baseline / sums.examples, self._baseline_floor),
+        )
+
+    def summed(
         self,
         dojo: ResidentDojo[Any],
         split: Split,
         max_examples: int,
         draws: StepDraws,
-    ) -> SplitLoss | None:
-        """dojo's example-weighted mean loss and baseline over its scoring
-        orders on split, the baseline clamped to the floor (SplitLoss
-        refuses one <= 0). Run under torch.no_grad; the caller sets the
-        model and head to eval mode. Sums stay on the device until one
-        read at the end.
+    ) -> LossSums | None:
+        """dojo's example-weighted loss and baseline sums over its scoring
+        orders on split (of its resident examples). Run under
+        torch.no_grad; the caller sets the model and head to eval mode.
+        Sums stay on the device until one read at the end.
 
         Inputs: dojo, split (not TRAIN), max_examples (>= 1), draws
             (scoring_draws').
-        Output: SplitLoss, or None when the split has no examples.
+        Output: LossSums, or None when the split has no examples.
         Side effects: advances draws; one device read.
         Exceptions: ValueError if an order does not fill the budget;
             whatever the dojo, composer or model raises.
 
         Example:
-            >>> scorer.scored(dojo, Split.VALIDATION, 2000, draws)
+            >>> scorer.summed(dojo, Split.VALIDATION, 2000, draws).examples
+            2000
         """
         loss_sum: torch.Tensor | None = None
         baseline_sum: torch.Tensor | None = None
@@ -109,8 +160,6 @@ class SplitScorer:
         if loss_sum is None or baseline_sum is None or examples == 0:
             return None
 
-        # The one read: means, the baseline floored
-        mean_loss, mean_baseline = (
-            torch.stack([loss_sum, baseline_sum]) / examples
-        ).tolist()
-        return SplitLoss(mean_loss, max(mean_baseline, self._baseline_floor))
+        # The one read: the sums
+        loss_total, baseline_total = torch.stack([loss_sum, baseline_sum]).tolist()
+        return LossSums(loss_total, baseline_total, examples)

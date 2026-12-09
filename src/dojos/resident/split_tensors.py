@@ -1,7 +1,6 @@
 """SplitTensors: a dojo's own per-split tables, one NamedTuple of tensors
-per split, moved between tiers by DojoPart (DojoPart.splits:
-TRAIN_TABLES moves TRAIN's tables, SCORING_TABLES VALIDATION's and
-TEST's together).
+per split, moved between tiers by DojoPart (one table part per split:
+DojoPart.table_split).
 
 Shared by every contrastive positive source (SplitIds, the deck and
 self-pair sources' one id table; the teacher neighbour lists) and the
@@ -10,13 +9,12 @@ same way. The host copies stay for life,
 pinned when the device is a GPU. A field that is None (a table a source
 does not keep, such as targets without teacher-KL) stays None.
 
-Stage 2 slices: TRAIN's tables may be resident as a slice of their
+Stage 2 slices: any split's tables may be resident as a slice of their
 examples: an ExampleSlice of the split's fixed example order
 (example_order.py). The tables' TableSlicer (table_slicers.py) gathers
-the slice's ids from the pinned host tables. Every table has a slicer. Draws index
-the resident table, so they come from the slice alone; resident_rows
-maps example ids to rows of the resident table. Only TRAIN slices here
-(sweeps slicing VALIDATION come later).
+the slice's ids from the pinned host tables. Draws index the resident
+table, so they come from the slice alone; resident_rows maps example
+ids to rows of the resident table.
 """
 
 from typing import Generic, Mapping, NamedTuple
@@ -26,7 +24,13 @@ import torch
 
 from src.dojos.resident.example_order import example_order, slice_ids
 from src.dojos.resident.resident_dojo import ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.resident.table_slicers import RowSlicer, TableSlicer, TensorsT
 from src.schema.splits import Split
 from src.utils.device_copy import pinned_host_tensor
@@ -46,8 +50,8 @@ class _ResidentSlice(NamedTuple):
 
 
 class _Residency(NamedTuple):
-    """Where one split's tables are: tier, and the resident slice (TRAIN
-    on DEVICE only; None when whole)."""
+    """Where one split's tables are: tier, and the resident slice (on
+    DEVICE only; None when whole)."""
 
     tier: StageTier
     resident: _ResidentSlice | None
@@ -172,24 +176,25 @@ class SplitTensors(Generic[TensorsT]):
             >>> tensors.part_bytes(DojoPart.TRAIN_TABLES)
             385704
         """
-        return sum(_tuple_bytes(self._pinned[split]) for split in part.splits)
+        split = part.table_split
+        return 0 if split is None else _tuple_bytes(self._pinned[split])
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        """The bytes TRAIN's tables hold as train_slice, from shapes (the
-        fixed order cached after the first call).
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        """The bytes part's tables hold as example_slice, from shapes (the
+        split's fixed order cached after the first call).
 
-        Inputs: train_slice. Output: int. Side effects: caches TRAIN's
-            example order.
-        Exceptions: ValueError for a slice outside TRAIN's examples.
+        Inputs: part (a table part), example_slice. Output: int.
+        Side effects: caches the split's example order.
+        Exceptions: ValueError for HEAD or a slice outside the split's
+            examples.
 
         Example:
-            >>> tensors.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> tensors.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             8000
         """
-        ids = self._slice_ids(Split.TRAIN, train_slice)
-        return self._slicer.sliced_bytes(
-            self._pinned[Split.TRAIN], torch.from_numpy(ids)
-        )
+        split = _split_of(part)
+        ids = self._slice_ids(split, example_slice)
+        return self._slicer.sliced_bytes(self._pinned[split], torch.from_numpy(ids))
 
     def footprint(self) -> ResidentFootprint:
         """The tables' whole sizes as a headless dojo's footprint.
@@ -203,7 +208,8 @@ class SplitTensors(Generic[TensorsT]):
         """
         return ResidentFootprint(
             self.part_bytes(DojoPart.TRAIN_TABLES),
-            self.part_bytes(DojoPart.SCORING_TABLES),
+            self.part_bytes(DojoPart.VALIDATION_TABLES),
+            self.part_bytes(DojoPart.TEST_TABLES),
             0,
         )
 
@@ -211,63 +217,66 @@ class SplitTensors(Generic[TensorsT]):
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         """Put parts' tables on tier (HEAD has none); idempotent (a split
         already there, as the same slice, stays). DEVICE copies every
-        field from the pinned host tensors (non-blocking), TRAIN as
-        train_slice when given (its examples gathered by the slicer into
-        pinned memory). A TRAIN table on DEVICE as another slice (or
-        whole) is dropped first, then the new one copied, so the device
-        peak is the larger of the two, never their sum. A slice of every
-        example counts as whole. PINNED drops the device copies.
+        field from the pinned host tensors (non-blocking), a part in
+        slices as its slice (its examples gathered by the slicer into
+        pinned memory). A table on DEVICE as another slice (or whole) is
+        dropped first, then the new one copied, so the device peak is the
+        larger of the two, never their sum. A slice of every example
+        counts as whole. PINNED drops the device copies.
 
-        Inputs: tier, parts, train_slice (None: whole).
+        Inputs: tier, parts, slices (absent parts: whole).
         Output: none.
         Side effects: replaces current tuples and residency.
-        Exceptions: ValueError for a slice outside TRAIN's examples, or a
-            slice the call does not use (tier PINNED, or no TRAIN_TABLES
+        Exceptions: ValueError for a slice outside its split's examples,
+            or one the call does not use (tier PINNED, HEAD, or a part not
             in parts); torch.OutOfMemoryError.
 
         Example:
-            >>> tensors.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 512))
+            >>> tensors.move_to(StageTier.DEVICE, frozenset(DojoPart),
+            ...                 {DojoPart.TRAIN_TABLES: ExampleSlice(0, 512)})
         """
-        wanted = self._checked_slice(tier, parts, train_slice)
+        wanted = self._checked_slices(tier, parts, slices)
         for part in parts:
-            for split in part.splits:
-                example_slice = wanted if split is Split.TRAIN else None
-                if self._is_resident_as(split, tier, example_slice):
-                    continue
-                # Drop the old copy before the new one lands
-                self._current[split] = self._pinned[split]
-                self._residency[split] = _PINNED
-                if tier is StageTier.DEVICE:
-                    self._move_in(split, example_slice)
+            split = part.table_split
+            if split is None:
+                continue
+            example_slice = wanted.get(split)
+            if self._is_resident_as(split, tier, example_slice):
+                continue
+            # Drop the old copy before the new one lands
+            self._current[split] = self._pinned[split]
+            self._residency[split] = _PINNED
+            if tier is StageTier.DEVICE:
+                self._move_in(split, example_slice)
 
-    def _checked_slice(
-        self,
-        tier: StageTier,
-        parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None,
-    ) -> ExampleSlice | None:
-        """train_slice checked for this call: None when absent or covering
-        every TRAIN example.
+    def _checked_slices(
+        self, tier: StageTier, parts: frozenset[DojoPart], slices: PartSlices
+    ) -> dict[Split, ExampleSlice]:
+        """slices checked for this call, by split; a slice covering every
+        example of its split left out (whole).
 
         Private helper - single caller is move_to.
-        Inputs: tier, parts, train_slice. Output: ExampleSlice or None.
+        Inputs: tier, parts, slices. Output: dict split -> ExampleSlice.
         Side effects: none.
-        Exceptions: ValueError for an unused slice or one outside TRAIN's
-            examples.
+        Exceptions: ValueError for an unused slice or one outside its
+            split's examples.
         """
-        if train_slice is None:
-            return None
-        if tier is not StageTier.DEVICE or DojoPart.TRAIN_TABLES not in parts:
-            raise ValueError(
-                "a TRAIN slice moves only with TRAIN_TABLES, to the device"
-            )
-        count = self.example_count(Split.TRAIN)
-        train_slice.require_within(count)
-        return None if train_slice == ExampleSlice(0, count) else train_slice
+        result: dict[Split, ExampleSlice] = {}
+        for part, example_slice in slices.items():
+            if tier is not StageTier.DEVICE or part not in parts:
+                raise ValueError(
+                    f"a {part.value} slice moves only with its part, to the device"
+                )
+            split = _split_of(part)
+            count = self.example_count(split)
+            example_slice.require_within(count)
+            if example_slice != ExampleSlice(0, count):
+                result[split] = example_slice
+        return result
 
     def _is_resident_as(
         self, split: Split, tier: StageTier, example_slice: ExampleSlice | None
@@ -312,7 +321,7 @@ class SplitTensors(Generic[TensorsT]):
     def _slice_ids(self, split: Split, example_slice: ExampleSlice) -> np.ndarray:
         """example_slice's ids in split's cached fixed order, ascending.
 
-        Private helper - consumers are train_slice_bytes and _move_in.
+        Private helper - consumers are slice_bytes and _move_in.
         Inputs: split, example_slice. Output: int64 [length].
         Side effects: caches split's order on first use.
         Exceptions: ValueError for a slice outside split's examples.
@@ -390,32 +399,46 @@ class SplitIds:
         """See SplitTensors.footprint.
 
         Example:
-            >>> ids.footprint().scoring_table_bytes
+            >>> ids.footprint().validation_table_bytes
             24
         """
         return self._tensors.footprint()
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        """See SplitTensors.train_slice_bytes.
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        """See SplitTensors.slice_bytes.
 
         Example:
-            >>> ids.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> ids.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             8000
         """
-        return self._tensors.train_slice_bytes(train_slice)
+        return self._tensors.slice_bytes(part, example_slice)
 
     def move_to(
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         """See SplitTensors.move_to.
 
         Example:
             >>> ids.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
-        self._tensors.move_to(tier, parts, train_slice)
+        self._tensors.move_to(tier, parts, slices)
+
+
+def _split_of(part: DojoPart) -> Split:
+    """part's split; HEAD is refused (it has no tables to slice).
+
+    Private helper - consumers are SplitTensors.slice_bytes and
+    _checked_slices.
+    Inputs: part. Output: Split. Side effects: none.
+    Exceptions: ValueError for HEAD.
+    """
+    split = part.table_split
+    if split is None:
+        raise ValueError(f"{part.value} has no tables to slice")
+    return split
 
 
 def _pinned_tuple(tensors: TensorsT, device: torch.device) -> TensorsT:

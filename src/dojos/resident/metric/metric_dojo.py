@@ -42,7 +42,13 @@ from src.dojos.resident.orders import (
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.split_tensors import SplitTensors
 from src.dojos.resident.table_slicers import RowSlicer
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.columns import InputColumn
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
@@ -157,9 +163,10 @@ class MetricDojo:
     def scoring_orders(
         self, split: Split, budget: int, max_examples: int, draws: StepDraws
     ) -> Iterator[CardOrder[MetricTask]]:
-        """See ResidentDojo: a fixed permutation of split's examples, cut
-        at max_examples, packed order by order (task chain only, no
-        swaps). Checked before the first order: split, max_examples.
+        """See ResidentDojo: a fixed permutation of split's resident
+        examples (its slice's when one is), cut at max_examples, packed
+        order by order (task chain only, no swaps). Checked before the
+        first order: split, max_examples.
 
         Example:
             >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
@@ -169,7 +176,9 @@ class MetricDojo:
         count = self.example_count(split)
         if count == 0:
             return iter(())
-        chosen = draws.host.permutation(count)[:max_examples].astype(np.int64)
+        resident = self._labels.resident_ids(split)
+        ids = np.arange(count, dtype=np.int64) if resident is None else resident
+        chosen = ids[draws.host.permutation(len(ids))[:max_examples]]
         return self._scoring_orders(split, chosen, budget)
 
     def loss(self, embeddings: Tensor, order: CardOrder[MetricTask]) -> DojoLoss:
@@ -214,29 +223,31 @@ class MetricDojo:
         tables = self._labels.footprint()
         return tables._replace(head_parameters=self._head.parameter_count())
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
         """See ResidentDojo: the slice's labels (the example tables stay on
         the host).
 
         Example:
-            >>> dojo.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> dojo.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             4000
         """
-        return self._labels.train_slice_bytes(train_slice)
+        return self._labels.slice_bytes(part, example_slice)
 
     def move_to(
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
-        """See ResidentDojo: labels by part (TRAIN as train_slice); HEAD in
-        place (Module.to). TRAIN orders then draw from the slice's ids.
+        """See ResidentDojo: labels by part (a sliced part as its slice);
+        HEAD in place (Module.to). A sliced split's orders then draw from
+        the slice's ids.
 
         Example:
-            >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 512))
+            >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart),
+            ...              {DojoPart.TRAIN_TABLES: ExampleSlice(0, 512)})
         """
-        self._labels.move_to(tier, parts, train_slice)
+        self._labels.move_to(tier, parts, slices)
         if DojoPart.HEAD in parts:
             device = self._device if tier is StageTier.DEVICE else torch.device("cpu")
             self._head.to(device)

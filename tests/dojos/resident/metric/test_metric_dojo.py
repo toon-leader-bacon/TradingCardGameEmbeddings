@@ -112,6 +112,22 @@ class TestSingleCard:
         ids = torch.cat([order.task.example_ids for order in orders]).tolist()
         assert sorted(ids) == [0, 1, 2, 3]
 
+    def test_scoring_covers_a_validation_slice_once(
+        self, fixture: MetricFixture
+    ) -> None:
+        dojo = _card_dojo(fixture)
+        cut = ExampleSlice(1, 3)
+        kept = slice_ids(example_order(Split.VALIDATION, 4), cut)
+        dojo.move_to(
+            StageTier.DEVICE, frozenset(DojoPart), {DojoPart.VALIDATION_TABLES: cut}
+        )
+
+        orders = list(dojo.scoring_orders(Split.VALIDATION, 3, 100, draws()))
+
+        ids = torch.cat([order.task.example_ids for order in orders]).tolist()
+        assert sorted(ids) == kept.tolist()
+        assert all(torch.isfinite(dojo.loss(embeddings(3), o).value) for o in orders)
+
     def test_scoring_refuses_train(self, fixture: MetricFixture) -> None:
         with pytest.raises(ValueError, match="not TRAIN"):
             _card_dojo(fixture).scoring_orders(Split.TRAIN, 3, 1, draws())
@@ -154,7 +170,9 @@ class TestSingleCard:
             example_order(Split.TRAIN, dojo.example_count(Split.TRAIN)), cut
         )
 
-        dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        dojo.move_to(
+            StageTier.DEVICE, frozenset(DojoPart), {DojoPart.TRAIN_TABLES: cut}
+        )
         order = dojo.train_order(8, draws())
         loss = dojo.loss(embeddings(8), order)
 
@@ -162,7 +180,7 @@ class TestSingleCard:
         assert set(ids) <= set(kept.tolist())
         assert order.task.label_rows.tolist() == np.searchsorted(kept, ids).tolist()
         assert torch.isfinite(loss.value)
-        assert dojo.train_slice_bytes(cut) == 2 * 4
+        assert dojo.slice_bytes(DojoPart.TRAIN_TABLES, cut) == 2 * 4
         assert dojo.example_count(Split.TRAIN) == 4
 
     def test_a_huber_run_and_attention_pooling_build(
@@ -427,7 +445,9 @@ class TestTwoGames:
         cut = ExampleSlice(0, whole - 1)
         kept = set(slice_ids(example_order(Split.TRAIN, whole), cut).tolist())
 
-        dojo.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        dojo.move_to(
+            StageTier.DEVICE, frozenset(DojoPart), {DojoPart.TRAIN_TABLES: cut}
+        )
         ids = [
             i
             for _ in range(5)

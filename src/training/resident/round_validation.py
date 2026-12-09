@@ -2,33 +2,49 @@
 of the training window's dojos, and sweeps of every dojo through the
 StageManager's validation windows.
 
-Eval mode, no gradients, VALIDATION only. Every pass uses a dojo's fixed
-scoring draws (scoring_draws), so a capped pass scores the same subset
-every round. A dojo whose scoring raises is logged and left out.
+Eval mode, no gradients, VALIDATION only. Every pass scores a slice of
+a dojo's fixed VALIDATION order (the resident examples) with its fixed
+scoring draws (scoring_draws), as many examples as the slice holds, so
+every round scores the same inputs. The resident validation scores each
+dojo's fixed subset (StageManager.validation_subset_of: the first
+eval_examples_per_dojo examples). A sweep covers the first
+examples_per_dojo examples (all when None; config parsing and the
+constructor refuse a cap below the subset) as two ranges: the subset,
+then the rest. The StageManager cuts a range that does not fit alone and
+the cuts' sums add (LossSums);
+the subset fits alone (StageManager.check_phase refuses a phase whose
+dojos' subsets do not), so it is one cut, scored exactly as the
+resident validation scores it. Cuts depend on the VRAM budget, so swept
+losses compare across rounds of a run, not across runs with different
+budgets. A dojo whose scoring raises is logged and left out.
 """
 
 import logging
 from typing import Any, Mapping, NamedTuple
 
 from src.dojos.resident.resident_dojo import ResidentDojo
+from src.dojos.resident.stage_tier import ExampleSlice
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.splits import Split
 from src.training.recording.reports import SplitLoss
-from src.training.resident.scoring import SplitScorer, scoring_draws
+from src.training.resident.scoring import (
+    LossSums,
+    SplitScorer,
+    scoring_draws,
+    sum_of,
+)
 from src.training.resident.stage_manager import StageManager
-from src.training.resident.stage_windows import TrainingWindow
+from src.training.resident.stage_windows import TrainingWindow, ValidationWindow
 from src.training.resident.staging_spec import SweepSpec
 
 logger = logging.getLogger(__name__)
 
 
 class ValidationSettings(NamedTuple):
-    """seed: the run's (the scoring draws'). subset_examples: the resident
-    validation's cap per dojo (the plan's eval_examples_per_dojo, >= 1).
-    sweep: when sweeps run and their cap."""
+    """seed: the run's (the scoring draws'). sweep: when sweeps run and
+    their cap. (Each dojo's subset is the StageManager's.)"""
 
     seed: int
-    subset_examples: int
     sweep: SweepSpec
 
 
@@ -43,6 +59,39 @@ class SweepLosses(NamedTuple):
 
     swept: dict[str, SplitLoss]
     subset: dict[str, SplitLoss]
+
+
+class _SweepStops(NamedTuple):
+    """Where a dojo's fixed subset and the sweep's cap end in its
+    VALIDATION order (each at most its count; sweep >= subset), fixed for
+    the run."""
+
+    subset: int
+    sweep: int
+
+    def ranges(self) -> tuple[ExampleSlice, ...]:
+        """The sweep's ranges: the subset, then the rest of the cap when
+        there is any; none for a dojo with no VALIDATION example.
+
+        Inputs: none. Output: tuple of ExampleSlice. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> _SweepStops(4, 12).ranges()
+            (ExampleSlice(start=0, stop=4), ExampleSlice(start=4, stop=12))
+        """
+        if self.subset == 0:
+            return ()
+        if self.sweep == self.subset:
+            return (ExampleSlice(0, self.subset),)
+        return (ExampleSlice(0, self.subset), ExampleSlice(self.subset, self.sweep))
+
+
+class _ScoredCut(NamedTuple):
+    """One cut of a dojo's VALIDATION order a sweep scored, and its sums."""
+
+    cut: ExampleSlice
+    sums: LossSums
 
 
 class RoundValidation:
@@ -60,16 +109,18 @@ class RoundValidation:
         """Inputs: model (on the device), dojos (every built dojo, by
             name, config order), stage (the run's StageManager), scorer
             (the run's), settings.
-        Output: none (constructor). Side effects: none.
-        Exceptions: ValueError if settings.subset_examples < 1.
+        Output: none (constructor). Side effects: reads each dojo's
+            VALIDATION count and the StageManager's subset.
+        Exceptions: ValueError if the sweep's cap ends before a dojo's
+            subset (a sweep scores every subset as one range).
 
         Example:
             >>> validation = RoundValidation(model, dojos, stage, scorer, settings)
         """
-        if settings.subset_examples < 1:
-            raise ValueError(
-                f"eval_examples_per_dojo must be >= 1, got {settings.subset_examples}"
-            )
+        self._stops = {
+            name: _sweep_stops_of(name, dojo, stage, settings.sweep)
+            for name, dojo in dojos.items()
+        }
         self._model = model
         self._dojos = dojos
         self._stage = stage
@@ -86,7 +137,7 @@ class RoundValidation:
         Exceptions: none.
 
         Example:
-            >>> RoundValidation(..., ValidationSettings(0, 4096, SweepSpec(3))).sweep_due(2)
+            >>> RoundValidation(..., ValidationSettings(0, SweepSpec(3))).sweep_due(2)
             True
         """
         return (round_index + 1) % self._settings.sweep.every_rounds == 0
@@ -94,8 +145,8 @@ class RoundValidation:
     def resident_losses(
         self, phase: str, window: TrainingWindow
     ) -> dict[str, SplitLoss]:
-        """Every dojo of window (trained and scored) on VALIDATION, at most
-        subset_examples each, in the window already resident.
+        """Every dojo of window (trained and scored) on its fixed subset,
+        in the window already resident.
 
         Inputs: phase (its name, for log lines), window (the current,
             entered training window).
@@ -113,9 +164,9 @@ class RoundValidation:
 
         # Each dojo of the window on its fixed subset
         for name in self._in_config_order(window.dojos):
-            split_loss = self._scored(phase, name, self._settings.subset_examples)
-            if split_loss is not None:
-                result[name] = split_loss
+            sums = self._summed(phase, name, self._stops[name].subset)
+            if sums is not None:
+                result[name] = self._scorer.loss_of(sums)
         return result
 
     def swept_losses(
@@ -124,10 +175,12 @@ class RoundValidation:
         dojos: frozenset[str],
         resident: Mapping[str, SplitLoss],
     ) -> SweepLosses:
-        """dojos through the StageManager's validation windows: each scored
-        at the sweep's cap, and a dojo resident does not hold also on its
-        fixed subset (one pass when the two caps cover the same examples).
-        Then the StageManager's training window is entered again.
+        """dojos through the StageManager's validation windows: each
+        dojo's sweep ranges (_SweepStops.ranges) scored cut by cut, its swept
+        loss the sums of the cuts within the sweep's cap, and, for a dojo
+        resident does not hold, its subset loss the sums of the cuts
+        within its subset. Then the StageManager's training window is
+        entered again.
 
         Inputs: phase (its name), dojos (the phase's diet and the held-out
             dojos), resident (resident_losses' this round).
@@ -141,76 +194,87 @@ class RoundValidation:
             >>> validation.swept_losses("p", diet | held_out, resident)
         """
         result = SweepLosses({}, {})
+        scored: dict[str, list[_ScoredCut]] = {name: [] for name in dojos}
+        failed: set[str] = set()
         stage = self._stage
         self._set_eval_modes()
 
-        # Each validation window in turn, every dojo in it scored
-        for validation_window in stage.sweep_windows(dojos):
+        # Each validation window in turn, each dojo's cut in it scored
+        ranges = {name: self._stops[name].ranges() for name in dojos}
+        for validation_window in stage.sweep_windows(ranges):
             stage.enter(validation_window)
-            for name in self._in_config_order(validation_window.validated):
-                self._sweep_one(phase, name, name not in resident, result)
+            for name in self._in_config_order(validation_window.validated - failed):
+                cut = self._cut_of(validation_window, name)
+                sums = self._summed(phase, name, cut.length)
+                if sums is None:
+                    failed.add(name)
+                    continue
+                scored[name].append(_ScoredCut(cut, sums))
 
         # Back to training
         stage.enter(stage.training_window)
+
+        # Each dojo's swept loss, and its subset loss when resident lacked it
+        for name in self._in_config_order(dojos - failed):
+            self._combine_into(name, scored[name], name not in resident, result)
         return result
 
-    def _sweep_one(
-        self, phase: str, name: str, needs_subset: bool, into: SweepLosses
+    def _combine_into(
+        self,
+        name: str,
+        cuts: list[_ScoredCut],
+        needs_subset: bool,
+        into: SweepLosses,
     ) -> None:
-        """Score dojo name at the sweep's cap into into.swept; when
-        needs_subset, its fixed subset into into.subset (the swept loss
-        itself when both caps cover the same examples).
+        """name's swept loss (its cuts within the sweep's cap) into
+        into.swept and, when needs_subset, its subset loss (its cuts
+        within its subset) into into.subset; nothing for no cuts.
 
         Private helper - single caller is swept_losses.
-        Inputs: phase, name, needs_subset (resident validation did not
-            score it), into (filled in place).
-        Output: none. Side effects: fills into; device reads; logs.
-        Exceptions: none.
+        Inputs: name, cuts (its scored cuts), needs_subset (resident
+            validation did not score it), into (filled in place).
+        Output: none. Side effects: fills into. Exceptions: none.
         """
-        sweep_cap = self._sweep_cap(name)
-        swept = self._scored(phase, name, sweep_cap)
+        stops = self._stops[name]
+        swept = _sums_within(cuts, stops.sweep)
         if swept is not None:
-            into.swept[name] = swept
+            into.swept[name] = self._scorer.loss_of(swept)
         if not needs_subset:
             return
-
-        # One pass when both caps cover the same examples (the same draws)
-        subset_cap = self._settings.subset_examples
-        count = self._dojos[name].example_count(Split.VALIDATION)
-        if min(sweep_cap, count) == min(subset_cap, count):
-            subset = swept
-        else:
-            subset = self._scored(phase, name, subset_cap)
+        subset = _sums_within(cuts, stops.subset)
         if subset is not None:
-            into.subset[name] = subset
+            into.subset[name] = self._scorer.loss_of(subset)
 
-    def _sweep_cap(self, name: str) -> int:
-        """The sweep's cap for dojo name: sweep.examples_per_dojo, or its
-        VALIDATION example count when that is None.
+    def _cut_of(self, window: ValidationWindow, name: str) -> ExampleSlice:
+        """name's cut in a sweep's window: its slice, or every example when
+        the window holds it whole.
 
-        Private helper - single caller is _sweep_one.
-        Inputs: name. Output: int (>= 0). Side effects: none.
+        Private helper - single caller is swept_losses.
+        Inputs: window, name (validated by it). Output: ExampleSlice.
+        Side effects: none. Exceptions: none.
+        """
+        cut = window.slice_of(name)
+        if cut is None:
+            return ExampleSlice(0, self._dojos[name].example_count(Split.VALIDATION))
+        return cut
+
+    def _summed(self, phase: str, name: str, examples: int) -> LossSums | None:
+        """Dojo name's resident VALIDATION examples scored, examples of
+        them, with its fixed draws; None when it has none (examples 0
+        included) or its scoring raised (logged).
+
+        Private helper - consumers are resident_losses and swept_losses.
+        Inputs: phase, name, examples (>= 0: the resident slice's length).
+        Output: LossSums or None. Side effects: device reads; logs.
         Exceptions: none.
         """
-        cap = self._settings.sweep.examples_per_dojo
-        if cap is None:
-            return self._dojos[name].example_count(Split.VALIDATION)
-        return cap
-
-    def _scored(self, phase: str, name: str, cap: int) -> SplitLoss | None:
-        """Dojo name on VALIDATION, at most cap examples, with its fixed
-        draws; None when it has no examples (cap 0 included) or its
-        scoring raised (logged).
-
-        Private helper - consumers are resident_losses and _sweep_one.
-        Inputs: phase, name, cap (>= 0). Output: SplitLoss or None.
-        Side effects: device reads; logs. Exceptions: none.
-        """
-        if cap < 1:
+        if examples < 1:
             return None
         draws = scoring_draws(self._settings.seed, name, Split.VALIDATION, self._device)
         try:
-            return self._scorer.scored(self._dojos[name], Split.VALIDATION, cap, draws)
+            return self._scorer.summed(
+                self._dojos[name], Split.VALIDATION, examples, draws
+            )
         except Exception:
             logger.error("[%s] scoring %r failed", phase, name, exc_info=True)
             return None
@@ -235,3 +299,38 @@ class RoundValidation:
         Inputs: names. Output: list. Side effects: none. Exceptions: none.
         """
         return [name for name in self._dojos if name in names]
+
+
+def _sums_within(cuts: list[_ScoredCut], stop: int) -> LossSums | None:
+    """The sums of the cuts that end at or before stop, or None.
+
+    Private helper - single caller is RoundValidation._combine_into.
+    Inputs: cuts, stop. Output: LossSums or None. Side effects: none.
+    Exceptions: none.
+    """
+    return sum_of(scored.sums for scored in cuts if scored.cut.stop <= stop)
+
+
+def _sweep_stops_of(
+    name: str, dojo: ResidentDojo[Any], stage: StageManager, sweep: SweepSpec
+) -> _SweepStops:
+    """name's subset stop (the StageManager's subset, or every example)
+    and sweep stop (sweep.examples_per_dojo, or every example when None,
+    at most the count).
+
+    Private helper - single caller is RoundValidation.__init__.
+    Inputs: name, dojo, stage, sweep. Output: _SweepStops.
+    Side effects: none.
+    Exceptions: ValueError if the sweep stop falls before the subset stop.
+    """
+    count = dojo.example_count(Split.VALIDATION)
+    subset = stage.validation_subset_of(name)
+    subset_stop = count if subset is None else subset.stop
+    cap = sweep.examples_per_dojo
+    sweep_stop = count if cap is None else min(cap, count)
+    if sweep_stop < subset_stop:
+        raise ValueError(
+            f"dojo {name!r}: the sweep's examples_per_dojo ({cap}) ends before its "
+            f"VALIDATION subset ({subset_stop} examples); a sweep scores the subset"
+        )
+    return _SweepStops(subset_stop, sweep_stop)

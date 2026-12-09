@@ -55,11 +55,11 @@ class TestSplitIds:
     def test_counts_and_footprint(self) -> None:
         ids = self._ids()
         assert ids.count(Split.TRAIN) == 4
-        assert ids.footprint() == (32, 24, 0)
+        assert ids.footprint() == (32, 16, 8, 0)
 
     def test_moves_keep_the_values(self) -> None:
         ids = self._ids()
-        ids.move_to(StageTier.DEVICE, frozenset({DojoPart.SCORING_TABLES}))
+        ids.move_to(StageTier.DEVICE, frozenset({DojoPart.VALIDATION_TABLES}))
         ids.move_to(StageTier.PINNED, frozenset(DojoPart))
         assert ids.of(Split.VALIDATION).tolist() == [0, 1]
 
@@ -103,17 +103,22 @@ class TestDeckPositives:
     def test_reports_its_table_and_its_own_bytes(self, decks: DeckPositives) -> None:
         assert decks.deck_sources() == frozenset({MTG})
         assert decks.footprint().train_table_bytes == 16
-        assert decks.footprint().scoring_table_bytes == 16
+        assert decks.footprint().validation_table_bytes == 8
+        assert decks.footprint().test_table_bytes == 8
 
     def test_a_train_slice_of_one_deck_draws_only_it(
         self, decks: DeckPositives
     ) -> None:
-        decks.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 1))
+        decks.move_to(
+            StageTier.DEVICE,
+            frozenset(DojoPart),
+            {DojoPart.TRAIN_TABLES: ExampleSlice(0, 1)},
+        )
 
         rows = set(decks.draw(Split.TRAIN, 100, draws()).rows.flatten().tolist())
 
         assert any(rows <= set(deck) for deck in DECKS[:2])
-        assert decks.train_slice_bytes(ExampleSlice(0, 1)) == 8
+        assert decks.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1)) == 8
         assert decks.example_count(Split.TRAIN) == 2
 
     def test_draws_are_reproducible(self, decks: DeckPositives) -> None:

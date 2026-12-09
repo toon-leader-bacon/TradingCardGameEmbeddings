@@ -233,7 +233,7 @@ class ResidentTrainer:
             parts.dojos,
             parts.stage,
             scorer,
-            ValidationSettings(plan.seed, plan.eval_examples_per_dojo, settings.sweep),
+            ValidationSettings(plan.seed, settings.sweep),
         )
         self._schedule_rng = random.Random(plan.seed)
 

@@ -174,8 +174,9 @@ def parse_resident_run_config(
     Exceptions: ValueError naming the location for a missing, unknown or
         unread key, a bad value, an unknown dojo kind, a repeated dojo
         name, a phase or held_out_dojos name that is no dojo, a dojo's
-        augmentation chain that is not in chunk_mods, or an augmentation
-        chain with a same_game borrow on a dojo reading a held-out game.
+        augmentation chain that is not in chunk_mods, an augmentation
+        chain with a same_game borrow on a dojo reading a held-out game,
+        or a sweep cap below eval_examples_per_dojo.
 
     Example:
         >>> config = parse_resident_run_config(read_config_document(path))
@@ -204,6 +205,7 @@ def parse_resident_run_config(
         )
     regression_loss = parse_regression_loss(top)
     staging = parse_staging(top.optional_section("staging"))
+    _require_sweep_covers_subset(staging, plan, top.location_of("staging"))
     teachers = _parse_teachers(top, holdout)
     _require_known_teachers(dojos, teachers, top.location_of("dojos"))
     dojo_games = frozenset(game for spec in dojos for game in spec.games)
@@ -221,6 +223,27 @@ def parse_resident_run_config(
         teachers,
         scoring,
     )
+
+
+def _require_sweep_covers_subset(
+    staging: StagingSpec, plan: TrainingPlan, where: str
+) -> None:
+    """Raise unless the sweep's cap (examples_per_dojo; None: every
+    example) is at least eval_examples_per_dojo: a sweep scores each
+    dojo's fixed subset as one range, as the resident validation does.
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: staging, plan, where (the staging section's location).
+    Output: none. Side effects: none.
+    Exceptions: ValueError naming both sizes.
+    """
+    cap = staging.sweep.examples_per_dojo
+    if cap is not None and cap < plan.eval_examples_per_dojo:
+        raise ValueError(
+            f"{where}: sweep examples_per_dojo ({cap}) must be at least "
+            f"eval_examples_per_dojo ({plan.eval_examples_per_dojo}): a sweep "
+            "scores every dojo's fixed subset"
+        )
 
 
 def _parse_teachers(

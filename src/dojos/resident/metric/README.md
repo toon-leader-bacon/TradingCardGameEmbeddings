@@ -134,11 +134,12 @@ built (never cached).
 
 A dojo keeps its example tables on the host and only its labels on the
 device (one `LabelTensors` per split, `SplitTensors`, moved by
-`DojoPart`; TRAIN's labels may be a slice, whose ids TRAIN draws then
-come from, game-balanced among the games the slice holds; the task's
-`label_rows` index the resident labels); its head moves in place on
-`HEAD`. A slice saves only label bytes (the example tables stay on the
-host). Every example's row
+`DojoPart`; a split's labels may be a slice, whose ids its draws then
+come from: TRAIN's game-balanced among the games the slice holds,
+scoring's a fixed permutation of the slice; the task's `label_rows`
+index the resident labels); its head moves in place on `HEAD`. A slice
+saves only label bytes (the example tables stay on the host). Every
+example's row
 bound is computed once per split.
 
 ```mermaid

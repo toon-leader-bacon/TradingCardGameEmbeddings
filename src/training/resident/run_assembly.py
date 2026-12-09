@@ -476,6 +476,7 @@ def _trainer_parts(
         heads,
         deck_tables,
         config.staging.policy,
+        config.plan.eval_examples_per_dojo,
     )
     for phase in config.plan.phases:
         stage.check_phase(phase, config.plan.held_out_dojos)

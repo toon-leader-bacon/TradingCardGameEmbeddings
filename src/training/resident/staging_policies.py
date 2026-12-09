@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from typing import Callable, Mapping, Protocol
 
 from src.dojos.resident.stage_tier import ExampleSlice
+from src.training.resident.slice_lengths import longest_fitting_length
 from src.training.resident.stage_windows import DojoSlice, TrainingWindow
 from src.training.resident.staging_spec import (
     ExhaustionRotationSpec,
@@ -290,7 +291,7 @@ class ExhaustionRotation:
             named.dojo
             for named in window.train_slices
             if view.drawn[named.dojo] - self._progress[named.dojo].slice_entered_at
-            >= self._passes * named.train_slice.length
+            >= self._passes * named.example_slice.length
         )
 
     def _requeue(self, view: StagingView, leaving: frozenset[str]) -> None:
@@ -395,7 +396,7 @@ class ExhaustionRotation:
         name: str,
     ) -> ExampleSlice | None:
         """The longest slice of name from its cursor that fits beside the
-        window so far (binary search on the length: bytes grow with it),
+        window so far (longest_fitting_length: bytes grow with it),
         never every example: at least min_slice_examples long or the rest
         of its order, or (name alone) as short as fits, with a warning;
         None when nothing allowed fits.
@@ -420,15 +421,9 @@ class ExhaustionRotation:
             return view.fits(_window([*trained, name], cut, view.held_out))
 
         # The longest fitting length in [lowest, longest] (fits is monotone)
-        if not fits(lowest):
+        low = longest_fitting_length(lowest, longest, fits)
+        if low is None:
             return None
-        low, high = lowest, longest
-        while low < high:
-            middle = (low + high + 1) // 2
-            if fits(middle):
-                low = middle
-            else:
-                high = middle - 1
         if low < shortest:
             logger.warning(
                 "dojo %r trains alone on %d examples, under min_slice_examples "

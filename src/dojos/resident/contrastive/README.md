@@ -47,7 +47,7 @@ toward evaluation: attention that ignores context wins it outright.
   (its example ids are deck ids), which odd one out needs.
 - `../split_tensors.py` (shared with the metric dojos): `SplitTensors`,
   `SplitIds` and `drawn_positions`, the sources' per-split tables. Each
-  source's TRAIN tables slice (`move_to(..., train_slice)`): decks slice
+  source's tables slice by split (`move_to(..., slices)`): decks slice
   their usable deck ids (positions in that list; the shared `DeckTable`
   and the per-card keep weights stay whole), self pairs and misfits
   their anchor rows, teacher neighbours a set of anchors with their

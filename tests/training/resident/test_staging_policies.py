@@ -276,7 +276,7 @@ class TestWindowsAndSpecs:
 
     def test_slices_name_trained_dojos_once(self) -> None:
         cut = ExampleSlice(0, 5)
-        with pytest.raises(ValueError, match="does not train"):
+        with pytest.raises(ValueError, match="does not hold"):
             TrainingWindow(
                 frozenset({"a"}), frozenset(), frozenset({DojoSlice("b", cut)})
             )
@@ -289,6 +289,17 @@ class TestWindowsAndSpecs:
     def test_a_validation_window_validates_something(self) -> None:
         with pytest.raises(ValueError, match="at least one"):
             ValidationWindow(frozenset())
+
+    def test_validation_slices_name_validated_dojos_once(self) -> None:
+        cut = DojoSlice("a", ExampleSlice(0, 5))
+        window = ValidationWindow(frozenset({"a", "b"}), frozenset({cut}))
+        assert window.slice_of("a") == ExampleSlice(0, 5)
+        assert window.slice_of("b") is None
+        with pytest.raises(ValueError, match="does not hold"):
+            ValidationWindow(frozenset({"b"}), frozenset({cut}))
+        twice = frozenset({cut, DojoSlice("a", ExampleSlice(5, 9))})
+        with pytest.raises(ValueError, match="more than one slice"):
+            ValidationWindow(frozenset({"a"}), twice)
 
     def test_dojos(self) -> None:
         assert TrainingWindow(frozenset({"a"}), frozenset({"h"})).dojos == {"a", "h"}

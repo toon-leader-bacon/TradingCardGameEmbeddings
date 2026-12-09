@@ -57,6 +57,8 @@ from tests.training.resident.resident_fakes import (
 )
 
 SETTINGS = TrainerSettings(budget=4, log_every=2, sweep=SweepSpec())
+# Each dojo's fixed VALIDATION subset (eval_examples_per_dojo)
+SUBSET = 4
 
 
 class _Checkpointer:
@@ -135,7 +137,7 @@ class _Run:
             heads.register(name, dojo.head())
         policies = {name: NeverReset() for name in self.dojos}
         policies.update(resets or {})
-        stage = StageManager(10**9, 0, typed(self.dojos), heads, {}, staging)
+        stage = StageManager(10**9, 0, typed(self.dojos), heads, {}, staging, SUBSET)
         if one_dojo_at_a_time:
             # Room for the largest dojo's training units, never two dojos'
             budget = max(
@@ -143,7 +145,9 @@ class _Run:
                 for name in self.dojos
                 if name not in held_out
             )
-            stage = StageManager(budget, 0, typed(self.dojos), heads, {}, staging)
+            stage = StageManager(
+                budget, 0, typed(self.dojos), heads, {}, staging, SUBSET
+            )
         self.settings = SETTINGS._replace(sweep=sweep)
         self.parts = TrainerParts(
             model=self.model,
@@ -157,7 +161,7 @@ class _Run:
             phases=phases,
             holdout=HOLDOUT,
             held_out_dojos=held_out,
-            eval_examples_per_dojo=4,
+            eval_examples_per_dojo=SUBSET,
             seed=0,
             faults=faults,
         )
@@ -338,16 +342,16 @@ class TestSweeps:
         assert [r.sweep is not None for r in run.listener.records] == [False, True]
 
     @pytest.mark.parametrize(
-        "cap, b_passes",
+        "cap, sweep_passes",
         [
-            # The whole table (12) and the subset (4): b, idle, is scored twice
-            (None, [12, 4]),
-            # Both caps cover the same 4 examples: one pass serves both
+            # The whole table (12) in two ranges: the subset (4), the rest
+            (None, [4, 8]),
+            # Both caps cover the same 4 examples: one range serves both
             (4, [4]),
         ],
     )
     def test_an_idle_dojo_is_scored_on_its_subset_too(
-        self, tmp_path: Path, cap: int | None, b_passes: list[int]
+        self, tmp_path: Path, cap: int | None, sweep_passes: list[int]
     ) -> None:
         dojos = {"a": FakeDojo("a", 4), "b": FakeDojo("b", 4)}
         run = _Run(
@@ -361,9 +365,10 @@ class TestSweeps:
 
         run.trainer().run()
 
-        # a: resident validation's subset, then the sweep's cap
-        assert [n for _, n in dojos["a"].scorings] == [4, cap or 12]
-        assert [n for _, n in dojos["b"].scorings] == b_passes
+        # a: resident validation's subset, then the sweep's ranges; b, idle,
+        # the sweep's ranges only (its subset loss is the first range's)
+        assert [n for _, n in dojos["a"].scorings] == [4, *sweep_passes]
+        assert [n for _, n in dojos["b"].scorings] == sweep_passes
 
 
 _RANK = "mean.effective_rank"

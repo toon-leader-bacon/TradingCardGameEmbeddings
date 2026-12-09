@@ -10,7 +10,13 @@ import torch
 from src.dojos.resident.orders import CardOrder, StepDraws
 from src.schema.splits import Split
 from src.training.resident.order_composition import OrderRunner
-from src.training.resident.scoring import SplitScorer, scoring_draws
+from src.training.recording.reports import SplitLoss
+from src.training.resident.scoring import (
+    LossSums,
+    SplitScorer,
+    scoring_draws,
+    sum_of,
+)
 from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.resident_fakes import (
     FakeDojo,
@@ -18,6 +24,18 @@ from tests.training.resident.resident_fakes import (
     composer,
     run_tables,
 )
+
+
+def _scored(
+    scorer: SplitScorer,
+    dojo: FakeDojo,
+    split: Split,
+    max_examples: int,
+    draws: StepDraws,
+) -> SplitLoss | None:
+    """One pass's loss: summed, then loss_of."""
+    sums = scorer.summed(dojo, split, max_examples, draws)
+    return None if sums is None else scorer.loss_of(sums)
 
 
 class TestScoringDraws:
@@ -67,8 +85,12 @@ class TestSplitScorer:
             expected += loss.value.item() * order.examples
         expected /= sum(order.examples for order in orders)
 
-        scored = scorer.scored(
-            dojo, Split.VALIDATION, 100, scoring_draws(0, "d", Split.VALIDATION, CPU)
+        scored = _scored(
+            scorer,
+            dojo,
+            Split.VALIDATION,
+            100,
+            scoring_draws(0, "d", Split.VALIDATION, CPU),
         )
 
         assert [order.examples for order in orders] == [4, 1]
@@ -79,8 +101,12 @@ class TestSplitScorer:
     def test_the_baseline_is_floored(self, tmp_path: Path) -> None:
         scorer, dojo = self._scorer(tmp_path, budget=4, floor=0.8)
 
-        scored = scorer.scored(
-            dojo, Split.VALIDATION, 3, scoring_draws(0, "d", Split.VALIDATION, CPU)
+        scored = _scored(
+            scorer,
+            dojo,
+            Split.VALIDATION,
+            3,
+            scoring_draws(0, "d", Split.VALIDATION, CPU),
         )
 
         assert scored is not None and scored.baseline_loss == 0.8
@@ -90,7 +116,8 @@ class TestSplitScorer:
         empty = FakeDojo("d", 4, scoring_examples=0)
 
         assert (
-            scorer.scored(
+            _scored(
+                scorer,
                 empty,
                 Split.VALIDATION,
                 10,
@@ -110,7 +137,8 @@ class TestSplitScorer:
 
         short = Short("d", 4)
         with pytest.raises(ValueError, match="fill the budget"):
-            scorer.scored(
+            _scored(
+                scorer,
                 short,
                 Split.VALIDATION,
                 10,
@@ -122,3 +150,16 @@ class TestSplitScorer:
         runner = OrderRunner(chunked_model(tables), composer(tables), 4)
         with pytest.raises(ValueError, match="baseline_floor"):
             SplitScorer(runner, 0.0)
+
+
+class TestLossSums:
+    def test_sum_of_adds_or_is_none(self) -> None:
+        assert sum_of([]) is None
+        assert sum_of([LossSums(2.0, 4.0, 2), LossSums(1.0, 1.0, 1)]) == LossSums(
+            3.0, 5.0, 3
+        )
+
+    def test_loss_of_takes_means_and_floors_the_baseline(self) -> None:
+        scorer = SplitScorer(None, 0.5)  # type: ignore[arg-type]
+        assert scorer.loss_of(LossSums(3.0, 6.0, 3)) == SplitLoss(1.0, 2.0)
+        assert scorer.loss_of(LossSums(3.0, 0.3, 3)) == SplitLoss(1.0, 0.5)

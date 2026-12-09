@@ -216,12 +216,17 @@ class TestTeacherNeighbourPositives:
             .tolist()
         )
 
-        source.move_to(StageTier.DEVICE, frozenset(DojoPart), cut)
+        source.move_to(
+            StageTier.DEVICE, frozenset(DojoPart), {DojoPart.TRAIN_TABLES: cut}
+        )
         rows = source.draw(Split.TRAIN, 64, draws()).rows
 
         assert source.example_count(Split.TRAIN) == whole
         assert set(rows[:, 0].tolist()) <= kept
-        assert source.train_slice_bytes(cut) <= source.footprint().train_table_bytes
+        assert (
+            source.slice_bytes(DojoPart.TRAIN_TABLES, cut)
+            <= source.footprint().train_table_bytes
+        )
 
     def test_weighted_positives_put_the_anchor_at_one(self, tmp_path: Path) -> None:
         draw = self._source(tmp_path, weighted_positives=True).draw(

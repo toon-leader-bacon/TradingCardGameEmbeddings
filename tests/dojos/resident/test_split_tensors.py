@@ -1,5 +1,5 @@
-"""Tests for SplitTensors' TRAIN slices: the fixed example order, the
-row slicer, residency and the id-to-row map."""
+"""Tests for SplitTensors' slices: the fixed example order, the row
+slicer, residency (any split's part) and the id-to-row map."""
 
 from typing import NamedTuple
 
@@ -99,7 +99,11 @@ class TestResidency:
     def test_a_train_slice_is_resident_with_its_ids(self) -> None:
         tensors = _tensors()
 
-        tensors.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(2, 6))
+        tensors.move_to(
+            StageTier.DEVICE,
+            frozenset(DojoPart),
+            {DojoPart.TRAIN_TABLES: ExampleSlice(2, 6)},
+        )
 
         ids = tensors.resident_ids(Split.TRAIN)
         assert ids is not None and ids.tolist() == sorted(ids.tolist())
@@ -107,11 +111,16 @@ class TestResidency:
         assert tensors.resident_ids(Split.VALIDATION) is None
         assert tensors.of(Split.VALIDATION).values.shape == (4,)
         assert tensors.example_count(Split.TRAIN) == 10
-        assert tensors.train_slice_bytes(ExampleSlice(2, 6)) == 4 * 4 + 3 * 4
+        assert (
+            tensors.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(2, 6))
+            == 4 * 4 + 3 * 4
+        )
 
     def test_resident_rows_map_ids_into_the_slice(self) -> None:
         tensors = _tensors()
-        tensors.move_to(StageTier.DEVICE, TRAIN_PART, ExampleSlice(0, 5))
+        tensors.move_to(
+            StageTier.DEVICE, TRAIN_PART, {DojoPart.TRAIN_TABLES: ExampleSlice(0, 5)}
+        )
         ids = tensors.resident_ids(Split.TRAIN)
         assert ids is not None
 
@@ -124,20 +133,28 @@ class TestResidency:
 
     def test_whole_tables_map_ids_to_themselves(self) -> None:
         tensors = _tensors()
-        tensors.move_to(StageTier.DEVICE, TRAIN_PART, ExampleSlice(0, 10))
+        tensors.move_to(
+            StageTier.DEVICE, TRAIN_PART, {DojoPart.TRAIN_TABLES: ExampleSlice(0, 10)}
+        )
 
         assert tensors.resident_ids(Split.TRAIN) is None
         assert tensors.resident_rows(Split.TRAIN, np.array([7, 2])).tolist() == [7, 2]
 
     def test_the_same_slice_stays_and_another_replaces_it(self) -> None:
         tensors = _tensors()
-        tensors.move_to(StageTier.DEVICE, TRAIN_PART, ExampleSlice(0, 4))
+        tensors.move_to(
+            StageTier.DEVICE, TRAIN_PART, {DojoPart.TRAIN_TABLES: ExampleSlice(0, 4)}
+        )
         first = tensors.of(Split.TRAIN)
 
-        tensors.move_to(StageTier.DEVICE, TRAIN_PART, ExampleSlice(0, 4))
+        tensors.move_to(
+            StageTier.DEVICE, TRAIN_PART, {DojoPart.TRAIN_TABLES: ExampleSlice(0, 4)}
+        )
         assert tensors.of(Split.TRAIN) is first
 
-        tensors.move_to(StageTier.DEVICE, TRAIN_PART, ExampleSlice(4, 10))
+        tensors.move_to(
+            StageTier.DEVICE, TRAIN_PART, {DojoPart.TRAIN_TABLES: ExampleSlice(4, 10)}
+        )
         second = tensors.resident_ids(Split.TRAIN)
         assert second is not None and len(second) == 6
         tensors.move_to(StageTier.PINNED, TRAIN_PART)
@@ -148,19 +165,56 @@ class TestResidency:
         ("tier", "parts"),
         [
             (StageTier.PINNED, TRAIN_PART),
-            (StageTier.DEVICE, frozenset({DojoPart.SCORING_TABLES})),
+            (StageTier.DEVICE, frozenset({DojoPart.VALIDATION_TABLES})),
         ],
     )
     def test_a_slice_the_move_cannot_use_is_refused(
         self, tier: StageTier, parts: frozenset[DojoPart]
     ) -> None:
-        with pytest.raises(ValueError, match="TRAIN slice moves only"):
-            _tensors().move_to(tier, parts, ExampleSlice(0, 2))
+        with pytest.raises(ValueError, match="slice moves only with its part"):
+            _tensors().move_to(tier, parts, {DojoPart.TRAIN_TABLES: ExampleSlice(0, 2)})
+
+    def test_head_has_no_tables_to_slice(self) -> None:
+        with pytest.raises(ValueError, match="no tables to slice"):
+            _tensors().move_to(
+                StageTier.DEVICE,
+                frozenset(DojoPart),
+                {DojoPart.HEAD: ExampleSlice(0, 2)},
+            )
+        with pytest.raises(ValueError, match="no tables to slice"):
+            _tensors().slice_bytes(DojoPart.HEAD, ExampleSlice(0, 2))
+
+    def test_a_validation_slice_beside_a_train_slice(self) -> None:
+        tensors = _tensors()
+        slices = {
+            DojoPart.TRAIN_TABLES: ExampleSlice(0, 5),
+            DojoPart.VALIDATION_TABLES: ExampleSlice(1, 3),
+        }
+
+        tensors.move_to(StageTier.DEVICE, frozenset(DojoPart), slices)
+
+        validation = tensors.resident_ids(Split.VALIDATION)
+        kept = slice_ids(example_order(Split.VALIDATION, 4), ExampleSlice(1, 3))
+        assert validation is not None and validation.tolist() == kept.tolist()
+        assert len(tensors.of(Split.TRAIN).values) == 5
+        assert tensors.resident_ids(Split.TEST) is None
+        assert tensors.slice_bytes(DojoPart.VALIDATION_TABLES, ExampleSlice(1, 3)) == (
+            2 * 4 + 3 * 4
+        )
+
+    def test_part_bytes_and_footprint_per_split(self) -> None:
+        tensors = _tensors()
+        assert tensors.part_bytes(DojoPart.HEAD) == 0
+        assert tensors.footprint() == (10 * 4 + 12, 4 * 4 + 12, 2 * 4 + 12, 0)
 
     def test_split_ids_draw_from_their_slice(self) -> None:
         host = {split: np.arange(100, 120, dtype=np.int64) for split in Split}
         ids = SplitIds(host, CPU)
-        ids.move_to(StageTier.DEVICE, frozenset(DojoPart), ExampleSlice(0, 5))
+        ids.move_to(
+            StageTier.DEVICE,
+            frozenset(DojoPart),
+            {DojoPart.TRAIN_TABLES: ExampleSlice(0, 5)},
+        )
         resident = set(ids.of(Split.TRAIN).tolist())
 
         drawn = ids.drawn(Split.TRAIN, 200, torch.Generator().manual_seed(0))

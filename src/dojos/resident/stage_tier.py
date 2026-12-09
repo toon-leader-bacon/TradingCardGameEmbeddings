@@ -1,10 +1,11 @@
 """The residency vocabulary shared by the dojo contract and the
 StageManager: where a unit lives (StageTier), which parts of a dojo are
-units (DojoPart), and which of a part's examples are resident
-(ExampleSlice)."""
+units (DojoPart), and which of a table part's examples are resident
+(ExampleSlice; PartSlices for a move)."""
 
 from enum import StrEnum
-from typing import NamedTuple
+from types import MappingProxyType
+from typing import Mapping, NamedTuple
 
 from src.schema.splits import Split
 
@@ -18,36 +19,37 @@ class StageTier(StrEnum):
 
 
 class DojoPart(StrEnum):
-    """A dojo's parts that move between tiers as units.
+    """A dojo's parts that move between tiers as units: one table part per
+    split, and its head.
 
-    TRAIN_TABLES: its TRAIN split's tables.
-    SCORING_TABLES: its VALIDATION and TEST tables (always together).
+    TRAIN_TABLES, VALIDATION_TABLES, TEST_TABLES: that split's tables.
     HEAD: its trained head (a headless dojo has no HEAD unit).
     """
 
     TRAIN_TABLES = "train_tables"
-    SCORING_TABLES = "scoring_tables"
+    VALIDATION_TABLES = "validation_tables"
+    TEST_TABLES = "test_tables"
     HEAD = "head"
 
     @property
-    def splits(self) -> tuple[Split, ...]:
-        """The splits whose tables the part holds (none for HEAD).
+    def table_split(self) -> Split | None:
+        """The split whose tables the part holds (None for HEAD).
 
-        Inputs: none. Output: tuple of Split. Side effects: none.
+        Inputs: none. Output: Split or None. Side effects: none.
         Exceptions: none.
 
         Example:
-            >>> DojoPart.SCORING_TABLES.splits
-            (<Split.VALIDATION: 'validation'>, <Split.TEST: 'test'>)
+            >>> DojoPart.VALIDATION_TABLES.table_split
+            <Split.VALIDATION: 'validation'>
         """
-        return _PART_SPLITS[self]
+        return _PART_SPLITS.get(self)
 
 
-# Each part's splits (DojoPart's docstring)
-_PART_SPLITS: dict[DojoPart, tuple[Split, ...]] = {
-    DojoPart.TRAIN_TABLES: (Split.TRAIN,),
-    DojoPart.SCORING_TABLES: (Split.VALIDATION, Split.TEST),
-    DojoPart.HEAD: (),
+# Each table part's split (DojoPart's docstring)
+_PART_SPLITS: dict[DojoPart, Split] = {
+    DojoPart.TRAIN_TABLES: Split.TRAIN,
+    DojoPart.VALIDATION_TABLES: Split.VALIDATION,
+    DojoPart.TEST_TABLES: Split.TEST,
 }
 
 
@@ -91,3 +93,10 @@ class ExampleSlice(NamedTuple):
                 f"slice [{self.start}, {self.stop}) is not a non-empty range of "
                 f"the split's {count} examples"
             )
+
+
+# The table parts a move makes resident as a slice (the rest whole)
+PartSlices = Mapping[DojoPart, ExampleSlice]
+
+# A move with every part whole
+NO_SLICES: PartSlices = MappingProxyType({})

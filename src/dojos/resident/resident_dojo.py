@@ -13,10 +13,11 @@ leaks from a higher tier into a lower one.
 Residency: a built dojo's parts (DojoPart) start in host memory
 (StageTier.PINNED); the StageManager moves them with move_to. Its head
 keeps its Parameter objects for life (moves and resets change their
-data in place), so an optimizer registered over them stays bound. Its
-TRAIN tables may be resident as a slice of their examples
-(ExampleSlice, in the dojo's fixed order); TRAIN orders then draw from
-the slice alone, and train_slice_bytes sizes it.
+data in place), so an optimizer registered over them stays bound. Any
+of its table parts may be resident as a slice of their examples
+(ExampleSlice, in the split's fixed order); that split's orders (TRAIN
+and scoring alike) then draw from the slice alone, and slice_bytes
+sizes it.
 """
 
 from typing import Iterator, Mapping, NamedTuple, Protocol
@@ -31,7 +32,13 @@ from src.dojos.resident.orders import (
     StepDraws,
     TaskT,
 )
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -41,14 +48,34 @@ from src.schema.splits import Split
 class ResidentFootprint(NamedTuple):
     """A built dojo's sizes, from shapes (never measured).
 
-    train_table_bytes: its TRAIN tables.
-    scoring_table_bytes: its VALIDATION and TEST tables.
+    train_table_bytes, validation_table_bytes, test_table_bytes: each
+        split's tables, whole.
     head_parameters: its head's parameter count (0 for no head).
     """
 
     train_table_bytes: int
-    scoring_table_bytes: int
+    validation_table_bytes: int
+    test_table_bytes: int
     head_parameters: int
+
+    def table_bytes(self, part: DojoPart) -> int:
+        """A table part's bytes, whole (0 for HEAD: head_parameters
+        counts it).
+
+        Inputs: part. Output: int. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> ResidentFootprint(8, 4, 2, 0).table_bytes(DojoPart.TEST_TABLES)
+            2
+        """
+        match part.table_split:
+            case Split.TRAIN:
+                return self.train_table_bytes
+            case Split.VALIDATION:
+                return self.validation_table_bytes
+            case Split.TEST:
+                return self.test_table_bytes
+        return 0
 
 
 class ResidentDojo(Protocol[TaskT]):
@@ -85,8 +112,10 @@ class ResidentDojo(Protocol[TaskT]):
         self, split: Split, budget: int, max_examples: int, draws: StepDraws
     ) -> Iterator[CardOrder[TaskT]]:
         """A split's scoring orders, at most max_examples examples in all,
-        each of size budget; task chain only. draws are fixed per (run
-        seed, dojo, split), so every round scores the same inputs.
+        each of size budget; task chain only; from the split's resident
+        examples (its slice when one is). draws are fixed per (run seed,
+        dojo, split), so every round scores the same inputs of the same
+        resident examples.
 
         Inputs: split (not TRAIN), budget, max_examples (>= 1), draws.
         Output: iterator of CardOrder (none if the split has no examples).
@@ -172,15 +201,16 @@ class ResidentDojo(Protocol[TaskT]):
         """
         ...
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
-        """The bytes its TRAIN tables hold as train_slice (from shapes).
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
+        """The bytes a table part holds as example_slice (from shapes).
 
-        Inputs: train_slice (within example_count(TRAIN)). Output: int.
-        Side effects: none.
-        Exceptions: ValueError for a slice outside its TRAIN examples.
+        Inputs: part (a table part), example_slice (within
+            example_count(part.table_split)). Output: int. Side effects: none.
+        Exceptions: ValueError for HEAD or a slice outside the split's
+            examples.
 
         Example:
-            >>> dojo.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> dojo.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             48000
         """
         ...
@@ -189,20 +219,21 @@ class ResidentDojo(Protocol[TaskT]):
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         """Move parts to tier. Idempotent (a part already there, as the
-        same slice, stays); TRAIN_TABLES moving to DEVICE as train_slice
-        (None: whole) replaces another resident slice. A head moves its
-        parameters' data in place (Module.to), keeping their identity. A
-        headless dojo ignores HEAD. The caller sets the stream and moves
-        the head's optimizer state.
+        same slice, stays); a table part moving to DEVICE as its slice in
+        slices (absent: whole) replaces another resident slice. A head
+        moves its parameters' data in place (Module.to), keeping their
+        identity. A headless dojo ignores HEAD. The caller sets the
+        stream and moves the head's optimizer state.
 
-        Inputs: tier, parts, train_slice. Output: none.
+        Inputs: tier, parts, slices (table parts of parts, to DEVICE).
+        Output: none.
         Side effects: copies tensors between host and device.
-        Exceptions: ValueError for a slice outside its TRAIN examples, or
-            one the move cannot use (tier PINNED, or no TRAIN_TABLES in
-            parts); torch.OutOfMemoryError if the device is full.
+        Exceptions: ValueError for a slice outside its split's examples,
+            or one the move cannot use (tier PINNED, HEAD, or a part not
+            in parts); torch.OutOfMemoryError if the device is full.
 
         Example:
             >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart))

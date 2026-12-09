@@ -189,6 +189,10 @@ class TestRefuses:
         "document, match",
         [
             (_with(["run", "step_budget"], 0), "step_budget"),
+            (
+                _with(["staging"], {"sweep": {"examples_per_dojo": 49}}),
+                "at least eval_examples_per_dojo",
+            ),
             (_with(["run", "extra_slots"], -1), "extra_slots"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),

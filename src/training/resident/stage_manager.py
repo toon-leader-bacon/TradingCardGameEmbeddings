@@ -8,37 +8,48 @@ activation reserve (the run's fixed bytes). Everything else is a unit
 A window (stage_windows.py) is a span of steps in which no unit moves.
 A phase's training windows come from its staging policy
 (staging_policies.py; Strategy, built fresh per phase), consulted at
-phase start, after every step and when the candidates change. Sweeps
-pack every dojo's scoring parts into the fewest validation windows that
-fit, first-fit in config order (mechanism, not policy).
+phase start, after every step and when the candidates change. Beside
+training, each dojo's VALIDATION tables are its fixed scoring subset
+(validation_subset_of). Sweeps cover ranges of each dojo's VALIDATION
+order: each range cut into the longest slices that fit alone, the cuts
+packed first-fit (greedy), in config order, into validation windows
+that fit (mechanism, not policy). TEST tables never leave PINNED.
 
 At a boundary the window's units must be resident. A unit outside the
 window stays where it is unless the window does not fit beside the units
 already resident; then every unit outside the window is benched before
-any of the window's load. A dojo's TRAIN tables resident as another
-slice than the window's are dropped before anything loads (a cheap drop:
-the pinned copy stays; its head and scoring tables stay too), so the
-device never holds both slices.
+any of the window's load. A dojo's table part resident as another slice
+than the window's is dropped before anything loads (a cheap drop: the
+pinned copy stays; the dojo's other parts stay too), so the device never
+holds two slices of one part.
 """
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from src.dojos.resident.resident_dojo import ResidentDojo
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.training.plan import Phase
 from src.training.resident.head_optimizers import HeadOptimizers
+from src.training.resident.slice_lengths import longest_fitting_length
 from src.training.resident.stage_units import (
     DeckTableUnit,
     DojoUnit,
-    SlicedTrainUnit,
+    SlicedUnit,
     StageUnit,
     UnitCatalog,
 )
 from src.training.resident.stage_windows import (
+    DojoSlice,
     StageWindow,
     TrainingWindow,
     ValidationWindow,
@@ -83,6 +94,7 @@ class StageManager:
         heads: HeadOptimizers,
         deck_tables: Mapping[DeckSourceId, DeckTable],
         staging: StagingPolicySpec,
+        validation_subset: int,
     ) -> None:
         """Inputs: budget_bytes (> 0, the VRAM budget), fixed_bytes (>= 0,
             the always-resident part), dojos (every built dojo, by name, in
@@ -90,16 +102,18 @@ class StageManager:
             (their optimizers: the state multiplier, and the state that
             follows a moved head), deck_tables (every table the dojos
             read, DeckTables.built(), all PINNED), staging (the policy
-            each phase gets a fresh instance of).
+            each phase gets a fresh instance of), validation_subset (>= 1,
+            the plan's eval_examples_per_dojo: the VALIDATION examples per
+            dojo kept beside training).
         Output: none (constructor). Side effects: reads each dojo's
-            footprint, deck sources and TRAIN example count.
+            footprint, deck sources and TRAIN and VALIDATION counts.
         Exceptions: ValueError if budget_bytes <= 0, fixed_bytes < 0,
             fixed_bytes exceeds budget_bytes, or UnitCatalog refuses the
-            dojos or tables.
+            dojos, tables or subset.
 
         Example:
             >>> stage = StageManager(14 * 2**30, fixed, dojos, heads,
-            ...                      deck_tables.built(), FixedWindowSpec())
+            ...                      deck_tables.built(), FixedWindowSpec(), 2000)
         """
         # Validate inputs: the fixed part alone must fit
         _require_fixed_fits(budget_bytes, fixed_bytes)
@@ -109,7 +123,7 @@ class StageManager:
         self._heads = heads
         self._deck_tables = deck_tables
         self._staging = staging
-        self._units = UnitCatalog(dojos, heads, deck_tables)
+        self._units = UnitCatalog(dojos, heads, deck_tables, validation_subset)
         self._resident: frozenset[StageUnit] = frozenset()
         self._phase: _OpenPhase | None = None
 
@@ -117,9 +131,8 @@ class StageManager:
         """Assembly's refusals for one phase: each diet dojo's lone window
         (StagingPolicy.lone_window: alone beside the held-out dojos, as
         the policy's shortest slice) must fit (so every dojo's scoring
-        parts fit alone in a validation window too: they are a subset),
-        and the policy's first window must fit (FixedWindow: the whole
-        phase).
+        subset fits alone in a validation window too), and the policy's
+        first window must fit (FixedWindow: the whole phase).
 
         Inputs: phase, held_out (the plan's held_out_dojos).
         Output: none. Side effects: none (the policy consulted is a
@@ -212,41 +225,66 @@ class StageManager:
         state.candidates = tuple(name for name in state.diet if name in candidates)
         return self._consulted(state)
 
-    def sweep_windows(self, dojos: frozenset[str]) -> tuple[ValidationWindow, ...]:
-        """dojos' scoring parts packed first-fit, in config order, into
-        the fewest validation windows that fit (one when all fit). Not
-        entered.
+    def validation_subset_of(self, dojo: str) -> ExampleSlice | None:
+        """dojo's fixed scoring subset, resident beside training: the first
+        validation_subset examples of its VALIDATION order, or None when
+        that is every example (whole).
 
-        Inputs: dojos (built dojo names; empty gives none).
-        Output: tuple of ValidationWindows covering dojos once each.
-        Side effects: none.
-        Exceptions: ValueError for an unknown dojo, or one whose scoring
-            parts do not fit alone.
+        Inputs: dojo (built). Output: ExampleSlice or None.
+        Side effects: none. Exceptions: KeyError for an unknown dojo.
 
         Example:
-            >>> stage.sweep_windows(frozenset({"a", "b"}))
-            (ValidationWindow(validated=frozenset({'a', 'b'})),)
+            >>> stage.validation_subset_of("decks.mtg")
+            ExampleSlice(start=0, stop=2000)
         """
-        packed: list[frozenset[str]] = []
+        return self._units.validation_subset_of(dojo)
+
+    def sweep_windows(
+        self, ranges: Mapping[str, Sequence[ExampleSlice]]
+    ) -> tuple[ValidationWindow, ...]:
+        """Validation windows covering each dojo's ranges of its
+        VALIDATION order: each range cut, in order, into the longest
+        slices that fit alone (one cut when the range fits); the cuts
+        packed first-fit (greedy), dojos in config order, into windows
+        that fit, each holding at most one cut per dojo. A cut of every
+        example is whole in its window (slice_of None), as policies'
+        windows name no such slice. Not entered.
+
+        Inputs: ranges (per built dojo, ranges within its VALIDATION
+            examples; that they are disjoint is the caller's guarantee:
+            overlaps are scored twice; a dojo absent or with none is not
+            swept).
+        Output: tuple of ValidationWindows; each cut within one range.
+        Side effects: none.
+        Exceptions: ValueError for an unknown dojo, a range outside its
+            examples, or one example (with the head) that does not fit
+            alone.
+
+        Example:
+            >>> stage.sweep_windows({"a": (ExampleSlice(0, 2000), ExampleSlice(2000, 9000))})
+        """
+        packed: list[dict[str, ExampleSlice]] = []
 
         # Validate inputs
-        unknown = sorted(dojos - set(self._dojos))
+        unknown = sorted(set(ranges) - set(self._dojos))
         if unknown:
             raise ValueError(f"cannot sweep dojos that were not built: {unknown}")
 
-        # Each dojo in config order: into the first window it fits beside
-        for name in (n for n in self._dojos if n in dojos):
-            fitted = self._first_fit(packed, name)
-            if fitted is None:
-                self._require_fits(ValidationWindow(frozenset({name})), None)
-                packed.append(frozenset({name}))
-            else:
-                packed[fitted] = packed[fitted] | {name}
-        return tuple(ValidationWindow(names) for names in packed)
+        # Each dojo's cuts in config order: into the first window they fit beside
+        for name in (n for n in self._dojos if n in ranges):
+            for whole_range in ranges[name]:
+                for cut in self._fitting_cuts(name, whole_range):
+                    fitted = self._first_fit(packed, name, cut)
+                    if fitted is None:
+                        packed.append({name: cut})
+                    else:
+                        packed[fitted][name] = cut
+        return tuple(self._validation_window(cuts) for cuts in packed)
 
     def enter(self, window: StageWindow) -> None:
-        """Make window resident. A dojo's TRAIN tables resident as another
-        slice than window's are dropped first. When window's units fit
+        """Make window resident. A dojo's table part resident as another
+        slice than window's (a TRAIN slice, the VALIDATION subset or a
+        sweep's cut) is dropped first. When window's units fit
         beside those still resident, only the missing ones load;
         otherwise every unit outside window is benched first (across all
         dojos, freeing the device), then the missing ones load. A moved
@@ -312,7 +350,7 @@ class StageManager:
 
     def tiers(self) -> Mapping[StageUnit, StageTier]:
         """Where every place is now (for the round record), keyed by the
-        whole unit: a TRAIN unit resident as a slice is DEVICE (the round
+        whole unit: a part resident as a slice is DEVICE (the round
         record's windows name the slice).
 
         Inputs: none. Output: Mapping (a copy). Side effects: none.
@@ -408,24 +446,82 @@ class StageManager:
             planned_bytes=self.planned_bytes,
         )
 
-    def _first_fit(self, packed: list[frozenset[str]], name: str) -> int | None:
-        """The index of the first window in packed that name's scoring
-        parts fit beside, or None.
+    def _fitting_cuts(self, name: str, whole_range: ExampleSlice) -> list[ExampleSlice]:
+        """whole_range cut, from its start, into the longest slices that
+        fit alone in a validation window (longest_fitting_length: bytes
+        grow with the length).
 
         Private helper - single caller is sweep_windows.
-        Inputs: packed (validation windows' dojos so far), name.
+        Inputs: name (built), whole_range. Output: list of ExampleSlice,
+            covering whole_range in order.
+        Side effects: none.
+        Exceptions: ValueError for a range outside name's examples, or
+            one example that does not fit alone (_require_fits' message).
+        """
+        result: list[ExampleSlice] = []
+        count = self._units.example_count(name, DojoPart.VALIDATION_TABLES)
+        whole_range.require_within(count)
+
+        # From the range's start, the longest cut that fits alone, until its stop
+        start = whole_range.start
+        while start < whole_range.stop:
+
+            def fits(length: int) -> bool:
+                """Whether name's cut of length examples from start fits alone."""
+                cut = {name: ExampleSlice(start, start + length)}
+                return self.planned_bytes(self._validation_window(cut)) <= self._budget
+
+            length = longest_fitting_length(1, whole_range.stop - start, fits)
+            if length is None:
+                # One example does not fit alone: _require_fits raises, naming the sizes
+                cut = {name: ExampleSlice(start, start + 1)}
+                self._require_fits(self._validation_window(cut), None)
+                raise AssertionError("unreachable: the cut did not fit")
+            result.append(ExampleSlice(start, start + length))
+            start += length
+        return result
+
+    def _first_fit(
+        self, packed: list[dict[str, ExampleSlice]], name: str, cut: ExampleSlice
+    ) -> int | None:
+        """The index of the first window in packed that holds no cut of
+        name and that name's cut fits beside, or None.
+
+        Private helper - single caller is sweep_windows.
+        Inputs: packed (validation windows' cuts so far), name, cut.
         Output: int index or None. Side effects: none. Exceptions: none.
         """
-        for index, names in enumerate(packed):
-            grown = ValidationWindow(names | {name})
+        for index, cuts in enumerate(packed):
+            if name in cuts:
+                continue
+            grown = self._validation_window({**cuts, name: cut})
             if self.planned_bytes(grown) <= self._budget:
                 return index
         return None
 
+    def _validation_window(self, cuts: Mapping[str, ExampleSlice]) -> ValidationWindow:
+        """The validation window of cuts: each dojo's as its slice, whole
+        (unnamed) when the cut holds every example.
+
+        Private helper - consumers are sweep_windows, _fitting_cuts and
+        _first_fit.
+        Inputs: cuts (non-empty, by built dojo). Output: ValidationWindow.
+        Side effects: none. Exceptions: none.
+        """
+        part = DojoPart.VALIDATION_TABLES
+        return ValidationWindow(
+            frozenset(cuts),
+            frozenset(
+                DojoSlice(name, cut)
+                for name, cut in cuts.items()
+                if cut != ExampleSlice(0, self._units.example_count(name, part))
+            ),
+        )
+
     def _require_fits(self, window: StageWindow, phase: Phase | None) -> None:
         """Raise unless window's planned bytes are within the budget.
 
-        Private helper - consumers are check_phase and sweep_windows.
+        Private helper - consumers are check_phase and _fitting_cuts.
         Inputs: window, phase (named in the message; None outside one).
         Output: none. Side effects: none.
         Exceptions: ValueError naming the phase, the window's dojos, its
@@ -448,8 +544,8 @@ class StageManager:
         )
 
     def _move(self, units: frozenset[StageUnit], tier: StageTier) -> None:
-        """Move units to tier: each dojo's parts in one move_to (its TRAIN
-        slice passed when moving to DEVICE; its head's optimizer state
+        """Move units to tier: each dojo's parts in one move_to (its
+        slices passed when moving to DEVICE; its head's optimizer state
         following), each deck table on its own.
 
         Private helper - single caller is enter (three times).
@@ -463,12 +559,12 @@ class StageManager:
             moving = frozenset(
                 unit
                 for unit in units
-                if isinstance(unit, (DojoUnit, SlicedTrainUnit)) and unit.dojo == name
+                if isinstance(unit, (DojoUnit, SlicedUnit)) and unit.dojo == name
             )
             if not moving:
                 continue
             parts = frozenset(unit.place().part for unit in moving)
-            dojo.move_to(tier, parts, _train_slice_of(moving, tier))
+            dojo.move_to(tier, parts, _slices_of(moving, tier))
             if DojoPart.HEAD in parts:
                 self._heads.move_state_with_head(name)
             self._record_moved(moving, tier)
@@ -529,18 +625,16 @@ def _not_replaced(
     )
 
 
-def _train_slice_of(
-    units: frozenset[DojoUnit | SlicedTrainUnit], tier: StageTier
-) -> ExampleSlice | None:
-    """The TRAIN slice units carry when moving to DEVICE; None otherwise.
+def _slices_of(units: frozenset[DojoUnit | SlicedUnit], tier: StageTier) -> PartSlices:
+    """The slices units carry when moving to DEVICE, by part; none
+    otherwise.
 
     Private helper - single caller is StageManager._move.
-    Inputs: units (one dojo's moving units), tier. Output: ExampleSlice
-        or None. Side effects: none. Exceptions: none.
+    Inputs: units (one dojo's moving units), tier. Output: PartSlices.
+    Side effects: none. Exceptions: none.
     """
     if tier is not StageTier.DEVICE:
-        return None
-    for unit in units:
-        if isinstance(unit, SlicedTrainUnit):
-            return unit.train_slice
-    return None
+        return NO_SLICES
+    return {
+        unit.part: unit.example_slice for unit in units if isinstance(unit, SlicedUnit)
+    }

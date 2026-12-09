@@ -39,18 +39,19 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     detached and > 0.
 - `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
   `train_order(budget, draws)`, `scoring_orders(split, budget,
-  max_examples, draws)` (draws fixed per run seed, dojo and split, so
-  every round scores the same inputs), `loss(embeddings, order)`,
+  max_examples, draws)` (from the split's resident examples; draws fixed
+  per run seed, dojo and split, so every round scores the same inputs),
+  `loss(embeddings, order)`,
   `head()` (one module for life, or None), `reset_head()` (in place;
   nothing when headless), `deck_sources()` (the shared deck tables it
   reads, `../tensor_tables/`: each a StageManager unit of its own,
   resident whenever the dojo is), `footprint()` (`ResidentFootprint`:
-  its own TRAIN table bytes, scoring table bytes, head parameters, from
-  shapes; never the deck tables),
-  `move_to(tier, parts, train_slice=None)` (TRAIN's tables as an
-  `ExampleSlice` of their examples when given; TRAIN orders then draw
-  from the slice alone), `train_slice_bytes(train_slice)`,
-  `chain_pairs()` (every `ChainPair` its
+  its own TRAIN, VALIDATION and TEST table bytes and head parameters,
+  from shapes; never the deck tables; `table_bytes(part)`),
+  `move_to(tier, parts, slices=NO_SLICES)` (`PartSlices`: a table part
+  in `slices` moves as an `ExampleSlice` of its examples; that split's
+  orders then draw from the slice alone), `slice_bytes(part,
+  example_slice)`, `chain_pairs()` (every `ChainPair` its
   segments use; assembly refuses a TRAIN chain that can add more chunks
   to a card than the run's `extra_slots`), `example_count(split)` (whole,
   whatever slice is resident) and
@@ -59,13 +60,15 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   max_examples)` is the check every `scoring_orders` makes first.
 - `split_tensors.py`: `SplitTensors(host, device, slicer)`, a dojo's own
   per-split tables (one NamedTuple of tensors per split), pinned on the
-  host for life and moved by `DojoPart` (`DojoPart.splits`). TRAIN may
-  be resident as a slice of its fixed order (`example_order.py`),
-  gathered by the tables' slicer (`table_slicers.py`). Moving to another slice drops the old
-  device copy first (the peak is the larger, never the sum); a slice of
-  every example counts as whole; a slice the move cannot use is
-  refused. `resident_ids` and `resident_rows(split, ids)` map ids into
-  the resident slice; `example_count` and `train_slice_bytes` size it.
+  host for life and moved by `DojoPart` (`DojoPart.table_split`). Any
+  split may be resident as a slice of its fixed order
+  (`example_order.py`), gathered by the tables' slicer
+  (`table_slicers.py`). Moving to another slice drops the old device
+  copy first (the peak is the larger, never the sum); a slice of every
+  example counts as whole; a slice the move cannot use (to PINNED, of
+  HEAD, of a part not moving) is refused. `resident_ids` and
+  `resident_rows(split, ids)` map ids into the resident slice;
+  `example_count` and `slice_bytes` size it.
   `SplitIds`, one int64 table per split with a uniform draw;
   `drawn_positions`, the uniform with-replacement draw. Shared by the
   contrastive positive sources and the metric dojos' labels.
@@ -111,10 +114,12 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     `name`, `games` (the run builds X for their union), `derived`,
     `augmentation`, `head_reset` and `built(context)`.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
-  (`TRAIN_TABLES`, `SCORING_TABLES`, `HEAD`), the units a dojo moves;
-  `DojoPart.splits` names the splits whose tables a part holds (none for
-  `HEAD`); `ExampleSlice(start, stop)`, a range of a split's fixed
-  example order (`require_within(count)` checks it).
+  (`TRAIN_TABLES`, `VALIDATION_TABLES`, `TEST_TABLES`, `HEAD`), the
+  units a dojo moves; `table_split` names a table part's split (None for
+  `HEAD`); `ExampleSlice(start,
+  stop)`, a range of a split's fixed example order
+  (`require_within(count)` checks it); `PartSlices` (part to slice) and
+  `NO_SLICES`, a move's slices.
 - `head_reset_policy.py`: `HeadResetPolicy` (Strategy) with
   `resets_now(round_index, newly_saturated)`: `NeverReset`,
   `ResetEveryRounds(every)` (after rounds `every - 1`, `2 * every - 1`,

@@ -19,7 +19,13 @@ from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
 from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.orders import CardOrder, ChainPair, DojoLoss, StepDraws, TaskT
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
-from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
+from src.dojos.resident.stage_tier import (
+    NO_SLICES,
+    DojoPart,
+    ExampleSlice,
+    PartSlices,
+    StageTier,
+)
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -167,27 +173,27 @@ class ContrastiveDojo(Generic[TaskT]):
         """
         return self._source.footprint()
 
-    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+    def slice_bytes(self, part: DojoPart, example_slice: ExampleSlice) -> int:
         """See ResidentDojo: the source's.
 
         Example:
-            >>> dojo.train_slice_bytes(ExampleSlice(0, 1000))
+            >>> dojo.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1000))
             8000
         """
-        return self._source.train_slice_bytes(train_slice)
+        return self._source.slice_bytes(part, example_slice)
 
     def move_to(
         self,
         tier: StageTier,
         parts: frozenset[DojoPart],
-        train_slice: ExampleSlice | None = None,
+        slices: PartSlices = NO_SLICES,
     ) -> None:
         """See ResidentDojo: the source's tables (no head).
 
         Example:
             >>> dojo.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
-        self._source.move_to(tier, parts, train_slice)
+        self._source.move_to(tier, parts, slices)
 
     def example_count(self, split: Split) -> int:
         """See ResidentDojo: the source's.
