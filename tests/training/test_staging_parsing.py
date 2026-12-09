@@ -1,5 +1,6 @@
 """Tests for the staging: section's parser: defaults, each policy kind,
-the sweep's keys (null meaning the whole tables) and the refusals."""
+the sweep's keys (null meaning the whole tables), staging ahead and the
+refusals."""
 
 from typing import Any
 
@@ -41,6 +42,10 @@ class TestParse:
             }
         }
         assert _parsed(raw).policy == ExhaustionRotationSpec(1.0, 64, True)
+
+    def test_staging_ahead_is_on_unless_turned_off(self) -> None:
+        assert _parsed({}).stage_ahead
+        assert not _parsed({"stage_ahead": False}).stage_ahead
 
     @pytest.mark.parametrize("cap", [None, 65536])
     def test_the_sweep(self, cap: int | None) -> None:

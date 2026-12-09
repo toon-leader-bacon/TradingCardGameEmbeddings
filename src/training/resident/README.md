@@ -105,7 +105,8 @@ deck tables (step 5 of `plans/resident_training.md`).
   `StagingPolicySpec = FixedWindowSpec() | ExhaustionRotationSpec(passes
   > 0, min_slice_examples >= 1 = 1024, fill_with_slices = False)`;
   `SweepSpec(every_rounds >= 1, examples_per_dojo >= 1 | None)` (None:
-  the whole VALIDATION tables); `StagingSpec(policy, sweep)`.
+  the whole VALIDATION tables); `StagingSpec(policy, sweep, stage_ahead
+  = True)`.
 - `staging_policies.py`: which training window a phase trains in
   (Strategy). `StagingPolicy.next_window(view) -> TrainingWindow | None`
   (None: keep the current) and `lone_window(view, dojo)` (the smallest
@@ -133,11 +134,31 @@ deck tables (step 5 of `plans/resident_training.md`).
   Slice bytes depend on the examples (ragged tables), so a later slice
   can be heavier than the first: a dojo training alone then takes a
   shorter slice than the minimum, with a warning.
+  `upcoming_window(view)`: the window the policy expects next, a guess
+  to stage ahead (no bookkeeping, no log line; may raise ValueError).
+  `FixedWindow`: None. `ExhaustionRotation`: what a silent copy of it
+  chooses once the trained dojo nearest its change (exhaustion or a
+  spent slice) has drawn the rest, ignoring the diet's shares.
   `staging_policy_of(spec)`: a fresh policy.
+- `transfer_stream.py`: where the StageManager's copies run (Strategy).
+  `TransferStream.copying(kind, planned_bytes)` is a context timed as
+  one batch (`TransferKind.BOUNDARY` or `AHEAD`); `timings()` drains
+  them as `TransferTiming(kind, planned_bytes, seconds,
+  stall_seconds)`. `SideStream(device)`: a side CUDA (HIP) stream that
+  first waits for the compute stream's queued work (so a block a
+  dropped table frees is not reused while still read); a BOUNDARY
+  batch makes the compute stream wait for it on exit, even when a move
+  raises, and its stall (that wait) is timed with compute-stream
+  events. An AHEAD batch only copies host to device and is covered by
+  the next BOUNDARY's wait. Events are read only when drained.
+  `InlineStream`: CPU runs, host clock, no stall.
+  `transfer_stream_for(device)`.
 - `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
-  heads, deck_tables, staging, validation_subset)` keeps the device
-  within a VRAM budget (`validation_subset`: the plan's
-  `eval_examples_per_dojo`).
+  heads, deck_tables, staging, validation_subset, *, stream=None,
+  stage_ahead=False)` keeps the device within a VRAM budget
+  (`validation_subset`: the plan's `eval_examples_per_dojo`; `stream`:
+  a TransferStream, InlineStream when None; assembly passes the run's
+  stream and `staging.stage_ahead`).
   Always resident and not units: X, the model, the encoder optimizer and
   an activation reserve (`fixed_bytes`; refused at construction if over
   budget); every other byte is a unit (`UnitCatalog`).
@@ -167,7 +188,18 @@ deck tables (step 5 of `plans/resident_training.md`).
   head's optimizer state follows it; the resident
   set follows each completed move, so `tiers()` (keyed by place: a
   sliced unit shows as its whole unit; the round's windows name
-  the slice) stays true after a failed one. `planned_bytes(window)` (the
+  the slice) stays true after a failed one. Each `enter` is one
+  BOUNDARY batch, joined even when nothing loads (which also covers
+  every copy staged ahead before it). `stage_ahead(window)` (a no-op
+  unless `stage_ahead`) copies the window's units whose places are not
+  resident and that fit one by one beside everything resident (dojos in
+  config order, then deck tables) as an AHEAD batch, loading only:
+  another slice of a resident part waits for its boundary, so most of
+  the gain is whole dojos and deck tables. After `open_phase` and each
+  window change it stages the policy's `upcoming_window` (a guess that
+  raises stages nothing). A wrong guess costs only the copy: staged
+  units are resident like any other. `transfers()` drains the stream's
+  timings. `planned_bytes(window)` (the
   fixed part and the window's units: what the budget is checked
   against), `resident_bytes()` (the fixed part and every unit on the
   device), `budget_bytes`.
@@ -182,7 +214,8 @@ deck tables (step 5 of `plans/resident_training.md`).
   phase's first. `swept_losses(phase, dojos, resident) ->
   SweepLosses(swept, subset)`: each dojo's subset, then the rest of the
   sweep's cap, as ranges through the StageManager's `sweep_windows`;
-  each cut scored once and the cuts' `LossSums` added: the swept loss
+  each cut scored once and the cuts' `LossSums` added (each window
+  stages the next ahead, the training window after the last): the swept loss
   over the cap, and for a dojo `resident` lacks the subset loss (the
   subset is one cut, as `check_phase` makes it fit alone, so it is
   scored exactly as the resident validation scores it); then the
@@ -424,6 +457,7 @@ staging:                        # optional; these are the defaults
     every_rounds: 1             # counted within a phase
     examples_per_dojo: null     # null: the whole VALIDATION tables;
                                 #   never below eval_examples_per_dojo
+  stage_ahead: true             # stage the expected next window ahead
 scoring:                        # optional: round scoring on swept rounds
   games: [mtg]                  # default: the dojos' games less TEST-tier held-out
                                 #   ones, plus holdout.validation_games
@@ -484,7 +518,9 @@ its tracker, sampler and ledger. A round is a heartbeat of
    weights.
 7. Reports and listeners: the round's `RoundReport` holds the resident
    losses (its `step` is the phase's step attempts); a swept round's
-   sweep `RoundReport` and scores ride in the `ResidentRoundRecord`. On CUDA, log
+   sweep `RoundReport` and scores ride in the `ResidentRoundRecord`. One
+   log line per batch of copies the round made (kind, GiB, copy ms and
+   the compute stream's stall ms). On CUDA, log
    the round's peak allocated and reserved VRAM beside the window's
    planned bytes, the bytes resident and the budget (the peak is reset
    when a phase opens and after each round).

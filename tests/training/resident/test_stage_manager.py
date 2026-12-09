@@ -3,7 +3,8 @@ staging policy's windows (fixed and rotating), entering a window (keep
 what fits, else bench before load), sweeps' validation windows, the unit
 tiers, and deck tables as units of their own."""
 
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 import pytest
 import torch
@@ -24,6 +25,7 @@ from src.schema.splits import Split
 from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.stage_manager import StageManager
+from src.training.resident.staging_policies import ExhaustionRotation
 from src.training.resident.stage_units import DeckTableUnit, DojoUnit
 from src.training.resident.stage_windows import (
     DojoSlice,
@@ -35,6 +37,7 @@ from src.training.resident.staging_spec import (
     FixedWindowSpec,
     StagingPolicySpec,
 )
+from src.training.resident.transfer_stream import TransferKind, TransferTiming
 
 # A trained dojo's parts (TEST tables never move)
 ALL_PARTS = frozenset(
@@ -104,6 +107,29 @@ class _Table:
         MOVES.append((f"deck:{self.source.label()}", tier, frozenset()))
 
 
+class _Stream:
+    """A TransferStream recording each batch: its kind, planned bytes and
+    the moves made inside it (also when the body raised)."""
+
+    def __init__(self) -> None:
+        self.batches: list[tuple[TransferKind, int, list[Any]]] = []
+
+    @contextmanager
+    def copying(self, kind: TransferKind, planned_bytes: int) -> Iterator[None]:
+        start = len(MOVES)
+        try:
+            yield
+        finally:
+            self.batches.append((kind, planned_bytes, MOVES[start:]))
+
+    def timings(self) -> list[TransferTiming]:
+        result = [
+            TransferTiming(kind, size, 0.0, 0.0) for kind, size, _ in self.batches
+        ]
+        self.batches = []
+        return result
+
+
 def _phase(*names: str) -> Phase:
     return Phase(
         name="p",
@@ -125,11 +151,14 @@ def _manager(
     tables: dict[DeckSourceId, int] | None = None,
     staging: StagingPolicySpec = FixedWindowSpec(),
     subset: int = 10,
+    stream: _Stream | None = None,
+    ahead: bool = False,
 ) -> StageManager:
     """Dojos a, b (headless) and held (each with 10 TRAIN examples); reads
     gives each dojo's deck sources, tables the built deck tables and their
-    sizes; subset each dojo's VALIDATION subset (10: whole). Sizes: a 1296
-    (head 96), b 2300, held 5496 (scoring parts 496)."""
+    sizes; subset each dojo's VALIDATION subset (10: whole); stream and
+    ahead as StageManager's. Sizes: a 1296 (head 96), b 2300, held 5496
+    (scoring parts 496)."""
     MOVES.clear()
     FAILING.clear()
     SLICES.clear()
@@ -153,7 +182,17 @@ def _manager(
         source: _Table(source, size) for source, size in (tables or {}).items()
     }
     deck_tables: dict[DeckSourceId, DeckTable] = built
-    return StageManager(budget, fixed, typed, heads, deck_tables, staging, subset)
+    return StageManager(
+        budget,
+        fixed,
+        typed,
+        heads,
+        deck_tables,
+        staging,
+        subset,
+        stream=stream,
+        stage_ahead=ahead,
+    )
 
 
 A_BYTES, B_BYTES, HELD_SCORING_BYTES = 1296, 2300, 496
@@ -616,6 +655,123 @@ class TestValidationSubset:
             not isinstance(unit, DojoUnit) or unit.part is not DojoPart.TEST_TABLES
             for unit in _manager().tiers()
         )
+
+
+class TestTransfers:
+    def test_each_enter_is_one_boundary_batch_even_with_nothing_to_load(
+        self,
+    ) -> None:
+        stream = _Stream()
+        stage = _manager(stream=stream)
+        stage.enter(_training("a"))
+        stage.enter(_training("a"))
+
+        kinds = [(kind, size) for kind, size, _ in stream.batches]
+        assert kinds == [(TransferKind.BOUNDARY, A_BYTES), (TransferKind.BOUNDARY, 0)]
+
+    def test_a_failed_enter_still_ends_its_batch(self) -> None:
+        stream = _Stream()
+        stage = _manager(stream=stream)
+        FAILING.add("a")
+        with pytest.raises(torch.OutOfMemoryError):
+            stage.enter(_training("a"))
+        assert [kind for kind, _, _ in stream.batches] == [TransferKind.BOUNDARY]
+
+    def test_transfers_drains_the_streams_timings(self) -> None:
+        stage = _manager(stream=_Stream())
+        stage.enter(_training("a"))
+        assert [timing.kind for timing in stage.transfers()] == [TransferKind.BOUNDARY]
+        assert stage.transfers() == []
+
+
+class TestStageAhead:
+    def _rotating(self, stream: _Stream, ahead: bool = True) -> StageManager:
+        # Room for one of a and b at a time
+        return _manager(
+            budget=100 + B_BYTES,
+            staging=ExhaustionRotationSpec(),
+            stream=stream,
+            ahead=ahead,
+        )
+
+    def test_off_it_stages_nothing(self) -> None:
+        stream = _Stream()
+        stage = self._rotating(stream, ahead=False)
+        stage.open_phase(_phase("a", "b"), frozenset())
+        stage.stage_ahead(_training("b"))
+        assert [kind for kind, _, _ in stream.batches] == [TransferKind.BOUNDARY]
+
+    def test_a_phase_stages_what_fits_of_the_upcoming_window(self) -> None:
+        stream = _Stream()
+        stage = self._rotating(stream)
+
+        stage.open_phase(_phase("a", "b"), frozenset())
+
+        # b's TRAIN tables do not fit beside a; its VALIDATION ones do, loaded only
+        kind, size, moves = stream.batches[-1]
+        assert (kind, size) == (TransferKind.AHEAD, 300)
+        assert moves == [
+            ("b", StageTier.DEVICE, frozenset({DojoPart.VALIDATION_TABLES}))
+        ]
+
+    def test_entering_the_staged_window_loads_only_the_rest(self) -> None:
+        stream = _Stream()
+        stage = self._rotating(stream)
+        stage.open_phase(_phase("a", "b"), frozenset())
+
+        assert stage.record_step("a", 10) == _training("b")
+
+        kind, size, _ = stream.batches[-1]
+        assert (kind, size) == (TransferKind.BOUNDARY, 2000)
+        tiers = stage.tiers()
+        assert tiers[DojoUnit("b", DojoPart.VALIDATION_TABLES)] is StageTier.DEVICE
+        assert tiers[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
+
+    def test_a_failed_guess_stages_nothing(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def failing(*_: Any) -> None:
+            raise ValueError("no candidate fits")
+
+        monkeypatch.setattr(ExhaustionRotation, "upcoming_window", failing)
+        stream = _Stream()
+        self._rotating(stream).open_phase(_phase("a", "b"), frozenset())
+        assert [kind for kind, _, _ in stream.batches] == [TransferKind.BOUNDARY]
+
+    def test_units_that_fit_are_taken_past_one_that_does_not(self) -> None:
+        stream = _Stream()
+        # Spare 1100 beside a: b's TRAIN (2000) skipped, its VALIDATION
+        # (300) and the deck table (500, last) taken
+        stage = _manager(
+            budget=100 + A_BYTES + 1100,
+            reads={"b": frozenset({MTG})},
+            tables={MTG: 500},
+            stream=stream,
+            ahead=True,
+        )
+        stage.enter(_training("a"))
+        stage.stage_ahead(_training("b"))
+
+        _, size, moves = stream.batches[-1]
+        assert size == 800
+        assert moves == [
+            ("b", StageTier.DEVICE, frozenset({DojoPart.VALIDATION_TABLES})),
+            ("deck:" + MTG.label(), StageTier.DEVICE, frozenset()),
+        ]
+
+    def test_a_resident_place_waits_for_its_boundary(self) -> None:
+        stream = _Stream()
+        stage = _manager(stream=stream, ahead=True)
+        stage.enter(_training("a"))
+
+        # a's TRAIN tables are resident whole: its slice is not staged ahead
+        sliced = TrainingWindow(
+            frozenset({"a"}),
+            frozenset(),
+            frozenset({DojoSlice("a", ExampleSlice(0, 5))}),
+        )
+        stage.stage_ahead(sliced)
+        assert [kind for kind, _, _ in stream.batches] == [TransferKind.BOUNDARY]
 
 
 class TestDeckTables:

@@ -22,8 +22,24 @@ any of the window's load. A dojo's table part resident as another slice
 than the window's is dropped before anything loads (a cheap drop: the
 pinned copy stays; the dojo's other parts stay too), so the device never
 holds two slices of one part.
+
+Copies run on the run's TransferStream (transfer_stream.py): on a GPU a
+side stream the compute stream waits for at every boundary (enter is a
+BOUNDARY batch, joined even when nothing loads, which also covers every
+copy staged ahead before it). With stage_ahead, the window expected next
+(the policy's upcoming window, after each window change; a sweep's next
+validation window, from RoundValidation) is staged into the budget's
+spare bytes while the current one runs: those of its units whose places
+are not resident and that fit beside everything resident, so entering
+it later finds them there. Staging ahead only loads (an AHEAD batch
+never benches), so a place resident as another slice (a dojo's next
+TRAIN slice, a sweep cut beside the VALIDATION subset) waits for its
+boundary: most of the gain is whole dojos and deck tables. A wrong guess
+costs only the copy; the units are resident like any other and benched
+when room is needed. Each batch of copies is timed (transfers()).
 """
 
+import logging
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
@@ -60,6 +76,14 @@ from src.training.resident.staging_policies import (
     staging_policy_of,
 )
 from src.training.resident.staging_spec import StagingPolicySpec
+from src.training.resident.transfer_stream import (
+    InlineStream,
+    TransferKind,
+    TransferStream,
+    TransferTiming,
+)
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -95,6 +119,9 @@ class StageManager:
         deck_tables: Mapping[DeckSourceId, DeckTable],
         staging: StagingPolicySpec,
         validation_subset: int,
+        *,
+        stream: TransferStream | None = None,
+        stage_ahead: bool = False,
     ) -> None:
         """Inputs: budget_bytes (> 0, the VRAM budget), fixed_bytes (>= 0,
             the always-resident part), dojos (every built dojo, by name, in
@@ -104,7 +131,14 @@ class StageManager:
             read, DeckTables.built(), all PINNED), staging (the policy
             each phase gets a fresh instance of), validation_subset (>= 1,
             the plan's eval_examples_per_dojo: the VALIDATION examples per
-            dojo kept beside training).
+            dojo kept beside training), stream (where copies run; None:
+            InlineStream, for a CPU run), stage_ahead
+            (StagingSpec.stage_ahead: stage the policy's upcoming window
+            after each window change, and stage_ahead calls copy; with
+            an InlineStream it only moves copies earlier; off by default
+            here so a manager built outside a run config never copies
+            ahead, while the config's default, which assembly passes, is
+            on).
         Output: none (constructor). Side effects: reads each dojo's
             footprint, deck sources and TRAIN and VALIDATION counts.
         Exceptions: ValueError if budget_bytes <= 0, fixed_bytes < 0,
@@ -124,6 +158,8 @@ class StageManager:
         self._deck_tables = deck_tables
         self._staging = staging
         self._units = UnitCatalog(dojos, heads, deck_tables, validation_subset)
+        self._stream: TransferStream = InlineStream() if stream is None else stream
+        self._stages_ahead = stage_ahead
         self._resident: frozenset[StageUnit] = frozenset()
         self._phase: _OpenPhase | None = None
 
@@ -159,7 +195,8 @@ class StageManager:
 
         Inputs: phase, held_out (the plan's held_out_dojos).
         Output: the first TrainingWindow, entered.
-        Side effects: moves units (enter); replaces the open phase.
+        Side effects: moves units (enter, then staging the policy's
+            upcoming window ahead); replaces the open phase.
         Exceptions: as check_phase; torch.OutOfMemoryError from a move.
 
         Example:
@@ -180,6 +217,7 @@ class StageManager:
             held_out=held_out,
             drawn={name: 0 for name in phase.dojo_names},
         )
+        self._stage_upcoming(self._phase)
         return result
 
     def record_step(self, dojo: str, examples: int) -> TrainingWindow | None:
@@ -293,8 +331,10 @@ class StageManager:
         Inputs: window.
         Output: none.
         Side effects: moves dojos' parts (ResidentDojo.move_to) and deck
-            tables (DeckTable.move_to) on the current stream; updates the
-            resident set.
+            tables (DeckTable.move_to) as one BOUNDARY batch on the
+            transfer stream (timed; the compute stream waits for it, even
+            when nothing loads or a move raises); updates the resident
+            set.
         Exceptions: ValueError if window names an unknown dojo;
             torch.OutOfMemoryError from a move.
 
@@ -309,15 +349,64 @@ class StageManager:
         trainer lets it end the run.
         """
         needed = self._units.units_of(window)
+        loading = needed - self._resident
 
-        # A resident unit the window replaces (another slice) goes before any load
-        staying = _not_replaced(self._resident, needed)
-        self._move(self._resident - staying, StageTier.PINNED)
+        # On the transfer stream as one boundary, the compute stream waiting on it
+        with self._stream.copying(TransferKind.BOUNDARY, self._units.bytes_of(loading)):
+            # A resident unit the window replaces (another slice) goes before any load
+            staying = _not_replaced(self._resident, needed)
+            self._move(self._resident - staying, StageTier.PINNED)
 
-        # Keep what fits beside the window; else bench everything outside it
-        if self._fixed + self._units.bytes_of(staying | needed) > self._budget:
-            self._move(staying - needed, StageTier.PINNED)
-        self._move(needed - self._resident, StageTier.DEVICE)
+            # Keep what fits beside the window; else bench everything outside it
+            if self._fixed + self._units.bytes_of(staying | needed) > self._budget:
+                self._move(staying - needed, StageTier.PINNED)
+            self._move(needed - self._resident, StageTier.DEVICE)
+
+    def stage_ahead(self, window: StageWindow) -> None:
+        """Copy window's missing units into the budget's spare bytes, not
+        entering it: each unit whose place is not resident (another slice
+        of a resident place waits for enter), in a fixed order, if it fits
+        beside everything resident. Loads only (never benches, so it never
+        reads device memory); the compute stream does not wait for it
+        until the next enter, so nothing may touch a staged unit on the
+        compute stream before then (round end's transfers() drain, which
+        synchronizes, comes before head resets). A no-op without
+        stage_ahead.
+
+        Inputs: window (of built dojos).
+        Output: none.
+        Side effects: copies on the transfer stream (an AHEAD batch, timed
+            when anything is copied); the resident set.
+        Exceptions: ValueError for an unknown dojo (with stage_ahead on);
+            torch.OutOfMemoryError from a move.
+
+        Example:
+            >>> stage.stage_ahead(next_validation_window)
+        """
+        if not self._stages_ahead:
+            return
+        chosen = self._spare_units(window)
+        if not chosen:
+            return
+
+        # The chosen units, on the transfer stream, as one batch ahead
+        with self._stream.copying(TransferKind.AHEAD, self._units.bytes_of(chosen)):
+            self._move(chosen, StageTier.DEVICE)
+
+    def transfers(self) -> list[TransferTiming]:
+        """The batches of copies since the last call (boundaries and
+        staging ahead), oldest first; for the round's log.
+
+        Inputs: none. Output: list of TransferTiming.
+        Side effects: drains them; may synchronize the device (call where
+            the trainer already reads it, such as round end).
+        Exceptions: none.
+
+        Example:
+            >>> stage.transfers()[0].kind
+            <TransferKind.BOUNDARY: 'boundary'>
+        """
+        return self._stream.timings()
 
     def planned_bytes(self, window: StageWindow) -> int:
         """The device bytes window plans for: the fixed part plus every
@@ -406,7 +495,64 @@ class StageManager:
             return None
         self.enter(result)
         state.current = result
+        self._stage_upcoming(state)
         return result
+
+    def _stage_upcoming(self, state: _OpenPhase) -> None:
+        """Stage the policy's upcoming window (StagingPolicy.upcoming_window)
+        when stage_ahead is on and it differs from the current one.
+
+        A guess that raises (a ValueError from the copied policy) stages
+        nothing: it is logged, never the run's end.
+
+        Private helper - consumers are open_phase and _consulted.
+        Inputs: state (its current window entered). Output: none.
+        Side effects: as stage_ahead; may log. Exceptions: as stage_ahead.
+        """
+        if not self._stages_ahead:
+            return
+        try:
+            upcoming = state.policy.upcoming_window(self._view_of(state))
+        except ValueError:
+            logger.warning("no window to stage ahead: the guess failed", exc_info=True)
+            return
+        if upcoming is not None and upcoming != state.current:
+            self.stage_ahead(upcoming)
+
+    def _spare_units(self, window: StageWindow) -> frozenset[StageUnit]:
+        """window's units whose places are not resident and that fit, one
+        by one in a fixed order (dojos in config order, then deck tables),
+        beside everything resident and those chosen before them.
+
+        Private helper - single caller is stage_ahead.
+        Inputs: window. Output: frozenset (possibly empty).
+        Side effects: none. Exceptions: ValueError for an unknown dojo.
+        """
+        result: set[StageUnit] = set()
+        places = {unit.place() for unit in self._resident}
+        used = self._fixed + self._units.bytes_of(self._resident)
+
+        # Each missing unit in order, kept when it fits beside the rest
+        for unit in sorted(self._units.units_of(window), key=self._unit_order):
+            if unit.place() in places:
+                continue
+            size = self._units.bytes_of((unit,))
+            if used + size <= self._budget:
+                result.add(unit)
+                used += size
+        return frozenset(result)
+
+    def _unit_order(self, unit: StageUnit) -> tuple[int, str]:
+        """unit's place in staging order: dojos' units in config order (by
+        part), then deck tables by label.
+
+        Private helper - single caller is _spare_units.
+        Inputs: unit. Output: a sort key. Side effects: none.
+        Exceptions: none.
+        """
+        if isinstance(unit, DeckTableUnit):
+            return (len(self._dojos), unit.source.label())
+        return (list(self._dojos).index(unit.dojo), unit.place().part.value)
 
     def _first_view(self, phase: Phase, held_out: frozenset[str]) -> StagingView:
         """The view of a phase's first consultation: no current window,
@@ -548,7 +694,8 @@ class StageManager:
         slices passed when moving to DEVICE; its head's optimizer state
         following), each deck table on its own.
 
-        Private helper - single caller is enter (three times).
+        Private helper - consumers are enter (three times) and
+        stage_ahead.
         Inputs: units, tier. Output: none.
         Side effects: moves; head optimizer state; the resident set, after
             each completed move.

@@ -34,7 +34,11 @@ from src.training.resident.scoring import (
     sum_of,
 )
 from src.training.resident.stage_manager import StageManager
-from src.training.resident.stage_windows import TrainingWindow, ValidationWindow
+from src.training.resident.stage_windows import (
+    StageWindow,
+    TrainingWindow,
+    ValidationWindow,
+)
 from src.training.resident.staging_spec import SweepSpec
 
 logger = logging.getLogger(__name__)
@@ -185,7 +189,8 @@ class RoundValidation:
         Inputs: phase (its name), dojos (the phase's diet and the held-out
             dojos), resident (resident_losses' this round).
         Output: SweepLosses.
-        Side effects: moves units (enter); model and heads to eval mode;
+        Side effects: moves units (enter; each next window staged ahead,
+            StageManager.stage_ahead); model and heads to eval mode;
             device reads; logs.
         Exceptions: torch.OutOfMemoryError from a move; ValueError as
             StageManager.sweep_windows.
@@ -199,10 +204,12 @@ class RoundValidation:
         stage = self._stage
         self._set_eval_modes()
 
-        # Each validation window in turn, each dojo's cut in it scored
+        # Each validation window in turn (the next one staged ahead), its cuts scored
         ranges = {name: self._stops[name].ranges() for name in dojos}
-        for validation_window in stage.sweep_windows(ranges):
+        windows = stage.sweep_windows(ranges)
+        for validation_window, after in _with_next(windows, stage.training_window):
             stage.enter(validation_window)
+            stage.stage_ahead(after)
             for name in self._in_config_order(validation_window.validated - failed):
                 cut = self._cut_of(validation_window, name)
                 sums = self._summed(phase, name, cut.length)
@@ -334,3 +341,17 @@ def _sweep_stops_of(
             f"VALIDATION subset ({subset_stop} examples); a sweep scores the subset"
         )
     return _SweepStops(subset_stop, sweep_stop)
+
+
+def _with_next(
+    windows: tuple[ValidationWindow, ...], last: TrainingWindow
+) -> list[tuple[ValidationWindow, StageWindow]]:
+    """Each window paired with the one entered after it (last after the
+    final one).
+
+    Private helper - single caller is RoundValidation.swept_losses.
+    Inputs: windows, last. Output: list of pairs. Side effects: none.
+    Exceptions: none.
+    """
+    following: list[StageWindow] = [*windows[1:], last]
+    return list(zip(windows, following))

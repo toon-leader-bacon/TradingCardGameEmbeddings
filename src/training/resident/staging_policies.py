@@ -10,8 +10,11 @@ variants multiply independently, split the policy into a window trigger
 and a window selection (Bridge), not before.
 """
 
+import copy
 import logging
-from dataclasses import dataclass
+import math
+from dataclasses import dataclass, replace
+from types import MappingProxyType
 from typing import Callable, Mapping, Protocol
 
 from src.dojos.resident.stage_tier import ExampleSlice
@@ -98,6 +101,24 @@ class StagingPolicy(Protocol):
         """
         ...
 
+    def upcoming_window(self, view: StagingView) -> TrainingWindow | None:
+        """The window next_window is expected to choose at the next change,
+        as far as the policy can tell now (a guess: what to stage ahead,
+        never a commitment).
+
+        Inputs: view (view.current not None: within a phase).
+        Output: TrainingWindow, or None when no change is expected.
+        Side effects: none (the policy's bookkeeping is untouched; no
+            log line).
+        Exceptions: ValueError when the guessed consultation finds no
+            window (the caller treats it as no guess).
+
+        Example:
+            >>> policy.upcoming_window(view)
+            TrainingWindow(trained=frozenset({'b'}), scored=frozenset())
+        """
+        ...
+
 
 class FixedWindow:
     """Every diet dojo and held-out dojo in one window for the whole
@@ -132,6 +153,15 @@ class FixedWindow:
         result = TrainingWindow(frozenset(view.diet), view.held_out)
         _require_fits(view, result)
         return result
+
+    def upcoming_window(self, view: StagingView) -> TrainingWindow | None:
+        """See StagingPolicy: None (the window never changes).
+
+        Example:
+            >>> FixedWindow().upcoming_window(view) is None
+            True
+        """
+        return None
 
 
 class _Whole:
@@ -201,6 +231,8 @@ class ExhaustionRotation:
         self._queue: list[str] = []
         self._progress: dict[str, _Progress] = {}
         self._last_candidates: tuple[str, ...] = ()
+        # Whether a short slice is logged (not on a guess's copy)
+        self._warns = True
 
     def lone_window(self, view: StagingView, dojo: str) -> TrainingWindow:
         """See StagingPolicy: dojo as its first min_slice_examples
@@ -261,6 +293,70 @@ class ExhaustionRotation:
         self._requeue(view, view.current.trained.difference(kept))
         result = self._packed(view, kept, view.current, spent)
         return None if result == view.current else result
+
+    def upcoming_window(self, view: StagingView) -> TrainingWindow | None:
+        """See StagingPolicy: the window a silent copy of this policy
+        chooses once the trained dojo nearest its change (exhaustion, or a
+        spent slice) has drawn the rest of its examples, every other count
+        as now. A guess: it ignores the diet's shares, so with uneven
+        weights another dojo may change first.
+
+        Example:
+            >>> rotation.upcoming_window(view)
+            TrainingWindow(trained=frozenset({'b'}), scored=frozenset())
+        """
+        # The trained dojo with the fewest draws left before a change
+        current = view.current
+        if current is None:
+            return None
+        nearest, remaining = self._nearest_change(view, current)
+
+        # A copy consulted as if those draws were made (this policy untouched)
+        drawn = dict(view.drawn)
+        drawn[nearest] += remaining
+        future = replace(view, drawn=MappingProxyType(drawn))
+        return self._silent_copy().next_window(future)
+
+    def _silent_copy(self) -> "ExhaustionRotation":
+        """A copy with its own queue and marks (Prototype), logging no
+        short-slice warning: consulting it leaves this policy as it was.
+
+        Private helper - single caller is upcoming_window.
+        Inputs: none. Output: ExhaustionRotation. Side effects: none.
+        Exceptions: none.
+        """
+        result = copy.copy(self)
+        result._queue = list(self._queue)
+        result._progress = {
+            name: replace(marks) for name, marks in self._progress.items()
+        }
+        result._warns = False
+        return result
+
+    def _nearest_change(
+        self, view: StagingView, window: TrainingWindow
+    ) -> tuple[str, int]:
+        """The trained dojo of window with the fewest draws left before it
+        is exhausted or its slice is spent, and that many draws (>= 0).
+
+        Private helper - single caller is upcoming_window.
+        Inputs: view, window. Output: (dojo, draws). Side effects: none.
+        Exceptions: none.
+        """
+        # The same forms _exhausted and _spent_slices compare (no rounding gap)
+        left: dict[str, float] = {}
+        for name in window.trained:
+            since = view.drawn[name] - self._progress[name].entered_at
+            left[name] = self._passes * view.train_examples[name] - since
+        for named in window.train_slices:
+            since = view.drawn[named.dojo] - self._progress[named.dojo].slice_entered_at
+            slice_left = self._passes * named.example_slice.length - since
+            left[named.dojo] = min(left[named.dojo], slice_left)
+
+        # The fewest left first; ties in diet order
+        order = {name: index for index, name in enumerate(view.diet)}
+        nearest = min(left, key=lambda name: (left[name], order[name]))
+        return nearest, max(0, math.ceil(left[nearest]))
 
     def _exhausted(self, view: StagingView, window: TrainingWindow) -> frozenset[str]:
         """The trained dojos of window that drew passes x their TRAIN
@@ -424,7 +520,7 @@ class ExhaustionRotation:
         low = longest_fitting_length(lowest, longest, fits)
         if low is None:
             return None
-        if low < shortest:
+        if low < shortest and self._warns:
             logger.warning(
                 "dojo %r trains alone on %d examples, under min_slice_examples "
                 "(%d): its slice from %d holds heavier examples",

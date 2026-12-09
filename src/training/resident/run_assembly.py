@@ -63,6 +63,7 @@ from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
 from src.training.resident.stage_manager import StageManager
+from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
@@ -477,6 +478,8 @@ def _trainer_parts(
         deck_tables,
         config.staging.policy,
         config.plan.eval_examples_per_dojo,
+        stream=transfer_stream_for(tables.device),
+        stage_ahead=config.staging.stage_ahead,
     )
     for phase in config.plan.phases:
         stage.check_phase(phase, config.plan.held_out_dojos)

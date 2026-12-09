@@ -789,7 +789,8 @@ class ResidentTrainer:
             except Exception:
                 logger.warning("listener failed in on_round_end", exc_info=True)
 
-        # The residency record, then a fresh peak for the next round
+        # The round's copies, the residency record, then a fresh peak
+        self._log_transfers(report)
         on_cuda = self._device.type == "cuda"
         peak = torch.cuda.max_memory_allocated(self._device) if on_cuda else 0
         if on_cuda:
@@ -812,6 +813,29 @@ class ResidentTrainer:
                 logger.warning("listener failed in on_resident_round", exc_info=True)
         if on_cuda:
             torch.cuda.reset_peak_memory_stats(self._device)
+
+    def _log_transfers(self, report: RoundReport) -> None:
+        """One log line per batch of copies the round made
+        (StageManager.transfers: each boundary, each staging ahead): its
+        kind, GiB, copy milliseconds and the compute stream's stall.
+
+        Private helper - single caller is _notify.
+        Inputs: report (its phase and round, for the line).
+        Output: none. Side effects: drains the StageManager's timings
+            (may synchronize: round end already has); logs.
+        Exceptions: none.
+        """
+        for timing in self._parts.stage.transfers():
+            logger.info(
+                "[%s] round %d transfer (%s): %.3f GiB in %.1f ms, compute "
+                "stalled %.1f ms",
+                report.phase,
+                report.round_index,
+                timing.kind.value,
+                timing.planned_bytes / _GIB,
+                timing.seconds * 1000,
+                timing.stall_seconds * 1000,
+            )
 
     def _log_vram_peak(
         self, state: _PhaseState, report: RoundReport, peak_allocated: int

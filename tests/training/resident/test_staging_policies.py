@@ -256,6 +256,51 @@ class TestSlices:
         assert policy.next_window(_view(None, sizes=self.SIZES)) == _window("a")
 
 
+class TestUpcomingWindow:
+    def test_a_fixed_window_expects_no_change(self) -> None:
+        assert FixedWindow().upcoming_window(_view(_window(*DIET))) is None
+
+    def test_the_rotation_guesses_the_nearest_dojo_leaves(self) -> None:
+        policy = ExhaustionRotation(ExhaustionRotationSpec())
+        policy.next_window(_view(None))
+        view = _view(_window("a", "b"), drawn={"a": 30, "b": 90})
+
+        # b has 10 draws left, a 70: b leaves, c fills in
+        assert policy.upcoming_window(view) == _window("a", "c")
+
+    def test_the_guess_leaves_the_policy_as_it_was(self) -> None:
+        policy = ExhaustionRotation(ExhaustionRotationSpec())
+        policy.next_window(_view(None))
+        policy.upcoming_window(_view(_window("a", "b"), drawn={"b": 90}))
+
+        # The real change: a leaves first, and the queue is still c, d
+        view = _view(_window("a", "b"), drawn={"a": 100, "b": 90})
+        assert policy.next_window(view) == _window("b", "c")
+
+    def test_a_spent_slice_is_a_change(self) -> None:
+        policy = ExhaustionRotation(ExhaustionRotationSpec(1.0, 10))
+        view = _view(None, budget=SIZE // 2)
+        first = policy.next_window(view)
+        assert first == _sliced("a", 0, 50)
+
+        later = _view(first, drawn={"a": 45}, budget=SIZE // 2)
+        assert policy.upcoming_window(later) == _sliced("a", 50, 100)
+
+    def test_the_guess_logs_no_short_slice(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # Only 50 of the 60 examples min_slice_examples asks for fit
+        policy = ExhaustionRotation(ExhaustionRotationSpec(1.0, 60))
+        first = policy.next_window(_view(None, budget=SIZE // 2))
+        assert first == _sliced("a", 0, 50)
+        assert "under min_slice_examples" in caplog.text
+        caplog.clear()
+
+        view = _view(first, drawn={"a": 49}, budget=SIZE // 2)
+        assert policy.upcoming_window(view) == _sliced("a", 50, 100)
+        assert "under min_slice_examples" not in caplog.text
+
+
 class TestStagingPolicyOf:
     def test_one_policy_per_spec_kind_and_fresh_each_call(self) -> None:
         assert isinstance(staging_policy_of(FixedWindowSpec()), FixedWindow)

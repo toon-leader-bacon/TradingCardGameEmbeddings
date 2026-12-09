@@ -72,7 +72,11 @@ class SweepSpec:
 
 @dataclass(frozen=True)
 class StagingSpec:
-    """policy: to the StageManager. sweep: to the trainer."""
+    """policy: to the StageManager. sweep: to the trainer. stage_ahead:
+    whether the StageManager copies the window it expects next (the
+    policy's upcoming window; a sweep's next validation window) into the
+    budget's spare bytes while the current one runs."""
 
     policy: StagingPolicySpec = field(default_factory=FixedWindowSpec)
     sweep: SweepSpec = field(default_factory=SweepSpec)
+    stage_ahead: bool = True

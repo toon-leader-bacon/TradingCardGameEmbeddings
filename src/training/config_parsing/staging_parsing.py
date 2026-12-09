@@ -7,6 +7,7 @@ staging:                                # optional; these are the defaults
   sweep:
     every_rounds: 1
     examples_per_dojo: null             # null: the whole VALIDATION tables
+  stage_ahead: true                     # stage the expected next window ahead
 """
 
 from typing import Callable
@@ -42,8 +43,9 @@ def parse_staging(section: ConfigSection) -> StagingSpec:
     if section.has("policy"):
         policy = parse_by_kind(section.required_section("policy"), _POLICY_PARSERS)
     sweep = _parse_sweep(section.optional_section("sweep"))
+    stage_ahead = section.optional("stage_ahead", bool, StagingSpec.stage_ahead)
     section.reject_unread_keys()
-    return StagingSpec(policy, sweep)
+    return StagingSpec(policy, sweep, stage_ahead)
 
 
 def _parse_sweep(section: ConfigSection) -> SweepSpec:

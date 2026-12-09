@@ -47,6 +47,7 @@ class _Stage:
         self._subset = subset
         self._piece = piece
         self.entered: list[StageWindow] = []
+        self.staged: list[StageWindow] = []
 
     def validation_subset_of(self, dojo: str) -> ExampleSlice | None:
         return None if self._subset >= COUNT else ExampleSlice(0, self._subset)
@@ -65,6 +66,9 @@ class _Stage:
 
     def enter(self, window: StageWindow) -> None:
         self.entered.append(window)
+
+    def stage_ahead(self, window: StageWindow) -> None:
+        self.staged.append(window)
 
     @property
     def training_window(self) -> TrainingWindow:
@@ -164,6 +168,14 @@ class TestSweptLosses:
         validation, stage = _validation()
         validation.swept_losses("p", frozenset({"a"}), {})
         assert stage.entered[-1] == TRAINING
+
+    def test_each_window_stages_the_next_ahead(self) -> None:
+        validation, stage = _validation()
+
+        validation.swept_losses("p", frozenset({"a"}), {})
+
+        # Each sweep window staged the one entered after it, the last training
+        assert stage.staged == stage.entered[1:]
 
     def test_the_resident_loss_is_the_subset_the_sweep_scores(self) -> None:
         validation, stage = _validation(piece=COUNT)
