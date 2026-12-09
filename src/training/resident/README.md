@@ -74,6 +74,9 @@ deck tables (step 5 of `plans/resident_training.md`).
   every part, the held-out dojos with scoring tables and head; refused
   when nothing is trained or a dojo is in both. `ValidationWindow(
   validated)`: scoring tables and heads only; refused when empty.
+  A training window may name `train_slices` (`DojoSlice(dojo,
+  train_slice)`: a trained dojo's TRAIN tables as an `ExampleSlice`, at
+  most one each; `slice_of(dojo)`); scoring tables and heads stay whole.
   `StageWindow` is either. Their examples never share a batch (training
   runs in train mode, with dropout).
 - `stage_units.py`: the units. `DojoUnit(dojo, DojoPart)`, each dojo's
@@ -82,17 +85,25 @@ deck tables (step 5 of `plans/resident_training.md`).
   sized from `footprint()`; `DeckTableUnit(source)`, each shared deck
   table (`DeckTable.nbytes()`), resident whenever a dojo of the window
   reads it, counted once however many do. `UnitCatalog(dojos, heads,
-  deck_tables)` holds their sizes; `units_of(window)` and `bytes_of(units)`.
+  deck_tables)` holds their sizes and each dojo's TRAIN count
+  (`train_examples()`); `units_of(window)` and `bytes_of(units)`. A
+  sliced TRAIN unit is a `SlicedTrainUnit(dojo, train_slice)`, sized by
+  the dojo's `train_slice_bytes` (a slice of every example is the whole
+  unit). Every unit has a `place()`: a sliced unit's is its dojo's whole
+  TRAIN unit, so two slices of one dojo share it.
   It refuses a dojo not registered with the head optimizers, a footprint
   whose head disagrees with the registration, a dojo reading a deck table
   not in `deck_tables`, and a table no dojo reports reading.
 - `staging_spec.py`: the `staging:` section's specs.
   `StagingPolicySpec = FixedWindowSpec() | ExhaustionRotationSpec(passes
-  > 0)`; `SweepSpec(every_rounds >= 1, examples_per_dojo >= 1 | None)`
-  (None: the whole VALIDATION tables); `StagingSpec(policy, sweep)`.
+  > 0, min_slice_examples >= 1 = 1024, fill_with_slices = False)`;
+  `SweepSpec(every_rounds >= 1, examples_per_dojo >= 1 | None)` (None:
+  the whole VALIDATION tables); `StagingSpec(policy, sweep)`.
 - `staging_policies.py`: which training window a phase trains in
   (Strategy). `StagingPolicy.next_window(view) -> TrainingWindow | None`
-  (None: keep the current), over a host-only `StagingView` (budget,
+  (None: keep the current) and `lone_window(view, dojo)` (the smallest
+  window it would train a dojo in, what assembly checks), over a
+  host-only `StagingView` (budget,
   current window, the phase's diet and candidates in phase order,
   held-out dojos, each diet dojo's TRAIN examples drawn this phase and
   its TRAIN example count, `planned_bytes`), so consulting it every step
@@ -105,15 +116,26 @@ deck tables (step 5 of `plans/resident_training.md`).
   replacement: passes' worth, not a cover). When one is exhausted or the
   candidates change, the window keeps its unexhausted candidates, the
   others rejoin the queue's end, and the queue's front fills in; a dojo
-  re-picked restarts its count. `staging_policy_of(spec)`: a fresh policy.
+  re-picked restarts its count. A dojo that does not fit whole enters
+  as a slice when it would train alone (or any dojo, with
+  `fill_with_slices`): the longest slice of its fixed TRAIN order that
+  fits, from its cursor (where its last slice stopped, wrapping; kept
+  across its entries in the phase), at least `min_slice_examples` or the
+  rest of the order, never every example. A slice is spent after
+  `passes` x its examples; the dojo's next slice replaces it in place.
+  Slice bytes depend on the examples (ragged tables), so a later slice
+  can be heavier than the first: a dojo training alone then takes a
+  shorter slice than the minimum, with a warning.
+  `staging_policy_of(spec)`: a fresh policy.
 - `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
   heads, deck_tables, staging)` keeps the device within a VRAM budget.
   Always resident and not units: X, the model, the encoder optimizer and
   an activation reserve (`fixed_bytes`; refused at construction if over
   budget); every other byte is a unit (`UnitCatalog`).
-  `check_phase(phase, held_out)` (at assembly) refuses a diet dojo that
-  cannot train alone beside the held-out dojos (so every dojo's scoring
-  parts also fit alone) and a first window the policy refuses
+  `check_phase(phase, held_out)` (at assembly) refuses a diet dojo whose
+  policy `lone_window` (alone beside the held-out dojos, as the
+  policy's shortest slice) does not fit (so every dojo's scoring parts
+  also fit alone) and a first window the policy refuses
   (`FixedWindow`: the whole phase). `open_phase` builds the phase's
   fresh policy and enters its first window; `record_step(dojo,
   examples)` after every step and `set_candidates(candidates)` at round
@@ -124,11 +146,16 @@ deck tables (step 5 of `plans/resident_training.md`).
   validation windows that fit, not entered. `enter(window)` loads the
   window's missing units, keeping units outside it when everything fits;
   otherwise it benches every unit outside it, across all dojos, before
-  loading any. A moved head's optimizer state follows it; the resident
-  set follows each completed move, so `tiers()` stays true after a
-  failed one. `planned_bytes(window)` (the fixed part and the window's
-  units: what the budget is checked against), `resident_bytes()` (the
-  fixed part and every unit on the device), `budget_bytes`.
+  loading any. A TRAIN unit resident as another slice than the window's
+  is dropped before anything loads (the pinned copy stays; so do its
+  dojo's head and scoring tables), so the device never holds two slices
+  of one dojo. A moved head's optimizer state follows it; the resident
+  set follows each completed move, so `tiers()` (keyed by place: a
+  sliced TRAIN unit shows as its whole unit; the round's windows name
+  the slice) stays true after a failed one. `planned_bytes(window)` (the
+  fixed part and the window's units: what the budget is checked
+  against), `resident_bytes()` (the fixed part and every unit on the
+  device), `budget_bytes`.
 - `round_validation.py`: `RoundValidation(model, dojos, stage, scorer,
   ValidationSettings(seed, subset_examples, sweep))`, VALIDATION at
   round end (eval mode, no gradients, each dojo's fixed `scoring_draws`;

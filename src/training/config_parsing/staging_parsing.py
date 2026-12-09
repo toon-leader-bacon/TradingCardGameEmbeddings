@@ -1,7 +1,9 @@
 """The resident run config's optional `staging:` section -> StagingSpec.
 
 staging:                                # optional; these are the defaults
-  policy: {kind: fixed}                 # or {kind: exhaustion_rotation, passes: 2}
+  policy: {kind: fixed}                 # or {kind: exhaustion_rotation, passes: 2,
+                                        #   min_slice_examples: 1024,
+                                        #   fill_with_slices: false}
   sweep:
     every_rounds: 1
     examples_per_dojo: null             # null: the whole VALIDATION tables
@@ -63,14 +65,27 @@ def _parse_sweep(section: ConfigSection) -> SweepSpec:
 
 
 def _parse_exhaustion_rotation(section: ConfigSection) -> ExhaustionRotationSpec:
-    """`{kind: exhaustion_rotation, passes}` -> ExhaustionRotationSpec
-    (passes defaults to 1.0; an int is read as a float).
+    """`{kind: exhaustion_rotation, passes, min_slice_examples,
+    fill_with_slices}` -> ExhaustionRotationSpec (each defaults as the
+    spec's; an int passes is read as a float).
 
     Private helper - consumer is _POLICY_PARSERS.
     Inputs: section (kind read). Output: ExhaustionRotationSpec.
-    Side effects: marks keys read. Exceptions: ValueError for passes <= 0.
+    Side effects: marks keys read.
+    Exceptions: ValueError for an out-of-range value, named at section.
     """
-    return ExhaustionRotationSpec(section.optional("passes", float, 1.0))
+    defaults = ExhaustionRotationSpec()
+    passes = section.optional("passes", float, defaults.passes)
+    min_slice_examples = section.optional(
+        "min_slice_examples", int, defaults.min_slice_examples
+    )
+    fill_with_slices = section.optional(
+        "fill_with_slices", bool, defaults.fill_with_slices
+    )
+    return construct_at(
+        section.where,
+        lambda: ExhaustionRotationSpec(passes, min_slice_examples, fill_with_slices),
+    )
 
 
 # Each policy kind's parser (parse_by_kind refuses unread keys)

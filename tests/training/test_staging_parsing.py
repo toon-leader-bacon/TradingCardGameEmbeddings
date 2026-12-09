@@ -32,6 +32,16 @@ class TestParse:
         default = {"policy": {"kind": "exhaustion_rotation"}}
         assert _parsed(default).policy == ExhaustionRotationSpec(1.0)
 
+    def test_a_rotation_reads_its_slice_knobs(self) -> None:
+        raw = {
+            "policy": {
+                "kind": "exhaustion_rotation",
+                "min_slice_examples": 64,
+                "fill_with_slices": True,
+            }
+        }
+        assert _parsed(raw).policy == ExhaustionRotationSpec(1.0, 64, True)
+
     @pytest.mark.parametrize("cap", [None, 65536])
     def test_the_sweep(self, cap: int | None) -> None:
         raw = {"sweep": {"every_rounds": 5, "examples_per_dojo": cap}}
@@ -59,6 +69,10 @@ class TestRefuse:
         "raw, message",
         [
             ({"policy": {"kind": "exhaustion_rotation", "passes": 0}}, "passes"),
+            (
+                {"policy": {"kind": "exhaustion_rotation", "min_slice_examples": 0}},
+                "min_slice_examples",
+            ),
             ({"sweep": {"every_rounds": 0}}, "staging.sweep: every_rounds"),
             ({"sweep": {"examples_per_dojo": 0}}, "examples_per_dojo"),
             ({"sweep": {"examples_per_dojo": "all"}}, "must be int"),

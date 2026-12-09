@@ -15,7 +15,10 @@ fit, first-fit in config order (mechanism, not policy).
 At a boundary the window's units must be resident. A unit outside the
 window stays where it is unless the window does not fit beside the units
 already resident; then every unit outside the window is benched before
-any of the window's load.
+any of the window's load. A dojo's TRAIN tables resident as another
+slice than the window's are dropped before anything loads (a cheap drop:
+the pinned copy stays; its head and scoring tables stay too), so the
+device never holds both slices.
 """
 
 from dataclasses import dataclass
@@ -23,15 +26,15 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from src.dojos.resident.resident_dojo import ResidentDojo
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
-from src.schema.splits import Split
 from src.training.plan import Phase
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.stage_units import (
     DeckTableUnit,
     DojoUnit,
+    SlicedTrainUnit,
     StageUnit,
     UnitCatalog,
 )
@@ -107,18 +110,16 @@ class StageManager:
         self._deck_tables = deck_tables
         self._staging = staging
         self._units = UnitCatalog(dojos, heads, deck_tables)
-        self._train_examples = {
-            name: dojo.example_count(Split.TRAIN) for name, dojo in dojos.items()
-        }
         self._resident: frozenset[StageUnit] = frozenset()
         self._phase: _OpenPhase | None = None
 
     def check_phase(self, phase: Phase, held_out: frozenset[str]) -> None:
-        """Assembly's refusals for one phase: each diet dojo must fit
-        alone in a training window beside the held-out dojos (so every
-        dojo's scoring parts fit alone in a validation window too: they
-        are a subset), and the policy's first window must fit
-        (FixedWindow: the whole phase).
+        """Assembly's refusals for one phase: each diet dojo's lone window
+        (StagingPolicy.lone_window: alone beside the held-out dojos, as
+        the policy's shortest slice) must fit (so every dojo's scoring
+        parts fit alone in a validation window too: they are a subset),
+        and the policy's first window must fit (FixedWindow: the whole
+        phase).
 
         Inputs: phase, held_out (the plan's held_out_dojos).
         Output: none. Side effects: none (the policy consulted is a
@@ -129,13 +130,15 @@ class StageManager:
         Example:
             >>> stage.check_phase(plan.phases[0], plan.held_out_dojos)
         """
+        view = self._first_view(phase, held_out)
+        policy = staging_policy_of(self._staging)
+
         # Each diet dojo trains alone beside the held-out dojos
         for name in phase.dojo_names:
-            self._require_fits(TrainingWindow(frozenset({name}), held_out), phase)
+            self._require_fits(policy.lone_window(view, name), phase)
 
         # The policy's first window (FixedWindow refuses a phase that does not fit)
-        view = self._first_view(phase, held_out)
-        staging_policy_of(self._staging).next_window(view)
+        policy.next_window(view)
 
     def open_phase(self, phase: Phase, held_out: frozenset[str]) -> TrainingWindow:
         """Start phase: a fresh policy, every dojo a candidate, the drawn
@@ -242,11 +245,12 @@ class StageManager:
         return tuple(ValidationWindow(names) for names in packed)
 
     def enter(self, window: StageWindow) -> None:
-        """Make window resident. When its units fit beside those already
-        resident, only the missing ones load; otherwise every unit
-        outside window is benched first (across all dojos, freeing the
-        device), then the missing ones load. A moved head's optimizer
-        state follows it.
+        """Make window resident. A dojo's TRAIN tables resident as another
+        slice than window's are dropped first. When window's units fit
+        beside those still resident, only the missing ones load;
+        otherwise every unit outside window is benched first (across all
+        dojos, freeing the device), then the missing ones load. A moved
+        head's optimizer state follows it.
 
         Inputs: window.
         Output: none.
@@ -267,11 +271,14 @@ class StageManager:
         trainer lets it end the run.
         """
         needed = self._units.units_of(window)
-        resident = self._resident
+
+        # A resident unit the window replaces (another slice) goes before any load
+        staying = _not_replaced(self._resident, needed)
+        self._move(self._resident - staying, StageTier.PINNED)
 
         # Keep what fits beside the window; else bench everything outside it
-        if self._fixed + self._units.bytes_of(resident | needed) > self._budget:
-            self._move(resident - needed, StageTier.PINNED)
+        if self._fixed + self._units.bytes_of(staying | needed) > self._budget:
+            self._move(staying - needed, StageTier.PINNED)
         self._move(needed - self._resident, StageTier.DEVICE)
 
     def planned_bytes(self, window: StageWindow) -> int:
@@ -304,7 +311,9 @@ class StageManager:
         return self._fixed + self._units.bytes_of(self._resident)
 
     def tiers(self) -> Mapping[StageUnit, StageTier]:
-        """Where every unit is now (for the round record).
+        """Where every place is now (for the round record), keyed by the
+        whole unit: a TRAIN unit resident as a slice is DEVICE (the round
+        record's windows name the slice).
 
         Inputs: none. Output: Mapping (a copy). Side effects: none.
         Exceptions: none.
@@ -313,8 +322,9 @@ class StageManager:
             >>> stage.tiers()[DojoUnit("decks.mtg", DojoPart.TRAIN_TABLES)]
             <StageTier.DEVICE: 'device'>
         """
+        resident = {unit.place() for unit in self._resident}
         return {
-            unit: StageTier.DEVICE if unit in self._resident else StageTier.PINNED
+            unit: StageTier.DEVICE if unit in resident else StageTier.PINNED
             for unit in self._units.units()
         }
 
@@ -375,7 +385,7 @@ class StageManager:
             candidates=phase.dojo_names,
             held_out=held_out,
             drawn=MappingProxyType({name: 0 for name in phase.dojo_names}),
-            train_examples=MappingProxyType(self._train_examples),
+            train_examples=MappingProxyType(self._units.train_examples()),
             planned_bytes=self.planned_bytes,
         )
 
@@ -394,7 +404,7 @@ class StageManager:
             candidates=state.candidates,
             held_out=state.held_out,
             drawn=MappingProxyType(state.drawn),
-            train_examples=MappingProxyType(self._train_examples),
+            train_examples=MappingProxyType(self._units.train_examples()),
             planned_bytes=self.planned_bytes,
         )
 
@@ -438,10 +448,11 @@ class StageManager:
         )
 
     def _move(self, units: frozenset[StageUnit], tier: StageTier) -> None:
-        """Move units to tier: each dojo's parts in one move_to (its head's
-        optimizer state following), each deck table on its own.
+        """Move units to tier: each dojo's parts in one move_to (its TRAIN
+        slice passed when moving to DEVICE; its head's optimizer state
+        following), each deck table on its own.
 
-        Private helper - single caller is enter.
+        Private helper - single caller is enter (three times).
         Inputs: units, tier. Output: none.
         Side effects: moves; head optimizer state; the resident set, after
             each completed move.
@@ -449,17 +460,18 @@ class StageManager:
         """
         # Each dojo's moving parts in one call; a moved head takes its state along
         for name, dojo in self._dojos.items():
-            parts = frozenset(
-                unit.part
+            moving = frozenset(
+                unit
                 for unit in units
-                if isinstance(unit, DojoUnit) and unit.dojo == name
+                if isinstance(unit, (DojoUnit, SlicedTrainUnit)) and unit.dojo == name
             )
-            if not parts:
+            if not moving:
                 continue
-            dojo.move_to(tier, parts)
+            parts = frozenset(unit.place().part for unit in moving)
+            dojo.move_to(tier, parts, _train_slice_of(moving, tier))
             if DojoPart.HEAD in parts:
                 self._heads.move_state_with_head(name)
-            self._record_moved(frozenset(DojoUnit(name, part) for part in parts), tier)
+            self._record_moved(moving, tier)
 
         # Each deck table on its own
         for unit in units:
@@ -468,7 +480,8 @@ class StageManager:
                 self._record_moved(frozenset({unit}), tier)
 
     def _record_moved(self, units: frozenset[StageUnit], tier: StageTier) -> None:
-        """Count units as on tier in the resident set.
+        """Count units as on tier in the resident set (enter dropped any
+        other slice of their places before loading them).
 
         Private helper - single caller is _move.
         Inputs: units (just moved), tier. Output: none.
@@ -498,3 +511,36 @@ def _require_fixed_fits(budget_bytes: int, fixed_bytes: int) -> None:
             f"optimizer, the activation reserve) exceeds the {budget_bytes} byte "
             "VRAM budget"
         )
+
+
+def _not_replaced(
+    resident: frozenset[StageUnit], incoming: frozenset[StageUnit]
+) -> frozenset[StageUnit]:
+    """resident less the units incoming replaces: those whose place
+    incoming holds another unit of (another slice).
+
+    Private helper - single caller is StageManager.enter.
+    Inputs: resident, incoming. Output: frozenset. Side effects: none.
+    Exceptions: none.
+    """
+    places = {unit.place(): unit for unit in incoming}
+    return frozenset(
+        unit for unit in resident if places.get(unit.place(), unit) == unit
+    )
+
+
+def _train_slice_of(
+    units: frozenset[DojoUnit | SlicedTrainUnit], tier: StageTier
+) -> ExampleSlice | None:
+    """The TRAIN slice units carry when moving to DEVICE; None otherwise.
+
+    Private helper - single caller is StageManager._move.
+    Inputs: units (one dojo's moving units), tier. Output: ExampleSlice
+        or None. Side effects: none. Exceptions: none.
+    """
+    if tier is not StageTier.DEVICE:
+        return None
+    for unit in units:
+        if isinstance(unit, SlicedTrainUnit):
+            return unit.train_slice
+    return None

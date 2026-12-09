@@ -17,18 +17,32 @@ class FixedWindowSpec:
 @dataclass(frozen=True)
 class ExhaustionRotationSpec:
     """Rotate dojos through windows that fit; a trained dojo leaves once it
-    has drawn passes x its TRAIN examples since it entered.
+    has drawn passes x its TRAIN examples since it entered. A dojo whose
+    TRAIN tables do not fit whole trains on slices of them, each replaced
+    after passes x its examples are drawn.
 
     passes: > 0 (fractions allowed).
+    min_slice_examples: >= 1, the shortest slice a dojo enters with (a
+        dojo's last slice before its order wraps may be shorter).
+    fill_with_slices: whether a dojo that does not fit whole beside the
+        window's others enters as a slice (otherwise only a dojo that
+        would train alone is sliced).
     """
 
     passes: float = 1.0
+    min_slice_examples: int = 1024
+    fill_with_slices: bool = False
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
-        Exceptions: ValueError if passes is not > 0."""
+        Exceptions: ValueError if passes is not > 0 or
+            min_slice_examples < 1."""
         if not self.passes > 0:
             raise ValueError(f"passes must be > 0, got {self.passes}")
+        if self.min_slice_examples < 1:
+            raise ValueError(
+                f"min_slice_examples must be >= 1, got {self.min_slice_examples}"
+            )
 
 
 StagingPolicySpec = FixedWindowSpec | ExhaustionRotationSpec

@@ -10,15 +10,19 @@ variants multiply independently, split the policy into a window trigger
 and a window selection (Bridge), not before.
 """
 
+import logging
 from dataclasses import dataclass
 from typing import Callable, Mapping, Protocol
 
-from src.training.resident.stage_windows import TrainingWindow
+from src.dojos.resident.stage_tier import ExampleSlice
+from src.training.resident.stage_windows import DojoSlice, TrainingWindow
 from src.training.resident.staging_spec import (
     ExhaustionRotationSpec,
     FixedWindowSpec,
     StagingPolicySpec,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, eq=False)
@@ -32,7 +36,8 @@ class StagingView:
     held_out: the plan's held-out dojos (every training window scores them).
     drawn: per diet dojo, the TRAIN examples it has drawn this phase (a
         running total, read-only; a policy marks where a dojo entered).
-    train_examples: per diet dojo, example_count(Split.TRAIN).
+    train_examples: per built dojo (diet, held-out and the rest),
+        example_count(Split.TRAIN).
     planned_bytes: the device bytes a training window plans for (the
         fixed part plus its units).
     """
@@ -61,6 +66,22 @@ class StagingView:
 class StagingPolicy(Protocol):
     """Chooses a phase's training windows."""
 
+    def lone_window(self, view: StagingView, dojo: str) -> TrainingWindow:
+        """The smallest window this policy would train dojo in: dojo
+        alone beside the held-out dojos, as the shortest slice the policy
+        uses (whole when it never slices). What assembly checks fits; for
+        ragged tables it is the first such slice, not the heaviest.
+
+        Inputs: view (its held-out dojos and TRAIN counts), dojo (a diet
+            dojo). Output: TrainingWindow. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> policy.lone_window(view, "decks.mtg").trained
+            frozenset({'decks.mtg'})
+        """
+        ...
+
     def next_window(self, view: StagingView) -> TrainingWindow | None:
         """The window to train in next.
 
@@ -80,7 +101,16 @@ class StagingPolicy(Protocol):
 class FixedWindow:
     """Every diet dojo and held-out dojo in one window for the whole
     phase. A saturated dojo stays resident, so its round-end validation
-    can reactivate it."""
+    can reactivate it. Never slices."""
+
+    def lone_window(self, view: StagingView, dojo: str) -> TrainingWindow:
+        """See StagingPolicy: dojo whole.
+
+        Example:
+            >>> FixedWindow().lone_window(view, "a").train_slices
+            frozenset()
+        """
+        return TrainingWindow(frozenset({dojo}), view.held_out)
 
     def next_window(self, view: StagingView) -> TrainingWindow | None:
         """The phase's one window at the first consultation, None after.
@@ -103,20 +133,60 @@ class FixedWindow:
         return result
 
 
+class _Whole:
+    """The admission of a dojo entering whole (the other case of
+    _Admission is the ExampleSlice it enters as)."""
+
+
+_WHOLE = _Whole()
+
+# How a dojo enters a window: whole, or as a slice
+_Admission = _Whole | ExampleSlice
+
+
+@dataclass
+class _Progress:
+    """One diet dojo's rotation marks (mutable: the policy's bookkeeping).
+
+    entered_at: its drawn total when it last entered. cursor: where its
+    next slice starts. slice_entered_at: its drawn total when its current
+    slice entered.
+    """
+
+    entered_at: int = 0
+    cursor: int = 0
+    slice_entered_at: int = 0
+
+
 class ExhaustionRotation:
     """Rotates candidates through windows that fit.
 
     A trained dojo is exhausted once it has drawn passes x its TRAIN
     examples since it entered (draws are with replacement: passes' worth
     of examples, not a guaranteed cover). The window changes when a
-    trained dojo is exhausted or the candidates change: the next window
-    keeps the unexhausted candidates, and fills from the waiting queue's
-    front, in order, until the next one would not fit. A dojo that leaves
-    joins the queue's end; its count restarts when it next enters.
+    trained dojo is exhausted, a slice is spent or the candidates change:
+    the next window keeps the unexhausted candidates (each with its slice;
+    a spent slice replaced by the dojo's next), and fills from the waiting
+    queue's front, in order, until the next one would not fit. A dojo that
+    leaves joins the queue's end; its count restarts when it next enters.
+
+    Slices: a dojo enters whole when it fits. Otherwise a dojo that would
+    train alone (or any, with fill_with_slices) enters as the longest
+    slice of its fixed TRAIN order that fits, from its cursor (where its
+    last slice stopped, wrapping to 0; kept across its entries within the
+    phase), at least min_slice_examples long or the rest of the order. A
+    slice is spent once passes x its examples are drawn since it entered;
+    the dojo's next slice replaces it wherever the dojo is (a kept dojo
+    whose next slice does not fit leaves for the queue). Slice bytes
+    depend on which examples a slice holds (ragged tables), so assembly's
+    check of the first slice does not cover every later one: a dojo
+    training alone takes a shorter slice than min_slice_examples when
+    that is all that fits, with a warning. A slice never covers every
+    example (that is the whole dojo).
     """
 
     def __init__(self, spec: ExhaustionRotationSpec) -> None:
-        """Inputs: spec (its passes already checked > 0).
+        """Inputs: spec (checked by its constructor).
         Output: none (constructor). Side effects: none.
         Exceptions: none.
 
@@ -124,39 +194,55 @@ class ExhaustionRotation:
             >>> policy = ExhaustionRotation(ExhaustionRotationSpec(2.0))
         """
         self._passes = spec.passes
+        self._min_slice = spec.min_slice_examples
+        self._fill_with_slices = spec.fill_with_slices
         # The dojos waiting to train, in rotation order
         self._queue: list[str] = []
-        # Each trained dojo's drawn total when it entered
-        self._entered_at: dict[str, int] = {}
+        self._progress: dict[str, _Progress] = {}
         self._last_candidates: tuple[str, ...] = ()
+
+    def lone_window(self, view: StagingView, dojo: str) -> TrainingWindow:
+        """See StagingPolicy: dojo as its first min_slice_examples
+        examples (whole when it has no more). Later slices of ragged
+        tables may need more bytes (see the class docstring).
+
+        Example:
+            >>> rotation.lone_window(view, "a").slice_of("a")
+            ExampleSlice(start=0, stop=1024)
+        """
+        if view.train_examples[dojo] <= self._min_slice:
+            return TrainingWindow(frozenset({dojo}), view.held_out)
+        return _window([dojo], {dojo: ExampleSlice(0, self._min_slice)}, view.held_out)
 
     def next_window(self, view: StagingView) -> TrainingWindow | None:
         """The first packed window, then a new one when a trained dojo is
-        exhausted or the candidates changed; None when nothing changes
-        (also when no candidate is left: the current window stays). An
-        exhausted dojo picked again (no other candidate fits in its place)
-        restarts its count even when the window comes out identical and
-        None is returned.
+        exhausted, a slice is spent or the candidates changed; None when
+        nothing changes (also when no candidate is left: the current
+        window stays). An exhausted dojo picked again (no other candidate
+        fits in its place) restarts its count even when the window comes
+        out identical and None is returned.
 
         Inputs: view. Output: TrainingWindow or None.
-        Side effects: updates the queue, the entry marks and the last
-            candidates seen.
-        Exceptions: ValueError if the first window cannot fit (an
+        Side effects: updates the queue, the dojos' marks and cursors and
+            the last candidates seen; may log a short-slice warning.
+        Exceptions: ValueError if no candidate fits (the first window: an
             assembly refusal would have caught it).
 
         Example:
             >>> rotation.next_window(view_after_exhaustion)
-            TrainingWindow(trained=frozenset({'b', 'c'}), scored=frozenset())
+            TrainingWindow(trained=frozenset({'b', 'c'}), scored=frozenset(), ...)
         """
         # The first consultation: every diet dojo waits, in phase order
         if view.current is None:
             self._queue = list(view.diet)
+            self._progress = {name: _Progress() for name in view.diet}
             self._last_candidates = view.candidates
-            return self._packed(view, kept=())
+            return self._packed(view, (), None, frozenset())
 
-        # Nothing exhausted and the same candidates: keep the window
+        # Nothing exhausted or spent and the same candidates: keep the window
         exhausted = self._exhausted(view, view.current)
-        if not exhausted and view.candidates == self._last_candidates:
+        spent = self._spent_slices(view, view.current) - exhausted
+        if not exhausted and not spent and view.candidates == self._last_candidates:
             return None
         self._last_candidates = view.candidates
         # No candidate left (all saturated or quarantined): nothing to rotate in
@@ -172,7 +258,7 @@ class ExhaustionRotation:
             and name not in exhausted
         )
         self._requeue(view, view.current.trained.difference(kept))
-        result = self._packed(view, kept)
+        result = self._packed(view, kept, view.current, spent)
         return None if result == view.current else result
 
     def _exhausted(self, view: StagingView, window: TrainingWindow) -> frozenset[str]:
@@ -186,47 +272,198 @@ class ExhaustionRotation:
         return frozenset(
             name
             for name in window.trained
-            if view.drawn[name] - self._entered_at[name]
+            if view.drawn[name] - self._progress[name].entered_at
             >= self._passes * view.train_examples[name]
+        )
+
+    def _spent_slices(
+        self, view: StagingView, window: TrainingWindow
+    ) -> frozenset[str]:
+        """The sliced trained dojos of window that drew passes x their
+        slice's examples since it entered.
+
+        Private helper - single caller is next_window.
+        Inputs: view, window. Output: frozenset. Side effects: none.
+        Exceptions: none.
+        """
+        return frozenset(
+            named.dojo
+            for named in window.train_slices
+            if view.drawn[named.dojo] - self._progress[named.dojo].slice_entered_at
+            >= self._passes * named.train_slice.length
         )
 
     def _requeue(self, view: StagingView, leaving: frozenset[str]) -> None:
         """Append leaving to the queue's end, in phase order.
 
-        Private helper - single caller is next_window.
+        Private helper - consumers are next_window and _packed.
         Inputs: view (its diet's order), leaving. Output: none.
         Side effects: the queue. Exceptions: none.
         """
         self._queue.extend(name for name in view.diet if name in leaving)
 
-    def _packed(self, view: StagingView, kept: tuple[str, ...]) -> TrainingWindow:
-        """kept plus the queue's candidates in order, beside the held-out
+    def _packed(
+        self,
+        view: StagingView,
+        kept: tuple[str, ...],
+        current: TrainingWindow | None,
+        spent: frozenset[str],
+    ) -> TrainingWindow:
+        """kept (each with its current slice, a spent one replaced by its
+        next), then the queue's candidates in order, beside the held-out
         dojos, until the next would not fit; each newly entered dojo
-        leaves the queue and its entry mark is set to its drawn total.
+        leaves the queue and its entry mark is set to its drawn total. A
+        kept dojo whose next slice does not fit rejoins the queue (and
+        waits: it does not re-enter in this packing).
 
         Private helper - single caller is next_window.
-        Inputs: view, kept (the dojos staying, phase order).
+        Inputs: view, kept (the dojos staying, phase order), current (the
+            window in force; None at the first), spent (kept dojos whose
+            slice is spent).
         Output: TrainingWindow (at least one trained dojo).
-        Side effects: the queue; the entry marks.
+        Side effects: the queue; the dojos' marks and cursors.
         Exceptions: ValueError if not even one dojo fits.
         """
-        trained = list(kept)
+        trained: list[str] = []
+        slices: dict[str, ExampleSlice] = {}
+        leaving: set[str] = set()
+
+        # Kept dojos with unspent slices (or whole) stay as they are
+        for name in kept:
+            if name in spent:
+                continue
+            trained.append(name)
+            held = None if current is None else current.slice_of(name)
+            if held is not None:
+                slices[name] = held
+
+        # Spent slices: each dojo's next, beside the rest
+        for name in (n for n in kept if n in spent):
+            admission = self._admission(view, trained, slices, name, may_slice=True)
+            if admission is None:
+                leaving.add(name)
+                continue
+            self._admit(view, trained, slices, name, admission)
+        self._requeue(view, frozenset(leaving))
 
         # The queue's candidates in order, until the next would not fit
-        for name in [n for n in self._queue if n in view.candidates]:
-            grown = TrainingWindow(frozenset((*trained, name)), view.held_out)
-            if not view.fits(grown):
+        waiting = [n for n in self._queue if n in view.candidates and n not in leaving]
+        for name in waiting:
+            may_slice = self._fill_with_slices or not trained
+            admission = self._admission(view, trained, slices, name, may_slice)
+            if admission is None:
                 break
-            trained.append(name)
             self._queue.remove(name)
-            self._entered_at[name] = view.drawn[name]
+            self._progress[name].entered_at = view.drawn[name]
+            self._admit(view, trained, slices, name, admission)
         if not trained:
             raise ValueError(
                 f"no candidate of {list(view.candidates)} fits the "
                 f"{view.budget_bytes} byte budget beside held-out dojos "
                 f"{sorted(view.held_out)}"
             )
-        return TrainingWindow(frozenset(trained), view.held_out)
+        return _window(trained, slices, view.held_out)
+
+    def _admission(
+        self,
+        view: StagingView,
+        trained: list[str],
+        slices: dict[str, ExampleSlice],
+        name: str,
+        may_slice: bool,
+    ) -> _Admission | None:
+        """How name enters beside trained: whole when that fits; else (when
+        may_slice) the longest slice from its cursor that fits; None when
+        neither does.
+
+        Private helper - single caller is _packed.
+        Inputs: view, trained and slices (the window so far), name,
+            may_slice. Output: _WHOLE, an ExampleSlice, or None.
+        Side effects: may log a short-slice warning. Exceptions: none.
+        """
+        if view.fits(_window([*trained, name], slices, view.held_out)):
+            return _WHOLE
+        if not may_slice:
+            return None
+        return self._longest_slice(view, trained, slices, name)
+
+    def _longest_slice(
+        self,
+        view: StagingView,
+        trained: list[str],
+        slices: dict[str, ExampleSlice],
+        name: str,
+    ) -> ExampleSlice | None:
+        """The longest slice of name from its cursor that fits beside the
+        window so far (binary search on the length: bytes grow with it),
+        never every example: at least min_slice_examples long or the rest
+        of its order, or (name alone) as short as fits, with a warning;
+        None when nothing allowed fits.
+
+        Private helper - single caller is _admission.
+        Inputs: view, trained, slices, name. Output: ExampleSlice or None.
+        Side effects: may log a warning. Exceptions: none.
+        """
+        count = view.train_examples[name]
+        cursor = self._progress[name].cursor
+        start = cursor if cursor < count else 0
+        # The longest allowed slice stops at the order's end, short of every example
+        longest = count - start - (1 if start == 0 else 0)
+        shortest = min(self._min_slice, longest)
+        lowest = 1 if not trained else shortest
+        if longest < 1 or lowest < 1:
+            return None
+
+        def fits(length: int) -> bool:
+            """Whether name's slice of length examples fits beside trained."""
+            cut = {**slices, name: ExampleSlice(start, start + length)}
+            return view.fits(_window([*trained, name], cut, view.held_out))
+
+        # The longest fitting length in [lowest, longest] (fits is monotone)
+        if not fits(lowest):
+            return None
+        low, high = lowest, longest
+        while low < high:
+            middle = (low + high + 1) // 2
+            if fits(middle):
+                low = middle
+            else:
+                high = middle - 1
+        if low < shortest:
+            logger.warning(
+                "dojo %r trains alone on %d examples, under min_slice_examples "
+                "(%d): its slice from %d holds heavier examples",
+                name,
+                low,
+                self._min_slice,
+                start,
+            )
+        return ExampleSlice(start, start + low)
+
+    def _admit(
+        self,
+        view: StagingView,
+        trained: list[str],
+        slices: dict[str, ExampleSlice],
+        name: str,
+        admission: _Admission,
+    ) -> None:
+        """Add name to the window so far as admission says; a slice sets
+        its entry mark and moves the cursor to its stop (0 at the order's
+        end).
+
+        Private helper - single caller is _packed.
+        Inputs: view, trained, slices (both updated), name, admission.
+        Output: none. Side effects: trained, slices, name's marks.
+        Exceptions: none.
+        """
+        trained.append(name)
+        if isinstance(admission, _Whole):
+            return
+        slices[name] = admission
+        progress = self._progress[name]
+        progress.slice_entered_at = view.drawn[name]
+        progress.cursor = admission.stop % view.train_examples[name]
 
 
 def staging_policy_of(spec: StagingPolicySpec) -> StagingPolicy:
@@ -260,3 +497,19 @@ def _require_fits(view: StagingView, window: TrainingWindow) -> None:
             f"training {sorted(window.trained)} beside {sorted(window.scored)} "
             f"plans {planned} bytes, over the {view.budget_bytes} byte budget"
         )
+
+
+def _window(
+    trained: list[str], slices: Mapping[str, ExampleSlice], held_out: frozenset[str]
+) -> TrainingWindow:
+    """trained (slices' dojos as their slice) beside held_out.
+
+    Private helper - consumers are ExhaustionRotation's methods.
+    Inputs: trained, slices (of trained dojos), held_out.
+    Output: TrainingWindow. Side effects: none. Exceptions: none.
+    """
+    return TrainingWindow(
+        frozenset(trained),
+        held_out,
+        frozenset(DojoSlice(name, cut) for name, cut in slices.items()),
+    )

@@ -10,7 +10,7 @@ import torch
 from torch import nn
 
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart, StageTier
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
@@ -19,7 +19,11 @@ from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_units import DeckTableUnit, DojoUnit
-from src.training.resident.stage_windows import TrainingWindow, ValidationWindow
+from src.training.resident.stage_windows import (
+    DojoSlice,
+    TrainingWindow,
+    ValidationWindow,
+)
 from src.training.resident.staging_spec import (
     ExhaustionRotationSpec,
     FixedWindowSpec,
@@ -30,6 +34,8 @@ ALL_PARTS = frozenset(DojoPart)
 MOVES: list[tuple[str, StageTier, frozenset[DojoPart]]] = []
 # Dojos whose move_to raises
 FAILING: set[str] = set()
+# The TRAIN slices moves carried, by dojo
+SLICES: list[tuple[str, ExampleSlice]] = []
 MTG = DeckSourceId.main(GameId.MTG)
 GUNDAM = DeckSourceId.main(GameId.GUNDAM)
 
@@ -53,10 +59,20 @@ class _Dojo:
     def deck_sources(self) -> frozenset[DeckSourceId]:
         return self._sources
 
-    def move_to(self, tier: StageTier, parts: frozenset[DojoPart]) -> None:
+    def train_slice_bytes(self, train_slice: ExampleSlice) -> int:
+        return self._footprint.train_table_bytes * train_slice.length // 10
+
+    def move_to(
+        self,
+        tier: StageTier,
+        parts: frozenset[DojoPart],
+        train_slice: ExampleSlice | None = None,
+    ) -> None:
         if self.name in FAILING:
             raise torch.OutOfMemoryError(f"no room for {self.name}")
         MOVES.append((self.name, tier, parts))
+        if train_slice is not None:
+            SLICES.append((self.name, train_slice))
 
     def example_count(self, split: Split) -> int:
         return 10
@@ -102,6 +118,7 @@ def _manager(
     sizes. Sizes: a 1296 (head 96), b 2300, held 5496 (scoring parts 496)."""
     MOVES.clear()
     FAILING.clear()
+    SLICES.clear()
     reads = reads or {}
     heads = HeadOptimizers()
     heads.register("a", nn.Linear(2, 2))
@@ -265,6 +282,109 @@ class TestRotatingPhase:
         stage.record_step("a", 10)
         assert stage.open_phase(_phase("a", "b"), frozenset()) == _training("a")
         assert stage.record_step("a", 9) is None
+
+
+class TestSlices:
+    """b: 200 bytes per TRAIN example, scoring parts 300; a budget of 1400
+    holds b's scoring parts and 5 examples beside the fixed 100."""
+
+    BUDGET = 100 + 300 + 5 * 200
+    ROTATION = ExhaustionRotationSpec(1.0, min_slice_examples=2)
+
+    def _sliced(self, name: str, start: int, stop: int) -> TrainingWindow:
+        cut = DojoSlice(name, ExampleSlice(start, stop))
+        return TrainingWindow(frozenset({name}), frozenset(), frozenset({cut}))
+
+    def test_a_rotating_phase_trains_a_large_dojo_in_slices(self) -> None:
+        stage = _manager(budget=self.BUDGET, staging=self.ROTATION)
+        stage.check_phase(_phase("b"), frozenset())
+
+        window = stage.open_phase(_phase("b"), frozenset())
+
+        assert window == self._sliced("b", 0, 5)
+        assert SLICES == [("b", ExampleSlice(0, 5))]
+        assert stage.resident_bytes() == self.BUDGET
+        assert stage.tiers()[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+
+    def test_a_spent_slice_is_dropped_then_the_next_loads(self) -> None:
+        stage = _manager(budget=self.BUDGET, staging=self.ROTATION)
+        stage.open_phase(_phase("b"), frozenset())
+        MOVES.clear()
+
+        assert stage.record_step("b", 5) == self._sliced("b", 5, 10)
+
+        train = frozenset({DojoPart.TRAIN_TABLES})
+        assert MOVES == [
+            ("b", StageTier.PINNED, train),
+            ("b", StageTier.DEVICE, train),
+        ]
+        assert SLICES[-1] == ("b", ExampleSlice(5, 10))
+        assert stage.resident_bytes() == self.BUDGET
+        assert stage.tiers()[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+
+    def test_a_replaced_slice_goes_before_an_earlier_dojo_loads(self) -> None:
+        # a precedes b in config order; b's old slice must not stay while a loads
+        stage = _manager()
+        stage.enter(self._sliced("b", 0, 5))
+        MOVES.clear()
+
+        both = _training("a", "b")
+        cut = DojoSlice("b", ExampleSlice(5, 10))
+        stage.enter(TrainingWindow(both.trained, frozenset(), frozenset({cut})))
+
+        assert MOVES == [
+            ("b", StageTier.PINNED, frozenset({DojoPart.TRAIN_TABLES})),
+            ("a", StageTier.DEVICE, ALL_PARTS),
+            ("b", StageTier.DEVICE, frozenset({DojoPart.TRAIN_TABLES})),
+        ]
+        assert stage.resident_bytes() == 100 + A_BYTES + 300 + 5 * 200
+
+    def test_a_sliced_dojo_goes_back_to_whole(self) -> None:
+        stage = _manager()
+        stage.enter(self._sliced("b", 0, 5))
+        MOVES.clear()
+        SLICES.clear()
+
+        stage.enter(_training("b"))
+
+        assert MOVES == [
+            ("b", StageTier.PINNED, frozenset({DojoPart.TRAIN_TABLES})),
+            ("b", StageTier.DEVICE, frozenset({DojoPart.TRAIN_TABLES})),
+        ]
+        assert SLICES == []
+        assert stage.resident_bytes() == 100 + B_BYTES
+
+    def test_a_sweep_benches_a_slice_and_the_window_reloads_it(self) -> None:
+        stage = _manager(budget=self.BUDGET, staging=self.ROTATION)
+        stage.open_phase(_phase("b"), frozenset())
+
+        # a's scoring parts do not fit beside b's slice: b is benched
+        stage.enter(ValidationWindow(frozenset({"a"})))
+        assert stage.tiers()[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
+        stage.enter(stage.training_window)
+
+        assert SLICES[-1] == ("b", ExampleSlice(0, 5))
+        assert stage.resident_bytes() == self.BUDGET
+        assert stage.tiers()[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
+
+    def test_the_shortest_slice_must_fit(self) -> None:
+        stage = _manager(budget=100 + 300 + 2 * 200 - 1, staging=self.ROTATION)
+        with pytest.raises(ValueError, match="over the"):
+            stage.check_phase(_phase("b"), frozenset())
+
+    def test_a_fixed_phase_never_slices(self) -> None:
+        with pytest.raises(ValueError, match="over the"):
+            _manager(budget=self.BUDGET).check_phase(_phase("b"), frozenset())
+
+    def test_a_slice_of_every_example_is_whole(self) -> None:
+        stage = _manager()
+        window = self._sliced("a", 0, 10)
+        assert stage.planned_bytes(window) == stage.planned_bytes(_training("a"))
+
+        stage.enter(window)
+
+        assert SLICES == []
+        assert stage.tiers()[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
 
 
 class TestEnter:

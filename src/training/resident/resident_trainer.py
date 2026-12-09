@@ -464,16 +464,18 @@ class ResidentTrainer:
         self._log_window(state, window)
 
     def _log_window(self, state: _PhaseState, window: TrainingWindow) -> None:
-        """One log line naming window's trained and scored dojos.
+        """One log line naming window's trained dojos (a sliced one with
+        its slice) and scored dojos.
 
         Private helper - consumers are _record_window and _send_candidates.
         Inputs: state, window. Output: none. Side effects: logs.
         Exceptions: none.
         """
+        trained = [_trained_label(window, name) for name in sorted(window.trained)]
         logger.info(
             "[%s] window: training %s, scoring %s",
             state.phase.name,
-            sorted(window.trained),
+            trained,
             sorted(window.scored),
         )
 
@@ -1045,3 +1047,14 @@ def _training_draws(seed: int, device: torch.device) -> StepDraws:
     generator = torch.Generator(device=device)
     generator.manual_seed(seed)
     return StepDraws(np.random.default_rng(seed), generator)
+
+
+def _trained_label(window: TrainingWindow, name: str) -> str:
+    """name as a log shows it: with its slice when window trains a slice.
+
+    Private helper - single caller is ResidentTrainer._log_window.
+    Inputs: window, name (a dojo window trains). Output: str, e.g.
+        "decks.mtg[0:1024]". Side effects: none. Exceptions: none.
+    """
+    cut = window.slice_of(name)
+    return name if cut is None else f"{name}[{cut.start}:{cut.stop}]"

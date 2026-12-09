@@ -6,14 +6,21 @@ Units, per dojo (DojoPart): its TRAIN tables, its scoring tables
 dojos have no head unit); sizes from ResidentDojo.footprint, never
 measured. Each shared deck table is a unit of its own (DeckTable.nbytes),
 resident whenever a dojo of the window reads it (deck_sources).
+
+A trained dojo's TRAIN tables may be resident as a slice: a
+SlicedTrainUnit, sized by ResidentDojo.train_slice_bytes (a slice of
+every example is the whole DojoUnit). Every unit has a place (place()):
+a sliced unit's is its dojo's whole TRAIN unit, so two slices of one
+dojo's tables share it and one replaces the other on the device.
 """
 
 from typing import Any, Iterable, Mapping, NamedTuple
 
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
-from src.dojos.resident.stage_tier import DojoPart
+from src.dojos.resident.stage_tier import DojoPart, ExampleSlice
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
+from src.schema.splits import Split
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.stage_windows import (
     StageWindow,
@@ -31,10 +38,39 @@ _SCORING_PARTS = frozenset({DojoPart.SCORING_TABLES, DojoPart.HEAD})
 
 
 class DojoUnit(NamedTuple):
-    """One unit: a dojo's part."""
+    """One unit: a dojo's part, whole."""
 
     dojo: str
     part: DojoPart
+
+    def place(self) -> "DojoUnit":
+        """Its place on the device: itself.
+        Inputs: none. Output: DojoUnit. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> DojoUnit("a", DojoPart.HEAD).place()
+            DojoUnit(dojo='a', part=<DojoPart.HEAD: 'head'>)
+        """
+        return self
+
+
+class SlicedTrainUnit(NamedTuple):
+    """One unit: a dojo's TRAIN tables as train_slice of their examples."""
+
+    dojo: str
+    train_slice: ExampleSlice
+
+    def place(self) -> DojoUnit:
+        """Its place on the device: the dojo's whole TRAIN unit.
+        Inputs: none. Output: DojoUnit. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> SlicedTrainUnit("a", ExampleSlice(0, 8)).place()
+            DojoUnit(dojo='a', part=<DojoPart.TRAIN_TABLES: 'train_tables'>)
+        """
+        return DojoUnit(self.dojo, DojoPart.TRAIN_TABLES)
 
 
 class DeckTableUnit(NamedTuple):
@@ -42,8 +78,19 @@ class DeckTableUnit(NamedTuple):
 
     source: DeckSourceId
 
+    def place(self) -> "DeckTableUnit":
+        """Its place on the device: itself.
+        Inputs: none. Output: DeckTableUnit. Side effects: none.
+        Exceptions: none.
 
-StageUnit = DojoUnit | DeckTableUnit
+        Example:
+            >>> DeckTableUnit(source).place() == DeckTableUnit(source)
+            True
+        """
+        return self
+
+
+StageUnit = DojoUnit | SlicedTrainUnit | DeckTableUnit
 
 
 class UnitCatalog:
@@ -68,7 +115,10 @@ class UnitCatalog:
         Example:
             >>> catalog = UnitCatalog(dojos, heads, deck_tables.built())
         """
-        self._dojo_names = frozenset(dojos)
+        self._dojos = dojos
+        self._train_examples = {
+            name: dojo.example_count(Split.TRAIN) for name, dojo in dojos.items()
+        }
         # Each unit's size, and which dojos read each deck table
         self._sizes: dict[StageUnit, int] = {}
         self._readers: dict[DeckSourceId, set[str]] = {s: set() for s in deck_tables}
@@ -85,7 +135,7 @@ class UnitCatalog:
             self._sizes[DeckTableUnit(source)] = table.nbytes()
 
     def units(self) -> frozenset[StageUnit]:
-        """Every unit. Inputs: none. Output: frozenset.
+        """Every place: every unit, whole. Inputs: none. Output: frozenset.
         Side effects: none. Exceptions: none.
 
         Example:
@@ -94,10 +144,22 @@ class UnitCatalog:
         """
         return frozenset(self._sizes)
 
+    def train_examples(self) -> Mapping[str, int]:
+        """Each dojo's TRAIN examples, whole (read once, at construction).
+        Inputs: none. Output: Mapping (read-only use). Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> catalog.train_examples()["decks.mtg"]
+            7800
+        """
+        return self._train_examples
+
     def units_of(self, window: StageWindow) -> frozenset[StageUnit]:
-        """The units window makes resident: every unit of a trained dojo;
-        the scoring tables and head of a scored or validated dojo; every
-        deck table a dojo of the window reads.
+        """The units window makes resident: every unit of a trained dojo
+        (its TRAIN tables as the window's slice, whole when the slice
+        covers every example); the scoring tables and head of a scored or
+        validated dojo; every deck table a dojo of the window reads.
 
         Inputs: window. Output: frozenset. Side effects: none.
         Exceptions: ValueError naming the dojos window names that were
@@ -115,6 +177,7 @@ class UnitCatalog:
             case TrainingWindow(trained, scored):
                 result |= self._dojo_units(trained, frozenset(DojoPart))
                 result |= self._dojo_units(scored, _SCORING_PARTS)
+                result = self._sliced(result, window)
             case ValidationWindow(validated):
                 result |= self._dojo_units(validated, _SCORING_PARTS)
 
@@ -125,15 +188,17 @@ class UnitCatalog:
         return frozenset(result)
 
     def bytes_of(self, units: Iterable[StageUnit]) -> int:
-        """The units' summed bytes. Inputs: units (of this catalog).
-        Output: int. Side effects: none. Exceptions: KeyError for a unit
-        not in the catalog.
+        """The units' summed bytes (a sliced unit from its dojo's
+        train_slice_bytes). Inputs: units (of this catalog; slices within
+        their dojo's TRAIN examples). Output: int. Side effects: none.
+        Exceptions: KeyError for a unit not in the catalog; ValueError for
+        a slice outside its dojo's examples.
 
         Example:
             >>> catalog.bytes_of(catalog.units_of(window))
             1200
         """
-        return sum(self._sizes[unit] for unit in units)
+        return sum(self._size_of(unit) for unit in units)
 
     def _dojo_units(
         self, names: frozenset[str], parts: frozenset[DojoPart]
@@ -148,6 +213,35 @@ class UnitCatalog:
         candidates = (DojoUnit(name, part) for name in names for part in parts)
         return {unit for unit in candidates if unit in self._sizes}
 
+    def _sliced(self, units: set[StageUnit], window: TrainingWindow) -> set[StageUnit]:
+        """units with each sliced dojo's TRAIN unit carrying its window
+        slice (whole when the slice covers every TRAIN example).
+
+        Private helper - single caller is units_of.
+        Inputs: units, window. Output: set. Side effects: none.
+        Exceptions: none.
+        """
+        result = set(units)
+        for named in window.train_slices:
+            if named.train_slice == ExampleSlice(0, self._train_examples[named.dojo]):
+                continue
+            result.discard(DojoUnit(named.dojo, DojoPart.TRAIN_TABLES))
+            result.add(SlicedTrainUnit(named.dojo, named.train_slice))
+        return result
+
+    def _size_of(self, unit: StageUnit) -> int:
+        """unit's bytes: the catalog's for a whole unit, the dojo's
+        train_slice_bytes for a sliced one.
+
+        Private helper - single caller is bytes_of.
+        Inputs: unit. Output: int. Side effects: none.
+        Exceptions: KeyError for an unknown unit; ValueError for a slice
+            outside the dojo's examples.
+        """
+        if isinstance(unit, SlicedTrainUnit):
+            return self._dojos[unit.dojo].train_slice_bytes(unit.train_slice)
+        return self._sizes[unit]
+
     def _require_known(self, window: StageWindow) -> None:
         """Raise unless every dojo window names was given at construction.
 
@@ -155,7 +249,7 @@ class UnitCatalog:
         Inputs: window. Output: none. Side effects: none.
         Exceptions: ValueError naming the unknown dojos.
         """
-        unknown = sorted(window.dojos - self._dojo_names)
+        unknown = sorted(window.dojos - set(self._dojos))
         if unknown:
             raise ValueError(f"the window names dojos that were not built: {unknown}")
 

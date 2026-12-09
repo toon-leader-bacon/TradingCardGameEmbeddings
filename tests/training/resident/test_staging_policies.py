@@ -6,7 +6,12 @@ from types import MappingProxyType
 
 import pytest
 
-from src.training.resident.stage_windows import TrainingWindow, ValidationWindow
+from src.dojos.resident.stage_tier import ExampleSlice
+from src.training.resident.stage_windows import (
+    DojoSlice,
+    TrainingWindow,
+    ValidationWindow,
+)
 from src.training.resident.staging_policies import (
     ExhaustionRotation,
     FixedWindow,
@@ -33,7 +38,7 @@ def _view(
     sizes: dict[str, int] | None = None,
 ) -> StagingView:
     """A view over DIET where a window plans SIZE bytes per dojo (sizes:
-    other bytes for some)."""
+    other bytes for some); a sliced dojo plans its share of them."""
     each = {name: SIZE for name in (*DIET, *held_out)}
     each.update(sizes or {})
     counts = {name: 0 for name in DIET}
@@ -46,12 +51,31 @@ def _view(
         held_out=held_out,
         drawn=MappingProxyType(counts),
         train_examples=MappingProxyType({name: 100 for name in DIET}),
-        planned_bytes=lambda window: sum(each[name] for name in window.dojos),
+        planned_bytes=lambda window: _planned(window, each),
     )
+
+
+def _planned(window: TrainingWindow, each: dict[str, int]) -> int:
+    """Each dojo's bytes; a sliced one its slice's share of 100 examples
+    (rounded up: no slice is free)."""
+    total = 0
+    for name in window.dojos:
+        cut = window.slice_of(name) if name in window.trained else None
+        total += each[name] if cut is None else -(-each[name] * cut.length // 100)
+    return total
 
 
 def _window(*names: str) -> TrainingWindow:
     return TrainingWindow(frozenset(names), frozenset())
+
+
+def _sliced(name: str, start: int, stop: int, *whole: str) -> TrainingWindow:
+    """name as [start, stop) beside whole dojos, nothing held out."""
+    return TrainingWindow(
+        frozenset({name, *whole}),
+        frozenset(),
+        frozenset({DojoSlice(name, ExampleSlice(start, stop))}),
+    )
 
 
 class TestFixedWindow:
@@ -168,7 +192,68 @@ class TestExhaustionRotation:
     def test_a_first_window_that_cannot_fit_is_refused(self) -> None:
         policy = ExhaustionRotation(ExhaustionRotationSpec())
         with pytest.raises(ValueError, match="no candidate"):
-            policy.next_window(_view(None, budget=SIZE - 1))
+            policy.next_window(_view(None, budget=0))
+
+
+class TestSlices:
+    """b plans 100 bytes whole (1 per example) against a 20 byte budget."""
+
+    SIZES = {"b": 100}
+
+    def _rotation(self, fill: bool = False, min_slice: int = 10) -> ExhaustionRotation:
+        return ExhaustionRotation(ExhaustionRotationSpec(1.0, min_slice, fill))
+
+    def _lone_b(self, current: TrainingWindow | None, drawn: int = 0) -> StagingView:
+        return _view(current, {"b": drawn}, candidates=("b",), sizes=self.SIZES)
+
+    def test_lone_windows(self) -> None:
+        view = _view(None, sizes=self.SIZES)
+        assert FixedWindow().lone_window(view, "b") == _window("b")
+        assert self._rotation().lone_window(view, "b") == _sliced("b", 0, 10)
+
+    def test_a_dojo_too_big_alone_trains_on_the_longest_slice_that_fits(self) -> None:
+        assert self._rotation().next_window(self._lone_b(None)) == _sliced("b", 0, 20)
+
+    def test_a_spent_slice_gives_way_to_the_next_and_wraps(self) -> None:
+        policy = self._rotation()
+        policy.next_window(self._lone_b(None))
+
+        assert policy.next_window(self._lone_b(_sliced("b", 0, 20), 19)) is None
+        assert policy.next_window(self._lone_b(_sliced("b", 0, 20), 20)) == _sliced(
+            "b", 20, 40
+        )
+        for start in (40, 60, 80):
+            current = _sliced("b", start - 20, start)
+            assert policy.next_window(self._lone_b(current, start)) == _sliced(
+                "b", start, start + 20
+            )
+        # Every example drawn: b is exhausted, re-enters, and its order wraps
+        current = _sliced("b", 80, 100)
+        assert policy.next_window(self._lone_b(current, 100)) == _sliced("b", 0, 20)
+
+    def test_only_a_lone_dojo_is_sliced_unless_filling(self) -> None:
+        view = _view(None, sizes=self.SIZES)
+        assert self._rotation().next_window(view) == _window("a")
+        assert self._rotation(fill=True).next_window(view) == _sliced("b", 0, 10, "a")
+
+    def test_a_kept_dojo_keeps_its_slice(self) -> None:
+        policy = self._rotation(fill=True)
+        policy.next_window(_view(None, sizes=self.SIZES))
+        # a leaves; b keeps [0, 10) beside c
+        view = _view(_sliced("b", 0, 10, "a"), {"a": 100, "b": 5}, sizes=self.SIZES)
+        assert policy.next_window(view) == _sliced("b", 0, 10, "c")
+
+    def test_a_lone_dojo_goes_under_the_minimum_with_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        window = self._rotation(min_slice=30).next_window(self._lone_b(None))
+
+        assert window == _sliced("b", 0, 20)
+        assert "under min_slice_examples" in caplog.text
+
+    def test_a_dojo_beside_others_never_goes_under_the_minimum(self) -> None:
+        policy = self._rotation(fill=True, min_slice=11)
+        assert policy.next_window(_view(None, sizes=self.SIZES)) == _window("a")
 
 
 class TestStagingPolicyOf:
@@ -188,6 +273,18 @@ class TestWindowsAndSpecs:
     def test_a_dojo_is_not_trained_and_scored(self) -> None:
         with pytest.raises(ValueError, match="both trained and scored"):
             TrainingWindow(frozenset({"a"}), frozenset({"a"}))
+
+    def test_slices_name_trained_dojos_once(self) -> None:
+        cut = ExampleSlice(0, 5)
+        with pytest.raises(ValueError, match="does not train"):
+            TrainingWindow(
+                frozenset({"a"}), frozenset(), frozenset({DojoSlice("b", cut)})
+            )
+        twice = frozenset({DojoSlice("a", cut), DojoSlice("a", ExampleSlice(5, 9))})
+        with pytest.raises(ValueError, match="more than one slice"):
+            TrainingWindow(frozenset({"a"}), frozenset(), twice)
+        assert _sliced("a", 0, 5).slice_of("a") == cut
+        assert _sliced("a", 0, 5, "b").slice_of("b") is None
 
     def test_a_validation_window_validates_something(self) -> None:
         with pytest.raises(ValueError, match="at least one"):
