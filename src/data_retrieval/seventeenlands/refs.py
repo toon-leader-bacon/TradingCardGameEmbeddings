@@ -34,7 +34,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 _URL_TEMPLATE = (
-    "https://17lands-public.s3.amazonaws.com/analysis_data/"
+    "https://data.17landscapes.com/analysis_data/"
     "{data_type}/{data_type}_public.{expansion}.{format_code}.csv.gz"
 )
 
@@ -133,7 +133,7 @@ class SeventeenLandsFileRef:
         """Build a ref directly from a known triple, without parsing HTML.
 
         The 17Lands download URL is a deterministic template
-        (https://17lands-public.s3.amazonaws.com/analysis_data/
+        (https://data.17landscapes.com/analysis_data/
         {data_type}/{data_type}_public.{expansion}.{format_code}.csv.gz)
         — this fills it in rather than scraping it, for callers who
         already know the expansion/format codes they want (see
@@ -154,7 +154,7 @@ class SeventeenLandsFileRef:
             >>> SeventeenLandsFileRef.from_known(
             ...     DataType.GAME, "MSH", "PremierDraft"
             ... )
-            SeventeenLandsFileRef(data_type=DataType.GAME, expansion='MSH', format_code='PremierDraft', url='https://17lands-public.s3.amazonaws.com/analysis_data/game_data/game_data_public.MSH.PremierDraft.csv.gz')  # noqa: E501
+            SeventeenLandsFileRef(data_type=DataType.GAME, expansion='MSH', format_code='PremierDraft', url='https://data.17landscapes.com/analysis_data/game_data/game_data_public.MSH.PremierDraft.csv.gz')  # noqa: E501
         """
         url = _URL_TEMPLATE.format(
             data_type=data_type.value, expansion=expansion, format_code=format_code

@@ -10,7 +10,7 @@ class TestFromKnown:
             expansion="MSH",
             format_code="PremierDraft",
             url=(
-                "https://17lands-public.s3.amazonaws.com/analysis_data/"
+                "https://data.17landscapes.com/analysis_data/"
                 "game_data/game_data_public.MSH.PremierDraft.csv.gz"
             ),
         )
