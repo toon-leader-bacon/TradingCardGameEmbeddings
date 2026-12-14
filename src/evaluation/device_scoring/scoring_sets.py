@@ -226,6 +226,10 @@ class GameScoringSet:
     population_rows: int64, the population's row indexes.
     labelled_rows: per label column (same order), int64, the population's
         rows that column labels.
+    scored_rows: int64, ascending and unique: every row a metric reads
+        (the negative pool, the population, the deck members; labelled
+        rows are inside the population). score_game reads embeddings
+        only at these rows, so a consumer may embed only them.
 
     Inputs: none (data holder). Output: n/a. Side effects: none.
     Exceptions: ValueError if population is not bool, the parts disagree
@@ -240,6 +244,7 @@ class GameScoringSet:
     population: torch.Tensor
     population_rows: torch.Tensor = dataclasses.field(init=False)
     labelled_rows: tuple[torch.Tensor, ...] = dataclasses.field(init=False)
+    scored_rows: torch.Tensor = dataclasses.field(init=False)
 
     def __post_init__(self) -> None:
         # Validate: every part in the rows' row space and on their device
@@ -251,6 +256,7 @@ class GameScoringSet:
             _rows_of(self.population & (column.codes >= 0)) for column in self.labels
         )
         object.__setattr__(self, "labelled_rows", labelled)
+        object.__setattr__(self, "scored_rows", _scored_rows_of(self))
 
     @property
     def game(self) -> GameId:
@@ -275,6 +281,7 @@ class GameScoringSet:
             self.population,
             self.population_rows,
             *self.labelled_rows,
+            self.scored_rows,
             *(column.codes for column in self.labels),
         ]
         if self.decks is not None:
@@ -432,8 +439,24 @@ def _require_same_row_space(scoring_set: GameScoringSet) -> None:
         raise ValueError(f"{game} scoring set parts are on several devices")
 
 
-def _rows_of(mask: torch.Tensor) -> torch.Tensor:
+def _scored_rows_of(scoring_set: "GameScoringSet") -> torch.Tensor:
     """Private helper - single consumer is GameScoringSet.__post_init__.
+    The union of the negative pool, the population and the deck members.
+
+    Inputs: scoring_set (its rows, population and decks validated).
+    Output: int64, ascending and unique, on the set's device.
+    Side effects: one host read (the count). Exceptions: none.
+    """
+    # A fresh tensor (|), so marking the deck members never writes the set's masks
+    read = scoring_set.rows.negative_pool | scoring_set.population
+    if scoring_set.decks is not None:
+        read[scoring_set.decks.members] = True
+    return _rows_of(read)
+
+
+def _rows_of(mask: torch.Tensor) -> torch.Tensor:
+    """Private helper - consumers are GameScoringSet.__post_init__ and
+    _scored_rows_of.
     Inputs: mask (bool [n]). Output: int64 indexes of its True rows, on
     mask's device. Side effects: one host read (the count).
     Exceptions: none."""

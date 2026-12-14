@@ -60,7 +60,12 @@ deck tables (step 5 of `plans/resident_training.md`).
   every step has one shape as long as every order fills the budget. Group
   ids run consecutively across segments (built on the host, one copy),
   copies default to 1, and the layout gives each order's dojo and
-  `[start, stop)` rows (`OrderSlice`).
+  `[start, stop)` rows (`OrderSlice`). `batch_of(segments, generator)`
+  is the same composition for bare segments (`composed` is it plus the
+  layout). `embedded_segment(model, composer, segment, embed_rows,
+  generator)` runs one `Singletons` segment through the model in blocks
+  of `embed_rows`, in row order: how a consumer that declared a segment
+  (the round scorer) gets its embeddings without a dojo order.
 - `head_optimizers.py`: `HeadOptimizers`, one fused AdamW per dojo head
   by dojo name (fused, so a non-finite step can be skipped on the device
   through the optimizer's `found_inf`). `register(dojo, head | None)` at
@@ -245,14 +250,18 @@ deck tables (step 5 of `plans/resident_training.md`).
   `RoundScoring(scorers)` refuses two scorers declaring one name, and
   `scores(model)` runs them in eval mode under `no_grad` (the mode
   restored after); a scorer that raises is logged and left out of the
-  round. `GameEmbeddingScorer(assembler, sets, embed_rows)` embeds every
-  row of each scored game's X canonically (no mods, each card alone,
-  `embed_rows` per call: the run's step budget) and scores it with
+  round. `GameEmbeddingScorer(assembler, sets, embed_rows)` declares
+  each set's `scored_rows` as one `CardSegment` (no mods, each card
+  alone) and embeds only those rows (`embedded_segment`, `embed_rows`
+  per call: the run's step budget), so a game scored on VALIDATION never
+  embeds its TEST-tier rows. They are written into a zero table over the
+  game's rows (`score_game` reads no other row) and scored with
   `score_game`, naming `<game>.<scalar>` and `mean.<scalar>` (macro
   means over the games that give it). It declares only what each set can
   give (`scalar_names_of`: deck AUC with decks and in the views its rows
   fill, its own groupings' labels) and refuses a set over another card
-  snapshot, row count or device than its game's X.
+  snapshot, row count or device than its game's X, or a set with no
+  scored row.
 - `novelty_scoring.py`: `OptionNoveltyScorer(baselines)`, a
   `RoundScorer` giving each option-pick metric dojo's VALIDATION novelty
   baseline (`../../dojos/resident/metric/option_novelty.py`) as

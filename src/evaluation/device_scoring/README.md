@@ -27,7 +27,10 @@ rank; routing them through this package is a follow-up.
   as CSR over rows, int64, with deck uuids; derives `padded`,
   `member_decks` and `member_count` once); `LabelColumn` (codes per row,
   -1 = none); `GameScoringSet` (rows, decks or None, label columns, a
-  `population` mask; derives `population_rows` and `labelled_rows` once;
+  `population` mask; derives `population_rows`, `labelled_rows` and
+  `scored_rows` once (every row a metric reads: the negative pool, the
+  population, the deck members; `score_game` reads embeddings only
+  there, so a consumer may embed only them);
   `byte_count`, the bytes its tensors hold).
   `moved_to(device)` copies a set once.
 - [deck_sampling.py](deck_sampling.py): `EvaluationDeckSpec` (count,

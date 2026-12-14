@@ -249,7 +249,9 @@ def label_scalar_names(grouping: str) -> tuple[str, str]:
 def score_game(embeddings: torch.Tensor, scoring_set: GameScoringSet) -> GameScores:
     """Every metric of one game: deck AUC in each view (with decks), each
     label column's nearest centroid and majority baseline, effective rank
-    and mean cosine over the population.
+    and mean cosine over the population. Embeddings are read only at
+    scoring_set.scored_rows: the other rows may hold anything (a new
+    metric must keep scored_rows covering what it reads).
 
     Inputs: embeddings (float [n, D] in the set's row order, any width,
         on the set's device; unit-normalised here, in float32 or the

@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+import math
 from pathlib import Path
 from typing import Mapping
 
@@ -12,9 +13,10 @@ import pytest
 import torch
 
 from src.dojos.file_managers.deck_split_index import DeckSplitIndex
+from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
-from src.evaluation.device_scoring.game_scores import SelectionScalar
+from src.evaluation.device_scoring.game_scores import SelectionScalar, score_game
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
 from src.schema.splits import SPLIT_ORDER, Split
@@ -133,6 +135,28 @@ class TestScoringSets:
         assert not (scoring_set.population & test_rows).any()
         assert scoring_set.decks is not None
         assert not test_rows[scoring_set.decks.members].any()
+        assert not test_rows[scoring_set.scored_rows].any()
+        visible = int(scoring_set.rows.negative_pool.sum())
+        assert scoring_set.scored_rows.numel() == visible
+
+    def test_scored_rows_are_every_row_a_metric_reads(self) -> None:
+        cards = card_snapshot(6)
+        decks = _decks(cards, [[3, 4], [5, 6]], [Split.VALIDATION] * 2, ALL_TRAIN)
+        full = scoring_set_of(cards, ALL_TRAIN, decks, (), SPEC)
+        assert full.decks is not None
+        only = torch.zeros(7, dtype=torch.bool)
+
+        # Pool {1, 2}, population {2}; the decks' members lie outside both
+        pool, population = only.clone(), only.clone()
+        pool[[1, 2]] = True
+        population[2] = True
+        scoring_set = dataclasses.replace(
+            full,
+            rows=dataclasses.replace(full.rows, negative_pool=pool),
+            population=population,
+        )
+
+        assert scoring_set.scored_rows.tolist() == [1, 2, 3, 4, 5, 6]
 
     def test_a_validation_held_out_game_is_scored_whole(self) -> None:
         cards = card_snapshot(6)
@@ -189,6 +213,41 @@ class TestScoringSets:
     ) -> None:
         with pytest.raises(ValueError, match="never scored on"):
             scoring_set_of(card_snapshot(4), holdout, None, (), SPEC, split)
+
+
+class TestScoredRowsOnly:
+    def test_score_game_ignores_every_unscored_row(self) -> None:
+        cards = card_snapshot(40)
+        decks = _decks(
+            cards,
+            [list(range(1, 21)), list(range(21, 41))],
+            [Split.VALIDATION, Split.VALIDATION],
+            TIERED,
+        )
+        scoring_set = scoring_set_of(cards, TIERED, decks, (), SPEC)
+        unscored = torch.ones(41, dtype=torch.bool)
+        unscored[scoring_set.scored_rows] = False
+        assert unscored.any()
+        embeddings = torch.randn(41, 8, generator=torch.Generator().manual_seed(0))
+
+        # Zero, NaN and random values in the unscored rows give one result
+        fills = torch.Generator().manual_seed(1)
+        results = []
+        for fill in (0.0, float("nan"), None):
+            table = embeddings.clone()
+            table[unscored] = (
+                torch.randn(int(unscored.sum()), 8, generator=fills)
+                if fill is None
+                else fill
+            )
+            results.append(score_game(table, scoring_set).host_scalars())
+
+        assert results[0].keys() == results[1].keys() == results[2].keys()
+        for name, value in results[0].items():
+            for other in results[1:]:
+                assert other[name] == value or (
+                    math.isnan(value) and math.isnan(other[name])
+                )
 
 
 class TestLabelColumns:
@@ -358,6 +417,72 @@ class TestGameEmbeddingScorer:
         assert set(scores) <= scorer.scalar_names
         assert "mean.deck_auc.all" not in scorer.scalar_names  # no decks
         assert scorer.device_bytes > 0
+
+    def test_only_scored_rows_are_embedded(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = _tables(tmp_path)
+        cards = files[GameId.MTG].card_snapshot
+        tiered = scoring_set_of(cards, TIERED, None, (), SPEC)
+        whole = scoring_set_of(cards, MTG_TEST, None, (), SPEC, Split.TEST)
+        model = chunked_model(tables)
+        seen: list[int] = []
+        model.register_forward_hook(lambda _m, _a, out: seen.append(out.shape[0]))
+
+        # VALIDATION skips the TEST tier; a held-out game on TEST is whole
+        for scoring_set in (tiered, whole):
+            seen.clear()
+            scorer = GameEmbeddingScorer(CardAssembler(tables, 0), [scoring_set], 5)
+            RoundScoring([scorer]).scores(model)
+            assert sum(seen) == scoring_set.scored_rows.numel()
+        assert tiered.scored_rows.numel() < cards.card_count - 1
+        assert whole.scored_rows.numel() == cards.card_count - 1
+
+    def test_scores_match_embedding_every_row(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = _tables(tmp_path)
+        cards = files[GameId.MTG].card_snapshot
+        decks = _decks(
+            cards,
+            [list(range(1, 7)), list(range(7, 13))],
+            [Split.VALIDATION, Split.VALIDATION],
+            TIERED,
+        )
+        scoring_set = scoring_set_of(cards, TIERED, decks, (), SPEC)
+        model = chunked_model(tables).eval()
+        scorer = GameEmbeddingScorer(CardAssembler(tables, 0), [scoring_set], 5)
+
+        # The old path: every row, assembled directly, 5 per call
+        assembler = CardAssembler(tables, 0)
+        generator = torch.Generator()
+        with torch.no_grad():
+            blocks = [
+                model(
+                    assembler.assemble(GameId.MTG, rows, (), generator),
+                    CardGroups.singletons(len(rows), torch.device("cpu")),
+                ).float()
+                for rows in torch.arange(cards.card_count).split(5)
+            ]
+            expected = score_game(torch.cat(blocks), scoring_set).host_scalars()
+            scores = scorer.scalars(model)
+
+        assert "deck_auc.all" in expected
+        for name, value in expected.items():
+            assert scores[f"mtg.{name}"] == pytest.approx(value, rel=1e-5, abs=1e-6)
+
+    def test_a_set_with_no_scored_row_is_refused(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        tables = _tables(tmp_path)
+        full = scoring_set_of(
+            files[GameId.MTG].card_snapshot, ALL_TRAIN, None, (), SPEC
+        )
+        none = torch.zeros_like(full.population)
+        empty = dataclasses.replace(
+            full,
+            rows=dataclasses.replace(full.rows, negative_pool=none),
+            population=none,
+        )
+        with pytest.raises(ValueError, match="scores no row"):
+            GameEmbeddingScorer(CardAssembler(tables, 0), [empty])
 
     def test_a_game_outside_x_is_refused(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)

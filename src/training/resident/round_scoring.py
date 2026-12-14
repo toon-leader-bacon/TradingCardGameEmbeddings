@@ -8,8 +8,11 @@ and scores the model in eval mode without gradients. RoundScoring
 runs a run's scorers in order; a scorer that raises is logged and its
 scalars left out of the round, never failing the run.
 
-GameEmbeddingScorer is the built-in suite: each scored game's canonical
-embeddings (every row of X, no mods, each card alone) scored by
+GameEmbeddingScorer is the built-in suite. Each scored game's set
+declares the rows its metrics read (GameScoringSet.scored_rows) as one
+CardSegment (no mods, each card alone); only those are embedded
+(order_composition.embedded_segment), written into a zero table over
+the game's rows, and scored by
 evaluation.device_scoring (deck AUC views, label nearest centroid and
 majority, effective rank, mean cosine), named "<game>.<scalar>", with
 "mean.<scalar>" macro means over the games that have it. It declares
@@ -23,7 +26,7 @@ from typing import Iterator, Mapping, Protocol, Sequence
 
 import torch
 
-from src.encoder_model.chunked.card_groups import CardGroups
+from src.dojos.resident.orders import CardSegment, Singletons
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import (
     MEAN_PREFIX,
@@ -33,6 +36,7 @@ from src.evaluation.device_scoring.game_scores import (
     score_game,
 )
 from src.evaluation.device_scoring.scoring_sets import GameScoringSet
+from src.training.resident.order_composition import OrderComposer, embedded_segment
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
@@ -82,25 +86,26 @@ class GameEmbeddingScorer:
             X's device, no game twice, each over its game's X rows);
             embed_rows (rows per model call, >= 1: the run's step budget,
             so scoring's activations stay within what training uses).
-        Output: none. Side effects: allocates each game's row index on
-            the device; one host read per set with decks (its names).
+        Output: none. Side effects: one host read per set with decks
+            (its names).
         Exceptions: ValueError for no set, a game twice, a game X lacks,
             a set over another card snapshot or row count than its
-            game's X, a set on another device, or embed_rows < 1.
+            game's X, a set on another device, a set with no scored row,
+            or embed_rows < 1.
 
         Example:
             >>> GameEmbeddingScorer(assembler, [scoring_set.moved_to(device)])
         """
         tables = assembler.tables
         _require_scored_sets(sets, tables, embed_rows)
-        self._assembler = assembler
+        self._composer = OrderComposer(assembler)
         self._sets = tuple(sets)
         self._embed_rows = embed_rows
         self._generator = torch.Generator(device=tables.device)
-        self._rows = tuple(
-            torch.arange(
-                scoring_set.rows.key.row_count, dtype=torch.int64, device=tables.device
-            )
+
+        # Each set's declaration: its scored rows, each card alone, unmodified
+        self._segments = tuple(
+            CardSegment(scoring_set.game, scoring_set.scored_rows, (), Singletons())
             for scoring_set in sets
         )
 
@@ -114,7 +119,6 @@ class GameEmbeddingScorer:
         means = {MEAN_PREFIX + name for own in per_game for name in own}
         self._names = frozenset(names | means)
         self._bytes = sum(scoring_set.byte_count for scoring_set in sets)
-        self._bytes += sum(rows.numel() * rows.element_size() for rows in self._rows)
 
     @property
     def scalar_names(self) -> frozenset[str]:
@@ -125,7 +129,7 @@ class GameEmbeddingScorer:
 
     @property
     def device_bytes(self) -> int:
-        """See RoundScorer: the scoring sets and row indexes.
+        """See RoundScorer: the scoring sets (their scored rows included).
         Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         return self._bytes
 
@@ -144,9 +148,12 @@ class GameEmbeddingScorer:
         per_game: list[dict[str, float]] = []
 
         # Each game's canonical embeddings, scored on the device
-        for scoring_set, rows in zip(self._sets, self._rows):
-            embeddings = self._embedded(model, scoring_set, rows)
-            scalars = score_game(embeddings, scoring_set).host_scalars()
+        for scoring_set, segment in zip(self._sets, self._segments):
+            embedded = embedded_segment(
+                model, self._composer, segment, self._embed_rows, self._generator
+            )
+            table = _scored_table(embedded, scoring_set)
+            scalars = score_game(table, scoring_set).host_scalars()
             per_game.append(scalars)
             game = scoring_set.game
             result.update(
@@ -156,28 +163,6 @@ class GameEmbeddingScorer:
         # Macro means over the games that have each scalar
         result.update(macro_means(per_game))
         return result
-
-    def _embedded(
-        self, model: ChunkedCardModel, scoring_set: GameScoringSet, rows: torch.Tensor
-    ) -> torch.Tensor:
-        """rows' canonical embeddings, each card alone, embed_rows at a time.
-
-        Private helper - single caller is scalars.
-        Inputs: model, scoring_set (names the game), rows (int64 on X's
-            device). Output: float32 [n, D] on the device.
-        Side effects: device work. Exceptions: whatever the model raises.
-        """
-        blocks: list[torch.Tensor] = []
-        device = rows.device
-        for start in range(0, len(rows), self._embed_rows):
-            block = rows[start : start + self._embed_rows]
-            batch = self._assembler.assemble(
-                scoring_set.game, block, (), self._generator
-            )
-            blocks.append(
-                model(batch, CardGroups.singletons(len(block), device)).float()
-            )
-        return torch.cat(blocks)
 
 
 class RoundScoring:
@@ -256,6 +241,21 @@ def _eval_mode(model: ChunkedCardModel) -> Iterator[None]:
         model.train(was_training)
 
 
+def _scored_table(embedded: torch.Tensor, scoring_set: GameScoringSet) -> torch.Tensor:
+    """Private helper - single caller is GameEmbeddingScorer.scalars.
+    embedded written at scoring_set's scored rows of a zero
+    [row_count, D] table (score_game reads no other row).
+
+    Inputs: embedded (float32 [len(scored_rows), D], in scored-row
+        order), scoring_set (its scored_rows and row count).
+    Output: float32 [row_count, D] on embedded's device.
+    Side effects: none. Exceptions: none.
+    """
+    row_count = scoring_set.rows.key.row_count
+    table = embedded.new_zeros((row_count, embedded.shape[1]))
+    return table.index_copy_(0, scoring_set.scored_rows, embedded)
+
+
 def _require_scored_sets(
     sets: Sequence[GameScoringSet], tables: ChunkTables, embed_rows: int
 ) -> None:
@@ -263,7 +263,10 @@ def _require_scored_sets(
 
     Private helper - single caller is GameEmbeddingScorer.__init__.
     Inputs: sets, tables (X), embed_rows.
-    Output: none. Side effects: none. Exceptions: ValueError.
+    Output: none. Side effects: none.
+    Exceptions: ValueError for embed_rows < 1, no set, a game twice, and
+        per set: a game X lacks, another device, another card snapshot or
+        row count than its X, or no scored row (a metadata read).
     """
     if embed_rows < 1:
         raise ValueError(f"embed_rows must be >= 1, got {embed_rows}")
@@ -285,6 +288,8 @@ def _require_scored_sets(
             raise ValueError(
                 f"{game.value}'s scoring set is over another card snapshot than its X"
             )
+        if scoring_set.scored_rows.numel() == 0:
+            raise ValueError(f"{game.value}'s scoring set scores no row")
         x_rows = tables.chunks_of(game).card_chunks.shape[0]
         if x_rows != scoring_set.rows.key.row_count:
             raise ValueError(

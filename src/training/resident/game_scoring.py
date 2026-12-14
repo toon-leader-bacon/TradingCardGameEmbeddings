@@ -3,8 +3,8 @@
 evaluation.device_scoring knows rows as integers; this module knows them
 as a game's card snapshot rows under the run's holdout, its main deck
 snapshot and split index, and its label parquets. Rows are the card
-snapshot's (the row space of X), so a game's canonical embeddings are
-every row of X through the model.
+snapshot's (the row space of X); the scorer embeds only the rows the
+set reads (GameScoringSet.scored_rows: at VALIDATION, no TEST-tier row).
 
 - negative_pool: the rows the split sees (VALIDATION: TRAIN and
   VALIDATION tiers; TEST: every tier; never the sentinel); train_tier:
