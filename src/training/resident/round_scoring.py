@@ -3,8 +3,11 @@ rounds beside the dojo losses (the device scoring suite).
 
 RoundScorer is a Strategy: each declares the scalar names it may give
 (dotted, unique across a run's scorers, checked when RoundScoring is
-made) and the device bytes it holds (counted in the run's fixed part),
-and scores the model in eval mode without gradients. RoundScoring
+made), the device bytes it holds (counted in the run's fixed part) and
+the working bytes a round holds beyond them (from shapes; scorers run
+one after another, after a round's training activations are freed, so
+the run's activation reserve must cover the largest, not their sum), and
+scores the model in eval mode without gradients. RoundScoring
 runs a run's scorers in order; a scorer that raises is logged and its
 scalars left out of the round, never failing the run.
 
@@ -30,13 +33,19 @@ from src.dojos.resident.orders import CardSegment, Singletons
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import (
     MEAN_PREFIX,
+    GameScores,
     game_scalar_name,
     macro_means,
     scalar_names_of,
     score_game,
+    score_game_work_bytes,
 )
 from src.evaluation.device_scoring.scoring_sets import GameScoringSet
-from src.training.resident.order_composition import OrderComposer, embedded_segment
+from src.training.resident.order_composition import (
+    BatchEmbedder,
+    OrderComposer,
+    embedded_segment,
+)
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
@@ -44,6 +53,9 @@ logger = logging.getLogger(__name__)
 
 # Canonical rows embedded per model call (a run passes its step budget)
 DEFAULT_EMBED_ROWS = 1024
+# Bytes per element of the embeddings scoring works on (embedded_segment
+# returns float32)
+_FLOAT32_BYTES = 4
 
 
 class RoundScorer(Protocol):
@@ -60,6 +72,21 @@ class RoundScorer(Protocol):
     def device_bytes(self) -> int:
         """The bytes it keeps on the device between rounds.
         Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        ...
+
+    def working_bytes(self, width: int) -> int:
+        """An upper estimate, from shapes, of the device bytes one call of
+        scalars holds at once beyond device_bytes, for a model whose
+        embeddings are width wide. Not counted: the model's own no-grad
+        forward activations (a training step over as many rows keeps
+        more), though while embedding they sit beside the blocks embedded
+        so far (at most [s, D] for s rows: about 30 MiB at 30k x 256), a
+        little past the training peak when the reserve is sized exactly
+        to it.
+
+        Inputs: width (the model's output_dim). Output: int (>= 0).
+        Side effects: none. Exceptions: none.
+        """
         ...
 
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
@@ -133,10 +160,64 @@ class GameEmbeddingScorer:
         Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         return self._bytes
 
-    def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
+    def game_scores(self, model: BatchEmbedder) -> tuple[GameScores, ...]:
+        """Each set's GameScores (device tensors, per-deck AUCs included),
+        in the sets' order: the scored rows embedded, written into a zero
+        table over the game's rows, and scored by score_game. The caller
+        sets the model's mode and gradient context.
+
+        Inputs: model (a ChunkedCardModel, or any BatchEmbedder).
+        Output: tuple of GameScores, one per set.
+        Side effects: device work; one device synchronisation per game
+            (score_game's SVD).
+        Exceptions: whatever the model or score_game raises.
+
+        Example:
+            >>> scorer.game_scores(model)[0].per_deck[DeckAucView.ALL].shape
+            torch.Size([1000])
+        """
+        result: list[GameScores] = []
+        for scoring_set, segment in zip(self._sets, self._segments):
+            # The embedded rows live only until the table holds them
+            table = _scored_table(
+                embedded_segment(
+                    model, self._composer, segment, self._embed_rows, self._generator
+                ),
+                scoring_set,
+            )
+            result.append(score_game(table, scoring_set))
+            del table  # freed before the next game embeds (working_bytes)
+        return tuple(result)
+
+    def working_bytes(self, width: int) -> int:
+        """See RoundScorer: the largest game's peak (games are scored one
+        after another, each one's tensors freed before the next).
+
+        Per game, the peak of three phases: embedding (the blocks and
+        their join, two [s, D] for s scored rows), the table (the join
+        and the [n, D] table), and scoring (the table and score_game's
+        work, score_game_work_bytes).
+
+        Inputs: width (D). Output: int (bytes). Side effects: none (shapes
+            only). Exceptions: none.
+
+        Example:
+            >>> scorer.working_bytes(model.output_dim) // 2**20
+            420
+        """
+        result = 0
+        for scoring_set in self._sets:
+            scored = scoring_set.scored_rows.numel() * width * _FLOAT32_BYTES
+            table = scoring_set.rows.row_count * width * _FLOAT32_BYTES
+            work = score_game_work_bytes(scoring_set, width, _FLOAT32_BYTES)
+            result = max(result, 2 * scored, scored + table, table + work)
+        return result
+
+    def scalars(self, model: BatchEmbedder) -> Mapping[str, float]:
         """See RoundScorer: "<game>.<scalar>" per game, then "mean.<scalar>".
 
-        Inputs: model. Output: dict (NaN scalars left out).
+        Inputs: model (a ChunkedCardModel, or any BatchEmbedder).
+        Output: dict (NaN scalars left out).
         Side effects: device work; one host read per game.
         Exceptions: whatever the model or score_game raises.
 
@@ -147,17 +228,15 @@ class GameEmbeddingScorer:
         result: dict[str, float] = {}
         per_game: list[dict[str, float]] = []
 
-        # Each game's canonical embeddings, scored on the device
-        for scoring_set, segment in zip(self._sets, self._segments):
-            embedded = embedded_segment(
-                model, self._composer, segment, self._embed_rows, self._generator
-            )
-            table = _scored_table(embedded, scoring_set)
-            scalars = score_game(table, scoring_set).host_scalars()
+        # Each game's scalars, named by game
+        for scores in self.game_scores(model):
+            scalars = scores.host_scalars()
             per_game.append(scalars)
-            game = scoring_set.game
             result.update(
-                {game_scalar_name(game, name): value for name, value in scalars.items()}
+                {
+                    game_scalar_name(scores.game, name): value
+                    for name, value in scalars.items()
+                }
             )
 
         # Macro means over the games that have each scalar
@@ -198,6 +277,18 @@ class RoundScoring:
         """Every scorer's device bytes (the run's fixed part counts them).
         Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         return sum(scorer.device_bytes for scorer in self._scorers)
+
+    def working_bytes(self, width: int) -> int:
+        """The largest scorer's working bytes (scorers run one after
+        another); 0 without scorers.
+
+        Inputs: width (the model's output_dim). Output: int.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> RoundScoring([scorer]).working_bytes(model.output_dim)
+        """
+        return max((scorer.working_bytes(width) for scorer in self._scorers), default=0)
 
     def scores(self, model: ChunkedCardModel) -> dict[str, float]:
         """Every scorer's scalars, the model in eval mode under no_grad
@@ -242,7 +333,7 @@ def _eval_mode(model: ChunkedCardModel) -> Iterator[None]:
 
 
 def _scored_table(embedded: torch.Tensor, scoring_set: GameScoringSet) -> torch.Tensor:
-    """Private helper - single caller is GameEmbeddingScorer.scalars.
+    """Private helper - single caller is GameEmbeddingScorer.game_scores.
     embedded written at scoring_set's scored rows of a zero
     [row_count, D] table (score_game reads no other row).
 

@@ -5,7 +5,12 @@ import pytest
 import torch
 
 from src.evaluation.device_scoring import deck_auc
-from src.evaluation.device_scoring.deck_auc import DeckAucView, anchor_aucs, deck_aucs
+from src.evaluation.device_scoring.deck_auc import (
+    DeckAucView,
+    anchor_aucs,
+    deck_auc_work_bytes,
+    deck_aucs,
+)
 from tests.evaluation.device_scoring.scoring_fixtures import (
     scoring_decks,
     scoring_rows,
@@ -185,3 +190,32 @@ class TestDeckAucs:
         )
         on_cpu = deck_aucs(unit, decks, rows, DeckAucView.ALL)
         assert torch.allclose(on_gpu.double().cpu(), on_cpu, atol=1e-5)
+
+
+class TestDeckAucWorkBytes:
+    def test_no_member_needs_nothing(self) -> None:
+        assert deck_auc_work_bytes(100, 0, 8, 16, 4) == 0
+
+    def test_one_chunk_of_few_members(self) -> None:
+        one = deck_auc_work_bytes(100, 1, 8, 16, 4)
+        assert one > 0
+        assert deck_auc_work_bytes(100, 3, 8, 16, 4) == 3 * one
+
+    def test_a_chunk_is_capped_whatever_the_member_count(self) -> None:
+        rows = 1000
+        full_chunk = deck_auc._CHUNK_ENTRIES // rows
+        assert deck_auc_work_bytes(rows, 10**8, 8, 16, 4) == deck_auc_work_bytes(
+            rows, full_chunk, 8, 16, 4
+        )
+
+    def test_a_game_wider_than_a_chunk_takes_one_anchor(self) -> None:
+        rows = deck_auc._CHUNK_ENTRIES * 2
+        assert deck_auc_work_bytes(rows, 50, 8, 16, 4) == deck_auc_work_bytes(
+            rows, 1, 8, 16, 4
+        )
+
+    def test_wider_floats_rows_and_decks_cost_more(self) -> None:
+        base = deck_auc_work_bytes(100, 10, 8, 16, 4)
+        assert deck_auc_work_bytes(100, 10, 8, 16, 8) > base
+        assert deck_auc_work_bytes(100, 10, 8, 64, 4) > base
+        assert deck_auc_work_bytes(100, 10, 40, 16, 4) > base

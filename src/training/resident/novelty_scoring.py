@@ -64,6 +64,11 @@ class OptionNoveltyScorer:
         Side effects: none. Exceptions: none."""
         return 0
 
+    def working_bytes(self, width: int) -> int:
+        """See RoundScorer: none (no device work). Inputs: width (unused).
+        Output: 0. Side effects: none. Exceptions: none."""
+        return 0
+
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
         """See RoundScorer: the fixed baselines (model unused).
 

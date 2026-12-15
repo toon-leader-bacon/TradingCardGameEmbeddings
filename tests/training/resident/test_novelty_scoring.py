@@ -65,6 +65,7 @@ def test_three_fixed_scalars_per_dojo() -> None:
         "novelty.picks.share": 1.0,
     }
     assert scorer.device_bytes == 0
+    assert scorer.working_bytes(64) == 0
 
 
 def test_no_baseline_is_refused() -> None:

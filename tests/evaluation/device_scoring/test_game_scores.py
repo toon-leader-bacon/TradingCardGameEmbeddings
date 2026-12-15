@@ -12,6 +12,7 @@ from src.evaluation.device_scoring.game_scores import (
     macro_means,
     scalar_names_of,
     score_game,
+    score_game_work_bytes,
 )
 from src.schema.game_id import GameId
 from tests.evaluation.device_scoring.scoring_fixtures import (
@@ -145,3 +146,45 @@ class TestSelectionScalar:
         assert scalar.value_in({"mtg.effective_rank": 3.0}) == 3.0
         assert scalar.value_in({"mtg.effective_rank": math.nan}) is None
         assert scalar.value_in({}) is None
+
+
+class TestScoreGameWorkBytes:
+    def test_covers_the_unit_rows_and_their_making(self) -> None:
+        width = 8
+        assert score_game_work_bytes(scoring_set(50), width) >= 2 * 50 * width * 4
+
+    def test_decks_and_labels_add_work(self) -> None:
+        plain = scoring_set(50)
+        decks = [list(range(start, start + 5)) for start in range(0, 50, 5)]
+        labelled = scoring_set(
+            50, decks, (label_column([code % 7 for code in range(50)]),)
+        )
+        assert score_game_work_bytes(labelled, 8) > score_game_work_bytes(plain, 8)
+
+    def test_wider_floats_cost_more(self) -> None:
+        one = scoring_set(50)
+        assert score_game_work_bytes(one, 8, 8) > score_game_work_bytes(one, 8, 4)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+    @pytest.mark.parametrize(
+        ("count", "width", "deck_size"), [(3000, 64, 6), (120, 768, 60)]
+    )
+    def test_the_estimate_covers_the_measured_peak(
+        self, count: int, width: int, deck_size: int
+    ) -> None:
+        decks = [
+            list(range(start, start + deck_size))
+            for start in range(0, count, deck_size)
+        ]
+        labels = (label_column([row % 40 for row in range(count)]),)
+        device = torch.device("cuda")
+        one = scoring_set(count, decks, labels).moved_to(device)
+        embeddings = _embeddings(count, width, seed=3).float().to(device)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats(device)
+        before = torch.cuda.memory_allocated(device)
+
+        score_game(embeddings, one).host_scalars()
+
+        peak = torch.cuda.max_memory_allocated(device) - before
+        assert peak <= score_game_work_bytes(one, width)

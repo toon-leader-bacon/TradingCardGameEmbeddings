@@ -2,12 +2,18 @@
 
 name: final_2026_12                # data/evaluations/<name>/
 device: cuda
-feature_cache: {ram: {capacity_mib: 4096}}   # optional, tiers only
+feature_cache:                     # optional, tiers only; with two or more
+  disk: {path: data/feature_cache/features.sqlite, capacity_mib: 20480}
+                                   # entries, a disk tier saves re-encoding
 embed_rows: 4096                   # optional: rows per model call
+bootstrap_draws: 1000              # optional: per deck AUC interval
 checkpoints:
   - {label: base_s0, directory: data/runs/<run>/<phase>_round<NNNN>}
+  # controls, built from a checkpoint (its X, registry, frozen stages)
+  - {label: untrained_s0, directory: <same>, control: untrained, seed: 0}
+  - {label: frozen_mean, directory: <same>, control: frozen_mean}
 games: [mtg, lorcana, gundam]      # trained or TEST-tier held out
-decks: {count: 1000, seed: 0, min_cards: 4}
+decks: {count: 1000, seed: 0, min_cards: 4}   # seed: decks and bootstrap
 labels:
   - {game: gundam, grouping: color, parquets: [data/metrics/...parquet]}
 """
@@ -21,7 +27,17 @@ from src.training.config_parsing.scoring_parsing import (
     parse_deck_sample,
     parse_label_sources,
 )
-from src.training.resident.final_check import FinalCheckConfig, FinalCheckpoint
+from src.training.resident.final_check import (
+    DEFAULT_BOOTSTRAP_DRAWS,
+    FinalCheckConfig,
+    FinalCheckpoint,
+)
+from src.training.resident.final_encoders import (
+    FinalEncoderKind,
+    FrozenMeanControl,
+    TrainedCheckpoint,
+    UntrainedControl,
+)
 
 # Rows per model call when embed_rows is absent
 DEFAULT_FINAL_EMBED_ROWS = 4096
@@ -73,6 +89,9 @@ def parse_final_check(section: ConfigSection) -> FinalCheckConfig:
             decks=decks,
             labels=labels,
             embed_rows=section.optional("embed_rows", int, DEFAULT_FINAL_EMBED_ROWS),
+            bootstrap_draws=section.optional(
+                "bootstrap_draws", int, DEFAULT_BOOTSTRAP_DRAWS
+            ),
         ),
     )
     section.reject_unread_keys()
@@ -80,14 +99,40 @@ def parse_final_check(section: ConfigSection) -> FinalCheckConfig:
 
 
 def _checkpoint_of(entry: ConfigSection) -> FinalCheckpoint:
-    """One `{label, directory}` entry -> FinalCheckpoint.
+    """One `{label, directory, control?, seed?}` entry -> FinalCheckpoint.
 
     Private helper - single caller is parse_final_check.
     Inputs: entry. Output: FinalCheckpoint. Side effects: marks keys read.
-    Exceptions: ValueError naming the entry for a missing or unread key.
+    Exceptions: ValueError naming the entry for a missing or unread key
+        (seed is read only for control: untrained), or an unknown control.
     """
     result = FinalCheckpoint(
-        entry.required("label", str), Path(entry.required("directory", str))
+        entry.required("label", str),
+        Path(entry.required("directory", str)),
+        _kind_of(entry),
     )
     entry.reject_unread_keys()
     return result
+
+
+def _kind_of(entry: ConfigSection) -> FinalEncoderKind:
+    """An entry's control (absent: the checkpoint as trained).
+
+    Private helper - single caller is _checkpoint_of.
+    Inputs: entry. Output: FinalEncoderKind. Side effects: marks keys
+        read. Exceptions: ValueError naming the location for an unknown
+        control.
+    """
+    control = entry.optional("control", str, "")
+    match control:
+        case "":
+            return TrainedCheckpoint()
+        case "untrained":
+            return UntrainedControl(entry.optional("seed", int, 0))
+        case "frozen_mean":
+            return FrozenMeanControl()
+        case _:
+            raise ValueError(
+                f"{entry.location_of('control')}: {control!r} is not a control "
+                "(untrained, frozen_mean)"
+            )

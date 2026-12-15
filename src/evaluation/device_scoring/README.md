@@ -42,10 +42,10 @@ rank; routing them through this package is a follow-up.
 - [deck_auc.py](deck_auc.py): `anchor_aucs` (per-anchor Mann-Whitney:
   P(mate closer than negative), ties 1/2), `DeckAucView` and `view_masks`
   (the one definition of each view), `deck_aucs` (each deck's mean
-  anchor AUC in a view).
+  anchor AUC in a view), `deck_auc_work_bytes` (its working memory).
 - [geometry.py](geometry.py): `nearest_centroid`, `variance_shares`,
   `effective_rank` (and `effective_rank_of_shares`), `mean_cosine`, each
-  over an int64 row index tensor.
+  over an int64 row index tensor, each with a `*_work_bytes` estimate.
 - [game_scores.py](game_scores.py): `score_game(embeddings, set) ->
   GameScores` (device tensors; `host_scalars()` is the one read, NaN
   scalars left out), the scalar-name grammar (`game_scalar_names`,
@@ -58,6 +58,8 @@ rank; routing them through this package is a follow-up.
   the scalars a run may pick its best checkpoint by (higher is better
   and depends on the embeddings: deck AUC, nearest centroid, effective
   rank; not majority baselines or mean cosine).
+  `score_game_work_bytes(set, width, element_size=4)`: its working
+  memory (below).
 
 ## How it works
 
@@ -91,6 +93,19 @@ last; `GameScores.host_scalars()` then reads once per game. Each
 statistic runs in the embeddings' dtype: float64 on the CPU matches the
 old numpy code exactly; float32 on the GPU agrees with it to within
 1e-5 in the tests.
+
+**Working memory, from shapes.** Each metric has an upper estimate of
+the device bytes it holds at once beyond its inputs, next to its code
+(`deck_auc_work_bytes`: one chunk's work tensors, by element type;
+`nearest_centroid_work_bytes`, `effective_rank_work_bytes`,
+`mean_cosine_work_bytes`). `score_game_work_bytes` adds the unit rows
+(kept throughout, one more `[n, D]` while they are made) and the
+per-deck results to the largest one metric's, since metrics run one
+after another. Nothing is measured or read from the device; a test on
+the GPU checks the estimate against `torch.cuda.max_memory_allocated`.
+The trainer refuses a run whose activation reserve is smaller
+(`src/training/resident/run_assembly.py`). A change to a metric's work
+tensors changes its estimate with it.
 
 **Scalars** (per game): `deck_auc.<view>`, `label.<grouping>.
 nearest_centroid`, `label.<grouping>.majority`, `effective_rank`,

@@ -6,8 +6,11 @@ import torch
 
 from src.evaluation.device_scoring.geometry import (
     effective_rank,
+    effective_rank_work_bytes,
     mean_cosine,
+    mean_cosine_work_bytes,
     nearest_centroid,
+    nearest_centroid_work_bytes,
     variance_shares,
 )
 from tests.evaluation.device_scoring.scoring_fixtures import label_column
@@ -140,3 +143,22 @@ class TestMeanCosine:
         rows = [0, 1, 2, 3]
         pairs = [float(unit[a] @ unit[b]) for a in rows for b in rows if a != b]
         assert mean_cosine(unit, _rows(rows)).item() == pytest.approx(np.mean(pairs))
+
+
+class TestWorkBytes:
+    def test_fewer_than_two_rows_need_nothing(self) -> None:
+        assert nearest_centroid_work_bytes(1, 5, 8, 4) == 0
+        assert effective_rank_work_bytes(1, 8, 4) == 0
+        assert mean_cosine_work_bytes(1, 8, 4) == 0
+
+    def test_each_covers_its_selected_rows(self) -> None:
+        rows, width = 100, 8
+        selected = rows * width * 4
+        assert nearest_centroid_work_bytes(rows, 5, width, 4) >= selected
+        assert effective_rank_work_bytes(rows, width, 4) >= selected
+        assert mean_cosine_work_bytes(rows, width, 4) == 2 * selected
+
+    def test_more_labels_cost_more(self) -> None:
+        assert nearest_centroid_work_bytes(100, 50, 8, 4) > (
+            nearest_centroid_work_bytes(100, 5, 8, 4)
+        )

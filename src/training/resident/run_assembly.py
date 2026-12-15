@@ -451,7 +451,8 @@ def _trainer_parts(
     Inputs: config, model, dojos, run_tables, deck_tables (every table
         the dojos asked for), scoring (the round scorers). Output:
         TrainerParts.
-    Side effects: creates optimizers. Exceptions: ValueError for a fixed
+    Side effects: creates optimizers. Exceptions: ValueError for round
+        scoring whose working bytes exceed the activation reserve, a fixed
         part over the VRAM budget, a phase StageManager.check_phase
         refuses (a dojo that cannot fit alone; FixedWindow over a phase
         that does not fit), or a dojo reading a deck table it never asked
@@ -460,6 +461,12 @@ def _trainer_parts(
     heads = HeadOptimizers()
     for name, dojo in dojos.items():
         heads.register(name, dojo.head())
+
+    # Round scoring runs after a round's activations are freed: the reserve
+    # covers the larger of the two, so scoring's peak is checked against it
+    _require_scoring_fits(
+        scoring, model.output_dim, config.run.activation_reserve_bytes
+    )
 
     # The StageManager, every phase's window checked now rather than mid-run
     tables = run_tables.tables
@@ -495,6 +502,37 @@ def _trainer_parts(
             DietLossSelection() if config.scoring is None else config.scoring.selection
         ),
     )
+
+
+def _require_scoring_fits(
+    scoring: RoundScoring, width: int, activation_reserve: int
+) -> None:
+    """Raise unless round scoring's working bytes fit the activation
+    reserve (scoring would otherwise run out of memory each swept round:
+    its scalars logged as failed and no best checkpoint saved).
+
+    Private helper - single caller is _trainer_parts.
+    Inputs: scoring, width (the model's output_dim), activation_reserve
+        (bytes). Output: none. Side effects: none.
+    Exceptions: ValueError naming both sizes in MiB.
+    """
+    working = scoring.working_bytes(width)
+    if working > activation_reserve:
+        raise ValueError(
+            f"round scoring needs about {_mib(working)} MiB of working memory, "
+            f"more than run.activation_reserve_mib ({_mib(activation_reserve)}); "
+            "raise the reserve or score fewer games"
+        )
+
+
+def _mib(byte_count: int) -> int:
+    """byte_count in MiB, rounded up.
+
+    Private helper - single caller is _require_scoring_fits.
+    Inputs: byte_count (>= 0). Output: int. Side effects: none.
+    Exceptions: none.
+    """
+    return -(-byte_count // 2**20)
 
 
 def _checked_build(

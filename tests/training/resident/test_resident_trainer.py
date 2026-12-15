@@ -391,6 +391,9 @@ class _Scripted:
     def device_bytes(self) -> int:
         return 0
 
+    def working_bytes(self, width: int) -> int:
+        return 0
+
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
         value = self._values[self.calls]
         self.calls += 1

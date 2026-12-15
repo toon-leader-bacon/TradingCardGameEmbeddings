@@ -22,6 +22,15 @@ extrinsic runs, and learning-curve plots. Open work is in
   shared colors and matplotlib scaffolding every figure on both sides is
   drawn with. Imports neither.
 
+- **[`device_scoring/`](device_scoring/README.md)** - scores one game's
+  embeddings on the device from index tensors (the resident trainer's
+  round scoring and final check).
+- **[`bootstrap_intervals.py`](bootstrap_intervals.py)** - the one
+  percentile bootstrap of a mean (`bootstrap_means`,
+  `percentile_interval`, `bootstrap_interval`), shared by
+  `intrinsic/`'s deck retrieval summary and the resident final check.
+  Imports only numpy.
+
 `intrinsic/` and `extrinsic/` never import each other; `charts/` is the
 only code they share.
 

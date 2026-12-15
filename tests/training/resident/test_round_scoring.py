@@ -16,7 +16,11 @@ from src.dojos.file_managers.deck_split_index import DeckSplitIndex
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
-from src.evaluation.device_scoring.game_scores import SelectionScalar, score_game
+from src.evaluation.device_scoring.game_scores import (
+    SelectionScalar,
+    score_game,
+    score_game_work_bytes,
+)
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
 from src.schema.splits import SPLIT_ORDER, Split
@@ -35,6 +39,7 @@ from src.training.resident.game_scoring import (
     scoring_set_of,
 )
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
+from src.training.resident.run_assembly import _require_scoring_fits
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.evaluation.device_scoring.scoring_fixtures import (
@@ -334,9 +339,12 @@ class TestSelection:
 class _Fixed:
     """A fake scorer giving fixed scalars (or raising)."""
 
-    def __init__(self, scalars: Mapping[str, float], fails: bool = False) -> None:
+    def __init__(
+        self, scalars: Mapping[str, float], fails: bool = False, working: int = 0
+    ) -> None:
         self._scalars = dict(scalars)
         self._fails = fails
+        self._working = working
         self.saw_training: bool | None = None
 
     @property
@@ -346,6 +354,9 @@ class _Fixed:
     @property
     def device_bytes(self) -> int:
         return 8
+
+    def working_bytes(self, width: int) -> int:
+        return self._working * width
 
     def scalars(self, model: ChunkedCardModel) -> Mapping[str, float]:
         self.saw_training = model.training
@@ -387,6 +398,19 @@ class TestRoundScoring:
     def test_device_bytes_add_up(self) -> None:
         assert RoundScoring([_Fixed({"a": 1.0}), _Fixed({"b": 1.0})]).device_bytes == 16
 
+    def test_working_bytes_are_the_largest_scorer_s(self) -> None:
+        scoring = RoundScoring(
+            [_Fixed({"a": 1.0}, working=3), _Fixed({"b": 1.0}, working=5)]
+        )
+        assert scoring.working_bytes(10) == 50
+        assert RoundScoring().working_bytes(10) == 0
+
+    def test_scoring_over_the_reserve_is_refused(self) -> None:
+        scoring = RoundScoring([_Fixed({"a": 1.0}, working=2**20)])
+        _require_scoring_fits(scoring, 4, 4 * 2**20)
+        with pytest.raises(ValueError, match="activation_reserve_mib"):
+            _require_scoring_fits(scoring, 5, 4 * 2**20)
+
 
 def _tables(root: Path) -> ChunkTables:
     files = two_games(root)
@@ -417,6 +441,24 @@ class TestGameEmbeddingScorer:
         assert set(scores) <= scorer.scalar_names
         assert "mean.deck_auc.all" not in scorer.scalar_names  # no decks
         assert scorer.device_bytes > 0
+
+    def test_working_bytes_are_the_largest_game_s(self, tmp_path: Path) -> None:
+        files = two_games(tmp_path)
+        assembler = CardAssembler(_tables(tmp_path), 0)
+        sets = [
+            scoring_set_of(files[game].card_snapshot, ALL_TRAIN, None, (), SPEC)
+            for game in (GameId.GUNDAM, GameId.MTG)
+        ]
+        alone = [
+            GameEmbeddingScorer(assembler, [one]).working_bytes(16) for one in sets
+        ]
+
+        both = GameEmbeddingScorer(assembler, sets).working_bytes(16)
+
+        assert both == max(alone)
+        for one, bytes_alone in zip(sets, alone):
+            table = one.rows.row_count * 16 * 4
+            assert bytes_alone >= table + score_game_work_bytes(one, 16)
 
     def test_only_scored_rows_are_embedded(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)

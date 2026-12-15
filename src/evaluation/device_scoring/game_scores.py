@@ -17,11 +17,18 @@ from typing import Iterable, Mapping, Sequence
 
 import torch
 
-from src.evaluation.device_scoring.deck_auc import DeckAucView, deck_aucs
+from src.evaluation.device_scoring.deck_auc import (
+    DeckAucView,
+    deck_auc_work_bytes,
+    deck_aucs,
+)
 from src.evaluation.device_scoring.geometry import (
     effective_rank,
+    effective_rank_work_bytes,
     mean_cosine,
+    mean_cosine_work_bytes,
     nearest_centroid,
+    nearest_centroid_work_bytes,
 )
 from src.evaluation.device_scoring.scoring_sets import GameScoringSet
 from src.schema.game_id import GameId
@@ -292,6 +299,52 @@ def score_game(embeddings: torch.Tensor, scoring_set: GameScoringSet) -> GameSco
     scalars[EFFECTIVE_RANK] = effective_rank(unit, population)
     scalars[MEAN_COSINE] = mean_cosine(unit, population)
     return GameScores(scoring_set.game, scalars, per_deck)
+
+
+def score_game_work_bytes(
+    scoring_set: GameScoringSet, width: int, element_size: int = 4
+) -> int:
+    """An upper estimate of the device bytes score_game holds at once
+    beyond the set and its input embeddings, from shapes only: the unit
+    rows ([n, D], kept throughout, with one more [n, D] while they are
+    made), the per-deck AUCs, and the largest one metric's work (metrics
+    run one after another; each metric's estimate sits beside its code).
+
+    Inputs: scoring_set (any device; only shapes are read), width (D, the
+        embeddings' width), element_size (bytes per element of the type
+        score_game works in: 4 for float32 embeddings, 8 for float64).
+    Output: int (bytes). Side effects: none (no device read).
+    Exceptions: none.
+
+    Example:
+        >>> score_game_work_bytes(scoring_set, 256) // 2**20
+        310
+    """
+    rows = scoring_set.rows.row_count
+    unit = rows * width * element_size
+    metrics = [unit + rows * element_size]
+
+    # Deck AUC, one view at a time; the per-deck results kept for every view
+    kept = 0
+    decks = scoring_set.decks
+    if decks is not None:
+        widest = decks.padded.shape[1]
+        metrics.append(
+            deck_auc_work_bytes(rows, decks.member_count, widest, width, element_size)
+        )
+        kept = len(DeckAucView) * decks.deck_count * element_size
+
+    # Each label column, then the geometry over the population
+    for column, labelled in zip(scoring_set.labels, scoring_set.labelled_rows):
+        metrics.append(
+            nearest_centroid_work_bytes(
+                labelled.numel(), len(column.names), width, element_size
+            )
+        )
+    population = scoring_set.population_rows.numel()
+    metrics.append(effective_rank_work_bytes(population, width, element_size))
+    metrics.append(mean_cosine_work_bytes(population, width, element_size))
+    return unit + kept + max(metrics)
 
 
 def macro_means(scores: Sequence[Mapping[str, float]]) -> dict[str, float]:

@@ -21,6 +21,15 @@ from src.evaluation.device_scoring.scoring_sets import ScoringDecks, ScoringRows
 # int64 indices, two int64 search results), so 2^22 entries is roughly
 # 0.2 GB at float32, whatever the game's size
 _CHUNK_ENTRIES = 1 << 22
+# Upper counts of the [a, n] work tensors deck_aucs and anchor_aucs hold at
+# once, by element type: float (cosines, the +inf fill, the masked copy,
+# the sorted values, two for wins), int64 (sort indices, two search
+# results, their difference) and bool (membership, own, mates, negatives,
+# two temporaries). deck_auc_work_bytes is the one estimate from them;
+# change it with anchor_aucs.
+_FLOAT_WORK_TENSORS = 6
+_INT64_WORK_TENSORS = 4
+_BOOL_WORK_TENSORS = 6
 
 
 class DeckAucView(StrEnum):
@@ -165,6 +174,42 @@ def deck_aucs(
         aucs = anchor_aucs(unit[anchors] @ unit.T, mates, negatives)
         _add_finite_by_deck(sums, counts, aucs, owners)
     return _divided_or_nan(sums, counts)
+
+
+def deck_auc_work_bytes(
+    row_count: int,
+    member_count: int,
+    widest_deck: int,
+    width: int,
+    element_size: int,
+) -> int:
+    """An upper estimate of the device bytes one deck_aucs call holds at
+    once beyond its inputs, from shapes: one chunk's work tensors (a = the
+    chunk's member entries), never the whole game's: the [a, n] ones by
+    element type, the anchors' rows [a, D] and their decks' padded rows
+    and membership columns (two int64 [a, k_max]).
+
+    Inputs: row_count (n, >= 1), member_count (decks.member_count),
+        widest_deck (k_max, decks.padded's width), width (D),
+        element_size (bytes per element of unit's float type).
+    Output: int (bytes; 0 without members). Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> deck_auc_work_bytes(30_000, 500_000, 100, 256, 4) // 2**20
+        246
+    """
+    if member_count == 0:
+        return 0
+    anchors = min(member_count, max(1, _CHUNK_ENTRIES // row_count))
+    per_entry = (
+        _FLOAT_WORK_TENSORS * element_size
+        + _INT64_WORK_TENSORS * 8
+        + _BOOL_WORK_TENSORS
+    )
+    per_anchor = (row_count + 1) * per_entry
+    per_anchor += width * element_size + 2 * widest_deck * 8
+    return anchors * per_anchor
 
 
 def _require_anchor_inputs(

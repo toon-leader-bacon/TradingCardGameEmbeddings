@@ -140,6 +140,68 @@ def mean_cosine(unit: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
     return (total @ total - (selected**2).sum()) / (count * (count - 1))
 
 
+def nearest_centroid_work_bytes(
+    row_count: int, label_count: int, width: int, element_size: int
+) -> int:
+    """An upper estimate of the device bytes one nearest_centroid call
+    holds at once beyond its inputs, from shapes: up to five [r, D]
+    tensors (the selected rows, the own sums, the left-out centroids, the
+    differences and their squares), four [r, L] distance tensors and the
+    [L, D] sums and centroids.
+
+    Inputs: row_count (r, the labelled rows), label_count (L), width (D),
+        element_size (bytes per element of unit's float type).
+    Output: int (bytes; 0 with fewer than two rows). Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> nearest_centroid_work_bytes(10_000, 20, 256, 4) // 2**20
+        51
+    """
+    if row_count < 2:
+        return 0
+    elements = 5 * row_count * width + 4 * row_count * label_count
+    elements += 2 * label_count * width
+    return elements * element_size + 8 * row_count
+
+
+def effective_rank_work_bytes(row_count: int, width: int, element_size: int) -> int:
+    """An upper estimate of the device bytes one effective_rank call holds
+    at once beyond its inputs, from shapes: the selected rows, their
+    centered copy and their squares (three [r, D]), and the SVD's own
+    copy and workspace (allowed two more [r, D] and a [D, D]).
+
+    Inputs: row_count (r), width (D), element_size (bytes per element).
+    Output: int (bytes; 0 with fewer than two rows). Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> effective_rank_work_bytes(10_000, 256, 4) // 2**20
+        49
+    """
+    if row_count < 2:
+        return 0
+    return (5 * row_count * width + width * width) * element_size
+
+
+def mean_cosine_work_bytes(row_count: int, width: int, element_size: int) -> int:
+    """An upper estimate of the device bytes one mean_cosine call holds at
+    once beyond its inputs: the selected rows and their squares (two
+    [r, D]).
+
+    Inputs: row_count (r), width (D), element_size (bytes per element).
+    Output: int (bytes; 0 with fewer than two rows). Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> mean_cosine_work_bytes(10_000, 256, 4) // 2**20
+        19
+    """
+    if row_count < 2:
+        return 0
+    return 2 * row_count * width * element_size
+
+
 def _label_sums_and_counts(
     vectors: torch.Tensor, labels: torch.Tensor, label_count: int
 ) -> tuple[torch.Tensor, torch.Tensor]:

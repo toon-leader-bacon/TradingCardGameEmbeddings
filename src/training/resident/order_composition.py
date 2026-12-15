@@ -11,12 +11,13 @@ whole run, as long as every order fills the step's budget (the
 trainer's check).
 
 OrderComposer.batch_of composes bare segments (composed is it plus the
-layout). embedded_segment runs one segment through the model in blocks
-of a fixed row count: how a consumer that declared a segment (the round
-scorer) gets its cards' embeddings without placing a dojo order.
+layout). embedded_segment runs one segment through a BatchEmbedder (the
+model, or a final check control) in blocks of a fixed row count: how a
+consumer that declared a segment (the round scorer) gets its cards'
+embeddings without placing a dojo order.
 """
 
-from typing import Any, NamedTuple, Sequence, assert_never
+from typing import Any, NamedTuple, Protocol, Sequence, assert_never
 
 import numpy as np
 import torch
@@ -280,8 +281,20 @@ def _concatenated(batches: Sequence[ChunkBatch]) -> ChunkBatch:
     )
 
 
+class BatchEmbedder(Protocol):
+    """What embedded_segment runs blocks through: one float embedding row
+    per card of a batch. A ChunkedCardModel is one; so are the final
+    check's controls (final_encoders.FrozenMeanEmbedder)."""
+
+    def __call__(self, batch: ChunkBatch, groups: CardGroups) -> torch.Tensor:
+        """Inputs: batch, groups (one row per card). Output: float
+        [batch.card_count, D]. Side effects: device work. Exceptions:
+        the embedder's."""
+        ...
+
+
 def embedded_segment(
-    model: ChunkedCardModel,
+    model: BatchEmbedder,
     composer: OrderComposer,
     segment: CardSegment,
     embed_rows: int,
@@ -292,8 +305,9 @@ def embedded_segment(
     through model, and the blocks joined. The caller sets the model's
     mode and gradient context (scoring: eval, no_grad).
 
-    Inputs: model (on the tables' device); composer; segment (Singletons
-        only: a group cannot be cut into blocks; at least one row);
+    Inputs: model (a BatchEmbedder on the tables' device); composer;
+        segment (Singletons only: a group cannot be cut into blocks; at
+        least one row);
         embed_rows (>= 1); generator (the chain's mods draw from it; a
         () chain draws nothing).
     Output: float32 [segment.size, D] on the device.

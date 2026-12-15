@@ -166,19 +166,7 @@ def load_chunked_checkpoint(
     Example:
         >>> model = load_chunked_checkpoint(Path("runs/x/phase1_round0004"), device)
     """
-    # The spec, its stats paths under directory, and the run-local key ids
-    spec = _with_stats_paths(
-        _spec_of(directory / MODEL_SPEC_FILE), lambda path, _: directory / path
-    )
-    registry = _registry_of(directory / KEY_REGISTRY_FILE)
-    statistics = None
-    if spec.key_normalization is not None:
-        statistics = KeyStatistics.load(spec.key_normalization.statistics)
-
-    # Rebuild the frozen stages exactly as recorded, then the model
-    encoder = build_frozen_chunk_encoder(spec.frozen, device, feature_cache)
-    _require_recorded_stages(directory / FROZEN_STAGES_FILE, encoder.fingerprint)
-    result = build_chunked_model(spec, encoder, registry, statistics, device)
+    result = _fresh_model(directory, device, feature_cache)
 
     # The trained state over the fresh one, its normalization unchanged
     state = torch.load(directory / ENCODER_FILE, map_location=device, weights_only=True)
@@ -186,6 +174,63 @@ def load_chunked_checkpoint(
     result.load_state_dict(state)
     result.eval()
     return result
+
+
+def load_untrained_chunked_model(
+    directory: Path,
+    device: torch.device,
+    feature_cache: FeatureCacheSpec | None,
+    seed: int,
+) -> ChunkedCardModel:
+    """The model a checkpoint directory describes, untrained: its frozen
+    stages, key registry and key normalization (statistics of the data,
+    not training) as load_chunked_checkpoint rebuilds them, every
+    trainable weight freshly initialised under seed; encoder.pt is never
+    read. The final check's untrained control.
+
+    Inputs: directory (save_chunked_model's), device, feature_cache (or
+        None), seed (seeds the initialisation in a forked RNG; the same
+        seed gives the same weights on the same device kind).
+    Output: ChunkedCardModel in eval mode, on device.
+    Side effects: as load_chunked_checkpoint, without reading encoder.pt;
+        the global RNG state is restored after.
+    Exceptions: as load_chunked_checkpoint, but for encoder.pt's.
+
+    Example:
+        >>> control = load_untrained_chunked_model(Path("runs/x/best"), device, None, 0)
+    """
+    devices = [device] if device.type == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        torch.manual_seed(seed)
+        result = _fresh_model(directory, device, feature_cache)
+    result.eval()
+    return result
+
+
+def _fresh_model(
+    directory: Path, device: torch.device, feature_cache: FeatureCacheSpec | None
+) -> ChunkedCardModel:
+    """The model directory's files describe, freshly initialised: the
+    spec (its stats paths under directory), the run-local key ids, the
+    key statistics, and the frozen stages rebuilt exactly as recorded.
+
+    Private helper - consumers are load_chunked_checkpoint and
+        load_untrained_chunked_model.
+    Inputs: directory, device, feature_cache. Output: ChunkedCardModel
+        (training mode, fresh weights).
+    Side effects: as load_chunked_checkpoint, but for encoder.pt.
+    Exceptions: as load_chunked_checkpoint, but for encoder.pt's.
+    """
+    spec = _with_stats_paths(
+        _spec_of(directory / MODEL_SPEC_FILE), lambda path, _: directory / path
+    )
+    registry = _registry_of(directory / KEY_REGISTRY_FILE)
+    statistics = None
+    if spec.key_normalization is not None:
+        statistics = KeyStatistics.load(spec.key_normalization.statistics)
+    encoder = build_frozen_chunk_encoder(spec.frozen, device, feature_cache)
+    _require_recorded_stages(directory / FROZEN_STAGES_FILE, encoder.fingerprint)
+    return build_chunked_model(spec, encoder, registry, statistics, device)
 
 
 def _with_stats_paths(
@@ -196,8 +241,7 @@ def _with_stats_paths(
     fields are files and what a checkpoint calls their copies.
 
     Private helper - consumers are save_chunked_model (copy in, name the
-    copy) and load_chunked_checkpoint (take the names under the
-    directory).
+    copy) and _fresh_model (take the names under the directory).
     Inputs: spec, relocate. Output: ChunkedModelSpec.
     Side effects: whatever relocate does. Exceptions: whatever relocate
         raises.
@@ -246,7 +290,7 @@ def _spec_of(path: Path) -> ChunkedModelSpec:
     """A model_spec.yaml file -> ChunkedModelSpec (parse_chunked_model,
     strict).
 
-    Private helper - single caller is load_chunked_checkpoint.
+    Private helper - single caller is _fresh_model.
     Inputs: path. Output: ChunkedModelSpec. Side effects: reads path.
     Exceptions: FileNotFoundError; ValueError for malformed contents.
     """
@@ -259,7 +303,7 @@ def _spec_of(path: Path) -> ChunkedModelSpec:
 def _registry_of(path: Path) -> KeyRegistry:
     """A key_registry.json file -> KeyRegistry.
 
-    Private helper - single caller is load_chunked_checkpoint.
+    Private helper - single caller is _fresh_model.
     Inputs: path. Output: KeyRegistry. Side effects: reads path.
     Exceptions: FileNotFoundError; ValueError for malformed contents, an
         unknown game or a repeated name.
@@ -271,7 +315,7 @@ def _registry_of(path: Path) -> KeyRegistry:
 def _require_recorded_stages(path: Path, built: FrozenStageFingerprint) -> None:
     """Raise unless the fingerprint recorded at path equals built's.
 
-    Private helper - single caller is load_chunked_checkpoint.
+    Private helper - single caller is _fresh_model.
     Inputs: path (frozen_stages.json), built (the rebuilt encoder's).
     Output: none. Side effects: reads path.
     Exceptions: FileNotFoundError; ValueError naming both stages.

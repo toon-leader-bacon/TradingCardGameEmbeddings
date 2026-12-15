@@ -2,10 +2,13 @@
 (src/training/resident/final_check.py; the YAML:
 src/training/config_parsing/final_check_parsing.py).
 
-Writes data/evaluations/<name>/settings.json, scores.csv and one
-run_<time>.log per invocation; a
-checkpoint already in scores.csv is skipped, and settings that differ
-from the directory's are refused.
+Writes data/evaluations/<name>/settings.json, per_deck.csv, scores.csv
+(deck AUC rows with 95% bootstrap intervals) and one run_<time>.log per
+invocation; an entry (a checkpoint, or an untrained / frozen_mean
+control built from one) already in scores.csv is skipped, and settings
+that differ from the directory's are refused. With two or more entries,
+give the config a feature_cache disk tier, or each re-encodes every
+chunk text.
 
 Usage (project root, ROCm venv):
     PYTHONPATH=. python scripts/score_encoders.py configs/evaluation/<x>.yaml

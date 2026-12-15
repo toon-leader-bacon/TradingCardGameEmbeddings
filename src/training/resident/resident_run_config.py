@@ -90,7 +90,9 @@ class RunSettings:
     step_budget: B, the cards every step's batch holds (>= 1).
     log_every: steps between log lines (>= 1).
     vram_budget_mib: the StageManager's budget (>= 1).
-    activation_reserve_mib: VRAM kept for activations (>= 0).
+    activation_reserve_mib: VRAM kept for working memory (>= 0): a training
+        step's activations or a round's scoring, whichever is larger (they
+        never overlap); assembly refuses scoring that does not fit.
     extra_slots: free chunk slots per card for mods that add chunks (>= 0).
     """
 

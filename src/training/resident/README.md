@@ -50,6 +50,10 @@ deck tables (step 5 of `plans/resident_training.md`).
   build differently (e.g. a text encoder the Hub serves at another
   revision), another chunker version, and normalization buffers that
   differ from the copied statistics file (which is authoritative).
+  `load_untrained_chunked_model(directory, device, feature_cache, seed)`
+  rebuilds the same model (frozen stages, registry, key normalization)
+  with fresh trainable weights under `seed`, in a forked RNG, without
+  reading `encoder.pt`: the final check's untrained control.
 
 - `order_composition.py`: `OrderComposer(assembler)` turns a step's
   orders (`DojoOrder(dojo, order)`) into one model input,
@@ -246,18 +250,26 @@ deck tables (step 5 of `plans/resident_training.md`).
   codes each row's label in sorted order (-1: none).
 - `round_scoring.py`: plug-in scorers of the model as a whole, run on
   swept rounds. `RoundScorer` (Strategy) declares `scalar_names` (every
-  name it may give) and `device_bytes`, and gives `scalars(model)`.
+  name it may give), `device_bytes` (held between rounds) and
+  `working_bytes(width)` (an estimate from shapes of the most it holds
+  beyond them while scoring), and gives `scalars(model)`.
   `RoundScoring(scorers)` refuses two scorers declaring one name, and
   `scores(model)` runs them in eval mode under `no_grad` (the mode
   restored after); a scorer that raises is logged and left out of the
-  round. `GameEmbeddingScorer(assembler, sets, embed_rows)` declares
+  round; `working_bytes` is the largest scorer's (they run one after
+  another). `GameEmbeddingScorer(assembler, sets, embed_rows)` declares
   each set's `scored_rows` as one `CardSegment` (no mods, each card
   alone) and embeds only those rows (`embedded_segment`, `embed_rows`
   per call: the run's step budget), so a game scored on VALIDATION never
   embeds its TEST-tier rows. They are written into a zero table over the
   game's rows (`score_game` reads no other row) and scored with
   `score_game`, naming `<game>.<scalar>` and `mean.<scalar>` (macro
-  means over the games that give it). It declares only what each set can
+  means over the games that give it); `game_scores(model)` gives each
+  set's `GameScores` (per-deck AUCs included), which `scalars` names and
+  the final check writes out. Its `working_bytes` is the largest game's
+  peak over embedding (two `[s, D]` for `s` scored rows), the table, and
+  scoring (`score_game_work_bytes`). It accepts any `BatchEmbedder`
+  (`order_composition.py`), not only the model. It declares only what each set can
   give (`scalar_names_of`: deck AUC with decks and in the views its rows
   fill, its own groupings' labels) and refuses a set over another card
   snapshot, row count or device than its game's X, or a set with no
@@ -271,20 +283,37 @@ deck tables (step 5 of `plans/resident_training.md`).
   expectation, exactly when the sweep scores the whole split). `option_novelty_scorer_of(dojos, card_snapshots,
   holdout)`: None when no metric dojo has a baseline.
 - `final_check.py`: the offline final check, TEST scored once per
-  checkpoint (`scripts/score_encoders.py`; YAML parsed by
-  `../config_parsing/final_check_parsing.py`). `run_final_check(config,
-  shelf, root)`: checkpoints must share one holdout; every game must have
-  a TEST split (a VALIDATION-tier held-out game is refused) and be one
-  each checkpoint trained or a TEST-tier held-out game. The games' TEST
-  scoring sets are built once; each checkpoint's model scores over its
-  own X (`ChunkTables.build_for_model`: its registry, so a game it never
-  saw has `NO_KEY` keys) through `GameEmbeddingScorer`. Output
-  `<root>/<name>/`: `settings.json` (holdout, sorted games, deck sample,
-  labels, each game's card and deck snapshot stamps; other settings are
-  refused) and `scores.csv` (`checkpoint, directory, scalar, value`, one
-  write per checkpoint; the script adds one `run_<time>.log` per
-  invocation); a scored label is skipped, a label reused for
-  another directory refused.
+  entry (`scripts/score_encoders.py`; YAML parsed by
+  `../config_parsing/final_check_parsing.py`). An entry is a checkpoint
+  as trained or a control built from one (`final_encoders.py`).
+  `run_final_check(config, shelf, root)`: entries must share one
+  holdout; every game must have a TEST split (a VALIDATION-tier held-out
+  game is refused) and, for a trained entry, be one it trained or a
+  TEST-tier held-out game. The games' TEST scoring sets are built once;
+  each entry scores over its checkpoint's own X
+  (`ChunkTables.build_for_model`: its registry, so a game it never saw
+  has `NO_KEY` keys) through `GameEmbeddingScorer.game_scores`. Each
+  entry rebuilds its frozen stages, so two or more pending entries
+  without a feature cache disk tier log a warning (each re-encodes every
+  chunk text). Output `<root>/<name>/`: `settings.json` (holdout, sorted
+  games, deck sample, bootstrap draws, labels, each game's card and deck
+  snapshot stamps; other settings are refused), `per_deck.csv`
+  (`checkpoint, game, view, deck_uuid, auc`, for paired comparisons) and
+  then `scores.csv` (`checkpoint, directory, kind, scalar, value, lo95,
+  hi95`: each game's deck AUC rows carry a 95% bootstrap interval over
+  its decks, one generator per game seeded by the deck seed and the
+  game; the script adds one `run_<time>.log` per invocation).
+  `scores.csv` is the commit: a scored label is skipped, a label reused
+  for another directory or kind refused, and an older `scores.csv`
+  header refused.
+- `final_encoders.py`: what a final check entry scores.
+  `FinalEncoderKind` (Strategy) `loaded(directory, device, cache) ->
+  FinalEncoder(model, embedder)`: `TrainedCheckpoint` (the checkpoint),
+  `UntrainedControl(seed)` (`load_untrained_chunked_model`: what training
+  adds) and `FrozenMeanControl` (`FrozenMeanEmbedder`: each card's
+  frozen chunk vectors averaged by their weights; the text encoder
+  alone). `model` builds X, so a control scores over its checkpoint's X;
+  only `TrainedCheckpoint` is checked against `trained_games.json`.
 - `score_listener.py`: `RoundScoresCsvListener(path)`, a
   `ResidentRunListener` appending each swept round's scores to a CSV
   (`phase, round_index, scalar, value`; a run's `scores.csv`).
@@ -351,7 +380,10 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
   every head,
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
-  device, the scorers' device bytes, the activation reserve), builds the StageManager over the
+  device, the scorers' device bytes, the activation reserve; round
+  scoring's `working_bytes` must fit the reserve, since scoring runs after
+  a round's activations are freed: the larger of the two, never their
+  sum), builds the StageManager over the
   dojos, `DeckTables.built()` and the staging policy, and runs its
   `check_phase` on every phase. Everything that can be refused is refused
   here, before a run directory exists.

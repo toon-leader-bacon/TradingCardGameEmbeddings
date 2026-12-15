@@ -19,6 +19,7 @@ from src.training.resident.chunked_checkpoint import (
     MODEL_SPEC_FILE,
     WHITENING_STATS_FILE,
     load_chunked_checkpoint,
+    load_untrained_chunked_model,
     save_chunked_model,
 )
 from src.training.resident.chunked_model_spec import (
@@ -115,6 +116,33 @@ class TestRoundTrip:
 
         assert torch.equal(loaded.embed(cards), expected)
         assert (tmp_path / "ckpt" / WHITENING_STATS_FILE).exists()
+
+
+class TestUntrained:
+    def test_fresh_weights_under_the_seed_over_the_checkpoint_s_parts(
+        self, tmp_path: Path
+    ) -> None:
+        spec, stats = _normalized(tmp_path)
+        model = _trained(spec, stats)
+        with torch.no_grad():
+            for parameter in model.parameters():
+                if parameter.requires_grad:
+                    parameter.add_(1.0)  # "trained": away from any initialisation
+        save_chunked_model(tmp_path / "ckpt", model, spec, _HOLDOUT, _TRAINED)
+        cards = [card({"name": "Bolt", "cost": 1}), card({"name": "Giant"})]
+        fresh = _trained(spec, stats)  # seed 0's initialisation
+        fresh.eval()
+        rng_before = torch.get_rng_state()
+
+        untrained = load_untrained_chunked_model(tmp_path / "ckpt", CPU, None, 0)
+
+        assert torch.equal(torch.get_rng_state(), rng_before)
+        assert not untrained.training and untrained.registry == REGISTRY
+        assert torch.equal(untrained.embed(cards), fresh.embed(cards))
+        trained = load_chunked_checkpoint(tmp_path / "ckpt", CPU)
+        assert not torch.allclose(untrained.embed(cards), trained.embed(cards))
+        other = load_untrained_chunked_model(tmp_path / "ckpt", CPU, None, 1)
+        assert not torch.equal(other.embed(cards), untrained.embed(cards))
 
 
 class TestRefuses:

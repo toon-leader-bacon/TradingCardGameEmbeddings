@@ -152,7 +152,8 @@ directly here are shared by more than one family (or, like
   - [deck_score.py](deck_retrieval/deck_score.py): `DeckScore` and
     `anchor_aucs`, one deck's scoring.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
-    from every game's deck scores.
+    from every game's deck scores (the bootstrap is
+    `../bootstrap_intervals.py`'s).
 
 ## How it works
 
