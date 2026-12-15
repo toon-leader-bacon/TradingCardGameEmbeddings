@@ -17,7 +17,6 @@ one of the dojo's failures; fault decisions are made at round end.
 """
 
 import enum
-import gc
 import logging
 import random
 import time
@@ -48,6 +47,7 @@ from src.training.resident.checkpoint_selection import (
     CheckpointSelection,
     DietLossSelection,
 )
+from src.training.resident._phase_faults import PhaseFaults
 from src.training.resident._phase_checkpoints import (
     PhaseBest,
     PhaseCheckpoints,
@@ -61,11 +61,7 @@ from src.training.resident.resident_records import (
     ResidentRoundRecord,
     ResidentRunListener,
 )
-from src.training.resident.resident_step import (
-    StepOptimizers,
-    TrainingStep,
-    clear_gradients,
-)
+from src.training.resident.resident_step import StepOptimizers, TrainingStep
 from src.training.resident.round_validation import (
     RoundValidation,
     SweepLosses,
@@ -76,7 +72,6 @@ from src.training.resident.scoring import SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
 from src.training.resident.staging_spec import SweepSpec
-from src.training.resident.step_ledger import StepLedger, fault_verdict
 
 logger = logging.getLogger(__name__)
 _GIB = 2**30
@@ -121,8 +116,8 @@ class _PhaseState:
 
     round_windows: the training windows in force this round, in order
     (the current one is the StageManager's). optimizers: the phase's. tracker,
-    sampler: the phase's diet. ledger: its device counters. quarantined:
-    dojos out of the diet for the rest of the phase. step_attempts: for
+    sampler: the phase's diet. faults: its device counters and quarantined
+    dojos (_phase_faults.py). step_attempts: for
     the learning rate schedule. previous_statuses: the last round's (a
     head resets when its dojo turns SATURATED).
     """
@@ -131,8 +126,7 @@ class _PhaseState:
     optimizers: StepOptimizers
     tracker: SaturationTracker
     sampler: DietSampler
-    ledger: StepLedger
-    quarantined: set[str]
+    faults: PhaseFaults
     step_attempts: int = 0
     previous_statuses: dict[str, DojoStatus] = field(default_factory=dict)
     round_windows: list[TrainingWindow] = field(default_factory=list)
@@ -260,7 +254,7 @@ class ResidentTrainer:
     def _opened_phase(self, phase: Phase) -> _PhaseState:
         """Open the phase in the StageManager (its first window entered),
         freeze or unfreeze the encoder, and make the phase's optimizers,
-        tracker, sampler and ledger.
+        tracker, sampler and faults.
 
         Private helper - single caller is run.
         Inputs: phase. Output: _PhaseState.
@@ -293,8 +287,7 @@ class ResidentTrainer:
             optimizers=StepOptimizers(encoder, parts.heads),
             tracker=SaturationTracker(phase.saturation, phase.dojo_names),
             sampler=diet_sampler_for(phase.diet_rule),
-            ledger=StepLedger(phase.dojo_names, self._plan.faults, self._device),
-            quarantined=set(),
+            faults=PhaseFaults(phase, self._plan.faults, self._device),
         )
 
     def _run_phase(self, state: _PhaseState, started: float) -> _PhaseOutcome:
@@ -313,7 +306,7 @@ class ResidentTrainer:
             self._train_round(state)
 
             # Round end: faults first (current weights may be corrupt; no sweep)
-            if self._quarantine_or_give_up(state):
+            if state.faults.judge_round():
                 return _phase_outcome(
                     report, best, f"too many failures in {phase.name!r}"
                 )
@@ -409,7 +402,7 @@ class ResidentTrainer:
         active = [
             self._parts.dojos[name]
             for name in state.tracker.active_dojo_names()
-            if name in window.trained and name not in state.quarantined
+            if name in window.trained and name not in state.faults.quarantined
         ]
         if not active:
             return None
@@ -496,7 +489,7 @@ class ResidentTrainer:
             start). Output: the next window's start.
         Side effects: one device read; logs. Exceptions: none.
         """
-        window = state.ledger.log_window()
+        window = state.faults.ledger.log_window()
         now = time.monotonic()
         steps = sum(window.steps.values())
         if steps == 0:
@@ -543,61 +536,15 @@ class ResidentTrainer:
                 self._parts.dojos[name],
                 state.optimizers,
                 phase.max_grad_norm,
-                state.ledger,
+                state.faults.ledger,
             )
         except Exception as error:
             failure = error
         # Recover outside the except block: inside it the traceback still
         # pins the failed step's tensors, so an out-of-memory would not free
         if failure is not None:
-            self._recover(state, name, failure)
+            state.faults.record_failure(name, failure, state.optimizers)
         return examples
-
-    def _recover(self, state: _PhaseState, name: str, failure: Exception) -> None:
-        """Count a raising step as dojo name's failure, log it, and free its
-        gradients and memory.
-
-        Private helper - single caller is _attempted_step.
-        Inputs: state, name, failure. Output: none.
-        Side effects: ledger; gradients cleared; gc and the device cache.
-        Exceptions: none.
-        """
-        state.ledger.record_exception(name)
-        logger.warning(
-            "[%s] step on %r failed: %s",
-            state.phase.name,
-            name,
-            failure,
-            exc_info=failure,
-        )
-        del failure
-        try:
-            clear_gradients(state.optimizers, state.phase.dojo_names)
-            gc.collect()
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-        except Exception:
-            logger.error("cleanup after a failed step also failed", exc_info=True)
-
-    def _quarantine_or_give_up(self, state: _PhaseState) -> bool:
-        """Read the round's fault counters, quarantine dojos past the
-        limits (logged), and say whether the run gives up.
-
-        Private helper - single caller is _run_phase.
-        Inputs: state. Output: bool (True: stop the run).
-        Side effects: one device read; updates state.quarantined; logs.
-        Exceptions: none.
-        """
-        verdict = fault_verdict(state.ledger.round_faults(), self._plan.faults)
-        newly = verdict.quarantined - state.quarantined
-        if newly:
-            logger.warning(
-                "[%s] quarantined for the rest of the phase: %s",
-                state.phase.name,
-                sorted(newly),
-            )
-        state.quarantined |= verdict.quarantined
-        return verdict.gave_up
 
     def _validated_round(self, state: _PhaseState, round_index: int) -> _ValidatedRound:
         """Round-end validation and the tracker's one update: the resident
@@ -659,9 +606,9 @@ class ResidentTrainer:
         Inputs: state (the tracker already updated), round_index.
         Output: _PhaseEnd or None. Side effects: none. Exceptions: none.
         """
-        if state.quarantined.issuperset(state.phase.dojo_names):
+        if state.faults.all_quarantined():
             return _PhaseEnd.ALL_QUARANTINED
-        if state.tracker.phase_done(frozenset(state.quarantined)):
+        if state.tracker.phase_done(state.faults.quarantined):
             return _PhaseEnd.SATURATED
         if round_index == state.phase.max_rounds - 1:
             return _PhaseEnd.ROUND_CAP
@@ -702,7 +649,7 @@ class ResidentTrainer:
                 elapsed_seconds=elapsed,
                 per_dojo_validation_loss=losses,
                 statuses=validated.statuses,
-                quarantined=frozenset(state.quarantined),
+                quarantined=state.faults.quarantined,
                 held_out=self._plan.held_out_dojos,
             )
 
@@ -723,7 +670,9 @@ class ResidentTrainer:
         Side effects: may move units; logs.
         Exceptions: torch.OutOfMemoryError from a move.
         """
-        candidates = frozenset(state.tracker.active_dojo_names()) - state.quarantined
+        candidates = (
+            frozenset(state.tracker.active_dojo_names()) - state.faults.quarantined
+        )
         window = self._parts.stage.set_candidates(candidates)
         if window is not None:
             self._log_window(state, window)

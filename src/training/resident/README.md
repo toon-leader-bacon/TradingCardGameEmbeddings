@@ -419,7 +419,10 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
   another holdout, a plan name that is no dojo, a head
   reset policy on a headless dojo, a phase freezing the encoder that
   trains a headless dojo (its steps would train nothing), and a
-  selection scalar no round scorer declares.
+  selection scalar no round scorer declares. Two private files beside
+  it hold parts of a phase: `_phase_checkpoints.py` (the per-round best
+  and latest saves) and `_phase_faults.py` (failed steps, fault
+  counters and quarantine).
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
   windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in
   force during the round, in order; the sweep's `RoundReport` and the
