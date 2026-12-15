@@ -305,7 +305,12 @@ deck tables (step 5 of `plans/resident_training.md`).
   game; the script adds one `run_<time>.log` per invocation).
   `scores.csv` is the commit: a scored label is skipped, a label reused
   for another directory or kind refused, and an older `scores.csv`
-  header refused.
+  header refused. Its parts live beside it: `final_check_config.py`
+  (`FinalCheckpoint(label, directory, kind)`, `FinalCheckConfig`),
+  `final_check_scores.py` (`HostGameScores`, an entry's game scores on
+  the host; `CheckpointScores.scalars()` and `.intervals(draws, seed)`)
+  and `final_check_output.py` (`FinalCheckOutput`: the settings check,
+  `pending`, `append`).
 - `final_encoders.py`: what a final check entry scores.
   `FinalEncoderKind` (Strategy) `loaded(directory, device, cache) ->
   FinalEncoder(model, embedder)`: `TrainedCheckpoint` (the checkpoint),

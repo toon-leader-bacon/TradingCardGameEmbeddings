@@ -1,4 +1,4 @@
-"""The final check's YAML -> FinalCheckConfig (training/resident/final_check.py).
+"""The final check's YAML -> FinalCheckConfig (training/resident/final_check_config.py).
 
 name: final_2026_12                # data/evaluations/<name>/
 device: cuda
@@ -27,7 +27,7 @@ from src.training.config_parsing.scoring_parsing import (
     parse_deck_sample,
     parse_label_sources,
 )
-from src.training.resident.final_check import (
+from src.training.resident.final_check_config import (
     DEFAULT_BOOTSTRAP_DRAWS,
     FinalCheckConfig,
     FinalCheckpoint,

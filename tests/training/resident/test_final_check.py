@@ -33,15 +33,6 @@ from src.training.resident.chunked_checkpoint import (
 )
 from src.training.model_spec import DiskTierSpec, FeatureCacheSpec
 from src.training.resident.final_check import (
-    PER_DECK_FILE,
-    PER_DECK_HEADER,
-    SCORES_FILE,
-    SCORES_HEADER,
-    CheckpointScores,
-    FinalCheckConfig,
-    FinalCheckOutput,
-    FinalCheckpoint,
-    HostGameScores,
     final_settings_json,
     require_final_games,
     require_trained_games,
@@ -49,6 +40,18 @@ from src.training.resident.final_check import (
     score_checkpoint,
     shared_holdout,
 )
+from src.training.resident.final_check_config import (
+    FinalCheckConfig,
+    FinalCheckpoint,
+)
+from src.training.resident.final_check_output import (
+    PER_DECK_FILE,
+    PER_DECK_HEADER,
+    SCORES_FILE,
+    SCORES_HEADER,
+    FinalCheckOutput,
+)
+from src.training.resident.final_check_scores import CheckpointScores, HostGameScores
 from src.training.resident.final_encoders import (
     FrozenMeanControl,
     FrozenMeanEmbedder,

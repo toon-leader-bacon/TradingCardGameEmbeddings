@@ -1,7 +1,7 @@
 """Percentile bootstrap intervals of a mean: the one definition shared by
 the offline deck retrieval summary (intrinsic/deck_retrieval/
 deck_auc_summary.py) and the resident final check's deck AUC intervals
-(src/training/resident/final_check.py).
+(src/training/resident/final_check_scores.py).
 
 Imports only numpy.
 """
