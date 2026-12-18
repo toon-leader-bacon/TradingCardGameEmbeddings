@@ -118,7 +118,7 @@ class TestRun:
         assert result.stopped_early_reason is None
         assert result.final_report is not None
         assert result.final_report.step == 3 * 4
-        assert set(result.final_report.per_dojo_test_loss) == {"a", "b"}
+        assert set(result.final_report.per_dojo_validation_loss) == {"a", "b"}
         assert result.best_checkpoint is not None
         assert result.best_checkpoint.encoder_path.exists()
         assert listener.checkpoints and len(listener.reports) >= 1
@@ -143,7 +143,7 @@ class TestRun:
 
     def test_stops_the_phase_when_saturated(self, tmp_path: Path) -> None:
         # Zero lr freezes every weight, so only FakeDojo's random batches move
-        # the TEST loss; seeded, so whether it saturates within max_rounds
+        # the VALIDATION loss; seeded, so whether it saturates within max_rounds
         # does not depend on what earlier tests drew from the global RNG
         torch.manual_seed(0)
         trainer = _trainer(
@@ -267,7 +267,7 @@ class TestRun:
     def test_a_trainable_encoder_trains_in_train_mode(self, tmp_path: Path) -> None:
         model = _ModeRecordingModel()
         _trainer(tmp_path, [FakeDojo("a")], model=model).run()
-        # Training steps run in train mode; the TEST passes in eval mode
+        # Training steps run in train mode; the VALIDATION passes in eval mode
         assert True in model.modes and False in model.modes
 
     def test_rounds_report_non_decreasing_elapsed_seconds(self, tmp_path: Path) -> None:
@@ -286,7 +286,7 @@ class TestRun:
             plan_overrides={"held_out_dojos": frozenset({"held_out"})},
         ).run()
         assert result.final_report is not None
-        assert "held_out" in result.final_report.per_dojo_test_loss
+        assert "held_out" in result.final_report.per_dojo_validation_loss
         assert result.final_report.held_out == frozenset({"held_out"})
         assert result.stopped_early_reason is None
 
@@ -422,7 +422,7 @@ class TestMixedPrecision:
         assert all(torch.isfinite(p).all() for p in model.parameters())
         assert result.final_report is not None
         assert result.final_report.step > 0
-        losses = result.final_report.per_dojo_test_loss.values()
+        losses = result.final_report.per_dojo_validation_loss.values()
         assert all(math.isfinite(split_loss.loss) for split_loss in losses)
 
     def test_clips_unscaled_gradients(self, tmp_path: Path) -> None:
@@ -749,7 +749,7 @@ def test_fake_dojo_satisfies_the_protocol() -> None:
 
 
 class TestNormalizedDecisions:
-    def test_the_tracker_sees_normalized_test_loss(
+    def test_the_tracker_sees_normalized_validation_loss(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         seen: list[dict[str, float]] = []
@@ -763,7 +763,7 @@ class TestNormalizedDecisions:
         result = _trainer(tmp_path, [FakeDojo("a", baseline=4.0)], max_rounds=1).run()
 
         assert result.final_report is not None
-        split_loss = result.final_report.per_dojo_test_loss["a"]
+        split_loss = result.final_report.per_dojo_validation_loss["a"]
         assert split_loss.baseline_loss == 4.0
         assert seen == [{"a": split_loss.loss / 4.0}]
 
@@ -774,7 +774,7 @@ class _Boom(BaseException):
 
 class _SeededDojo(FakeDojo):
     """FakeDojo whose batches come from its own torch.Generator: one shared
-    by TRAIN and TEST (shared_rng, like OddOneOut) or one per split. Records
+    by TRAIN and VALIDATION (shared_rng, like OddOneOut) or one per split. Records
     the thread of every batch built, flags a TRAIN batch built while an
     evaluation pass runs, and raises _Boom on TRAIN batch boom_at."""
 
@@ -786,11 +786,16 @@ class _SeededDojo(FakeDojo):
         shared = torch.Generator().manual_seed(seed)
         self._generators = {
             Split.TRAIN: shared if shared_rng else torch.Generator().manual_seed(seed),
-            Split.TEST: shared if shared_rng else torch.Generator().manual_seed(-seed),
+            Split.VALIDATION: (
+                shared if shared_rng else torch.Generator().manual_seed(-seed)
+            ),
         }
         self._boom_at = boom_at
         self.train_batches = 0
-        self.threads: dict[Split, set[str]] = {Split.TRAIN: set(), Split.TEST: set()}
+        self.threads: dict[Split, set[str]] = {
+            Split.TRAIN: set(),
+            Split.VALIDATION: set(),
+        }
         self.train_during_evaluation = 0
 
     def batches(
@@ -833,7 +838,7 @@ def opened_feeds(monkeypatch: pytest.MonkeyPatch) -> list[BatchFeed]:
 def _seeded_run(
     tmp_path: Path, depth: int, shared_rng: bool
 ) -> tuple[torch.Tensor, list[dict[str, float]]]:
-    """Final encoder weights and every round's TEST losses of a fixed run."""
+    """Final encoder weights and every round's VALIDATION losses of a fixed run."""
     torch.manual_seed(0)
     model = FakeModel()
     listener = _RecordingListener()
@@ -842,7 +847,7 @@ def _seeded_run(
         tmp_path, dojos, model=model, listeners=[listener], prefetch_depth=depth
     ).run()
     losses = [
-        {name: split.loss for name, split in report.per_dojo_test_loss.items()}
+        {name: split.loss for name, split in report.per_dojo_validation_loss.items()}
         for report in listener.reports
     ]
     return model.layer.weight.detach().clone(), losses
@@ -862,7 +867,7 @@ class TestPrefetch:
         self, tmp_path: Path, shared_rng: bool
     ) -> None:
         # The worker stops at each round's end, so even a dojo drawing TRAIN
-        # and TEST from one RNG sees the same draws at every depth
+        # and VALIDATION from one RNG sees the same draws at every depth
         direct = _seeded_run(tmp_path / "direct", depth=0, shared_rng=shared_rng)
         ahead = _seeded_run(tmp_path / "ahead", depth=2, shared_rng=shared_rng)
         assert torch.equal(direct[0], ahead[0])
@@ -875,7 +880,7 @@ class TestPrefetch:
         _trainer(tmp_path, dojos, prefetch_depth=2).run()
         for dojo in dojos:
             assert dojo.threads[Split.TRAIN] == {"batch-prefetch"}
-            assert dojo.threads[Split.TEST] == {threading.main_thread().name}
+            assert dojo.threads[Split.VALIDATION] == {threading.main_thread().name}
             assert dojo.train_during_evaluation == 0
 
     def test_every_phase_s_feed_is_closed_even_when_the_phase_gives_up(

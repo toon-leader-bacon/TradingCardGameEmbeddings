@@ -25,6 +25,7 @@ from typing import ClassVar
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.metrics.parquet_builder import ParquetBuilder
 from src.data_refinement.metrics.sts2_runs.run_record import PlayerRun, Sts2Run
@@ -73,6 +74,7 @@ class DeckLabelMetric(ABC):
                 game=GameId.SLAY_THE_SPIRE_2,
                 card_binder_version=card_binder.version_for(GameId.SLAY_THE_SPIRE_2),
                 requires_deck_box=True,
+                deck_box=MAIN_BOX,
             ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)

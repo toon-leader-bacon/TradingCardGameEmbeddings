@@ -1,5 +1,6 @@
 """summarize_deck_scores: the scalars DeckRetrievalAuc writes, from its
-scored decks. Private to DeckRetrievalAuc (single consumer).
+scored decks (single consumer: DeckRetrievalAuc). The bootstrap itself
+is src/evaluation/bootstrap_intervals.py's.
 
 Every mean is unweighted at each level: anchors within a deck (DeckScore),
 decks within a game, games overall - so a game with many sampled decks
@@ -10,12 +11,11 @@ from typing import Callable, Sequence
 
 import numpy as np
 
+from src.evaluation.bootstrap_intervals import bootstrap_means, percentile_interval
 from src.evaluation.intrinsic.deck_retrieval.deck_score import DeckScore
 from src.schema.game_id import GameId
 
 _OVERALL_KEY = "deck_auc"
-_LOWER_PERCENTILE = 2.5
-_UPPER_PERCENTILE = 97.5
 
 
 def summarize_deck_scores(
@@ -49,7 +49,7 @@ def summarize_deck_scores(
     # Each game's AUC and its bootstrap draws; the overall draws average them
     draws_by_game: dict[GameId, np.ndarray] = {}
     for game, aucs in deck_aucs.items():
-        draws_by_game[game] = _bootstrap_means(aucs, bootstrap_draws, rng)
+        draws_by_game[game] = bootstrap_means(aucs, bootstrap_draws, rng)
         game_key = f"{_OVERALL_KEY}.{game.value}"
         result[game_key] = float(aucs.mean())
         _add_interval(result, game_key, draws_by_game[game])
@@ -91,18 +91,6 @@ def _macro_mean(values_by_game: dict[GameId, np.ndarray]) -> float:
     return float(np.mean([values.mean() for values in values_by_game.values()]))
 
 
-def _bootstrap_means(
-    values: np.ndarray, draws: int, rng: np.random.Generator
-) -> np.ndarray:
-    """draws means of values resampled with replacement.
-
-    Inputs: values (n,), n >= 1; draws (>= 1); rng (advanced).
-    Output: float64 (draws,). Side effects: advances rng. Exceptions: none.
-    """
-    picks = rng.integers(0, len(values), size=(draws, len(values)))
-    return values[picks].mean(axis=1)
-
-
 def _add_interval(scalars: dict[str, float], key: str, draw_means: np.ndarray) -> None:
     """Set scalars[key + "_lo95"] and scalars[key + "_hi95"] to the 2.5th
     and 97.5th percentiles of draw_means.
@@ -110,6 +98,4 @@ def _add_interval(scalars: dict[str, float], key: str, draw_means: np.ndarray) -
     Inputs: scalars (mutated), key, draw_means (draws,). Output: None.
     Side effects: writes two keys into scalars. Exceptions: none.
     """
-    lower, upper = np.percentile(draw_means, [_LOWER_PERCENTILE, _UPPER_PERCENTILE])
-    scalars[f"{key}_lo95"] = float(lower)
-    scalars[f"{key}_hi95"] = float(upper)
+    scalars[f"{key}_lo95"], scalars[f"{key}_hi95"] = percentile_interval(draw_means)

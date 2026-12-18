@@ -29,7 +29,8 @@ from src.schema.game_id import GameId
 from src.teacher.teacher_settings import TeacherViews
 from src.training.dojo_catalog import DOJO_CATALOG
 from src.training.dojo_recipes.card_shelf import CardShelf
-from src.training.run_config import RunConfig, parse_run_config, read_config_document
+from src.training.config_parsing.config_document import read_config_document
+from src.training.run_config import RunConfig, parse_run_config
 from src.training.teacher_assembly import teachers_for
 
 _logger = script_logger(__file__)
@@ -85,9 +86,7 @@ def _require_teacher_views(config: RunConfig) -> TeacherViews:
     return config.teacher
 
 
-def _chosen_games(
-    views: TeacherViews, game_text: str | None
-) -> tuple[GameId, ...]:
+def _chosen_games(views: TeacherViews, game_text: str | None) -> tuple[GameId, ...]:
     """views.games, or just --game's (which must be one of them).
 
     Private helper - single caller is main.

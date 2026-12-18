@@ -76,14 +76,14 @@ class TestAssignment:
         assert rows.dtype == np.int64
         assert not rows.flags.writeable
 
-    def test_a_held_out_games_decks_are_all_validation(self, tmp_path: Path) -> None:
+    def test_a_held_out_games_decks_are_all_test(self, tmp_path: Path) -> None:
         holdout = _holdout(held_out_games=frozenset({GameId.MTG}))
 
         index = DeckSplitIndex.load_or_build(
             _snapshot(tmp_path, 10), holdout, tmp_path / "s"
         )
 
-        assert len(index.rows_of(Split.VALIDATION)) == 10
+        assert len(index.rows_of(Split.TEST)) == 10
 
     def test_an_unknown_deck_split_raises_before_writing(self, tmp_path: Path) -> None:
         snapshot = _snapshot(tmp_path, 2)
@@ -145,16 +145,19 @@ class TestCache:
             snapshot, _holdout((0, 1, 0)), tmp_path / "s"
         )
 
-        assert len(index.rows_of(Split.TEST)) == 6
+        assert len(index.rows_of(Split.VALIDATION)) == 6
         assert len(list((tmp_path / "s").iterdir())) == 2
 
+    # Format 1 was written before the 2026-11-30 split rename: its code 1
+    # meant the old TEST split, so it must never be read under today's names
+    @pytest.mark.parametrize("format_version", [b"0", b"1"])
     def test_another_cache_format_is_a_miss(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, format_version: bytes
     ) -> None:
         snapshot = _snapshot(tmp_path, 4)
         DeckSplitIndex.load_or_build(snapshot, _holdout((1, 0, 0)), tmp_path / "s")
         (path,) = (tmp_path / "s").iterdir()
-        _overwrite_codes_and_format(path, code=1, format_version=b"0")
+        _overwrite_codes_and_format(path, code=1, format_version=format_version)
 
         index = DeckSplitIndex.load_or_build(
             snapshot, _holdout((1, 0, 0)), tmp_path / "s"

@@ -70,7 +70,7 @@ class DojoConfig:
     # endregion
 
     # region Split file management
-    # Where this dojo's train/test/validation split files live and how
+    # Where this dojo's train/validation/test split files live and how
     # they're (re)built. These four fields matter together: two dojo
     # instances that resolve to the same (output_directory,
     # output_file_prefix) pair will silently read/overwrite each
@@ -85,7 +85,7 @@ class DojoConfig:
     output_directory: Path = field(default_factory=default_split_directory)
 
     # Filename prefix for this dojo's three split files
-    # (<prefix>_{train,test,validation}.parquet). None (the default)
+    # (<prefix>_{train,validation,test}.parquet). None (the default)
     # falls back to the resolved name above (see GenericDojo.__init__),
     # NOT directly to path_to_training_data.stem - so setting name alone
     # already avoids a split-file collision without also having to set
@@ -104,7 +104,7 @@ class DojoConfig:
     force_resplit: bool = False
 
     # Seed for split shuffling. None (default) is non-deterministic -
-    # every construction produces a different train/test/validation
+    # every construction produces a different train/validation/test
     # row assignment, so two separate builds are not directly
     # comparable and a restart with force_resplit=True (or any first-
     # ever build) reshuffles differently each time. Pass an explicit
@@ -118,7 +118,7 @@ class DojoConfig:
     # are split by that column's value, so every row sharing it (one
     # deck_uuid, one kingdom_uuid) lands in the same split. Set it on a
     # dojo whose metric writes several rows per deck or kingdom, or
-    # that deck or kingdom leaks from TRAIN into TEST. Changing it
+    # that deck or kingdom leaks from TRAIN into VALIDATION. Changing it
     # needs force_resplit (or deleting the old split files).
     split_group_column: str | None = None
     # endregion

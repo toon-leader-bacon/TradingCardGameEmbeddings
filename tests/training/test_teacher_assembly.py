@@ -66,17 +66,19 @@ class TestTeachersFor:
         box = stamped_deck_box(decks, binder, tmp_path)
         shelf = _ShelfOver(built_snapshots(binder, box, tmp_path), tmp_path / "splits")
         train = settings(tmp_path / "teachers", method=PpmiSvdOptions(dim=2))
-        test = replace(train, deck_splits=frozenset({Split.TRAIN, Split.TEST}))
+        validation = replace(
+            train, deck_splits=frozenset({Split.TRAIN, Split.VALIDATION})
+        )
 
         teachers = teachers_for(
             GameId.MTG,
             shelf,  # type: ignore[arg-type]
             all_train_holdout(),
-            TeacherViews({Split.TRAIN: train, Split.TEST: test}),
+            TeacherViews({Split.TRAIN: train, Split.VALIDATION: validation}),
         )
 
-        assert set(teachers) == {Split.TRAIN, Split.TEST}
+        assert set(teachers) == {Split.TRAIN, Split.VALIDATION}
         assert (
             teachers[Split.TRAIN].table.stamp.fit_digest
-            != teachers[Split.TEST].table.stamp.fit_digest
+            != teachers[Split.VALIDATION].table.stamp.fit_digest
         )

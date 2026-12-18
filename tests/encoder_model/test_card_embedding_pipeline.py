@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from src.encoder_model.card_embedding_pipeline import CardEmbeddingPipeline
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.encoder_model.embedding_head import LinearEmbeddingHead
 from src.encoder_model.enrichment.token_enrichment import TokenEnrichment
 from src.encoder_model.pooling.mean_pooling import MeanPooling

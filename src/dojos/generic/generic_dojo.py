@@ -186,7 +186,7 @@ class GenericDojo(Generic[LabelT]):
             whatever data_constructor.build() raises.
 
         Example:
-            >>> next(dojo.batches(Split.TEST, BatchBudget(64, lambda c: 1)))
+            >>> next(dojo.batches(Split.VALIDATION, BatchBudget(64, lambda c: 1)))
         """
         for group in group_by_budget(self._examples(split, max_examples), budget):
             yield Batch.from_training_data(group)
@@ -234,7 +234,7 @@ class GenericDojo(Generic[LabelT]):
         Exceptions: TypeError if batch isn't a Batch.
 
         Example:
-            >>> dojo.baseline_loss(next(dojo.batches(Split.TEST, budget)))
+            >>> dojo.baseline_loss(next(dojo.batches(Split.VALIDATION, budget)))
             1.0
         """
         if not isinstance(batch, Batch):

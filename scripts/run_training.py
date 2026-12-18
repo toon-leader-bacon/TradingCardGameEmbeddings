@@ -40,7 +40,6 @@ from pathlib import Path
 from typing import Iterator, Mapping
 
 import torch
-import yaml
 
 from src.dojos.dojo import BatchBudget, Dojo
 from src.dojos.loss.regression_objective import RegressionObjective
@@ -60,7 +59,6 @@ from src.encoder_model.pooling.mean_pooling import MeanPooling
 from src.encoder_model.pooling.token_pooling import TokenPooling
 from src.encoder_model.pooling.transformer_pooling import TransformerPooling
 from src.encoder_model.enrichment.token_whitening import TokenWhitening
-from src.encoder_model.whitening.whitening_stats import WhiteningStats
 from src.encoder_model.precision import Precision
 from src.encoder_model.single_card_model import SingleCardModel
 from src.encoder_model.modernbert_text_encoder import load_text_encoder
@@ -114,17 +112,22 @@ from src.training.model_spec import (
     TokenWhiteningSpec,
     TransformerPoolingSpec,
 )
-from src.training.run_config import (
+from src.training.config_parsing.config_document import (
     ConfigDocument,
-    RunConfig,
     apply_overrides,
-    parse_run_config,
     read_config_document,
 )
+from src.training.recording.run_summary import log_run_summary
+from src.training.run_config import RunConfig, parse_run_config
+from src.training.run_directory import (
+    create_run_directory,
+    require_device,
+    require_new_run_directory,
+)
+from src.training.whitening_check import require_whitening_fits
 from src.training.plan import HardwareLimits
 from src.training.trainer import Trainer
 
-_CONFIG_COPY_NAME = "run_config.yaml"
 _WHITENING_STATS_COPY_NAME = "whitening_stats.pt"
 _ROUNDS_CSV_NAME = "rounds.csv"
 _CHECKPOINTS_CSV_NAME = "checkpoints.csv"
@@ -233,7 +236,7 @@ def main() -> int:
     require_device(config.device)
     require_whitening_fits_run(config.model, config.plan.holdout)
     if not command_line.check_only:
-        _require_new_run_directory(config.run_directory)
+        require_new_run_directory(config.run_directory)
     # A bad save path fails here, before any binder is loaded or modded
     if config.binder_mods is not None:
         require_writable_save_directory(config.binder_mods)
@@ -285,14 +288,18 @@ def main() -> int:
         recorded = _with_run_whitening_stats(
             _with_expanded_dojos(document, config), config
         )
-        _create_run_directory(config.run_directory, recorded)
+        create_run_directory(config.run_directory, recorded)
         mirror_log_into(config.run_directory / RUN_LOG_NAME)
         _copy_whitening_stats(config)
         write_diet_shares_csv(shares, config.run_directory / _DIET_SHARES_CSV_NAME)
         # Fill the feature cache before any step, once run.log records it
         warm_feature_cache(model, config, context.shelf)
         result = train(model, dojos, config)
-        log_summary(result, config.run_directory)
+        log_run_summary(
+            result,
+            config.run_directory / _ROUNDS_CSV_NAME,
+            config.run_directory / RUN_LOG_NAME,
+        )
         _log_feature_cache_stats(model.feature_cache_stats(), "after training")
     return 0
 
@@ -491,9 +498,7 @@ def _build_token_whitening(spec: TokenWhiteningSpec, checkpoint: str) -> TokenWh
     Exceptions: FileNotFoundError; ValueError if the stats were fitted on
         another checkpoint.
     """
-    stats = WhiteningStats.load(spec.stats_path)
-    stats.require_fitted_on(checkpoint)
-    return TokenWhitening(stats)
+    return TokenWhitening.from_stats_file(spec.stats_path, checkpoint)
 
 
 def _build_pooling(spec: PoolingSpec, token_width: int) -> TokenPooling:
@@ -553,7 +558,7 @@ def require_whitening_fits_run(spec: ModelSpec, holdout: HoldoutSpec) -> None:
     """Refuse token-whitening stats the run cannot use, before any dojo is
     built: fitted on another text encoder than spec.checkpoint, or under
     other card tiers than the run's (their sample may include this run's
-    TEST or VALIDATION cards; the deck split does not matter). No-op
+    VALIDATION or TEST cards; the deck split does not matter). No-op
     without token whitening.
 
     Inputs: spec (the run's model), holdout (the run's).
@@ -565,18 +570,8 @@ def require_whitening_fits_run(spec: ModelSpec, holdout: HoldoutSpec) -> None:
     Example:
         >>> require_whitening_fits_run(config.model, config.plan.holdout)
     """
-    if spec.enrichment is None:
-        return
-    stats = WhiteningStats.load(spec.enrichment.stats_path)
-    stats.require_fitted_on(spec.checkpoint)
-    # Only card tiers matter: the fit sampled TRAIN-tier cards, never decks
-    if stats.holdout.card_tier_key() != holdout.card_tier_key():
-        raise ValueError(
-            f"{spec.enrichment.stats_path} was fitted under card tiers "
-            f"{stats.holdout.card_tier_key()}, but this run uses "
-            f"{holdout.card_tier_key()}; refit it with "
-            "scripts/fit_whitening.py --holdout-from <this config>"
-        )
+    if spec.enrichment is not None:
+        require_whitening_fits(spec.enrichment.stats_path, spec.checkpoint, holdout)
 
 
 def _with_run_whitening_stats(
@@ -647,10 +642,10 @@ def preflight_passes(dojos: list[Dojo], config: RunConfig) -> bool:
         if check.ok:
             passed += 1
             _logger.info(
-                "[ OK ] %s: train=%d test=%d sample loss=%.4g baseline=%.4g",
+                "[ OK ] %s: train=%d validation=%d sample loss=%.4g baseline=%.4g",
                 check.dojo_name,
                 check.train_count,
-                check.test_count,
+                check.validation_count,
                 check.sample_loss,
                 check.sample_baseline_loss,
             )
@@ -766,60 +761,6 @@ def batch_warmer_for(model: CardEncoderModel, limits: HardwareLimits) -> BatchWa
     return build_model_warmer(model, limits.precision)
 
 
-def log_summary(result: TrainingResult, run_directory: Path) -> None:
-    """Log why the run ended, its final per-dojo TEST loss and where the
-    best checkpoint and logs are.
-
-    Inputs: result (TrainingResult), run_directory (Path). Output: none.
-    Side effects: logs. Exceptions: none.
-
-    Example:
-        >>> log_summary(train(model, dojos, config), config.run_directory)
-    """
-    _logger.info("stopped early: %s", result.stopped_early_reason or "no")
-    if result.final_report is not None:
-        _logger.info("final round %d TEST loss:", result.final_report.round_index)
-        for name, split_loss in sorted(result.final_report.per_dojo_test_loss.items()):
-            _logger.info(
-                "  %s: %.4g (%.3fx baseline)",
-                name,
-                split_loss.loss,
-                split_loss.normalized,
-            )
-    if result.best_checkpoint is not None:
-        _logger.info("best checkpoint: %s", result.best_checkpoint.path)
-    _logger.info("rounds: %s", run_directory / _ROUNDS_CSV_NAME)
-    _logger.info("log: %s", run_directory / RUN_LOG_NAME)
-
-
-def require_device(device: torch.device) -> None:
-    """Fail before loading anything if device cannot be used.
-
-    Inputs: device. Output: none. Side effects: none.
-    Exceptions: RuntimeError if device is a CUDA device and
-        torch.cuda.is_available() is False (e.g. the CPU-only venv).
-    """
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise RuntimeError(
-            f"device {device} requested but torch {torch.__version__} sees no "
-            "GPU; use the ROCm venv or set device: cpu"
-        )
-
-
-def _require_new_run_directory(run_directory: Path) -> None:
-    """Refuse to reuse a run directory, so a run never mixes its CSVs or
-    checkpoints with another's.
-
-    Inputs: run_directory. Output: none. Side effects: none.
-    Exceptions: ValueError if run_directory already exists.
-    """
-    if run_directory.exists():
-        raise ValueError(
-            f"run directory {run_directory} already exists; pick a new "
-            "run_directory (e.g. --set run_directory=data/runs/<name>)"
-        )
-
-
 def _with_expanded_dojos(document: ConfigDocument, config: RunConfig) -> ConfigDocument:
     """document with "dojos" and "held_out_dojos" replaced by the names
     their patterns expanded to, so the run's config copy still names the
@@ -833,18 +774,6 @@ def _with_expanded_dojos(document: ConfigDocument, config: RunConfig) -> ConfigD
     result["dojos"] = list(config.dojo_names)
     result["held_out_dojos"] = [name for name in config.dojo_names if name in held_out]
     return result
-
-
-def _create_run_directory(run_directory: Path, document: ConfigDocument) -> None:
-    """Create run_directory and write document into it as run_config.yaml.
-
-    Inputs: run_directory, document (the config as run). Output: none.
-    Side effects: creates directories and one file.
-    Exceptions: OSError from the filesystem.
-    """
-    run_directory.mkdir(parents=True)
-    with (run_directory / _CONFIG_COPY_NAME).open("w", encoding="utf-8") as copy_file:
-        yaml.safe_dump(document, copy_file, sort_keys=False)
 
 
 if __name__ == "__main__":

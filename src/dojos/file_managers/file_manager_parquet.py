@@ -13,19 +13,27 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from src.dojos.file_managers.bucket_shuffle import ShufflePlan, scatter_into_buckets
-from src.schema.splits import Split
+from src.schema.splits import SPLIT_NAMING_VERSION, Split
 from src.schema.ttv_splits import TTVSplits
 
 MAX_INT = 2**31 - 1
 
 # Split file order written by make_splits (see _split_file_postfix).
-_SPLIT_INDEX = {Split.TRAIN: 0, Split.TEST: 1, Split.VALIDATION: 2}
+_SPLIT_INDEX = {Split.TRAIN: 0, Split.VALIDATION: 1, Split.TEST: 2}
 
 # Schema metadata every split file make_splits writes carries: its rows are
 # in uniformly random order. splits_exist() treats a file without it (an
 # older, order-preserving split) as missing, so it is rebuilt.
 _SPLIT_ORDER_KEY = b"nocab_split_order"
 _UNIFORM_SHUFFLE = b"uniform_shuffle"
+
+# And the split naming its file name follows. Before the 2026-11-30 rename,
+# "<prefix>_test.parquet" held what is now VALIDATION (split index 1) and
+# "_validation" what is now TEST; such a file lacks this key, so
+# splits_exist() treats it as missing and the splits are rebuilt, never
+# read under the new names.
+_SPLIT_NAMING_KEY = b"nocab_split_naming"
+_CURRENT_SPLIT_NAMING = str(SPLIT_NAMING_VERSION).encode()
 
 # Uncompressed bytes per shuffle bucket: one bucket is in memory at a time,
 # a few copies of it while it is shuffled and written
@@ -45,7 +53,7 @@ _BUCKETS = "_buckets_"
 # The single list of named split-file postfixes, by split index; any later
 # index is "split_<index>". _split_file_postfix and _SPLIT_FILE_NAME both
 # derive from it
-_NAMED_POSTFIXES = ("train", "test", "validation")
+_NAMED_POSTFIXES = ("train", "validation", "test")
 
 # A split file's name, given its escaped prefix (see _split_file_postfix)
 _SPLIT_FILE_NAME = (
@@ -57,8 +65,8 @@ def _split_file_postfix(split_index: int) -> str:
     """Filename postfix for one split file.
 
     Inputs: split_index (int), position in make_splits' split_ratios.
-    Output: str, _NAMED_POSTFIXES[split_index] ("train"/"test"/
-        "validation" for 0/1/2), else "split_{index}".
+    Output: str, _NAMED_POSTFIXES[split_index] ("train"/"validation"/
+        "test" for 0/1/2), else "split_{index}".
     Side effects: none. Exceptions: none.
     """
     if split_index < len(_NAMED_POSTFIXES):
@@ -138,9 +146,10 @@ def _remove_if_empty(directory: Path) -> None:
         directory.rmdir()
 
 
-def _has_uniform_order(split_path: Path) -> bool:
+def _is_current_split_file(split_path: Path) -> bool:
     """Whether split_path exists and its schema metadata carries
-    _SPLIT_ORDER_KEY: _UNIFORM_SHUFFLE (written by the current make_splits).
+    _SPLIT_ORDER_KEY: _UNIFORM_SHUFFLE and _SPLIT_NAMING_KEY:
+    _CURRENT_SPLIT_NAMING (written by the current make_splits).
 
     Inputs: split_path. Output: bool (False for a missing file).
     Side effects: reads the file's footer.
@@ -149,7 +158,10 @@ def _has_uniform_order(split_path: Path) -> bool:
     if not split_path.exists():
         return False
     metadata = pq.read_schema(split_path).metadata or {}
-    return metadata.get(_SPLIT_ORDER_KEY) == _UNIFORM_SHUFFLE
+    return (
+        metadata.get(_SPLIT_ORDER_KEY) == _UNIFORM_SHUFFLE
+        and metadata.get(_SPLIT_NAMING_KEY) == _CURRENT_SPLIT_NAMING
+    )
 
 
 def _group_split_positions(
@@ -258,7 +270,7 @@ class FileManagerParquet:
                 splits by that column's value instead: every row
                 sharing a value (e.g. one deck_uuid) lands in the same
                 split, so rows about one deck or kingdom never sit in
-                both TRAIN and TEST.
+                both TRAIN and VALIDATION.
         Output: none (constructor).
         Side effects: opens path_to_training_data as a pyarrow ParquetFile
             to confirm it's actually readable, and caches its schema on
@@ -313,20 +325,23 @@ class FileManagerParquet:
         caller (e.g. GenericDojo's version-metadata check) can read it
         without reaching into a private attribute or re-opening the
         file. Every split file make_splits() writes carries this same
-        schema plus one metadata key, _SPLIT_ORDER_KEY (_split_schema).
+        schema plus two metadata keys, _SPLIT_ORDER_KEY and
+        _SPLIT_NAMING_KEY (_split_schema).
         """
         return self._schema
 
     @property
     def _split_schema(self) -> pa.Schema:
-        """self._schema with _SPLIT_ORDER_KEY: _UNIFORM_SHUFFLE added to its
-        metadata; what every split file is written with.
+        """self._schema with _SPLIT_ORDER_KEY: _UNIFORM_SHUFFLE and
+        _SPLIT_NAMING_KEY: _CURRENT_SPLIT_NAMING added to its metadata;
+        what every split file is written with.
 
         Inputs: none. Output: pa.Schema. Side effects: none.
         Exceptions: none.
         """
         metadata = dict(self._schema.metadata or {})
         metadata[_SPLIT_ORDER_KEY] = _UNIFORM_SHUFFLE
+        metadata[_SPLIT_NAMING_KEY] = _CURRENT_SPLIT_NAMING
         return self._schema.with_metadata(metadata)
 
     @property
@@ -376,7 +391,7 @@ class FileManagerParquet:
                 estimated from a sample of rows; bounds memory.
         Output: one ParquetChunkReader per split, in split_ratios order.
         Side effects: replaces this instance's split files under
-            output_directory, each stamped _SPLIT_ORDER_KEY; creates and
+            output_directory, each stamped (_split_schema); creates and
             removes partial files and a bucket directory in
             output_directory/.shuffle_tmp (the directory too, once empty),
             and removes this prefix's temporaries a killed earlier run left.
@@ -417,20 +432,20 @@ class FileManagerParquet:
         return result
 
     def splits_exist(self) -> bool:
-        """Whether this instance's train/test/validation split files are
+        """Whether this instance's train/validation/test split files are
         on disk under output_directory/output_file_prefix, written by the
-        current make_splits (stamped _SPLIT_ORDER_KEY: _UNIFORM_SHUFFLE).
+        current make_splits (stamped as _is_current_split_file checks).
 
         Output: True only if all three split files exist and are stamped.
             False if any is missing (including "make_splits has never run
             for this output_directory/output_file_prefix") or unstamped (an
-            older split that kept the source's order, rebuilt by the
-            caller).
+            older split that kept the source's order, or one named under
+            the split naming before 2026-11-30; rebuilt by the caller).
         Side effects: reads each split file's footer (schema metadata).
         Exceptions: whatever pyarrow raises for a corrupt split file.
         """
         return all(
-            _has_uniform_order(self._split_path(index))
+            _is_current_split_file(self._split_path(index))
             for index in _SPLIT_INDEX.values()
         )
 
@@ -496,7 +511,7 @@ class FileManagerParquet:
         it back out, and return a fresh chunked reader over it.
 
         Inputs:
-            split_index: which split file (0=train, 1=test, 2=validation,
+            split_index: which split file (0=train, 1=validation, 2=test,
                 see _split_file_postfix).
             batch_size: rows per chunk in the returned reader.
         Output: a ParquetChunkReader over the freshly-shuffled split file.
@@ -523,7 +538,7 @@ class FileManagerParquet:
         self, final_paths: List[Path], every_prefixed_file: bool
     ) -> None:
         """Remove the split files about to be replaced plus all three
-        standard train/test/validation paths (so a one-split run never
+        standard train/validation/test paths (so a one-split run never
         leaves an older stamped test file beside its new train file), and
         with every_prefixed_file, every other split file of this prefix
         (_is_split_file_name: exact names, so another dojo whose name

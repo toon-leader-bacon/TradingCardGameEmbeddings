@@ -70,11 +70,11 @@ class HoldoutTierClusterLabels:
 
     def cluster_label_of(self, row: CardRow) -> str:
         """Inputs: row (CardRow). Output: the CardTier value ("train",
-        "test" or "validation"), never None. Side effects: none.
+        "validation" or "test"), never None. Side effects: none.
         Exceptions: none.
 
         Example:
             >>> HoldoutTierClusterLabels(spec).cluster_label_of(row)
-            'validation'
+            'test'
         """
         return self._holdout.tier_of(row.nocab_uuid, row.source_game).value

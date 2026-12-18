@@ -1,9 +1,8 @@
 """AttentionPooling: learned queries, each a weighted average of the tokens."""
 
-import math
-
 import torch
 
+from src.encoder_model.pooling.query_pooling import pool_by_queries
 from src.encoder_model.pooling.token_pooling import TokenPooling, zero_padding
 from src.encoder_model.text_encoder import TokenEncoding
 
@@ -42,30 +41,10 @@ class AttentionPooling(TokenPooling):
         """
         # Padding is zeroed first, so whatever it held cannot leak in
         hidden_states = zero_padding(encoding)
-        # Score every token against every query: (batch, seq_len, num_queries)
-        scores = self._token_scores(hidden_states)
-        # Padding can never be attended to
-        weights = self._masked_softmax(scores, encoding.attention_mask)
-        # Each query's weighted average: (batch, num_queries, input_dim)
-        pooled = torch.einsum("bsq,bsd->bqd", weights, hidden_states)
-        # Concatenate the queries' averages
-        return pooled.flatten(start_dim=1)
-
-    def _token_scores(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """Inputs: hidden_states (batch, seq_len, input_dim).
-        Output: (batch, seq_len, num_queries), dot products scaled by
-            1 / sqrt(input_dim) so the softmax starts out soft.
-        Side effects: none. Exceptions: none."""
-        queries = self.queries.to(hidden_states.dtype)
-        return (hidden_states @ queries.T) / math.sqrt(self.input_dim)
-
-    @staticmethod
-    def _masked_softmax(
-        scores: torch.Tensor, attention_mask: torch.Tensor
-    ) -> torch.Tensor:
-        """Inputs: scores (batch, seq_len, num_queries), attention_mask
-            (batch, seq_len).
-        Output: softmax over seq_len with padding positions at weight 0.
-        Side effects: none. Exceptions: none."""
-        padding = (attention_mask == 0).unsqueeze(-1)
-        return torch.softmax(scores.masked_fill(padding, float("-inf")), dim=1)
+        # Padding can never be attended to: log weight -inf
+        log_weights = torch.zeros(
+            encoding.attention_mask.shape,
+            dtype=hidden_states.dtype,
+            device=hidden_states.device,
+        ).masked_fill(encoding.attention_mask == 0, float("-inf"))
+        return pool_by_queries(hidden_states, log_weights, self.queries)

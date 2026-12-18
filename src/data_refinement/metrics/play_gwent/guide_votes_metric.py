@@ -24,6 +24,7 @@ from typing import ClassVar
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.metrics.parquet_builder import ParquetBuilder
@@ -91,6 +92,7 @@ class GuideVotesMetric:
                 game=GameId.GWENT,
                 card_binder_version=card_lookup.version_for(GameId.GWENT),
                 requires_deck_box=True,
+                deck_box=MAIN_BOX,
             ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)

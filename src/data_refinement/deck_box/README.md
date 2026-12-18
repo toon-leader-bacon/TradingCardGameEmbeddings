@@ -73,6 +73,21 @@ metrics too.
 
 ## Files
 
+- `deck_box_catalog.py` — the deck box catalog: a box's name, per game,
+  to its live path. `MAIN_BOX` (every game, `DeckBox.default_output_path`)
+  and the metric families' custom boxes: `ISOTROPIC_BOX` (Dominion,
+  `data/metrics/isotropic/deck_box.db`), `STS_GG_BOX` (Slay the Spire 2,
+  `data/metrics/sts_gg/deck_box.db`) and `REPLAY_DATA_BOX` (MTG,
+  `data/metrics/seventeenlands/replay_data/deck_box.db`); a custom box
+  is one file whatever the game. `boxes_of(game)` lists a game's boxes,
+  main first; `deck_box_path(game, box)` gives the path (`KeyError` for
+  an unknown name or a custom box holding none of the game's decks);
+  `is_box_name(box)` and `require_box_of(game, box)` check a name (the
+  metric footers refuse a box holding none of their game's decks). The metric folders'
+  `deck_box_path.py` modules re-export the custom paths. Metric writers
+  stamp a box's name in their footer (`../metrics/version_metadata.py`);
+  consumers (the resident deck tables, `../../dojos/tensor_tables/`)
+  name a box and never build its path.
 - `deck_box.py` — `DeckBox`, the multi-game deck store: one SQLite file
   per game (e.g. `data/final/decks/mtg.db`) with `decks`, `deck_cards`
   (the multiset as `(deck_uuid, card_uuid, count)` rows) and `metadata`

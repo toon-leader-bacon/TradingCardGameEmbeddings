@@ -35,6 +35,7 @@ from src.data_refinement.snapshots.stamps import (
     StaleSnapshotError,
 )
 from src.schema.game_id import GameId
+from src.schema.holdout import CardTier, HoldoutSpec
 
 CARD_SNAPSHOT_FILE_NAME = "cards.arrow"
 
@@ -73,6 +74,39 @@ class CardSnapshot:
         """Rows in the snapshot. Inputs: none. Output: int.
         Side effects: none. Exceptions: none."""
         return len(self.card_uuids)
+
+    @property
+    def uuid_bytes(self) -> np.ndarray:
+        """The nocab_uuid column as bytes, in row order: a read-only view of
+        the mapped file (no copy).
+
+        Inputs: none. Output: np.ndarray uint8 (card_count, 16).
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> UUID(bytes=card_snapshot.uuid_bytes[0].tobytes()) == card_snapshot.card_uuids[0]
+            True
+        """
+        return _uuid_bytes_of(self._table)
+
+    def tier_mask(self, holdout: HoldoutSpec, tiers: frozenset[CardTier]) -> np.ndarray:
+        """Which rows hold a card whose holdout tier is in tiers, never the
+        Unknown sentinel (it stands for cards the binder lacks).
+
+        Inputs: holdout, tiers.
+        Output: np.ndarray bool (card_count,).
+        Side effects: none (one holdout.tier_of per card: ~35k hashes for
+            MTG). Exceptions: none.
+
+        Example:
+            >>> card_snapshot.tier_mask(holdout, frozenset({CardTier.TRAIN})).sum()
+            27731
+        """
+        result = np.zeros(self.card_count, dtype=bool)
+        for row, card_uuid in enumerate(self.card_uuids):
+            result[row] = holdout.tier_of(card_uuid, self.source_game) in tiers
+        result[self.unknown_index] = False
+        return result
 
     @staticmethod
     def default_directory(source_game: GameId) -> Path:
@@ -173,8 +207,18 @@ def _card_uuids_of(table: pa.Table) -> list[UUID]:
     Inputs: table. Output: list[UUID]. Side effects: none.
     Exceptions: none.
     """
-    uuid_bytes = fixed_width_bytes_of(table.column(NOCAB_UUID_COLUMN), UUID_WIDTH)
-    return [UUID(bytes=row.tobytes()) for row in uuid_bytes]
+    return [UUID(bytes=row.tobytes()) for row in _uuid_bytes_of(table)]
+
+
+def _uuid_bytes_of(table: pa.Table) -> np.ndarray:
+    """The nocab_uuid column as a read-only uint8 (rows, 16) view.
+
+    Private helper - consumers are CardSnapshot.uuid_bytes and
+    _card_uuids_of.
+    Inputs: table. Output: np.ndarray. Side effects: none.
+    Exceptions: none.
+    """
+    return fixed_width_bytes_of(table.column(NOCAB_UUID_COLUMN), UUID_WIDTH)
 
 
 def _unknown_index_of(table: pa.Table) -> int:

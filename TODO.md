@@ -6,7 +6,7 @@
   - dojo vs. dojo cell;
   - card binder and deck box;
   - batch, step, round, phase, diet, saturation and epoch;
-  - TRAIN / TEST / VALIDATION splits vs. holdout tiers;
+  - TRAIN / VALIDATION / TEST splits vs. holdout tiers;
   - baseline and normalized loss;
   - held-out dojos and held-out games.
 
@@ -23,11 +23,11 @@
   keep both the deck signal (whitening: contrastive off chance, deck AUC
   ~0.68-0.70) and the numeric detail (unwhitened 4-query attention:
   numeric-field R^2 0.57, lost under whitening).
-- Use the test loss to adjust the loss function temperature in an
+- Use the validation loss to adjust the loss function temperature in an
   intelligent way. A temperature learned from the training loss (CLIP's
   `logit_scale`) is built: `contrastive: {learnable_temperature: true}`
   (`src/dojos/contrastive/contrastive_settings.py`). Driving it from the
-  TEST loss instead is still open.
+  VALIDATION loss instead is still open.
 - Explore a "just-in-time" metric-generation architecture where a dojo
   drives its associated metric generator directly against the raw data
   at split time, instead of always going through an intermediate

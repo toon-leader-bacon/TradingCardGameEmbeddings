@@ -59,8 +59,8 @@ def _dealt_uuids(
 def _split_counts(dealer: DeckBoxDealer) -> tuple[int, int, int]:
     return (
         dealer.deck_count(Split.TRAIN),
-        dealer.deck_count(Split.TEST),
         dealer.deck_count(Split.VALIDATION),
+        dealer.deck_count(Split.TEST),
     )
 
 
@@ -118,7 +118,7 @@ class TestPartition:
 
         assert sorted(dealt) == sorted(deck.nocab_uuid for deck in decks)
 
-    def test_a_held_out_games_decks_are_all_validation(self) -> None:
+    def test_a_held_out_games_decks_are_all_test(self) -> None:
         holdout = _holdout(held_out_games=frozenset({GameId.MTG}))
         assert _split_counts(dealer_over(_decks(10), holdout)) == (0, 0, 10)
 
@@ -150,8 +150,8 @@ class TestDecksForSplit:
 
     def test_an_empty_split_deals_nothing(self) -> None:
         dealer = dealer_over(_decks(4), _holdout(deck_split_ratios=(1, 0, 0)))
-        assert list(dealer.test_decks(2)) == []
-        assert list(dealer.validation_decks(2, shuffle=False)) == []
+        assert list(dealer.validation_decks(2)) == []
+        assert list(dealer.test_decks(2, shuffle=False)) == []
 
     def test_the_fixed_order_is_by_deck_uuid(self) -> None:
         decks = _decks(12)

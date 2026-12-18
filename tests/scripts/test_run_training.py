@@ -19,6 +19,11 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.training.diet.prefetching_batch_streams import NO_BATCH_WARMING
 from src.training.plan import HardwareLimits
+from src.training.run_directory import (
+    create_run_directory,
+    require_device,
+    require_new_run_directory,
+)
 from src.training.model_spec import (
     AttentionPoolingSpec,
     EmbeddingHeadKind,
@@ -193,31 +198,29 @@ def test_trainable_parameter_count_skips_frozen_parameters() -> None:
 
 
 def test_an_existing_run_directory_is_refused(tmp_path: Path) -> None:
-    script = _load_script()
     with pytest.raises(ValueError, match="already exists"):
-        script._require_new_run_directory(tmp_path)
-    script._require_new_run_directory(tmp_path / "new")
+        require_new_run_directory(tmp_path)
+    require_new_run_directory(tmp_path / "new")
 
 
 def test_the_run_directory_records_the_config(tmp_path: Path) -> None:
-    script = _load_script()
     run_directory = tmp_path / "runs" / "a"
     document = {"seed": 1, "phases": [{"name": "frozen"}]}
 
-    script._create_run_directory(run_directory, document)
+    create_run_directory(run_directory, document)
 
     written = (run_directory / "run_config.yaml").read_text(encoding="utf-8")
     assert yaml.safe_load(written) == document
 
 
 def test_cpu_is_always_an_available_device() -> None:
-    _load_script().require_device(torch.device("cpu"))
+    require_device(torch.device("cpu"))
 
 
 @pytest.mark.skipif(torch.cuda.is_available(), reason="needs a machine without a GPU")
 def test_cuda_without_a_gpu_is_refused() -> None:
     with pytest.raises(RuntimeError, match="no GPU"):
-        _load_script().require_device(torch.device("cuda"))
+        require_device(torch.device("cuda"))
 
 
 def test_every_card_costs_one() -> None:

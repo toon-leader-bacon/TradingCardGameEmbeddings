@@ -134,7 +134,7 @@ class ContrastiveDojo:
             loss or baseline: e.g. the pair constructor skipped every
             deck but one for having too few visible cards) is logged and
             skipped rather than yielded.
-            Only the TRAIN split reshuffles its decks; TEST/VALIDATION
+            Only the TRAIN split reshuffles its decks; VALIDATION/TEST
             deal in fixed order. Item sampling inside the pair
             constructor still advances its own RNG, so a capped pass is
             deterministic in which decks it uses, not in which items.
@@ -228,7 +228,7 @@ class ContrastiveDojo:
             from the loss if the batch has no anchor or no negative.
 
         Example:
-            >>> dojo.baseline_loss(next(dojo.batches(Split.TEST, budget)))
+            >>> dojo.baseline_loss(next(dojo.batches(Split.VALIDATION, budget)))
             1.609...
         """
         if not isinstance(batch, ContrastiveBatch):

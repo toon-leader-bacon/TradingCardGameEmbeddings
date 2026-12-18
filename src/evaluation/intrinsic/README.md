@@ -40,7 +40,7 @@ directly here are shared by more than one family (or, like
     optional `TierFilter`) and `select_corpus(cards, spec)`, a lazy
     generator over the chosen games' cards, in `GameId` order. A
     `TierFilter` keeps an exact set of holdout tiers under a given
-    `HoldoutSpec` (e.g. only VALIDATION cards, the ones a checkpoint never
+    `HoldoutSpec` (e.g. only TEST cards, the ones a checkpoint never
     saw): domain shift is expressed by which cards go in, not by a
     separate evaluation mode.
   - [embedding_table.py](embedding/embedding_table.py): `EmbeddingTable`,
@@ -145,14 +145,14 @@ directly here are shared by more than one family (or, like
     in deck order, the game's Unknown placeholder removed),
     `EvaluationDeckSpec` (`count` per game, `seed`, `min_cards`, default
     4) and `sample_evaluation_decks(deck_lookup, game, holdout, spec)`: up
-    to `count` of the game's VALIDATION decks under the holdout's deck
+    to `count` of the game's TEST decks under the holdout's deck
     split (`HoldoutSpec.deck_split_of`), ordered by sha256 of (seed, deck
     uuid), so the same box, holdout and spec give the same decks on any
     machine and after a box rebuild. Kept apart from the table the way
     labels are (an `EmbeddingTable` holds cards only). Card tiers are not
-    filtered (the VALIDATION view sees every tier). A holdout with no deck
+    filtered (the TEST view sees every tier). A holdout with no deck
     split (`deck_split_ratios` is None) raises `UnknownDeckSplitError`:
-    its VALIDATION decks cannot be known.
+    its TEST decks cannot be known.
   - [deck_retrieval_auc.py](deck_retrieval/deck_retrieval_auc.py):
     `DeckRetrievalAuc(decks, holdout, config, seed)` and `DeckAucConfig`
     (`bootstrap_draws`, default 1000; `max_negatives_per_game`, default
@@ -176,7 +176,8 @@ directly here are shared by more than one family (or, like
   - [deck_score.py](deck_retrieval/deck_score.py): `DeckScore` and
     `anchor_aucs`, one deck's scoring.
   - [deck_auc_summary.py](deck_retrieval/deck_auc_summary.py): the scalars
-    from every game's deck scores.
+    from every game's deck scores (the bootstrap is
+    `../bootstrap_intervals.py`'s).
   - [paired_deck_comparison.py](deck_retrieval/paired_deck_comparison.py):
     `compare_deck_aucs(candidate_csv, baseline_csvs)`, one encoder against
     one or more baselines (averaged per deck, e.g. control seeds), paired

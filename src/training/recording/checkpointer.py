@@ -3,8 +3,6 @@ and loading a checkpoint's encoder weights and HoldoutSpec back (the
 module that writes a checkpoint also reads it)."""
 
 import json
-import re
-import shutil
 from pathlib import Path
 from typing import Protocol, Sequence
 
@@ -13,7 +11,10 @@ from torch import nn
 
 from src.dojos.dojo import Dojo
 from src.schema.holdout import HoldoutSpec
+from src.schema.splits import SPLIT_NAMING_VERSION
 from src.training.plan import TrainingPlan
+from src.training.recording.checkpoint_directories import PhaseBests, round_directory
+from src.utils.directory_swap import replace_directory
 from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.trainable_encoder import TrainableEncoder
 
@@ -90,8 +91,8 @@ class DirectoryCheckpointer:
     def __init__(self, run_directory: Path, keep_round_encoders: bool = False) -> None:
         self._run_directory = run_directory
         self._keep_round_encoders = keep_round_encoders
-        # Phase name -> the directory of its current best checkpoint
-        self._best_by_phase: dict[str, Path] = {}
+        # Each phase's current best checkpoint directory
+        self._bests = PhaseBests()
 
     def save(
         self,
@@ -114,16 +115,13 @@ class DirectoryCheckpointer:
         Example:
             >>> DirectoryCheckpointer(Path("runs/a")).save(m, ds, opt, plan, rep)
         """
-        directory = self._directory_for(report)
+        directory = round_directory(self._run_directory, report)
         result = self._write_checkpoint(
             directory, model, dojos, optimizer, plan, report
         )
 
         # Only once the new best is complete: drop the phase's previous one
-        previous = self._best_by_phase.get(report.phase)
-        if previous is not None and previous != directory:
-            shutil.rmtree(previous, ignore_errors=True)
-        self._best_by_phase[report.phase] = directory
+        self._bests.replace(report.phase, directory)
         return result
 
     def save_latest(
@@ -161,18 +159,13 @@ class DirectoryCheckpointer:
         Side effects: replaces run_directory/round<NNNN>/.
         Exceptions: OSError on write failure."""
         directory = self._run_directory / f"round{report.round_index:04d}"
-        staging = directory.with_name(directory.name + ".tmp")
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        try:
+
+        def write(staging: Path) -> None:
             self._write_encoder(staging, model)
             self._write_manifest(staging, plan, report)
             self._write_holdout(staging, plan.holdout)
-            shutil.rmtree(directory, ignore_errors=True)
-            staging.rename(directory)
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+
+        replace_directory(directory, write)
 
     def _write_checkpoint(
         self,
@@ -192,29 +185,17 @@ class DirectoryCheckpointer:
             fails) loses it - for latest/ that means no latest checkpoint
             until the next round.
         """
-        staging = directory.with_name(directory.name + ".tmp")
-        # Write into a staging directory, then rename: a crash mid-write
-        # never leaves a half-written checkpoint under the final name
-        shutil.rmtree(staging, ignore_errors=True)
-        staging.mkdir(parents=True)
-        try:
+
+        def write(staging: Path) -> None:
             self._write_state(staging, model, dojos, optimizer)
             self._write_encoder(staging, model)
             self._write_manifest(staging, plan, report)
             self._write_holdout(staging, plan.holdout)
-            shutil.rmtree(directory, ignore_errors=True)
-            staging.rename(directory)
-        except BaseException:
-            shutil.rmtree(staging, ignore_errors=True)
-            raise
+
+        replace_directory(directory, write)
         return CheckpointRecord(
             directory / _STATE_FILE, directory / _ENCODER_FILE, report
         )
-
-    def _directory_for(self, report: RoundReport) -> Path:
-        """run_directory/<phase>_round<NNNN>, phase name made filename-safe."""
-        phase = re.sub(r"[^A-Za-z0-9_.-]", "_", report.phase)
-        return self._run_directory / f"{phase}_round{report.round_index:04d}"
 
     def _write_state(
         self,
@@ -243,20 +224,23 @@ class DirectoryCheckpointer:
     def _write_manifest(
         self, directory: Path, plan: TrainingPlan, report: RoundReport
     ) -> None:
-        """manifest.json: the report (each dojo's TEST loss, baseline and
-        normalized loss) plus repr(plan), for reproducibility."""
+        """manifest.json: the report (each dojo's VALIDATION loss, baseline and
+        normalized loss) plus repr(plan), for reproducibility, and the
+        split naming (manifests before the 2026-11-30 split rename have
+        none, and call the same losses per_dojo_test_loss)."""
         manifest = {
+            "split_naming": SPLIT_NAMING_VERSION,
             "phase": report.phase,
             "round_index": report.round_index,
             "step": report.step,
             "elapsed_seconds": report.elapsed_seconds,
-            "per_dojo_test_loss": {
+            "per_dojo_validation_loss": {
                 name: {
                     "loss": split_loss.loss,
                     "baseline_loss": split_loss.baseline_loss,
                     "normalized": split_loss.normalized,
                 }
-                for name, split_loss in report.per_dojo_test_loss.items()
+                for name, split_loss in report.per_dojo_validation_loss.items()
             },
             "statuses": {n: s.value for n, s in report.statuses.items()},
             "quarantined": sorted(report.quarantined),

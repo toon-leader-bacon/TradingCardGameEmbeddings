@@ -57,7 +57,7 @@ sys.path.insert(0, str(PROBE_DIR))
 import probe  # noqa: E402
 
 from src.data_refinement.card_binder.card_binder import CardBinder  # noqa: E402
-from src.encoder_model.card_serialization import serialize_card_to_json  # noqa: E402
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json  # noqa: E402
 from src.schema.game_id import GameId  # noqa: E402
 from src.schema.holdout import CardTier  # noqa: E402
 from src.training.dojo_catalog import DOJO_CATALOG  # noqa: E402

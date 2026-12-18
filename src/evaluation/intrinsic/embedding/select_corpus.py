@@ -1,7 +1,7 @@
 """Corpus selection: which cards an intrinsic evaluation embeds.
 
 A corpus is every card of some games from a CardLookup, optionally
-narrowed to an exact set of holdout tiers (e.g. only VALIDATION cards: the
+narrowed to an exact set of holdout tiers (e.g. only TEST cards: the
 ones a checkpoint never saw). This is how domain shift is expressed - by
 which cards go in, not by a separate evaluation mode. Selection is a pure
 generator over existing types; nothing is stored.
@@ -21,7 +21,7 @@ class TierFilter:
     """Keep only cards whose tier under `holdout` is one of `tiers`.
 
     An exact set, not VisibleCardLookup's nested per-split visibility:
-    tiers={VALIDATION} keeps VALIDATION cards only.
+    tiers={TEST} keeps TEST cards only.
 
     Exceptions: ValueError on construction if tiers is empty.
     """
@@ -40,7 +40,7 @@ class TierFilter:
         Exceptions: none.
 
         Example:
-            >>> TierFilter(spec, frozenset({CardTier.VALIDATION})).admits(card)
+            >>> TierFilter(spec, frozenset({CardTier.TEST})).admits(card)
             False
         """
         return self.holdout.tier_of(card.nocab_uuid, card.source_game) in self.tiers

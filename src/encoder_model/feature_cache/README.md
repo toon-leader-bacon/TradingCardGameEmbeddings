@@ -44,7 +44,9 @@ key.
   - the cut (only written into the digest for a token cut, whose
     enrichment and pooling are "none": its rows come before them).
 
-  `digest()` names a row set on disk.
+  `digest()` names a row set on disk. `to_json()` / `from_json(text)`
+  round-trip every field (the cut always, structured), for files that
+  record which stages made their vectors.
 - `cut_point.py`: `CutPoint`, a union of `PooledCutPoint` and
   `TokenCutPoint(layer)` (`layer` None: the encoder's whole output).
   The one source of truth for the cut: the fingerprint holds it, and

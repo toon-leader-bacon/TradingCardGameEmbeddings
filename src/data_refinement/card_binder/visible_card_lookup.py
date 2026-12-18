@@ -1,7 +1,7 @@
 """A CardLookup that hides cards outside a split's visible holdout tiers.
 
 Wraps any CardLookup (Decorator) so a dojo building TRAIN-split examples
-literally cannot see TEST or VALIDATION cards: every read method treats
+literally cannot see VALIDATION or TEST cards: every read method treats
 such a card as a miss, the same way it treats an unknown card. This is a
 read-side filter, not the runtime write-protection wrapper CardLookup's
 own docstring rejects.
@@ -35,7 +35,7 @@ class VisibleCardLookup:
 
     Example:
         >>> train_view = VisibleCardLookup(binder, spec, Split.TRAIN)
-        >>> train_view.get_by_uuid(a_test_tier_uuid) is None
+        >>> train_view.get_by_uuid(a_validation_tier_uuid) is None
         True
     """
 

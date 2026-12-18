@@ -26,7 +26,7 @@ from transformers import AutoTokenizer
 
 from scripts.run_card_binder_ingestion import STAGES
 from src.data_refinement.card_binder.card_binder import CardBinder
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.schema.card import GenericCard
 from src.run_logging import (
     add_logging_arguments,

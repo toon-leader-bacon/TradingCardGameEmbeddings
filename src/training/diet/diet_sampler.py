@@ -12,17 +12,17 @@ union stays in plan.py for a readable manifest.
 import random
 from typing import Protocol, Sequence
 
-from src.dojos.dojo import Dojo
+from src.training.diet.diet_member import MemberT
 from src.training.diet.count_weighting import TrainCountCache, alpha_of, count_weight
 from src.training.diet.table_diet import TableDietSampler
 from src.training.plan import DietRule, TableDiet
 
 
 class DietSampler(Protocol):
-    def next_dojo(self, active: Sequence[Dojo], rng: random.Random) -> Dojo:
+    def next_dojo(self, active: Sequence[MemberT], rng: random.Random) -> MemberT:
         """Pick the dojo for the next optimizer step.
 
-        Inputs: active (non-empty Sequence[Dojo]), rng (random.Random).
+        Inputs: active (non-empty Sequence of DietMember), rng (random.Random).
         Output: one member of active.
         Side effects: advances rng.
         Exceptions: ValueError if active is empty or has no TRAIN examples.
@@ -40,10 +40,10 @@ class TemperatureDietSampler:
         self._alpha = alpha
         self._counts = TrainCountCache()
 
-    def next_dojo(self, active: Sequence[Dojo], rng: random.Random) -> Dojo:
+    def next_dojo(self, active: Sequence[MemberT], rng: random.Random) -> MemberT:
         """Draw one dojo.
 
-        Inputs: active (non-empty Sequence[Dojo]), rng (random.Random).
+        Inputs: active (non-empty Sequence of DietMember), rng (random.Random).
         Output: one member of active.
         Side effects: advances rng.
         Exceptions: ValueError if active is empty or every dojo has zero

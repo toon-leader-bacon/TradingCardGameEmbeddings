@@ -11,7 +11,7 @@
   its rows on its own, through parquet split files: the FaB
   hero-from-deck dojo, the held-out-deck-card metric
   (`src/data_refinement/metrics/generic/held_out_deck_card/`) and the StS2
-  run metrics. A deck can be TRAIN for one and VALIDATION for another, so
+  run metrics. A deck can be TRAIN for one and TEST for another, so
   deck-level results across dojos can't yet be read as transfer
   (`experiments/TODO.md`, "How deck splits interact across dojos").
 - **Smarter game sampling for `RarityTierDojo`.** The MVP draws each TRAIN
@@ -19,7 +19,7 @@
   (`file_managers/game_balanced_chunk_reader.py`). That repeats StS2's few
   hundred cards many times per pass and under-uses MTG's 35k. Options:
   a temperature between uniform and proportional, or weights by how much
-  each game's rarity actually varies. TEST and VALIDATION are read in file
+  each game's rarity actually varies. VALIDATION and TEST are read in file
   order, unbalanced.
 - **Train `RarityTierDojo` on OTHER rows.** They are dropped now: the label
   is mostly "this is an StS2 non-card", a shortcut to the card's game
@@ -30,7 +30,7 @@
 - **Contrastive batch building is slow on the CPU; find ways to speed it
   up.** Seen in experiment 2026-10-11_model_by_diet_r2
   (`analysis/zero_shot_contrastive.py`): scoring the 30 contrastive dojos
-  on VALIDATION (at most 1,024 examples each) took about 8-10 min per
+  on TEST (at most 1,024 examples each) took about 8-10 min per
   frozen encoder, 12 encoders, about 1.5-2 h in all. The GPU only ran the
   embedding head there (frozen text-encoder output was cached per card), so
   most of the time is probably building deck examples on the CPU. **Not
@@ -40,8 +40,8 @@
     (`contrastive/pair_constructor.py`), staple subsampling, mods,
     serialization or collation?
   - **Build evaluation batches once and reuse them.** A capped
-    VALIDATION/TEST pass is deterministic, so every encoder (and every
-    training round's TEST pass) rebuilds identical batches. Cache the built
+    TEST/VALIDATION pass is deterministic, so every encoder (and every
+    training round's VALIDATION pass) rebuilds identical batches. Cache the built
     examples per dojo and split.
   - **Drop undealable decks once, not on every pass.** The same decks are
     skipped and logged on every pass ("Skipping deck ...: N known card(s),
@@ -84,7 +84,7 @@
   - *Text formats:* write a card as YAML, CSV, XML or plain
     `key: value` text instead of JSON. A mod cannot do this alone: mods
     edit `raw_content` (a dict) and `serialize_card_to_json`
-    (`src/encoder_model/card_serialization.py`) always writes JSON.
+    (`src/data_refinement/card_chunking/card_text.py`) always writes JSON.
     Planned design: a `text_format` field on `GenericCard` (default JSON,
     ignored by equality and kept by `dataclasses.replace`, like
     `cacheable`) that a format mod sets and the serializer dispatches on.

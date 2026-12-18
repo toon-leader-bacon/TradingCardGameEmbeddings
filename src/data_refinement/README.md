@@ -21,10 +21,15 @@ next.
 - **[`metrics/`](metrics/README.md)** - one directory per raw source,
   each turning that source into (training input, label) parquet files
   a dojo reads. Output: `data/metrics/<source>/`.
+- **[`card_chunking/`](card_chunking/README.md)** - how a card becomes
+  encoder text: the compact JSON spelling of a card and of each field,
+  `MASK_TOKEN`, and the chunkers (`field`: one chunk per top-level
+  key-value pair; `whole_card`: the whole card as one chunk). Imports
+  only `schema`.
 - **[`snapshots/`](snapshots/README.md)** - level 2: read-only Arrow
-  card and deck snapshots compiled from the binder and deck boxes,
-  stamped with the versions they came from, for fast training reads.
-  Output: `data/derived/{card,deck}_snapshots/<game>/`.
+  card, chunk and deck snapshots compiled from the binder and deck
+  boxes, stamped with the versions they came from, for fast training
+  reads. Output: `data/derived/{card,chunk,deck}_snapshots/<game>/`.
 - **[`seventeenlands/`](seventeenlands/README.md)** - the 17lands CSV
   chunk parser and deck identity, shared by `deck_box`'s 17lands
   extraction stage and the 17lands metrics, so both store and reference
@@ -104,15 +109,18 @@ flowchart TD
     subgraph L2["data_refinement · level 2: training snapshots (read-only, rebuilt from level 1)"]
         CardSnap[("card snapshot<br/>data/derived/card_snapshots/&lt;game&gt;/cards.arrow<br/>Arrow · row = card_index")]
         DeckSnap[("deck snapshot<br/>data/derived/deck_snapshots/&lt;game&gt;/decks.arrow<br/>Arrow · CSR card_index + count")]
+        ChunkSnap[("chunk snapshot, per chunker<br/>data/derived/chunk_snapshots/&lt;game&gt;/&lt;chunker&gt;/<br/>Arrow · distinct chunk texts + CSR chunk ids per card_index")]
         CardSnap -->|indices| DeckSnap
+        CardSnap -->|rows| ChunkSnap
     end
     Binder -->|build_training_snapshots.py| CardSnap
+    Binder -->|card_chunking chunkers| ChunkSnap
     Box -->|build_training_snapshots.py| DeckSnap
 
     subgraph TRAIN["training (abstracted)"]
         Shelf["CardShelf<br/>binders + snapshots per game,<br/>deck boxes per path, split indices"]
         subgraph CACHES["per-run split caches (built at dojo construction, reused)"]
-            Splits[("metric splits<br/>data/splits/&lt;dojo&gt;_{train,test,validation}.parquet<br/>Parquet · shuffled 8/1/1")]
+            Splits[("metric splits<br/>data/splits/&lt;dojo&gt;_{train,validation,test}.parquet<br/>Parquet · shuffled 8/1/1")]
             DeckSplits[("contrastive deck splits<br/>data/splits/contrastive/<br/>Arrow per game + deck split key")]
         end
         Dojos["dojos<br/>build batches, own heads + losses"]

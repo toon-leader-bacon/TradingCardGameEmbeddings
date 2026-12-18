@@ -12,20 +12,24 @@
       directory: data/teachers        # optional
       views:                          # optional; these are the defaults
         train: {deck_splits: [train], card_tiers: [train]}
-        test: {deck_splits: [train, test], card_tiers: [train, test]}
+        validation: {deck_splits: [train, validation], card_tiers: [train, validation]}
 
 One teacher per view: each student split deals pseudo-decks from its own
 view's teacher (NeighbourDealer). `method` and `neighbours` are
 `kind`-tagged (parse_by_kind): a new method or rule adds one parser to
 its table below.
+
+A resident run names several teachers (`teachers: {<name>: <a teacher
+section>}`, parse_named_teachers); both configs check their teachers
+against the holdout with require_teacher_views_fit.
 """
 
 from pathlib import Path
 from dataclasses import replace
-from typing import Callable
+from typing import Callable, Mapping
 
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier
+from src.schema.holdout import CardTier, HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.neighbour_rules import (
     CosineThresholdNeighbours,
@@ -53,12 +57,12 @@ from src.training.config_parsing.config_section import (
 _View = tuple[frozenset[Split], frozenset[CardTier]]
 
 # The views when the section names none: the student trains on a
-# TRAIN-only teacher and is tested on TEST cards of a TRAIN + TEST teacher
+# TRAIN-only teacher and is tested on VALIDATION cards of a TRAIN + VALIDATION teacher
 _DEFAULT_VIEWS: dict[Split, _View] = {
     Split.TRAIN: (frozenset({Split.TRAIN}), frozenset({CardTier.TRAIN})),
-    Split.TEST: (
-        frozenset({Split.TRAIN, Split.TEST}),
-        frozenset({CardTier.TRAIN, CardTier.TEST}),
+    Split.VALIDATION: (
+        frozenset({Split.TRAIN, Split.VALIDATION}),
+        frozenset({CardTier.TRAIN, CardTier.VALIDATION}),
     ),
 }
 
@@ -77,8 +81,8 @@ def parse_teacher(section: ConfigSection) -> TeacherViews:
         rejects.
 
     Example:
-        >>> parse_teacher(top.required_section("teacher")).by_split[Split.TEST].card_tiers
-        frozenset({<CardTier.TRAIN: 'train'>, <CardTier.TEST: 'test'>})
+        >>> parse_teacher(top.required_section("teacher")).by_split[Split.VALIDATION].card_tiers
+        frozenset({<CardTier.TRAIN: 'train'>, <CardTier.VALIDATION: 'validation'>})
     """
     # The fit every view shares, at the default scope
     base = _parse_shared_settings(section)
@@ -95,6 +99,61 @@ def parse_teacher(section: ConfigSection) -> TeacherViews:
         for split, view in views.items()
     }
     return construct_at(section.where, lambda: TeacherViews(by_split))
+
+
+def parse_named_teachers(section: ConfigSection) -> Mapping[str, TeacherViews]:
+    """A `teachers:` section (name -> a teacher section) -> TeacherViews by
+    name; an absent (empty) section gives none.
+
+    Inputs: section ("teachers").
+    Output: Mapping[str, TeacherViews], in config order.
+    Side effects: marks keys read.
+    Exceptions: ValueError naming the location, as parse_teacher.
+
+    Example:
+        >>> parse_named_teachers(top.optional_section("teachers"))["ppmi"].games
+        (<GameId.MTG: 'mtg'>,)
+    """
+    result = {
+        name: parse_teacher(section.required_section(name)) for name in section.keys()
+    }
+    section.reject_unread_keys()
+    return result
+
+
+def require_teacher_views_fit(
+    views: TeacherViews, holdout: HoldoutSpec, where: str
+) -> None:
+    """Raise unless no teacher game is held out (a held-out game has no
+    TRAIN decks) and each view keeps only cards its split may see
+    (card_tiers within holdout.visible_tiers(split)).
+
+    Inputs: views, holdout, where (the section's location, for errors).
+    Output: none. Side effects: none.
+    Exceptions: ValueError naming where, the held-out games or each view
+        and its hidden tiers.
+
+    Example:
+        >>> require_teacher_views_fit(views, holdout, "config.teacher")
+    """
+    held_out = sorted(
+        game.value for game in views.games if game in holdout.held_out_games
+    )
+    if held_out:
+        raise ValueError(f"{where}: games {held_out} are held out")
+    # deck_splits are deliberately not limited: which decks a view counts
+    # is an experiment choice (plans/teacher_student_training.md)
+    hidden = {
+        split.value: sorted(
+            tier.value for tier in settings.card_tiers - holdout.visible_tiers(split)
+        )
+        for split, settings in views.by_split.items()
+        if not settings.card_tiers <= holdout.visible_tiers(split)
+    }
+    if hidden:
+        raise ValueError(
+            f"{where}: teacher views keep cards their split cannot see: {hidden}"
+        )
 
 
 def _parse_shared_settings(section: ConfigSection) -> TeacherSettings:

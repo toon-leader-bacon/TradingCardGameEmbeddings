@@ -48,7 +48,7 @@ from types import MethodType
 import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.evaluation.intrinsic.label_agreement.card_sample import PerLabelCap
 from src.evaluation.intrinsic.label_agreement.cluster_agreement import ClusterAgreement
 from src.evaluation.intrinsic.effective_rank import EffectiveRank

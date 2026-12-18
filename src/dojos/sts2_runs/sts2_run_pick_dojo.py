@@ -6,7 +6,7 @@ OptionPickDataConstructor, split by run. A subclass names its metric and
 whether the player may decline; it adds nothing else.
 
 SPLITS: a run yields many rows (about 17 card rewards), so the dojo splits
-by run_id (DojoConfig.split_group_column); no run straddles TRAIN and TEST.
+by run_id (DojoConfig.split_group_column); no run straddles TRAIN and VALIDATION.
 """
 
 from pathlib import Path

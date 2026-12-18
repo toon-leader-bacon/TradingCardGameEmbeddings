@@ -1,4 +1,4 @@
-"""GroupLabelDataConstructor - two CardGroups and one label column ->
+"""GroupLabelDataConstructor - two GroupColumns and one label column ->
 ([group_0, group_1], label), for the multi-group binary and regression
 cells.
 
@@ -14,7 +14,7 @@ import pandas as pd
 
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.dojos.generic.data_constructors.row_values import cast_to_float
-from src.dojos.isotropic.card_groups import CardGroup
+from src.dojos.isotropic.group_columns import GroupColumn
 from src.schema.type_hints import MultiGroupInput, TrainingDatum
 
 
@@ -28,14 +28,14 @@ class GroupLabelDataConstructor:
 
     def __init__(
         self,
-        group_0: CardGroup,
-        group_1: CardGroup,
+        column_0: GroupColumn,
+        column_1: GroupColumn,
         label_column: str,
         label_caster: Callable[[object], float] = cast_to_float,
     ) -> None:
         """
         Inputs:
-            group_0, group_1: how to read each group from a row (order
+            column_0, column_1: how to read each group from a row (order
                 is the input order the cell sees).
             label_column: the row's label column.
             label_caster: raw label cell -> float; the default casts
@@ -43,7 +43,7 @@ class GroupLabelDataConstructor:
         Output: none (constructor). Side effects: none.
         Exceptions: none.
         """
-        self._groups = (group_0, group_1)
+        self._columns = (column_0, column_1)
         self._label_column = label_column
         self._label_caster = label_caster
 
@@ -61,8 +61,8 @@ class GroupLabelDataConstructor:
 
         Example:
             >>> GroupLabelDataConstructor(
-            ...     DeckColumnGroup(box, "deck_uuid_lo"),
-            ...     DeckColumnGroup(box, "deck_uuid_hi"),
+            ...     DeckColumn(box, "deck_uuid_lo"),
+            ...     DeckColumn(box, "deck_uuid_hi"),
             ...     "lo_won",
             ... ).build(chunk, lookup)
             [([[<GenericCard>, ...], [<GenericCard>, ...]], 1.0), ...]
@@ -73,7 +73,7 @@ class GroupLabelDataConstructor:
             if pd.isna(raw_label):
                 continue
             groups: MultiGroupInput = [
-                group.cards(row, lookup) for group in self._groups
+                column.cards(row, lookup) for column in self._columns
             ]
             if not all(groups):
                 continue

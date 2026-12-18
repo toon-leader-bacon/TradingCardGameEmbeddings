@@ -1,7 +1,7 @@
-"""Train/Test/Validate split ratios and the index math to apply them.
+"""Train/Validation/Test split ratios and the index math to apply them.
 
 TTVSplits holds a list of ratios (typically length 2: train/test, or 3:
-train/test/validate) and turns them into either a partition of an actual
+train/validation/test) and turns them into either a partition of an actual
 collection (split_collection) or just the [start, end) index ranges a
 collection of a given size would be cut into (get_split_indices) - the
 latter is what HoldoutSpec (src/schema/holdout.py) uses to carve a fixed
@@ -15,13 +15,13 @@ T = TypeVar("T")
 
 
 class TTVSplits(Generic[T]):
-    """Utility for helping compute Train Test and Validate splits."""
+    """Utility for helping compute Train, Validation and Test splits."""
 
     def __init__(self, split_ratios: list[float] | None = None):
         """
         Inputs:
             split_ratios: relative sizes of each split, in order (e.g.
-                [0.8, 0.1, 0.1] for an 80/10/10 train/test/validate
+                [0.8, 0.1, 0.1] for an 80/10/10 train/validation/test
                 split). None (the default) means no splits at all,
                 equivalent to passing []. Not required to sum to 1 -
                 split_collection/get_split_indices treat these as
@@ -39,7 +39,7 @@ class TTVSplits(Generic[T]):
             >>> splits.num_splits
             3
         """
-        # Typically size 2 (train, test) or 3 (train, test, validate).
+        # Typically size 2 (train, test) or 3 (train, validation, test).
         # Copied (not aliased) so a caller can't mutate this instance's
         # split_ratios via their own list after construction, and so a
         # mutable default argument can't be silently shared/mutated
@@ -53,7 +53,7 @@ class TTVSplits(Generic[T]):
 
         Useful for specifying splits as larger number rations. For example:
         [10, 1] (or "10 to 1" train to test splits) -> ~[0.91, 0.09]
-        Or "10 to 1 to 1" train to test to validate splits -> ~[0.90, 0.09, 0.01]
+        Or "10 to 1 to 1" train to validation to test splits -> ~[0.90, 0.09, 0.01]
 
         Inputs:
             unnormalized_ratios: relative split sizes in any units (e.g.

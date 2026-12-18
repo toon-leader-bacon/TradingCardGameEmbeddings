@@ -191,7 +191,7 @@ class TestSplitPath:
         fm = FileManagerParquet(source, tmp_path / "out", output_file_prefix="x")
         fm.make_splits()
 
-        for split in (Split.TRAIN, Split.TEST, Split.VALIDATION):
+        for split in (Split.TRAIN, Split.VALIDATION, Split.TEST):
             path = fm.split_path(split)
             assert path.parent == tmp_path / "out"
             assert path.exists()
@@ -262,7 +262,7 @@ class TestShuffleSplitIndex:
 
 
 class TestShuffleSplit:
-    def test_dispatches_train_test_validation_by_index(self, tmp_path: Path) -> None:
+    def test_dispatches_train_validation_test_by_index(self, tmp_path: Path) -> None:
         source = tmp_path / "source.parquet"
         _write_source(source, num_rows=100)
 
@@ -270,12 +270,12 @@ class TestShuffleSplit:
         fm.make_splits(split_ratios=[8, 1, 1], batch_size=16)
 
         train = _read_all(fm.shuffle_split(Split.TRAIN, batch_size=16))
-        test = _read_all(fm.shuffle_split(Split.TEST, batch_size=16))
         validation = _read_all(fm.shuffle_split(Split.VALIDATION, batch_size=16))
+        test = _read_all(fm.shuffle_split(Split.TEST, batch_size=16))
 
         assert len(train) == 80
-        assert len(test) == 10
         assert len(validation) == 10
+        assert len(test) == 10
 
 
 def _write_grouped_source(path: Path, num_groups: int, rows_per_group: int) -> None:
@@ -461,6 +461,7 @@ class TestSplitOrderStamp:
         for split in Split:
             metadata = pq.read_schema(fm.split_path(split)).metadata
             assert metadata[b"nocab_split_order"] == b"uniform_shuffle"
+            assert metadata[b"nocab_split_naming"] == b"2"
 
     def test_unstamped_older_splits_count_as_missing(self, tmp_path: Path) -> None:
         source = tmp_path / "source.parquet"
@@ -469,6 +470,25 @@ class TestSplitOrderStamp:
         (tmp_path / "out").mkdir()
         for split in Split:
             _write_source(fm.split_path(split), num_rows=10)
+
+        assert fm.splits_exist() is False
+
+    def test_splits_named_before_the_split_rename_count_as_missing(
+        self, tmp_path: Path
+    ) -> None:
+        # Before 2026-11-30, "<prefix>_test.parquet" held today's VALIDATION
+        # rows: shuffled and order-stamped, but with no split naming stamp
+        source = tmp_path / "source.parquet"
+        _write_source(source, num_rows=30)
+        fm = FileManagerParquet(source, tmp_path / "out", seed=0)
+        fm.make_splits([8, 1, 1])
+        for split in Split:
+            table = pq.read_table(fm.split_path(split))
+            metadata = dict(table.schema.metadata or {})
+            del metadata[b"nocab_split_naming"]
+            pq.write_table(
+                table.replace_schema_metadata(metadata), fm.split_path(split)
+            )
 
         assert fm.splits_exist() is False
 

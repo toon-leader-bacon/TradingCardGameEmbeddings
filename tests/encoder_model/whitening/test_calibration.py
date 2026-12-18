@@ -9,7 +9,7 @@ import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_binder.card_lookup import CardLookup
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.encoder_model.text_encoder import PretrainedTextEncoder
 from src.encoder_model.whitening.calibration import (
     CalibrationSample,
@@ -90,7 +90,7 @@ def test_the_sample_is_train_tier_only_capped_and_carries_its_holdout() -> None:
 def test_a_cap_above_a_game_size_takes_all_its_train_cards() -> None:
     sample = sample_calibration_cards(_lookup(), _sample_options(cards_per_game=1000))
     mtg = [card for card in sample.cards if card.source_game is GameId.MTG]
-    # Some of the 60 fall in TEST/VALIDATION; the placeholder never counts
+    # Some of the 60 fall in VALIDATION/TEST; the placeholder never counts
     assert 0 < len(mtg) < 60
 
 

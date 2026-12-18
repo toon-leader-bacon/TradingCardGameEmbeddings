@@ -24,4 +24,4 @@ def test_holdout_tier_labels_agree_with_the_spec() -> None:
     assert [labels.cluster_label_of(row) for row in rows] == [
         spec.tier_of(row.nocab_uuid, row.source_game).value for row in rows
     ]
-    assert labels.cluster_label_of(make_row(GameId.GWENT)) == "validation"
+    assert labels.cluster_label_of(make_row(GameId.GWENT)) == "test"

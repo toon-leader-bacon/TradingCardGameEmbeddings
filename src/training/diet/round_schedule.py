@@ -11,8 +11,8 @@ import random
 from dataclasses import dataclass
 from typing import Sequence
 
-from src.dojos.dojo import Dojo
 from src.training.diet.batch_feed_errors import ScheduleMismatchError
+from src.training.diet.diet_member import DietMember
 from src.training.diet.diet_sampler import DietSampler
 
 
@@ -33,7 +33,7 @@ class RoundSchedule:
 
 
 def draw_round_schedule(
-    sampler: DietSampler, active: Sequence[Dojo], steps: int, rng: random.Random
+    sampler: DietSampler, active: Sequence[DietMember], steps: int, rng: random.Random
 ) -> RoundSchedule:
     """steps draws of sampler.next_dojo(active, rng), in order.
 

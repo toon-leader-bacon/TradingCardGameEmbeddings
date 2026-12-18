@@ -34,6 +34,7 @@ from uuid import UUID
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import STS_GG_BOX
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.deck_box.deck_box import DeckBox
 from src.data_refinement.deck_ids import deck_uuid_from_cards
@@ -114,6 +115,7 @@ class DeckLabelMetric(ABC):
                 game=GameId.SLAY_THE_SPIRE_2,
                 card_binder_version=card_binder.version_for(GameId.SLAY_THE_SPIRE_2),
                 requires_deck_box=True,
+                deck_box=STS_GG_BOX,
             ),
         )
         self._output_path.parent.mkdir(parents=True, exist_ok=True)

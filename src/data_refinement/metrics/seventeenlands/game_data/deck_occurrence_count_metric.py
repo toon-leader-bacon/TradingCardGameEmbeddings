@@ -29,6 +29,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.metrics.seventeenlands.count_table import (
     SAMPLE_COUNT_COLUMN,
     write_count_table,
@@ -76,7 +77,7 @@ class DeckOccurrenceCountMetric:
         """
         self._output_path = output_path
         self._version_metadata = dataclasses.replace(
-            version_metadata, requires_deck_box=True
+            version_metadata, requires_deck_box=True, deck_box=MAIN_BOX
         )
         self._draft_ids_by_deck: dict[UUID, set[str]] = {}
 

@@ -1,4 +1,4 @@
-"""BestHeadKeeper: remember each dojo head's weights at its best TEST round,
+"""BestHeadKeeper: remember each dojo head's weights at its best VALIDATION round,
 so an extrinsic run scores the best head rather than the last one."""
 
 import math
@@ -11,7 +11,7 @@ from src.training.recording.reports import CheckpointRecord, RoundReport
 
 
 class BestHeadKeeper:
-    """A RunListener that snapshots a dojo's head whenever its TEST loss
+    """A RunListener that snapshots a dojo's head whenever its VALIDATION loss
     reaches a new low, and can put those snapshots back.
 
     Why: saturation ends a head's training only patience_rounds rounds
@@ -36,12 +36,12 @@ class BestHeadKeeper:
 
     @property
     def best_rounds(self) -> Mapping[str, int]:
-        """Dojo name -> round index of its best TEST loss so far (a copy).
+        """Dojo name -> round index of its best VALIDATION loss so far (a copy).
         Side effects: none. Exceptions: none."""
         return dict(self._best_rounds)
 
     def on_round_end(self, report: RoundReport) -> None:
-        """Snapshot every dojo whose normalized TEST loss this round is its
+        """Snapshot every dojo whose normalized VALIDATION loss this round is its
         lowest yet.
 
         Inputs: report. Output: None.
@@ -50,13 +50,13 @@ class BestHeadKeeper:
             loss, is skipped).
 
         Example:
-            >>> keeper.on_round_end(report)  # report.per_dojo_test_loss["a"].normalized = 0.8
+            >>> keeper.on_round_end(report)  # report.per_dojo_validation_loss["a"].normalized = 0.8
             >>> keeper.best_rounds["a"]
             3
         """
         # Normalized loss, as the Trainer's own decisions use (same ranking
         # as raw loss for a dojo whose baseline is one constant)
-        for name, split_loss in report.per_dojo_test_loss.items():
+        for name, split_loss in report.per_dojo_validation_loss.items():
             loss = split_loss.normalized
             dojo = self._dojos.get(name)
             # A NaN would otherwise win: nan >= best is always False

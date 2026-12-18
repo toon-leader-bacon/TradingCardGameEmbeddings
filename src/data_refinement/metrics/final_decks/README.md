@@ -31,7 +31,7 @@ level of 0.125.
 
 Pokemon, FaB and Gwent take more than one target per deck, so their
 dojos split by `deck_uuid` rather than by row: all of a deck's rows land
-in one split, and a deck never shows up in both TRAIN and TEST.
+in one split, and a deck never shows up in both TRAIN and VALIDATION.
 
 Dojos: `src/dojos/final_decks/held_out_card_dojos.py`, catalog keys
 `final_decks.held_out_card_<game>`.

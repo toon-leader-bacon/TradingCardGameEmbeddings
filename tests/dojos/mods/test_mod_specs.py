@@ -27,7 +27,7 @@ from src.dojos.mods.content_style_mods import (
     NumberToStringMod,
     ValueCaseMod,
 )
-from src.dojos.mods.mod import MASK_TOKEN
+from src.data_refinement.card_chunking.card_text import MASK_TOKEN
 from src.dojos.mods.mod_pipeline import ModPipeline
 from src.dojos.mods.mod_specs import (
     AugmentationRates,

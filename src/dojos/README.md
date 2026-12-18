@@ -32,14 +32,14 @@ reads decks straight from a `DeckBox` instead.
 
 Card holdout: each dojo is built with a `CardLookup` and a `HoldoutSpec`
 (`src/schema/holdout.py`) and reads cards through one `VisibleCardLookup`
-per split, so a TRAIN example never contains a TEST- or VALIDATION-tier
-card (TEST sees TRAIN+TEST; VALIDATION sees all). Row splits (8/1/1)
+per split, so a TRAIN example never contains a VALIDATION- or TEST-tier
+card (VALIDATION sees TRAIN+VALIDATION; TEST sees all). Row splits (8/1/1)
 layer under it. They are by row, by deck for contrastive (the
 `HoldoutSpec`'s own deck split, `deck_split_of`, so every contrastive dojo
 and evaluation built from one spec agrees on which decks are which), or by
 `DojoConfig.split_group_column` for a metric with several rows per deck
 or kingdom (the held-out-card dojos and four isotropic dojos), so those
-rows never straddle TRAIN and TEST.
+rows never straddle TRAIN and VALIDATION.
 
 ## Files
 
@@ -56,10 +56,28 @@ rows never straddle TRAIN and TEST.
 
 ## Subdirectories
 
+- **[`resident/`](resident/README.md)** - the resident dojo contract
+  (`ResidentDojo`, orders, residency units, head reset policies) for the
+  resident trainer, and its dojos: the contrastive ones
+  ([`resident/contrastive/`](resident/contrastive/README.md)) and the
+  metric ones ([`resident/metric/`](resident/metric/README.md)).
+- **[`tensor_tables/`](tensor_tables/README.md)** - refined data as
+  tensors for the resident dojos: the shared deck tables (`DeckTable`,
+  `DeckTables`, `DeckSourceId`), the table store, and the metric tables
+  (`MetricDeclaration` -> `Tensorizer` -> `SplitTables`).
 - **[`generic/`](generic/README.md)** - the reusable dojo cells, one per
   `(input shape, task shape)`, plus the `DataConstructor`s that feed
   them and the bases per-metric wrappers build on.
-- **`loss/`** - the `NocabLoss` Protocol and the row-wise losses the
+- **`loss/`** - the InfoNCE core shared by both contrastive paths
+  (`info_nce.py`: `info_nce(embeddings, positives, ignored,
+  temperature)` with weighted positives and `constant_logit_baseline`,
+  and `cosine_logits`, device in and out, no host read; the object
+  path's `info_nce_loss` keeps its host checks and calls it), and the
+  teacher-KL core of the resident teacher neighbour dojos
+  (`teacher_kl.py`: `teacher_kl(embeddings, targets, compared,
+  temperature)`, the mean KL from each row's teacher softmax over its
+  comparison set to the student's, and `uniform_kl_baseline`, a uniform
+  student's). The `NocabLoss` Protocol and the row-wise losses the
   cells use (`MseLoss`, `HuberLoss`, `BceLoss`, `FixedClassificationLoss`,
   `SoftClassificationLoss`, `MaskedVectorRegressionLoss`,
   `PickPredictionCrossEntropyLoss`). A cell builds its own loss; callers
@@ -164,7 +182,8 @@ rows never straddle TRAIN and TEST.
   splits. It reports the inner mods' tallies through `Mod.child_tallies()`,
   which `ModPipeline.mod_tallies` lists under the mod's key
   (`1:PerGameMod/gwent/0:ShuffleKeysMod`).
-  `MASK_TOKEN` (`mod.py`) is the one mask string every masking mod writes,
+  `MASK_TOKEN` (`src/data_refinement/card_chunking/card_text.py`, shared
+  with the chunkers) is the one mask string every masking mod writes,
   and `ModTally` lives there too (`Mod.tally` is None for mods that keep
   none). **The do-not-cache stamp.** Every mod that builds a card passes
   it through `Mod.stamped_if_random`, which sets `GenericCard.cacheable`
@@ -183,7 +202,7 @@ rows never straddle TRAIN and TEST.
   Per-game default specs are in `augmentation_defaults.py`; see
   `contrastive/` below.
 - **`file_managers/`** - split management. `FileManagerParquet` splits a
-  metric's parquet into train/test/validation files and streams them in
+  metric's parquet into train/validation/test files and streams them in
   chunks (`splits_exist()` lets a repeat construction reuse them).
   The rows are in uniformly random order across the whole file, so any
   prefix of a split is a fair sample (calibration reads one). Metric
@@ -205,7 +224,7 @@ rows never straddle TRAIN and TEST.
   `<cache dir>/<game>.<split tag>.deck_splits.arrow` with the snapshot
   stamp it numbers and rebuilt when that stamp or the deck split changes.
   Decks are dealt as fixed-size samples per split, rebuilt from the
-  snapshot's arrays (name `""`, no provenance): TEST and VALIDATION in
+  snapshot's arrays (name `""`, no provenance): VALIDATION and TEST in
   deck uuid order, TRAIN in a fresh permutation per pass from a generator
   seeded at construction, so a run's epochs are reproducible.
   `NeighbourDealer` deals teacher-neighbour pseudo-decks instead (see
@@ -228,7 +247,7 @@ rows never straddle TRAIN and TEST.
   `GenericDojo._chunks`, for training and for the loss calibration alike,
   so uncapped TRAIN passes are random (a capped one, such as the
   calibration sample, restarts from the seed and reads the same rows each
-  time); TEST and VALIDATION are read in file order.
+  time); VALIDATION and TEST are read in file order.
   Its `RarityTierDataConstructor` drops OTHER rows. Catalog key
   `cross_game.rarity_tier`, built by `MultiGameCardDojoRecipe`.
 - **`contrastive/`** - `ContrastiveDojo`, below.
@@ -248,8 +267,8 @@ rows never straddle TRAIN and TEST.
   whole distribution where `AverageCopiesBoughtDojo` learns the mean. Its kingdom and partial-deck metrics key rows by
   `kingdom_uuid`/`partial_deck_uuid`, which `isotropic/` passes to
   `DeckLabelDataConstructor` as its `deck_uuid_column`. Its two-group and "which
-  card(s)" metrics use `isotropic/`'s own constructors: a `CardGroup`
-  Strategy (`card_groups.py`) reads each group from a row column (a
+  card(s)" metrics use `isotropic/`'s own constructors: a `GroupColumn`
+  Strategy (`group_columns.py`) reads each group from a row column (a
   DeckBox group, optionally distinct or with extra cards such as the
   base supply, or a single card), `GroupLabelDataConstructor` builds
   `([group_0, group_1], float)` for the multi-group binary/regression
@@ -342,7 +361,7 @@ a1 (context 1): positive a1 (context 2); negatives both b1s
 
 It is primarily an evaluation dojo, not for training diets: attention
 that ignores context wins it outright, and for `SingleCardModel` it is
-trivially solved. Run on TEST batches, it measures identity retention
+trivially solved. Run on VALIDATION batches, it measures identity retention
 (see `src/evaluation/TODO.md`).
 
 None of these teach copy counts (how many of a card a deck should run):
@@ -467,15 +486,17 @@ Files:
 
 Augmentation defaults: `augmentation_defaults.py` (at the top of
 `dojos/`) holds each game's default train-only augmentations as
-`ModSpec`s (`mods/mod_specs.py`): a `DropTable` of `FieldMask`s and a
-small random-key mask, all unbounded (`variants` -1). The key shuffle is
+`ModSpec`s (`mods/mod_specs.py`): a `DropTable` of `FieldMask`s (each
+game's deck mask table from `src/utils/chunk_inputs/deck_masks.py`, its
+outcomes wrapped in `FieldMask`s) and a small random-key mask, all unbounded (`variants` -1). The key shuffle is
 no longer a default: each shuffle is a new, uncacheable text, which
 defeated the feature cache (2026-10-21); a run config can still add
 `{kind: shuffle_keys}`, bounded with `variants: N` to keep it cacheable. The tables name each game's
 `raw_content` keys, so they follow the game's card-binder ingestion stage;
 each mainly masks the field that nearly identifies a card's deck (Gwent
 `faction`, STS2 `color`), so same-deck positives cannot be matched on that
-field alone. A `ModSpec` is a frozen recipe; each dojo builds its own mods
+field alone. The chunk mods read the same tables as top-level key groups
+(`deck_key_groups_for`, in `deck_masks.py`). A `ModSpec` is a frozen recipe; each dojo builds its own mods
 from it, with its own seed and tally. Every catalog dojo takes its game's
 defaults (`src/training/dojo_recipes/augmentations.py`): a contrastive dojo as its whole
 pipeline, a metric dojo after its own task mods (`GenericDojo.append_mods`),
@@ -498,16 +519,16 @@ box) trains the same way on pseudo-decks dealt by `NeighbourDealer`
 - **Anchors.** Split S deals one pseudo-deck per row of S's teacher whose
   card tier is S and that has at least `student.min_neighbours_per_deck`
   neighbours. With the default views, TRAIN anchors are TRAIN cards of a
-  TRAIN-only teacher, and TEST anchors are TEST cards of a TRAIN + TEST
-  teacher: cards the student never trains on. TRAIN and TEST teachers are
+  TRAIN-only teacher, and VALIDATION anchors are VALIDATION cards of a TRAIN + VALIDATION
+  teacher: cards the student never trains on. TRAIN and VALIDATION teachers are
   required, each must have anchors, and each must have been built under
-  the run's holdout; VALIDATION has no teacher by default and deals
+  the run's holdout; TEST has no teacher by default and deals
   nothing.
 - **Pseudo-decks.** The anchor plus `min(student.max_neighbours_per_deck,
   its neighbour count)` of its neighbours, re-drawn on every deal. The
   default of 1 makes a 2-card pseudo-deck, so the single-card style's
   2-card draw always pairs the anchor with a neighbour. TRAIN reshuffles
-  anchors and re-draws neighbours each pass; TEST and VALIDATION deal the
+  anchors and re-draws neighbours each pass; VALIDATION and TEST deal the
   same pseudo-decks every pass.
 - **Not offered:** staple subsampling (`build_dojos` refuses a threshold
   on these dojos).

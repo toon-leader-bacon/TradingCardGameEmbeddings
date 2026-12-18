@@ -92,7 +92,7 @@ class TestMultiCardOptionSelectionDojoSplits:
         assert total_rows == 80  # 8/1/1 split of 100 rows
         assert all(isinstance(batch, Batch) for batch in batches)
 
-    def test_test_and_validation_data_are_disjoint_from_training(
+    def test_validation_and_test_data_are_disjoint_from_training(
         self, tmp_path: Path
     ) -> None:
         source = tmp_path / "source.parquet"
@@ -114,14 +114,14 @@ class TestMultiCardOptionSelectionDojoSplits:
         train_rows = sum(
             len(batch.labels) for batch in dojo.batches(Split.TRAIN, _BUDGET)
         )
-        test_rows = sum(
-            len(batch.labels) for batch in dojo.batches(Split.TEST, _BUDGET)
-        )
         validation_rows = sum(
             len(batch.labels) for batch in dojo.batches(Split.VALIDATION, _BUDGET)
         )
+        test_rows = sum(
+            len(batch.labels) for batch in dojo.batches(Split.TEST, _BUDGET)
+        )
 
-        assert (train_rows, test_rows, validation_rows) == (80, 10, 10)
+        assert (train_rows, validation_rows, test_rows) == (80, 10, 10)
 
 
 class TestMultiCardOptionSelectionDojoScoringHead:
@@ -215,5 +215,5 @@ class TestMultiCardOptionSelectionDojoBaseline:
             ),
         )
 
-        batch = next(dojo.batches(Split.TEST, _BUDGET))
+        batch = next(dojo.batches(Split.VALIDATION, _BUDGET))
         assert math.isclose(dojo.baseline_loss(batch), math.log(4))

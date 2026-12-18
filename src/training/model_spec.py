@@ -1,5 +1,7 @@
 """The encoder a training run builds, as frozen specs: ModelSpec and the
-pooling, enrichment and group-attention specs inside it.
+pooling, enrichment and feature cache specs inside it (the
+group-attention spec is the model's own:
+src/encoder_model/group_attention_spec.py).
 
 Parsed from a run config's `model:` section by
 config_parsing/model_parsing.py; read by scripts/run_training.py when it
@@ -19,6 +21,7 @@ from src.encoder_model.feature_cache.cut_point import (
     TokenCutPoint,
 )
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 
 
 class EmbeddingHeadKind(StrEnum):
@@ -120,33 +123,6 @@ def pooling_label(spec: PoolingSpec) -> str:
     if not fields:
         return spec.KIND
     return spec.KIND + json.dumps(fields, sort_keys=True, separators=(",", ":"))
-
-
-@dataclass(frozen=True)
-class GroupAttentionSpec:
-    """The self-attention layers a multi-card model stacks on the
-    embedding head (MultiCardModel), so cards in a group see each other.
-
-    num_layers, num_heads: Transformer encoder layers and attention heads
-        per layer (num_heads must divide card_embedding_size).
-    ffn_dim: each layer's feed-forward width.
-    dropout: dropout inside each layer.
-    norm_first: pre-norm (LayerNorm before attention and feed-forward)
-        rather than torch's default post-norm.
-    """
-
-    num_layers: int = 2
-    num_heads: int = 4
-    ffn_dim: int = 1024
-    dropout: float = 0.1
-    norm_first: bool = True
-
-    def __post_init__(self) -> None:
-        for name in ("num_layers", "num_heads", "ffn_dim"):
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be >= 1")
-        if not 0 <= self.dropout < 1:
-            raise ValueError(f"dropout must be in [0, 1), got {self.dropout}")
 
 
 class FeatureCut(StrEnum):
@@ -310,12 +286,8 @@ class ModelSpec:
             raise ValueError("card_embedding_size must be >= 1")
         if self.mlp_hidden_dim < 1 or self.mlp_num_blocks < 0:
             raise ValueError("mlp_hidden_dim must be >= 1, mlp_num_blocks >= 0")
-        attention = self.group_attention
-        if attention is not None and self.card_embedding_size % attention.num_heads:
-            raise ValueError(
-                f"group_attention.num_heads ({attention.num_heads}) must divide "
-                f"card_embedding_size ({self.card_embedding_size})"
-            )
+        if self.group_attention is not None:
+            self.group_attention.require_fits_width(self.card_embedding_size)
         cache = self.feature_cache
         if (
             cache is not None

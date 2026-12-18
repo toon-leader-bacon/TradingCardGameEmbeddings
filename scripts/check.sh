@@ -14,7 +14,8 @@
 # data/ rather than a fixture - it checks the data, not the code, and
 # can be slow - so it only runs when asked.
 #
-# pytest runs on $PYTEST_WORKERS processes (pytest-xdist), default 4:
+# pytest lists its 20 slowest tests (--durations=20) to show where the
+# time goes. It runs on $PYTEST_WORKERS processes (pytest-xdist), default 4:
 # on a 10-core Mac, 4 was faster than 8 or one per core. Set it to 0 to
 # run in a single process.
 #
@@ -86,7 +87,7 @@ run_step "mypy (type-check)" \
     "$PYTHON" -m mypy --ignore-missing-imports "$SRC_DIR"
 
 run_step "pytest (tests)" \
-    "$PYTHON" -m pytest "$TEST_DIR" -q -n "${PYTEST_WORKERS:-4}" \
+    "$PYTHON" -m pytest "$TEST_DIR" -q -n "${PYTEST_WORKERS:-4}" --durations=20 \
     ${PYTEST_MARKERS[@]+"${PYTEST_MARKERS[@]}"}
 
 echo "-- cleanup --"

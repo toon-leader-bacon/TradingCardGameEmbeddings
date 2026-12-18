@@ -1,0 +1,630 @@
+# resident
+
+The resident trainer: training the chunked card model
+(`../../encoder_model/chunked/`) with every card's chunk vectors (X)
+resident on the device, over dojos that keep the contract in
+`../../dojos/resident/`. Here: the model's settings, builders and
+checkpoint files; the run config, the dojo catalog and run assembly; and
+the trainer, from order composition and the StageManager to the step and
+round loop. The catalog has no dojo kind yet: the first come with the
+deck tables (step 5 of `plans/resident_training.md`).
+
+## Files
+
+- `chunked_model_spec.py`: the settings, as frozen specs.
+  - `FrozenEncoderSpec(text_encoder, whitening_stats, compute_precision)`:
+    the frozen stages in a form that rebuilds them: a pretrained text
+    encoder (a checkpoint name, loaded frozen), optional token whitening,
+    and mean pooling (the only pooling a frozen stage can have).
+  - `KeyNormalizationSpec(statistics, unseen_keys=global_fallback)`.
+  - `ReaderSpec = MeanReaderSpec | QueryReaderSpec(num_queries)`.
+  - `EmbeddingHeadSpec = LinearHeadSpec(size) |
+    ResidualMlpHeadSpec(size, hidden_dim=512, num_blocks=3)`.
+  - `ChunkedModelSpec(chunker, chunker_version, frozen, key_normalization,
+    reader, head, context)`: the model's identity. The feature cache is
+    not part of it (a runtime setting, passed beside it), nor the
+    `KeyRegistry` (derived from the run's chunk snapshots).
+  - `build_frozen_chunk_encoder(spec, device, feature_cache=None)`: the
+    `FrozenChunkEncoder`, its fingerprint (fp16 storage, pooled cut) and
+    optional cache; it refuses a cache that is not pooled fp16.
+  - `build_chunked_model(spec, encoder, registry, statistics, device)`:
+    the `ChunkedCardModel`, its trained stages initialized from torch's
+    global RNG (the caller seeds it). It refuses a `chunker_version`
+    other than the code's, statistics given exactly when the spec has no
+    key normalization (or missing when it has), and statistics fitted
+    under another chunker or other frozen stages than the encoder's. The
+    run's full statistics check (holdout, snapshots) is
+    `KeyStatisticsStamp.require_fits`, at assembly.
+- `chunked_checkpoint.py`: a checkpoint directory that rebuilds the model
+  from its files alone. `save_chunked_model(directory, model, spec,
+  holdout, trained_games)` writes `encoder.pt` (the model's state),
+  `model_spec.yaml` (the spec, its stats paths naming the copies),
+  `frozen_stages.json` (the encoder's fingerprint, text encoder revision
+  included), `key_registry.json`, `holdout.json` (readable by the object
+  path's `load_checkpoint_holdout`), `trained_games.json` (the games its
+  diets trained so far; `load_trained_games`) and copies of the
+  whitening and key statistics files. The caller stages and renames the
+  directory.
+  `load_chunked_checkpoint(directory, device, feature_cache=None)`
+  rebuilds the model in eval mode and refuses frozen stages that now
+  build differently (e.g. a text encoder the Hub serves at another
+  revision), another chunker version, and normalization buffers that
+  differ from the copied statistics file (which is authoritative).
+  `load_untrained_chunked_model(directory, device, feature_cache, seed)`
+  rebuilds the same model (frozen stages, registry, key normalization)
+  with fresh trainable weights under `seed`, in a forked RNG, without
+  reading `encoder.pt`: the final check's untrained control.
+
+- `order_composition.py`: `OrderComposer(assembler)` turns a step's
+  orders (`DojoOrder(dojo, order)`) into one model input,
+  `ComposedBatch(batch, groups, layout)`. Each segment is assembled
+  under its chain, widened to the run-wide `chunk_width` (the largest
+  `C_max` over the run's games plus the assembler's `extra_slots`;
+  empty slots are zero vectors, weight 0, `NO_KEY`) and concatenated, so
+  every step has one shape as long as every order fills the budget. Group
+  ids run consecutively across segments (built on the host, one copy),
+  copies default to 1, and the layout gives each order's dojo and
+  `[start, stop)` rows (`OrderSlice`). `batch_of(segments, generator)`
+  is the same composition for bare segments (`composed` is it plus the
+  layout). `embedded_segment(model, composer, segment, embed_rows,
+  generator)` runs one `Singletons` segment through the model in blocks
+  of `embed_rows`, in row order: how a consumer that declared a segment
+  (the round scorer) gets its embeddings without a dojo order.
+- `head_optimizers.py`: `HeadOptimizers`, one fused AdamW per dojo head
+  by dojo name (fused, so a non-finite step can be skipped on the device
+  through the optimizer's `found_inf`). `register(dojo, head | None)` at
+  assembly, `optimizer_of`, `renew(dojo, head)` after a head reset (the
+  moments do not carry over), `set_learning_rate` (every head, and heads
+  registered later), `move_state_with_head(dojo)` (the optimizer state
+  onto its parameters' devices after a move), `state_multiplier()` (2)
+  and `state_dict()` (headed dojos only).
+- `stage_windows.py`: the two kinds of window, spans of steps in which
+  no unit moves. `TrainingWindow(trained, scored)`: the diet dojos with
+  TRAIN tables, VALIDATION subset and head, the held-out dojos with
+  VALIDATION subset and head; refused when nothing is trained or a dojo
+  is in both. `ValidationWindow(validated)`: VALIDATION tables and heads
+  only; refused when empty. A training window may name `train_slices`,
+  a validation window `validation_slices` (`DojoSlice(dojo,
+  example_slice)`: a dojo's TRAIN, or VALIDATION, tables as an
+  `ExampleSlice`, at most one each; `slice_of(dojo)`). `StageWindow` is
+  either. Their examples never share a batch (training
+  runs in train mode, with dropout).
+- `stage_units.py`: the units. `DojoUnit(dojo, DojoPart)`, each dojo's
+  TRAIN tables, VALIDATION tables and head (parameters x 4 bytes x
+  (parameter, gradient and optimizer state); headless dojos have none),
+  sized from `footprint()`; TEST tables are no unit (the trainer never
+  scores TEST, so they stay pinned). `DeckTableUnit(source)`, each
+  shared deck table (`DeckTable.nbytes()`), resident whenever a dojo of
+  the window reads it, counted once however many do. `UnitCatalog(dojos,
+  heads, deck_tables, validation_subset)` holds their sizes and each
+  dojo's TRAIN and VALIDATION counts (`train_examples()`,
+  `example_count(dojo, part)`); `units_of(window)` and
+  `bytes_of(units)`. A sliced table part is a `SlicedUnit(dojo, part,
+  example_slice)`, sized by the dojo's `slice_bytes` (a slice of every
+  example is the whole unit). Beside training, every dojo's VALIDATION
+  tables are its fixed scoring subset (`validation_subset_of(dojo)`: the
+  first `validation_subset` examples of its VALIDATION order; None when
+  that is all of them). Every unit has a `place()`: a sliced unit's is
+  its dojo's whole part, so two slices of one part share it.
+  It refuses a `validation_subset` below 1, a dojo not registered with
+  the head optimizers, a footprint whose head disagrees with the
+  registration, a dojo reading a deck table not in `deck_tables`, and a
+  table no dojo reports reading.
+- `staging_spec.py`: the `staging:` section's specs.
+  `StagingPolicySpec = FixedWindowSpec() | ExhaustionRotationSpec(passes
+  > 0, min_slice_examples >= 1 = 1024, fill_with_slices = False)`;
+  `SweepSpec(every_rounds >= 1, examples_per_dojo >= 1 | None)` (None:
+  the whole VALIDATION tables); `StagingSpec(policy, sweep, stage_ahead
+  = True)`.
+- `staging_policies.py`: which training window a phase trains in
+  (Strategy). `StagingPolicy.next_window(view) -> TrainingWindow | None`
+  (None: keep the current) and `lone_window(view, dojo)` (the smallest
+  window it would train a dojo in, what assembly checks), over a
+  host-only `StagingView` (budget,
+  current window, the phase's diet and candidates in phase order,
+  held-out dojos, each diet dojo's TRAIN examples drawn this phase and
+  its TRAIN example count, `planned_bytes`), so consulting it every step
+  reads nothing from the device. `FixedWindow`: every diet and held-out
+  dojo in one window for the whole phase, refused when it does not fit;
+  a saturated dojo stays resident. `ExhaustionRotation(spec)`: candidates
+  enter from a queue (phase order at the start) beside the held-out
+  dojos until the next would not fit; a trained dojo is exhausted once it
+  has drawn `passes` x its TRAIN examples since it entered (with
+  replacement: passes' worth, not a cover). When one is exhausted or the
+  candidates change, the window keeps its unexhausted candidates, the
+  others rejoin the queue's end, and the queue's front fills in; a dojo
+  re-picked restarts its count. A dojo that does not fit whole enters
+  as a slice when it would train alone (or any dojo, with
+  `fill_with_slices`): the longest slice of its fixed TRAIN order that
+  fits, from its cursor (where its last slice stopped, wrapping; kept
+  across its entries in the phase), at least `min_slice_examples` or the
+  rest of the order, never every example. A slice is spent after
+  `passes` x its examples; the dojo's next slice replaces it in place.
+  Slice bytes depend on the examples (ragged tables), so a later slice
+  can be heavier than the first: a dojo training alone then takes a
+  shorter slice than the minimum, with a warning.
+  `upcoming_window(view)`: the window the policy expects next, a guess
+  to stage ahead (no bookkeeping, no log line; may raise ValueError).
+  `FixedWindow`: None. `ExhaustionRotation`: what a silent copy of it
+  chooses once the trained dojo nearest its change (exhaustion or a
+  spent slice) has drawn the rest, ignoring the diet's shares.
+  `staging_policy_of(spec)`: a fresh policy.
+- `transfer_stream.py`: where the StageManager's copies run (Strategy).
+  `TransferStream.copying(kind, planned_bytes)` is a context timed as
+  one batch (`TransferKind.BOUNDARY` or `AHEAD`); `timings()` drains
+  them as `TransferTiming(kind, planned_bytes, seconds,
+  stall_seconds)`. `SideStream(device)`: a side CUDA (HIP) stream that
+  first waits for the compute stream's queued work (so a block a
+  dropped table frees is not reused while still read); a BOUNDARY
+  batch makes the compute stream wait for it on exit, even when a move
+  raises, and its stall (that wait) is timed with compute-stream
+  events. An AHEAD batch only copies host to device and is covered by
+  the next BOUNDARY's wait. Events are read only when drained.
+  `InlineStream`: CPU runs, host clock, no stall.
+  `transfer_stream_for(device)`.
+- `stage_manager.py`: `StageManager(budget_bytes, fixed_bytes, dojos,
+  heads, deck_tables, staging, validation_subset, *, stream=None,
+  stage_ahead=False)` keeps the device within a VRAM budget
+  (`validation_subset`: the plan's `eval_examples_per_dojo`; `stream`:
+  a TransferStream, InlineStream when None; assembly passes the run's
+  stream and `staging.stage_ahead`).
+  Always resident and not units: X, the model, the encoder optimizer and
+  an activation reserve (`fixed_bytes`; refused at construction if over
+  budget); every other byte is a unit (`UnitCatalog`).
+  `check_phase(phase, held_out)` (at assembly) refuses a diet dojo whose
+  policy `lone_window` (alone beside the held-out dojos, as the
+  policy's shortest slice) does not fit (so every dojo's scoring subset
+  also fits alone) and a first window the policy refuses
+  (`FixedWindow`: the whole phase). `open_phase` builds the phase's
+  fresh policy and enters its first window; `record_step(dojo,
+  examples)` after every step and `set_candidates(candidates)` at round
+  end (the diet dojos neither SATURATED nor quarantined) consult it and
+  return a new window, already entered, or None. `training_window` is
+  the window in force (kept only here). `validation_subset_of(dojo)`.
+  `sweep_windows(ranges)` covers each dojo's ranges of its VALIDATION
+  order: each range cut, in order, into the longest slices that fit
+  alone (`slice_lengths.longest_fitting_length`, shared with
+  `ExhaustionRotation`), the cuts packed first-fit (greedy), in config
+  order, into validation windows that fit, at most one cut per dojo
+  each (a cut of every example is whole); not entered; one example that
+  does not fit alone is refused. `enter(window)` loads the
+  window's missing units, keeping units outside it when everything fits;
+  otherwise it benches every unit outside it, across all dojos, before
+  loading any. A table part resident as another slice than the window's
+  (a TRAIN slice, the VALIDATION subset, a sweep's cut) is dropped
+  before anything loads (the pinned copy stays; so do the dojo's other
+  parts), so the device never holds two slices of one part. A moved
+  head's optimizer state follows it; the resident
+  set follows each completed move, so `tiers()` (keyed by place: a
+  sliced unit shows as its whole unit; the round's windows name
+  the slice) stays true after a failed one. Each `enter` is one
+  BOUNDARY batch, joined even when nothing loads (which also covers
+  every copy staged ahead before it). `stage_ahead(window)` (a no-op
+  unless `stage_ahead`) copies the window's units whose places are not
+  resident and that fit one by one beside everything resident (dojos in
+  config order, then deck tables) as an AHEAD batch, loading only:
+  another slice of a resident part waits for its boundary, so most of
+  the gain is whole dojos and deck tables. After `open_phase` and each
+  window change it stages the policy's `upcoming_window` (a guess that
+  raises stages nothing). A wrong guess costs only the copy: staged
+  units are resident like any other. `transfers()` drains the stream's
+  timings. `planned_bytes(window)` (the
+  fixed part and the window's units: what the budget is checked
+  against), `resident_bytes()` (the fixed part and every unit on the
+  device), `budget_bytes`.
+- `round_validation.py`: `RoundValidation(model, dojos, stage, scorer,
+  ValidationSettings(seed, sweep))`, VALIDATION at round end (eval
+  mode, no gradients; a dojo whose scoring raises is logged and left
+  out). Every pass scores a slice of a dojo's fixed VALIDATION order
+  (its resident examples), as many examples as the slice holds, with
+  its fixed `scoring_draws`. `resident_losses(phase, window)`: every
+  dojo of the window on its fixed subset (the StageManager's).
+  `sweep_due(round_index)`: every `every_rounds` rounds from the
+  phase's first. `swept_losses(phase, dojos, resident) ->
+  SweepLosses(swept, subset)`: each dojo's subset, then the rest of the
+  sweep's cap, as ranges through the StageManager's `sweep_windows`;
+  each cut scored once and the cuts' `LossSums` added (each window
+  stages the next ahead, the training window after the last): the swept loss
+  over the cap, and for a dojo `resident` lacks the subset loss (the
+  subset is one cut, as `check_phase` makes it fit alone, so it is
+  scored exactly as the resident validation scores it); then the
+  training window is entered again. Cuts depend on the budget, so swept
+  losses compare within a run.
+
+- `game_scoring.py`: one game -> what the device scorer
+  (`../../evaluation/device_scoring/`) scores it on at a split
+  (VALIDATION per round; TEST in the final check; a held-out game only
+  on its own tier's split, `HoldoutSpec.scored_splits`, else refused).
+  `LabelSource(game, grouping, parquets)` (a metric parquet's
+  `nocab_uuid -> label`); `GameDecks(snapshot, split_index)` (the main
+  deck snapshot and its split index, refused when the index is another
+  snapshot's); `scoring_set_of(cards, holdout, decks, labels, spec,
+  split=VALIDATION) -> GameScoringSet` over the card snapshot's rows
+  (the row space of X): the negative pool and population are the rows
+  the split sees (at VALIDATION the TRAIN and VALIDATION tiers, so a
+  TEST-tier card is never scored per round; at TEST every tier; never
+  the sentinel), `train_tier` the TRAIN-tier rows, `played` the rows of
+  some TRAIN-split deck, and up to `spec.count` of the split's decks
+  with their visible members. A held-out game is scored whole on its
+  tier's split (every deck of that split, nothing TRAIN-tier or played). `label_column_of`
+  codes each row's label in sorted order (-1: none).
+- `round_scoring.py`: plug-in scorers of the model as a whole, run on
+  swept rounds. `RoundScorer` (Strategy) declares `scalar_names` (every
+  name it may give), `device_bytes` (held between rounds) and
+  `working_bytes(width)` (an estimate from shapes of the most it holds
+  beyond them while scoring), and gives `scalars(model)`.
+  `RoundScoring(scorers)` refuses two scorers declaring one name, and
+  `scores(model)` runs them in eval mode under `no_grad` (the mode
+  restored after); a scorer that raises is logged and left out of the
+  round; `working_bytes` is the largest scorer's (they run one after
+  another). `GameEmbeddingScorer(assembler, sets, embed_rows)` declares
+  each set's `scored_rows` as one `CardSegment` (no mods, each card
+  alone) and embeds only those rows (`embedded_segment`, `embed_rows`
+  per call: the run's step budget), so a game scored on VALIDATION never
+  embeds its TEST-tier rows. They are written into a zero table over the
+  game's rows (`score_game` reads no other row) and scored with
+  `score_game`, naming `<game>.<scalar>` and `mean.<scalar>` (macro
+  means over the games that give it); `game_scores(model)` gives each
+  set's `GameScores` (per-deck AUCs included), which `scalars` names and
+  the final check writes out. Its `working_bytes` is the largest game's
+  peak over embedding (two `[s, D]` for `s` scored rows), the table, and
+  scoring (`score_game_work_bytes`). It accepts any `BatchEmbedder`
+  (`order_composition.py`), not only the model. It declares only what each set can
+  give (`scalar_names_of`: deck AUC with decks and in the views its rows
+  fill, its own groupings' labels) and refuses a set over another card
+  snapshot, row count or device than its game's X, or a set with no
+  scored row.
+- `novelty_scoring.py`: `OptionNoveltyScorer(baselines)`, a
+  `RoundScorer` giving each option-pick metric dojo's VALIDATION novelty
+  baseline (`../../dojos/resident/metric/option_novelty.py`) as
+  `novelty.<dojo>.<loss|accuracy|share>`, fixed values computed once,
+  so every swept round's scores hold them beside the dojo losses (never
+  selectable; with share 1 the loss matches the dojo's swept loss in
+  expectation, exactly when the sweep scores the whole split). `option_novelty_scorer_of(dojos, card_snapshots,
+  holdout)`: None when no metric dojo has a baseline.
+- `final_check.py`: the offline final check, TEST scored once per
+  entry (`scripts/score_encoders.py`; YAML parsed by
+  `../config_parsing/final_check_parsing.py`). An entry is a checkpoint
+  as trained or a control built from one (`final_encoders.py`).
+  `run_final_check(config, shelf, root)`: entries must share one
+  holdout; every game must have a TEST split (a VALIDATION-tier held-out
+  game is refused) and, for a trained entry, be one it trained or a
+  TEST-tier held-out game. The games' TEST scoring sets are built once;
+  each entry scores over its checkpoint's own X
+  (`ChunkTables.build_for_model`: its registry, so a game it never saw
+  has `NO_KEY` keys) through `GameEmbeddingScorer.game_scores`. Each
+  entry rebuilds its frozen stages, so two or more pending entries
+  without a feature cache disk tier log a warning (each re-encodes every
+  chunk text). Output `<root>/<name>/`: `settings.json` (holdout, sorted
+  games, deck sample, bootstrap draws, labels, each game's card and deck
+  snapshot stamps; other settings are refused), `per_deck.csv`
+  (`checkpoint, game, view, deck_uuid, auc`, for paired comparisons) and
+  then `scores.csv` (`checkpoint, directory, kind, scalar, value, lo95,
+  hi95`: each game's deck AUC rows carry a 95% bootstrap interval over
+  its decks, one generator per game seeded by the deck seed and the
+  game; the script adds one `run_<time>.log` per invocation).
+  `scores.csv` is the commit: a scored label is skipped, a label reused
+  for another directory or kind refused, and an older `scores.csv`
+  header refused. Its parts live beside it: `final_check_config.py`
+  (`FinalCheckpoint(label, directory, kind)`, `FinalCheckConfig`),
+  `final_check_scores.py` (`HostGameScores`, an entry's game scores on
+  the host; `CheckpointScores.scalars()` and `.intervals(draws, seed)`)
+  and `final_check_output.py` (`FinalCheckOutput`: the settings check,
+  `pending`, `append`).
+- `final_encoders.py`: what a final check entry scores.
+  `FinalEncoderKind` (Strategy) `loaded(directory, device, cache) ->
+  FinalEncoder(model, embedder)`: `TrainedCheckpoint` (the checkpoint),
+  `UntrainedControl(seed)` (`load_untrained_chunked_model`: what training
+  adds) and `FrozenMeanControl` (`FrozenMeanEmbedder`: each card's
+  frozen chunk vectors averaged by their weights; the text encoder
+  alone). `model` builds X, so a control scores over its checkpoint's X;
+  only `TrainedCheckpoint` is checked against `trained_games.json`.
+- `score_listener.py`: `RoundScoresCsvListener(path)`, a
+  `ResidentRunListener` appending each swept round's scores to a CSV
+  (`phase, round_index, scalar, value`; a run's `scores.csv`).
+- `checkpoint_selection.py`: which swept round becomes a phase's best
+  (Strategy over `SelectionEntry(report, scores)`). `DietLossSelection`
+  (`diet_loss`, the default): `is_new_best` over the diet dojos.
+  `ScalarSelection(SelectionScalar)`: a selectable round scalar (deck
+  AUC in any view, a grouping's nearest centroid, effective rank),
+  higher is better; a round without a finite value of it is never the
+  best. `selection_of(name, groupings)` parses a config name once,
+  checking a game's label scalar against that game's own groupings.
+- `resident_run_config.py`: `parse_resident_run_config(document,
+  kinds=RESIDENT_DOJO_KINDS)` -> `ResidentRunConfig(run, plan, model,
+  feature_cache, regression_loss, chunk_mods, dojos, staging, teachers,
+  scoring)`, parsed strictly
+  (unknown and unread keys raise, naming their location). `RunSettings`
+  is the `run:` section. The plan (phases, holdout, held-out dojos,
+  seed, eval cap, faults, loss weighting) is the object trainer's
+  `TrainingPlan`, read by the same shared parsers; a phase without
+  `dojos:` trains every dojo not held out. `staging:` is resident-only
+  (`../config_parsing/staging_parsing.py`, defaults when absent), and so
+is `scoring:` (`../config_parsing/scoring_parsing.py`: `ScoringConfig(
+games, decks, labels, selection)`, None when absent). The config alone refuses a
+  phase or `held_out_dojos` name that is no dojo, an augmentation
+  chain not in `chunk_mods:`, a same-game borrow on a dojo reading a
+  held-out game (which has no TRAIN rows to lend), a `teachers:` entry
+  building a held-out game or keeping cards a view's split cannot see
+  (`require_teacher_views_fit`), and a teacher neighbour dojo naming a
+  teacher that is not configured or builds no teacher of its game, and a
+  scored game outside the default set (a TEST-tier held-out game; a game
+  no dojo trains that is not a VALIDATION-tier held-out game, since a
+  training game in X is lent from by mods and fitted on by statistics),
+  a label grouping twice for one game, or a selection no scored game can
+  give. See the example below.
+- `dojo_catalog.py`: `RESIDENT_DOJO_KINDS`, each dojo kind's parser
+  (`DojoSpecParser`, `../config_parsing/resident_dojo_parsing.py`): an
+  entry's own keys and its shared ones (`DojoEntry(name, augmentation,
+  head_reset)`) -> its `ResidentDojoSpec`: `decks.single_card`,
+  `self_pairs.single_card`, `teacher_neighbours.single_card` and
+  `misfits.single_card` (`../../dojos/resident/contrastive/README.md`).
+- `run_teachers.py`: `RunTeachers(shelf, holdout, views)`, the run's
+  named teachers (the config's `teachers:` section), satisfying the
+  dojos' `TeacherShelf`: `teachers_of(name, game)` refuses an unknown
+  name or a game the teacher does not build, then loads or builds each
+  view's teacher (`../teacher_assembly.py`'s `teachers_for`, over the
+  game's main deck box) once per (name, game).
+- `run_assembly.py`: a parsed config -> the trainer's parts, once, on
+  the host. `open_run_tables(config, shelf)` refuses whitening stats
+  fitted for another run, opens the card and chunk snapshots of every
+  game the dojos read or `scoring:` scores, builds the frozen encoder and X (`RunTables`;
+  shared with `scripts/fit_key_statistics.py`).
+  `assemble_resident_run(config, shelf)` then loads the key statistics
+  (`ChunkModContext.of` checks them against the run), seeds torch from
+  the plan and builds the model, builds the dojos (those not derived
+  first, then the derived ones with the rows the others cover) against
+  one `DeckTables` registry, so each deck table is built once on its
+  first request (and with `RunTeachers` when the config names teachers), refuses
+  a built dojo not named as its spec, built under another holdout, or
+  whose TRAIN chain can add more chunks than `extra_slots`, builds the
+  round scorers (with `scoring:`, each scored game's set from its main
+  deck box, when it has one, and label parquets, moved to the device
+  once; and the option novelty baselines whenever a metric dojo picks
+  among options), registers
+  every head,
+  sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
+  and two AdamW states per parameter, the frozen stages when on the
+  device, the scorers' device bytes, the activation reserve; round
+  scoring's `working_bytes` must fit the reserve, since scoring runs after
+  a round's activations are freed: the larger of the two, never their
+  sum), builds the StageManager over the
+  dojos, `DeckTables.built()` and the staging policy, and runs its
+  `check_phase` on every phase. Everything that can be refused is refused
+  here, before a run directory exists.
+- `resident_step.py`: `TrainingStep(runner, loss_weighting,
+  draws).take(dojo, optimizers, max_grad_norm, ledger) -> int` (the
+  order's examples, a host int), one step with no device read: the dojo's TRAIN order through the run's `OrderRunner`
+  (`order_composition.py`: refused unless it fills the budget, composed,
+  embedded, the dojo's loss on its slice; shared with scoring), the total (weight x value /
+  max(baseline, floor) under loss weighting, the raw value without),
+  backward, gradient clipping over the encoder and the dojo's head, and
+  the fused AdamW steps with `found_inf` set from the device, so a
+  non-finite step leaves every weight and optimizer state as it was.
+  `StepOptimizers(encoder | None, heads)`.
+- `step_ledger.py`: `StepLedger`, a phase's per-dojo counters on the
+  device: the log window's loss sums (good steps only), and the failure
+  runs (per dojo and run-wide, with their round peaks) and per-dojo
+  phase totals. `log_window()` and `round_faults()` are the only reads,
+  one copy each. A test runs steps under `torch.cuda.set_sync_debug_mode(
+  "error")` on the GPU. `fault_verdict(faults, policy)` applies the object
+  trainer's `FaultPolicy` limits (reached at equality).
+- `scoring.py`: `scoring_draws(seed, dojo, split, device)`, the fixed
+  draws of a dojo's split (a blake2b digest, so every round and process
+  scores the same inputs), and `SplitScorer(runner,
+  baseline_floor)`: `summed(dojo, split, max_examples, draws)`, a pass's
+  `LossSums(loss, baseline, examples)` (example-weighted sums, one read;
+  `sum_of(passes)` adds passes) and `loss_of(sums)` (the means,
+  baseline floored).
+- `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
+  dojos, composer, stage, heads, head_resets, scoring=RoundScoring(),
+  selection=DietLossSelection()), TrainerSettings(budget, log_every,
+  sweep), checkpointer, listeners).run()`. The constructor refuses a
+  `head_resets` not naming exactly the dojos, a dojo built under
+  another holdout, a plan name that is no dojo, a head
+  reset policy on a headless dojo, a phase freezing the encoder that
+  trains a headless dojo (its steps would train nothing), and a
+  selection scalar no round scorer declares. Two private files beside
+  it hold parts of a phase: `_phase_checkpoints.py` (the per-round best
+  and latest saves) and `_phase_faults.py` (failed steps, fault
+  counters and quarantine).
+- `resident_records.py`: `ResidentRoundRecord(phase, round_index,
+  windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in
+  force during the round, in order; the sweep's `RoundReport` and the
+  round scores on a swept round), given each round to listeners that
+  are `ResidentRunListener`s (a `RunListener` with
+  `on_resident_round`), beside the object path's `RoundReport`.
+- `resident_checkpointer.py`: `DirectoryResidentCheckpointer(
+  run_directory, spec, dojo_games)` (each checkpoint records the games
+  of the diet dojos of every phase up to its round's): `save` writes a phase's new best to
+  `<phase>_round<NNNN>/` (the chunked checkpoint files) and deletes the
+  previous one; `save_latest` writes `latest/` with `state.pt` (the
+  encoder optimizer's state, every head's weights and every head
+  optimizer's state). Written through `replace_directory`. No resume
+  yet.
+
+The `model:` section's shape is read and written in one place,
+`../config_parsing/chunked_model_parsing.py`: `parse_chunked_model`
+reads a run config's section or a checkpoint's `model_spec.yaml` (the
+strict `ConfigSection` rules: unknown or unread keys raise), and
+`model_config_of(spec)` writes the same shape back.
+
+```yaml
+model:
+  chunker: field                       # a ChunkerKind
+  chunker_version: 1                   # optional: the code's when absent
+  frozen:
+    text_encoder: answerdotai/ModernBERT-base
+    whitening_stats: data/whitening/modernbert_tokens.pt   # optional
+    compute_precision: fp16
+  key_normalization:                   # optional: none when absent
+    statistics: data/key_statistics/run.pt
+    unseen_keys: global_fallback       # optional (the default)
+  reader: {kind: query, num_queries: 8}                    # or {kind: mean}
+  head: {kind: residual_mlp, size: 256, hidden_dim: 512, num_blocks: 3}
+                                       # or {kind: linear_projection, size: 256}
+  context: {kind: none}                # or {kind: group_attention, num_layers: 2,
+                                       #   num_heads: 4, ffn_dim: 1024, dropout: 0.1, norm_first: true}
+```
+
+`ChunkedModelSpec` refuses a `group_attention` context whose `num_heads`
+does not divide the head's `size`, at config load.
+
+A resident run config (`scripts/run_resident_training.py`):
+
+```yaml
+run:
+  run_directory: data/runs/resident_parity   # must not exist yet
+  device: cuda
+  step_budget: 1024             # B: cards per step, every order fills it
+  log_every: 200
+  vram_budget_mib: 14000
+  activation_reserve_mib: 2048
+  extra_slots: 4                # free chunk slots per card, for mods that add chunks
+seed: 0
+eval_examples_per_dojo: 2000
+holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
+model: {...}                    # as above
+feature_cache: {ram: {capacity_mib: 4096}}   # optional: tiers only (pooled, fp16)
+chunk_mods: {jittered: [{kind: shuffle}]}    # optional: named chains
+teachers:                       # optional: named teachers, each a teacher: section
+  ppmi: {games: [mtg], method: {kind: ppmi_svd, dim: 128}, neighbours: {kind: top_k, k: 32}}
+dojos:
+  - name: decks.mtg             # unique
+    kind: decks.single_card     # a RESIDENT_DOJO_KINDS kind (step 5)
+    augmentation: jittered      # optional: a chunk_mods chain, TRAIN only
+    head_reset: {kind: every_rounds, every: 5}   # optional: never | on_saturation
+    game: mtg                   # ...and the kind's own keys
+held_out_dojos: []              # optional: scored every round, never trained
+phases: [...]                   # as the object config
+faults: {...}                   # optional: FaultPolicy
+regression_loss: mse            # optional
+loss_weights: {...}             # optional, with baseline_floor, weight_by_baseline
+staging:                        # optional; these are the defaults
+  policy: {kind: fixed}         # or {kind: exhaustion_rotation, passes: 2}
+  sweep:
+    every_rounds: 1             # counted within a phase
+    examples_per_dojo: null     # null: the whole VALIDATION tables;
+                                #   never below eval_examples_per_dojo
+  stage_ahead: true             # stage the expected next window ahead
+scoring:                        # optional: round scoring on swept rounds
+  games: [mtg]                  # default: the dojos' games less TEST-tier held-out
+                                #   ones, plus holdout.validation_games
+  decks: {count: 512, seed: 0, min_cards: 4}   # the defaults
+  labels:                       # optional: label recovery per game and grouping
+    - {game: mtg, grouping: color, parquets: [data/metrics/.../color_mask.parquet]}
+  selection: mean.deck_auc.all  # or diet_loss (the default), <game>.<scalar>
+```
+
+With the defaults every round sweeps every dojo's whole VALIDATION
+tables beside the resident validation's subset, a real cost on large
+tables: runs set `every_rounds` above 1.
+
+## How it works
+
+A phase opens in the StageManager (a fresh staging policy; its first
+window entered), sets the encoder trainable or frozen (a fused AdamW
+over the model only when trainable; heads always have theirs) and opens
+its tracker, sampler and ledger. A round is a heartbeat of
+`steps_per_round` steps:
+
+1. Draw a schedule from the diet over the training window's ACTIVE,
+   unquarantined dojos (`random.Random(plan.seed)`) and take its steps.
+   Each step sets the learning rates (the phase's rate times
+   `lr_schedule.multiplier(step_attempts, max_steps)`); a step that
+   raises counts as its dojo's failure (0 examples), and its gradients
+   and memory are freed. Each step's examples go to the StageManager;
+   when that changes the window, the rest of the round is drawn over the
+   new one. Every `log_every` steps, and once for a round's last partial
+   log window, a log line gives each dojo's steps, failures, mean loss
+   and normalized loss, and the seconds per step (wall clock between two
+   reads, which synchronize).
+2. Read the round's fault counters: quarantine dojos past
+   `max_consecutive_dojo_failures` or `max_total_dojo_failures`; past
+   `max_consecutive_failures` the run stops there, with no sweep (its
+   weights may be corrupt), keeping the last good checkpoint. Faults are
+   decided at round end, not mid-step, since a decision per step would
+   read the device every step; a dojo failing every step fails for the
+   rest of that round. Once past a per-dojo limit, its later failures
+   neither advance nor end the run-wide run, so one broken dojo cannot
+   make the run give up.
+3. Resident validation: every dojo of the training window on its fixed
+   subset (`eval_examples_per_dojo`).
+4. The sweep, when due (`staging.sweep.every_rounds`): every diet and
+   held-out dojo through the validation windows, its subset and the
+   rest of the sweep's cap scored once each; the subset's loss serves
+   the dojos resident validation did not score.
+5. One tracker update: the resident losses and the sweep's subset
+   losses. Those of dojos no training window of the round trained are
+   idle: they can reactivate a SATURATED dojo but never advance an
+   ACTIVE one's patience, so a dojo waiting its turn does not saturate
+   before it trains. Then the phase's end is decided (every dojo
+   quarantined, `phase_done`, or its round cap); a phase ending on an
+   unswept round is swept now (every dojo quarantined included), and
+   that sweep no longer updates the tracker.
+6. Round scoring, on a swept round with scorers: the scorers' scalars
+   (logged, and written to `scores.csv`), every dojo scored at the same
+   weights.
+7. Reports and listeners: the round's `RoundReport` holds the resident
+   losses (its `step` is the phase's step attempts); a swept round's
+   sweep `RoundReport` and scores ride in the `ResidentRoundRecord`. One
+   log line per batch of copies the round made (kind, GiB, copy ms and
+   the compute stream's stall ms). On CUDA, log
+   the round's peak allocated and reserved VRAM beside the window's
+   planned bytes, the bytes resident and the budget (the peak is reset
+   when a phase opens and after each round).
+8. Checkpoints: a new phase best only on a swept round, as the
+   selection judges its sweep report and scores (the best is stored
+   under its sweep report, so sweeps compare with sweeps); a phase
+   whose swept rounds never give the selection's scalar saves no best
+   (a warning); a new best is logged with the selection and its value.
+   `latest/` every round under the round's report.
+9. Reset heads by their policies (after saving, so a checkpoint holds
+   the heads its round scored); a reset head gets a fresh optimizer.
+10. Unless the phase ends, the candidates (diet dojos neither SATURATED
+   nor quarantined) go to the StageManager, which may change the window;
+   a dojo reactivated by the sweep can rejoin at once.
+
+## How to run
+
+```bash
+# Key statistics first, when model.key_normalization names a file
+PYTHONPATH=. python scripts/fit_key_statistics.py configs/resident/run.yaml \
+    --out data/key_statistics/run.pt --scale-floor 1e-3
+# Assemble everything and stop (nothing written)
+PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml --check
+# Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv, scores.csv and the checkpoints
+PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
+    --set run.run_directory=data/runs/resident_2
+# The final check: TEST, once per checkpoint (data/evaluations/<name>/)
+PYTHONPATH=. python scripts/score_encoders.py configs/evaluation/final.yaml
+```
+
+The final check's YAML:
+
+```yaml
+name: final_2026_12
+device: cuda
+feature_cache: {disk: {path: data/feature_cache/chunks.sqlite}}  # optional
+embed_rows: 4096                     # optional: rows per model call
+checkpoints:
+  - {label: base_s0, directory: data/runs/resident_2/<phase>_round<NNNN>}
+games: [mtg, lorcana, gundam]        # trained, or TEST-tier held out
+decks: {count: 1000, seed: 0, min_cards: 4}
+labels:
+  - {game: gundam, grouping: color, parquets: [data/metrics/...parquet]}
+```
+
+The model alone:
+
+
+```python
+from src.training.resident.chunked_checkpoint import load_chunked_checkpoint, save_chunked_model
+from src.training.resident.chunked_model_spec import build_chunked_model, build_frozen_chunk_encoder
+
+encoder = build_frozen_chunk_encoder(spec.frozen, device)
+torch.manual_seed(seed)
+model = build_chunked_model(spec, encoder, tables.registry, statistics, device)
+save_chunked_model(run_dir / "latest", model, spec, holdout, trained_games)
+model = load_chunked_checkpoint(run_dir / "latest", device)
+```

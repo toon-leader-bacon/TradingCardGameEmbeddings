@@ -2,6 +2,7 @@ import pytest
 
 from src.schema.json_checks import (
     optional_str,
+    require_field,
     require_int,
     require_nonempty_str,
     require_object,
@@ -69,3 +70,16 @@ class TestOptionalStr:
     def test_other_values_raise(self) -> None:
         with pytest.raises(TypeError):
             optional_str(1)
+
+
+class TestRequireField:
+    def test_a_field_passing_its_check_is_returned(self) -> None:
+        assert require_field({"version": 3}, "version", require_int) == 3
+
+    def test_a_missing_field_is_named(self) -> None:
+        with pytest.raises(TypeError, match="'version' is missing"):
+            require_field({}, "version", require_int)
+
+    def test_a_refused_field_is_named(self) -> None:
+        with pytest.raises(TypeError, match="field 'version': expected an int"):
+            require_field({"version": True}, "version", require_int)

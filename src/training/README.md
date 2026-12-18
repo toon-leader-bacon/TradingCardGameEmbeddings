@@ -47,13 +47,14 @@ Top level:
   capped, deterministic scoring pass over one split for every dojo, at a
   given precision. Each dojo gets a `SplitLoss`: its example-weighted mean
   loss and mean `baseline_loss` over the same batches, so
-  `SplitLoss.normalized` (loss / baseline) is comparable across dojos. `Trainer` runs it on TEST each round (diet or held-out
+  `SplitLoss.normalized` (loss / baseline) is comparable across dojos. `Trainer` runs it on VALIDATION each round (diet or held-out
   dojos alike) as the tracker's input, the loop's own signal; evaluation's
-  extrinsic runs call it once on VALIDATION after training.
+  extrinsic runs call it once on TEST after training.
 - [trainable_encoder.py](trainable_encoder.py): the slice of the model the
   trainer needs.
-- [run_config.py](run_config.py): reads a YAML run config, applies
-  `--set key.path=value` overrides, and parses it into a `RunConfig`: the
+- [run_config.py](run_config.py): parses a YAML run config (read and
+  overridden with `--set key.path=value` by
+  `config_parsing/config_document.py`) into a `RunConfig`: the
   `TrainingPlan`, `HardwareLimits`, device, `ModelSpec` and dojo list.
   Unknown keys raise, with their dotted location. `dojos:` and
   `held_out_dojos:` entries are names or fnmatch patterns
@@ -72,7 +73,8 @@ Top level:
   `mlp_hidden_dim` / `mlp_num_blocks`) producing
   `card_embedding_size`-wide embeddings; and for a multi-card model a
   `group_attention:` block (`num_layers`, `num_heads`, `ffn_dim`,
-  `dropout`, `norm_first`; defaults 2, 4, 1024, 0.1, true) of
+  `dropout`, `norm_first`; defaults 2, 4, 1024, 0.1, true; a
+  `GroupAttentionSpec`, `../encoder_model/group_attention_spec.py`) of
   self-attention over each group. Without `group_attention` it is a
   single-card model. The driver logs the trainable parameter count, so
   arms meant to be the same size can be checked under `--check`. With
@@ -146,13 +148,31 @@ Top level:
   spec)` returns a `ModdedCardBinder` whose `version_for(game)` answers
   the clean binder's version, so card snapshots, metric dojos and the
   contrastive dojo accept it unchanged. See "Binder mods" under How to run.
-- [config_parsing/](config_parsing/): the parsers `run_config.py` delegates
-  to. `config_section.py` holds `ConfigSection`, the typed, key-checked
-  reader of one mapping (every getter records its key, so unread keys
-  raise) and the shared scalar checks; `diet_parsing.py`,
+- [config_parsing/](config_parsing/): the parsers both run configs
+  (`run_config.py`, `resident/resident_run_config.py`) delegate to.
+  `config_document.py` reads a config file's raw mapping
+  (`read_config_document`) and applies `--set` overrides
+  (`apply_overrides`). `config_section.py` holds `ConfigSection`, the
+  typed, key-checked reader of one mapping (every getter records its
+  key, so unread keys raise) and the shared scalar checks.
+  `plan_parsing.py` parses what both configs read the same way:
+  `parse_phase`, `parse_holdout`, `parse_loss_weighting` (the
+  `loss_weights:`, `baseline_floor:` and `weight_by_baseline:` keys),
+  `parse_regression_loss`, `parse_device`, `parse_game` and
+  `read_positive_finite`. `resident_dojo_parsing.py` parses the
+  resident config's `dojos:` list (`resident/README.md`); `diet_parsing.py`,
   `model_parsing.py`, `mod_parsing.py`, `teacher_parsing.py` and
   `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
-  `binder_mods:`, `teacher:` and `student:` sections. The optional
+  `binder_mods:`, `teacher:` and `student:` sections. `chunk_mod_parsing.py`
+  parses a `chunk_mods:` section into named chunk-mod chains for the
+  chunked model (`../utils/chunk_inputs/README.md`), and
+  `chunked_model_parsing.py` the chunked model's `model:` section
+  (`resident/README.md`); the resident run config reads both, and its
+  `staging:` section through `staging_parsing.py`. `ConfigSection.
+  optional_or_none` reads a key whose null means the default.
+  `model_parsing.py`'s `parse_pooled_feature_cache` reads the resident
+  config's `feature_cache:` (its tiers only: a resident cache is always
+  the pooled cut stored as fp16). The optional
   `teacher:` section becomes `RunConfig.teacher` (`TeacherViews`, one
   teacher per student split, see `../teacher/README.md`): none of its
   games may be held out, and no view may keep card tiers its split cannot
@@ -165,6 +185,15 @@ Top level:
   learning rate. Its `centering:` (`none`, `batch` or `running`, with
   `centering_momentum`) subtracts a mean from the InfoNCE units before
   the cosine.
+- [run_directory.py](run_directory.py): what both trainers' scripts do
+  before and as a run starts: `require_device` (a CUDA device with no
+  GPU fails before anything loads), `require_new_run_directory` (a run
+  never mixes its files with another's) and `create_run_directory`
+  (the directory and the config as run, `run_config.yaml`).
+- [whitening_check.py](whitening_check.py): `require_whitening_fits(
+  stats_path, text_encoder, holdout)`, refusing token-whitening stats
+  fitted on another text encoder or under other card tiers than the
+  run's (`HoldoutSpec.card_tier_key`), before anything is built.
 - [dojo_catalog.py](dojo_catalog.py): `DOJO_CATALOG`, every dojo a config
   can name, keyed `"<metric source>.<metric stem>"` (e.g.
   `gwent_one.color_mask`). The key becomes the dojo's `name`, so same-stem
@@ -209,6 +238,9 @@ Subdirectories:
   tracker, batch stream).
 - [recording/](recording/README.md): what comes out of training (reports,
   checkpointer, listeners).
+- [resident/](resident/README.md): the resident trainer: the chunked
+  model's spec and checkpoints, its run config and assembly, and the
+  step loop over resident dojos.
 
 ## Vocabulary
 
@@ -218,7 +250,7 @@ From largest unit to smallest:
 |---|---|---|
 | **Run** | One `Trainer.run()`: a whole `TrainingPlan` executed against one model and a set of dojos. | `trainer.py`, `plan.py` (`TrainingPlan`) |
 | **Phase** | One stage of the plan (e.g. pretraining with everything trainable, then a head-only stage with the encoder frozen). Each has its own diet, learning rates, frozen flag and stopping rule. Phases run in order. | `plan.py` (`Phase`) |
-| **Round** | The loop's decision unit within a phase: `steps_per_round` optimizer steps, then one TEST pass over every dojo, after which the diet is re-decided, saturation checked and a checkpoint maybe written. A phase runs until enough dojos saturate or `max_rounds` is reached. | `Trainer._train_round` + `_evaluate_round` |
+| **Round** | The loop's decision unit within a phase: `steps_per_round` optimizer steps, then one VALIDATION pass over every dojo, after which the diet is re-decided, saturation checked and a checkpoint maybe written. A phase runs until enough dojos saturate or `max_rounds` is reached. | `Trainer._train_round` + `_evaluate_round` |
 | **Step** | One optimizer update: pick a dojo from the diet, take its next batch, forward, loss, backward, update. `RoundReport.step` is the running total. | `Trainer._take_step` |
 | **Batch** | What one step consumes: examples from **one** dojo, sized by a cost budget (`max_batch_cost`) rather than a fixed count. | `DojoBatch`, `BatchBudget` |
 | **Epoch** | **Not a concept here.** Each dojo's TRAIN data is an endless stream that starts another pass whenever it runs out. Dojos differ in size and sampling rate, so "one pass over the data" means something different for each dojo and nothing for the run. Rounds are the unit of progress instead. | `diet/dojo_batch_stream.py` |
@@ -228,11 +260,11 @@ Run
  └─ Phase 1 … N              (in order)
      └─ Round 0 … ≤ max_rounds
          ├─ steps_per_round × Step   (each = one Batch from one Dojo)
-         └─ one TEST pass → RoundReport → saturation, diet, checkpoint
+         └─ one VALIDATION pass → RoundReport → saturation, diet, checkpoint
 ```
 
 **Normalized loss:** every decision below uses each dojo's normalized
-TEST loss (loss / its baseline: 1.0 = learned nothing, 0.0 = perfect;
+VALIDATION loss (loss / its baseline: 1.0 = learned nothing, 0.0 = perfect;
 see `../dojos/README.md`), so no dojo's loss scale outweighs another's.
 Raw losses are still reported beside them.
 
@@ -270,14 +302,14 @@ step (`max_rounds × steps_per_round`; saturation can end the phase
 before the decay finishes), or `wsd` (warmup-stable-decay), which holds
 the full rate and then falls linearly to `min_lr_fraction` over the last
 `decay_fraction` (default 0.1) of the steps after the warmup, ending at
-that same last step. With `wsd` a plateau in the TEST loss is not the
+that same last step. With `wsd` a plateau in the VALIDATION loss is not the
 schedule's doing until the decay starts. The step count includes skipped and failed
 steps, so the schedule follows the budget. A phase with a schedule logs
 its multiplier at the end of each round. Example:
 `lr_schedule: {warmup_steps: 500, decay: cosine, min_lr_fraction: 0.1}`, or
 `lr_schedule: {warmup_steps: 500, decay: wsd, decay_fraction: 0.2}`.
 
-**Saturation:** a dojo whose normalized TEST loss has stopped improving
+**Saturation:** a dojo whose normalized VALIDATION loss has stopped improving
 (no gain larger than `epsilon` for `patience_rounds` rounds) leaves the
 diet. It re-enters if its normalized loss rises more than
 `reactivation_delta` above its value when it saturated. Both thresholds
@@ -316,7 +348,7 @@ sequenceDiagram
                 D-->>T: loss (backward + optimizer step)
             end
             T->>B: end_round() (worker idle)
-            T->>E: TEST losses, ALL dojos
+            T->>E: VALIDATION losses, ALL dojos
             E-->>T: per-dojo loss
             T->>K: record_round(losses)
             K-->>T: statuses
@@ -349,7 +381,7 @@ Points worth knowing:
 - One `BatchBudget` (from `HardwareLimits.max_batch_cost` and `cost_of`)
   is passed to every dojo, so no dojo owns a batch size.
 - Held-out dojos (`TrainingPlan.held_out_dojos`) are evaluated every round
-  but never trained on, so their TEST loss is a never-trained head's.
+  but never trained on, so their VALIDATION loss is a never-trained head's.
   `RoundReport.held_out` names them, and the round's log line lists them
   apart, under "untrained heads (held out)". The rounds CSV marks them
   only by an empty status, as it does any dojo outside the phase's diet.
@@ -387,7 +419,7 @@ Points worth knowing:
   `max_consecutive_failures` in a row stops the run cleanly with the last
   good checkpoint. Only plan/dojo mismatches raise, and they do so in the
   constructor, before training starts.
-- A round is "best" only when its mean normalized TEST loss over the diet
+- A round is "best" only when its mean normalized VALIDATION loss over the diet
   dojos scored in both it and the previous best is strictly lower, so a round in which a
   hard dojo failed to evaluate cannot win by omission.
 - Regression dojo heads predict z-scored labels, so a head from a
@@ -441,7 +473,7 @@ exactly, which is what an untrained control needs.
 ### Binder mods
 
 An optional top-level `binder_mods:` section changes every card once,
-before any dojo is built, so TRAIN, VALIDATION and TEST all see the
+before any dojo is built, so TRAIN, TEST and VALIDATION all see the
 changed cards. Dojo `mods:` still run on top, per draw.
 
 ```yaml

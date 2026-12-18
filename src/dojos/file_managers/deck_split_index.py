@@ -1,4 +1,4 @@
-"""DeckSplitIndex: one game's TRAIN/TEST/VALIDATION deck rows under one
+"""DeckSplitIndex: one game's TRAIN/VALIDATION/TEST deck rows under one
 HoldoutSpec, numbered by a deck snapshot's rows.
 
 The split comes from holdout.deck_split_of over every deck of the
@@ -28,17 +28,19 @@ from src.data_refinement.snapshots.columns import UUID_WIDTH
 from src.data_refinement.snapshots.deck_snapshot import DeckSnapshot
 from src.data_refinement.snapshots.stamps import DeckSnapshotStamp, StaleSnapshotError
 from src.schema.holdout import HoldoutSpec
-from src.schema.splits import Split
+from src.schema.splits import SPLIT_ORDER, Split
 
 # Hex digits of the deck split key's sha256 in a cache file's name
 _SPLIT_TAG_LENGTH = 12
 
-# The on-disk code of each split. Persisted, so explicit (never enum
-# order); changing it means bumping _CACHE_FORMAT_VERSION
-_SPLIT_CODES: dict[Split, int] = {Split.TRAIN: 0, Split.TEST: 1, Split.VALIDATION: 2}
+# The on-disk code of each split: its position in SPLIT_ORDER. Persisted:
+# changing SPLIT_ORDER means bumping _CACHE_FORMAT_VERSION
+_SPLIT_CODES: dict[Split, int] = {split: code for code, split in enumerate(SPLIT_ORDER)}
 
-# Recorded in each cache file; a file with another version is a miss
-_CACHE_FORMAT_VERSION = 1
+# Recorded in each cache file; a file with another version is a miss.
+# 2: the 2026-11-30 split rename (code 1 is VALIDATION, 2 is TEST; the
+# same decks as version 1's TEST and VALIDATION, but never read as such)
+_CACHE_FORMAT_VERSION = 2
 
 # The cache file: its name's suffix, its one column, its metadata keys
 # (beside the deck snapshot stamp's own)
@@ -133,7 +135,7 @@ class DeckSplitIndex:
         Side effects: none. Exceptions: none.
 
         Example:
-            >>> len(index.rows_of(Split.TEST))
+            >>> len(index.rows_of(Split.VALIDATION))
             690000
         """
         return self._rows[split]

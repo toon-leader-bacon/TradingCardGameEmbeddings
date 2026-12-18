@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Sequence
 
-from src.dojos.dojo import Dojo
 from src.training.diet.count_weighting import TrainCountCache
+from src.training.diet.diet_member import DietMember
 from src.training.diet.table_diet import as_table_diet, build_dojo_drop_table
 from src.training.plan import DietRule, TrainingPlan
 
@@ -31,7 +31,9 @@ class DietShare:
     share: float
 
 
-def plan_diet_shares(plan: TrainingPlan, dojos: Sequence[Dojo]) -> list[DietShare]:
+def plan_diet_shares(
+    plan: TrainingPlan, dojos: Sequence[DietMember]
+) -> list[DietShare]:
     """Every phase's expected per-dojo shares (expected_dojo_shares), phase
     by phase in plan order, dojos in phase order.
 

@@ -168,7 +168,7 @@ class TestSelection:
 
         with pytest.raises(ValueError, match="card tiers"):
             count_cooccurrence(
-                inputs, _TRAIN, frozenset({CardTier.TEST}), CooccurrenceOptions()
+                inputs, _TRAIN, frozenset({CardTier.VALIDATION}), CooccurrenceOptions()
             )
 
     def test_no_selected_deck_raises(self, tmp_path: Path) -> None:
@@ -177,7 +177,10 @@ class TestSelection:
 
         with pytest.raises(ValueError, match="deck splits"):
             count_cooccurrence(
-                inputs, frozenset({Split.TEST}), _TRAIN_TIER, CooccurrenceOptions()
+                inputs,
+                frozenset({Split.VALIDATION}),
+                _TRAIN_TIER,
+                CooccurrenceOptions(),
             )
 
 

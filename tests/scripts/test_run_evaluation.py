@@ -47,7 +47,7 @@ def box_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def test_build_deck_auc_samples_validation_decks(
+def test_build_deck_auc_samples_test_decks(
     box_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     script = _load_script()
@@ -58,8 +58,8 @@ def test_build_deck_auc_samples_validation_decks(
         )
     assert analysis is not None
     assert analysis.name == "deck_retrieval_auc"
-    # Every deck is VALIDATION and has five distinct cards
-    assert "6 VALIDATION decks" in caplog.text
+    # Every deck is TEST and has five distinct cards
+    assert "6 TEST decks" in caplog.text
 
 
 def test_build_deck_auc_skips_without_a_deck_box(

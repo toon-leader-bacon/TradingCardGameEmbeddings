@@ -7,7 +7,7 @@ multi-card checkpoint, and an untrained single-card baseline):
 1. Intrinsic: embed a corpus once into an EmbeddingTable, then run the
    three analyses (cluster agreement, label compactness, projection plot)
    against each label source, plus the label-free ones (effective rank,
-   and deck retrieval AUC on VALIDATION decks sampled once per run). Each
+   and deck retrieval AUC on TEST decks sampled once per run). Each
    analysis but effective rank runs again on the centered table (its mean
    vector subtracted, so cosines are centered cosines), under
    intrinsic/<encoder>.centered/.
@@ -124,7 +124,7 @@ class Budget:
 
     max_cards: int | None  # None = the whole corpus
     per_label_cap: int
-    deck_count: int  # VALIDATION decks per game, for deck retrieval AUC
+    deck_count: int  # TEST decks per game, for deck retrieval AUC
     embed_batch_size: int
     extrinsic: ExtrinsicSpec
 
@@ -187,7 +187,7 @@ def build_dojos(binder: CardBinder, holdout: HoldoutSpec) -> list[Dojo]:
 
 
 def build_deck_auc(holdout: HoldoutSpec, budget: Budget) -> DeckRetrievalAuc | None:
-    """Deck retrieval AUC over each corpus game's VALIDATION decks, sampled
+    """Deck retrieval AUC over each corpus game's TEST decks, sampled
     once so every encoder is scored on the same decks. None (logged) when
     no game has a deck box or a qualifying deck, or the holdout has no deck
     split (an old checkpoint): the analysis is skipped, not the run. A game
@@ -213,7 +213,7 @@ def build_deck_auc(holdout: HoldoutSpec, budget: Budget) -> DeckRetrievalAuc | N
     if not decks:
         _logger.warning("deck retrieval AUC skipped: no evaluation decks")
         return None
-    _logger.info("      deck retrieval AUC: %d VALIDATION decks", len(decks))
+    _logger.info("      deck retrieval AUC: %d TEST decks", len(decks))
     return DeckRetrievalAuc(decks, holdout, seed=_SEED)
 
 
@@ -270,7 +270,7 @@ def budget_for(smoke: bool) -> Budget:
 
 def _saturation(patience_rounds: int) -> SaturationSpec:
     """Saturation for an extrinsic run. Never reactivates: the encoder is
-    frozen and each dojo has its own head, so a rising TEST loss can only be
+    frozen and each dojo has its own head, so a rising VALIDATION loss can only be
     that head overfitting, and training it more would make it worse."""
     return SaturationSpec(
         epsilon=1e-3,
@@ -407,10 +407,10 @@ def run_extrinsic_all(
             )
             normalized = {
                 name: round(split_loss.normalized, 4)
-                for name, split_loss in (outcome.validation_losses or {}).items()
+                for name, split_loss in (outcome.test_losses or {}).items()
             }
             _logger.info(
-                "      %s: validation (x baseline)=%s stopped_early=%s",
+                "      %s: test (x baseline)=%s stopped_early=%s",
                 encoder.label,
                 normalized,
                 outcome.stopped_early_reason,

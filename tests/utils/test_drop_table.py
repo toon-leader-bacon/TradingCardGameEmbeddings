@@ -125,3 +125,21 @@ class TestOutcomeProbabilities:
         counts = Counter(table.pull(rng) for _ in range(6000))
         for outcome, probability in table.outcome_probabilities().items():
             assert abs(counts[outcome] / 6000 - probability) < 0.03
+
+
+class TestMapped:
+    def test_keeps_shape_and_weights_and_converts_outcomes(self) -> None:
+        table = DropTable.of([(3, 1), (1, DropTable.uniform([2, 3]))])
+
+        mapped = table.mapped(str)
+
+        assert mapped.outcome_probabilities() == pytest.approx(
+            {"1": 0.75, "2": 0.125, "3": 0.125}
+        )
+        assert isinstance(mapped.entries[1].outcome, DropTable)
+
+    def test_zero_weight_rows_are_kept(self) -> None:
+        mapped = DropTable.of([(1, "a"), (0, "b")]).mapped(str.upper)
+
+        assert [entry.outcome for entry in mapped.entries] == ["A", "B"]
+        assert [entry.weight for entry in mapped.entries] == [1, 0]

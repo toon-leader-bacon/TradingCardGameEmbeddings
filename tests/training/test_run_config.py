@@ -41,6 +41,7 @@ from src.training.plan import (
 )
 from src.encoder_model.feature_cache.cut_point import TokenCutPoint
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 from src.training.model_spec import (
     AdmissionKind,
     AttentionPoolingSpec,
@@ -49,19 +50,18 @@ from src.training.model_spec import (
     DiskWrite,
     FeatureCacheSpec,
     FeatureCut,
-    GroupAttentionSpec,
     MeanPoolingSpec,
     MemoryTierSpec,
     SlotPolicyKind,
     TokenWhiteningSpec,
     TransformerPoolingSpec,
 )
-from src.training.run_config import (
+from src.training.config_parsing.config_document import (
     ConfigDocument,
     apply_overrides,
-    parse_run_config,
     read_config_document,
 )
+from src.training.run_config import parse_run_config
 from src.utils.drop_table import DropTable
 
 _SMOKE_CONFIG = Path("configs/training/gpu_smoke.yaml")
@@ -232,6 +232,18 @@ class TestParseRunConfig:
         document = _with(["holdout", "deck_split_ratios"], [6, 2, 2])
         config = parse_run_config(document)
         assert config.plan.holdout.deck_split_ratios == (6.0, 2.0, 2.0)
+
+    def test_validation_games_are_parsed(self) -> None:
+        document = _with(["holdout", "held_out_games"], ["gwent", "gundam"])
+        document["holdout"]["validation_games"] = ["gwent"]
+        holdout = parse_run_config(document).plan.holdout
+        assert holdout.validation_games == {GameId.GWENT}
+        assert holdout.test_games == {GameId.GUNDAM}
+
+    def test_a_validation_game_must_be_held_out(self) -> None:
+        document = _with(["holdout", "validation_games"], ["gwent"])
+        with pytest.raises(ValueError, match="not held_out_games"):
+            parse_run_config(document)
 
     def test_absent_deck_split_ratios_take_the_default(self) -> None:
         config = parse_run_config(_document())
@@ -848,7 +860,7 @@ class TestModelSpec:
     @pytest.mark.parametrize(
         ("attention", "message"),
         [
-            ({"num_heads": 5}, "must divide card_embedding_size"),
+            ({"num_heads": 5}, "divides, got"),
             ({"num_layers": 0}, "num_layers must be >= 1"),
             ({"dropout": 1}, "dropout"),
             ({"typo": 1}, "config.model.group_attention.typo"),
@@ -1126,7 +1138,7 @@ class TestTeacherSection:
         assert config.teacher is not None
         assert config.teacher.games == (GameId.MTG,)
         assert config.teacher.by_split[Split.TRAIN].method.dim == 16
-        assert set(config.teacher.by_split) == {Split.TRAIN, Split.TEST}
+        assert set(config.teacher.by_split) == {Split.TRAIN, Split.VALIDATION}
 
     def test_held_out_teacher_game_raises(self) -> None:
         document = _with(
@@ -1148,8 +1160,14 @@ class TestTeacherSection:
             "method": {"kind": "ppmi_svd", "dim": 16},
             "neighbours": {"kind": "top_k", "k": 4},
             "views": {
-                "train": {"deck_splits": ["train"], "card_tiers": ["train", "test"]},
-                "test": {"deck_splits": ["train"], "card_tiers": ["train", "test"]},
+                "train": {
+                    "deck_splits": ["train"],
+                    "card_tiers": ["train", "validation"],
+                },
+                "validation": {
+                    "deck_splits": ["train"],
+                    "card_tiers": ["train", "validation"],
+                },
             },
         }
 

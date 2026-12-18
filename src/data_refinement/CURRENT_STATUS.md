@@ -73,7 +73,7 @@ Cross-source:
 - **`final_decks`:** a held-out card metric over each published deck
   box (Pokemon, FaB, Gwent, Dominion, StS2, MTG): pick the held-out
   card from 8 candidates. 6 keys, outputs on disk. Splits are by deck, so
-  a deck's several held-out rows never straddle TRAIN and TEST.
+  a deck's several held-out rows never straddle TRAIN and VALIDATION.
 - **`cross_game` rarity tier:** `RarityTierMetric` labels MTG, Pokemon,
   Hearthstone, Gwent, FaB and StS2 cards on a shared four-step ladder
   (Dominion has none). One parquet for all games, regenerated 2026-10-07

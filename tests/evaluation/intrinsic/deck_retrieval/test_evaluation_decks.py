@@ -65,27 +65,27 @@ class TestSampleEvaluationDecks:
         assert len(decks) == 10
         assert all(isinstance(deck, EvaluationDeck) for deck in decks)
 
-    def test_returns_only_validation_decks(self) -> None:
+    def test_returns_only_test_decks(self) -> None:
         holdout = _holdout(deck_split_ratios=(1, 1, 1))
         box = _box(_decks_of_size(60))
         decks = sample_evaluation_decks(box, GameId.MTG, holdout, _spec())
         assert decks
         assert all(
-            holdout.deck_split_of(deck.deck_uuid, GameId.MTG) == Split.VALIDATION
+            holdout.deck_split_of(deck.deck_uuid, GameId.MTG) == Split.TEST
             for deck in decks
         )
-        validation_count = sum(
-            holdout.deck_split_of(uuid, GameId.MTG) == Split.VALIDATION
+        test_count = sum(
+            holdout.deck_split_of(uuid, GameId.MTG) == Split.TEST
             for uuid in box.all_uuids(GameId.MTG)
         )
-        assert len(decks) == validation_count
+        assert len(decks) == test_count
 
-    def test_no_validation_decks_gives_empty(self) -> None:
+    def test_no_test_decks_gives_empty(self) -> None:
         box = _box(_decks_of_size(10))
         holdout = _holdout(deck_split_ratios=(1, 0, 0))
         assert sample_evaluation_decks(box, GameId.MTG, holdout, _spec()) == ()
 
-    def test_held_out_game_decks_are_all_validation(self) -> None:
+    def test_held_out_game_decks_are_all_test(self) -> None:
         box = _box(_decks_of_size(10))
         holdout = _holdout(
             deck_split_ratios=(1, 0, 0), held_out_games=frozenset({GameId.MTG})

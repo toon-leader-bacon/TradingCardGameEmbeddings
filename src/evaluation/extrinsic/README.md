@@ -9,28 +9,30 @@ lives in `dojos/` and `training/`, so this container stays flat.
 - [run_extrinsic.py](run_extrinsic.py): `run_extrinsic`, one frozen
   `Trainer` phase (named `"extrinsic"`) over every given dojo, no
   checkpointer, a `CsvRunListener` writing
-  `<output_dir>/extrinsic/<encoder_label>/rounds.csv`, then one VALIDATION
-  pass over each head restored to its best TEST round (`validation.json`:
+  `<output_dir>/extrinsic/<encoder_label>/rounds.csv`, then one TEST
+  pass over each head restored to its best VALIDATION round (`test.json`:
   raw `losses` and `normalized_losses`, i.e. loss / the dojo's baseline;
-  skipped if the run stopped early). Regression dojos' raw losses are in
+  skipped if the run stopped early). Runs before the 2026-11-30 split
+  rename wrote that same final pass as `validation.json`, and their
+  rounds CSVs name the per-round losses `test_loss`. Regression dojos' raw losses are in
   label standard deviations (their labels are z-scored from TRAIN
   statistics). `ExtrinsicSpec` holds the phase settings and seed;
   `ExtrinsicResult` reports what was written. Everything is validated
   before anything touches disk (label, directory, a trainable head per
   dojo, then `Phase`/`TrainingPlan`/`Trainer` construction); after
-  training starts nothing raises - a failed VALIDATION pass or write is
+  training starts nothing raises - a failed TEST pass or write is
   logged, so a finished run is never lost. Reuse the *same* dojo objects
   for every encoder: each run calls `reset_head()` and reseeds
   `random`/`torch`, so every encoder starts from identical heads.
 - [best_head_keeper.py](best_head_keeper.py): `BestHeadKeeper`, a
   `RunListener` that snapshots each dojo's head at its lowest normalized
-  TEST loss and restores those snapshots before the VALIDATION pass.
+  VALIDATION loss and restores those snapshots before the TEST pass.
 - [learning_curves.py](learning_curves.py):
   `plot_learning_curves(curves, output_dir, x_axis)`: encoder label ->
   rounds CSV in, one `<dojo>.png` per dojo out, every encoder's normalized
-  TEST loss (with a reference line at 1.0, "learned nothing") against
+  VALIDATION loss (with a reference line at 1.0, "learned nothing") against
   `step` or `elapsed_seconds`; a chart with any row from a rounds CSV
-  older than the `normalized_test_loss` column plots raw TEST loss
+  older than the `normalized_validation_loss` column plots raw VALIDATION loss
   instead. Reads CSVs only through `read_rounds_csv`; reads, groups and
   names every plot (refusing two dojos that would share a file name)
   before writing any. The order of `curves` fixes each encoder's color on
@@ -56,7 +58,7 @@ spec = ExtrinsicSpec(diet_rule=Uniform(), head_lr=1e-3, steps_per_round=200,
 for label, model in (("single_v1", trained), ("untrained", fresh)):
     result = run_extrinsic(model, label, dojos, spec, hardware,
                            Path("data/evaluations/run_a"))
-    print(label, result.validation_losses)
+    print(label, result.test_losses)
     curves[label] = result.rounds_csv
 plot_learning_curves(curves, Path("data/evaluations/run_a/extrinsic/plots"))
 ```

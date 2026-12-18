@@ -4,7 +4,7 @@ A linear warmup from zero, then a constant rate, a cosine decay down to
 a floor, or warmup-stable-decay (WSD: the full rate, then a short linear
 decay to the floor at the end of the budget; MiniCPM, Hu et al. 2024,
 arXiv:2404.06395). WSD keeps the rate flat for most of the phase, so a
-plateau in the TEST loss there is the model's, not the schedule's. The
+plateau in the VALIDATION loss there is the model's, not the schedule's. The
 default (no warmup, constant) is the trainer's
 behavior before schedules existed, so a config without a schedule trains
 as it always did. Before each step attempt the Trainer sets every

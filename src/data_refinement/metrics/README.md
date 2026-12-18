@@ -61,7 +61,15 @@ larger amount of configuration surface - judged not worth it.
   scanners still carry their own copies of this logic.
 - `version_metadata.py` - writes/reads the `CardBinder` (and, where
   needed, `DeckBox`) version a metric's parquet output was built from,
-  as parquet schema metadata; dojos check it at construction.
+  as parquet schema metadata; dojos check it at construction. A file
+  with deck ids also names the deck box they point into
+  (`MetricVersionMetadata.deck_box`, a deck box catalog name, set
+  exactly by the writers with `requires_deck_box`; per game in a
+  multi-game file, `MultiGameVersionMetadata.deck_boxes`). Isotropic
+  writers name `isotropic`, sts_gg `sts_gg`, 17lands replay data
+  `replay_data`, the rest `main`; a file written before the name
+  existed reads back with `deck_box` None and is re-run before a
+  resident dojo reads it.
 - `parquet_builder.py` - `ParquetBuilder`, buffers per-row writes into
   bounded row groups so a metric over a tens-of-millions-row source
   keeps flat memory. `write_columns()` writes a whole batch of rows at

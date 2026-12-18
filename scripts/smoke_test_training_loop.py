@@ -134,8 +134,8 @@ def main() -> None:
     _logger.info("stopped_early_reason: %s", result.stopped_early_reason)
     if result.final_report is not None:
         _logger.info(
-            "final round per-dojo test loss: %s",
-            result.final_report.per_dojo_test_loss,
+            "final round per-dojo validation loss: %s",
+            result.final_report.per_dojo_validation_loss,
         )
     if result.best_checkpoint is not None:
         _logger.info("best checkpoint: %s", result.best_checkpoint.path)

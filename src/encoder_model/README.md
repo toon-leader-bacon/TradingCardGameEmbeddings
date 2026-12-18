@@ -13,12 +13,17 @@ texts           token states          one vector       one embedding
 The multi-card model adds self-attention across the cards of one group,
 so each card's embedding is contextualized by the rest of its group.
 
+The chunked model (`chunked/`) reads a card as a weighted set of frozen
+chunk vectors instead (one per field, or the whole card as one chunk):
+
+```
+card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding head -> context stage
+(card_chunking)  one vector       (optional)              one vector     one embedding     one embedding,
+                 per chunk                                per card       per card          seeing its group
+```
+
 ## Files
 
-- `card_serialization.py` - `serialize_card_to_json(card)`: a card's
-  `raw_content` as compact JSON, with no per-game logic (what goes in
-  `raw_content` is decided at ingestion; see
-  `../data_refinement/card_binder/README.md`).
 - `text_encoder.py` - `TextEncoder` Strategy, texts -> `TokenEncoding`
   (token states plus attention mask), with `output_dim` (the token
   width). `PretrainedTextEncoder` wraps a Hugging Face model
@@ -48,7 +53,8 @@ so each card's embedding is contextualized by the rest of its group.
   in float32 with autocast off (the projection's large scales would
   otherwise run through an fp16 matmul, amplifying its rounding); mean
   and projection are non-trainable buffers, so they are saved in
-  `encoder.pt`.
+  `encoder.pt`. `TokenWhitening.from_stats_file(path, checkpoint)` loads
+  a stats file and refuses one fitted on another text encoder.
 - `whitening/` - fitting a token whitening, in three reusable parts:
   `sample_calibration_cards(card_lookup, CalibrationSampleOptions)` picks
   up to `cards_per_game` TRAIN-tier cards per game under a `HoldoutSpec`
@@ -73,7 +79,8 @@ so each card's embedding is contextualized by the rest of its group.
   parameters),
   `AttentionPooling(num_queries)` (learned queries, each a softmax-weighted
   average of the tokens; outputs concatenated, so `output_dim` is
-  `num_queries * input_dim`), and `TransformerPooling(inner)` (trainable
+  `num_queries * input_dim`; its math is `query_pooling.pool_by_queries`,
+  shared with `chunked/`'s query reader), and `TransformerPooling(inner)` (trainable
   pre-norm transformer layers over the tokens, then a mean or attention
   pooling).
 - `embedding_head.py` - `EmbeddingHead` Strategy, one pooled vector per
@@ -82,6 +89,28 @@ so each card's embedding is contextualized by the rest of its group.
   variance 1 across the coordinates, L2 norm sqrt(`output_dim`)), so the
   embedding scale cannot drift; the multi-card model's self-attention
   stack ends in the same norm.
+- `group_attention_spec.py` - `GroupAttentionSpec(num_layers=2,
+  num_heads=4, ffn_dim=1024, dropout=0.1, norm_first=True)`: the settings
+  of a self-attention stack over a group's cards, the one source of its
+  defaults (read by training's `ModelSpec.group_attention` for
+  `MultiCardModel`, and by the chunked model's context stages). It does
+  not know the width: `require_fits_width(width)` is the one check that
+  the heads divide one (`ValueError`), called by every spec that pairs
+  the two and by the builder below.
+- `group_attention_encoder.py` - `build_group_attention_encoder(width,
+  spec)`: the self-attention stack both multi-card models run after the
+  head (`MultiCardModel.self_attention` and the chunked
+  `GroupAttention`): ReLU layers, batch first, no positional encoding,
+  closed by a LayerNorm without gain or bias. One builder, so one
+  model's `state_dict` loads into the other.
+- `chunked/` - the chunked card model: `ChunkBatch` (its whole
+  input: chunk vectors, weights in [0, 1], key ids), `CardGroups` (which
+  cards attend to each other), `KeyRegistry`,
+  `FrozenChunkEncoder` (chunk texts -> frozen pooled vectors, through the
+  feature cache), `KeyStatistics` and `KeyNormalization`, the
+  `ChunkReader`s, the `ContextStage`s and `ChunkedCardModel`
+  (`forward(batch, groups)`, and `embed(cards)` for any card). See its
+  README.
 - `card_embedding_pipeline.py` - `CardEmbeddingPipeline(text_encoder,
   enrichment, pooling, embedding_head, feature_cache=None)`: the one
   place the stages are chained. `embed(cards)` serializes, encodes,
@@ -127,13 +156,17 @@ so each card's embedding is contextualized by the rest of its group.
 - `single_card_model.py` - `SingleCardModel(card_pipeline)`: every card
   embedded on its own by the pipeline; `contextualize` is the identity.
 - `multi_card_model.py` - `MultiCardModel(card_pipeline, num_heads,
-  num_layers, ...)`: the pipeline, then a Transformer encoder at the
-  pipeline's `output_dim`. `contextualize` is one self-attention call
+  num_layers, ...)`: the pipeline, then the shared attention stack
+  (`group_attention_encoder.py`) at the pipeline's `output_dim`. `contextualize` is one self-attention call
   over every padded sequence, with a key padding mask; an empty sequence
   gets one unmasked dummy slot (a fully masked row would give NaN), which
   `forward` zeroes.
-- `precision.py` - `Precision` (`"fp32"`/`"fp16"`/`"bf16"`),
-  `autocast_for(model, precision)`, and `inference_context(model,
+- `precision.py` - `Precision` (`"fp32"`/`"fp16"`/`"bf16"`) and
+  `precision_of(value)` (text from a file or config -> `Precision`, or
+  `ValueError`),
+  `autocast_for(model, precision)`, `autocast_on(device, precision)`
+  (exactly that precision even inside an outer autocast: fp32 turns
+  autocast off), and `inference_context(model,
   precision)` (eval mode + no_grad + autocast, prior mode restored). Shared
   by `training/` and `isolated_embeddings`.
 - `reference_card_pipelines.py` - preset pipelines as factory functions

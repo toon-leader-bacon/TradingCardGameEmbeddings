@@ -14,7 +14,7 @@ import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_binder.card_lookup import CardLookup
-from src.encoder_model.card_serialization import serialize_card_to_json
+from src.data_refinement.card_chunking.card_text import serialize_card_to_json
 from src.encoder_model.text_encoder import PretrainedTextEncoder, TokenEncoding
 from src.encoder_model.whitening.covariance_accumulator import CovarianceAccumulator
 from src.encoder_model.whitening.whitening_stats import WhiteningStats
@@ -32,7 +32,7 @@ class CalibrationSampleOptions:
 
     holdout: only its TRAIN-tier cards are sampled
         (HoldoutSpec.no_holdout() to sample from every card). Held-out
-        games are always VALIDATION, so they are never sampled.
+        games are always TEST, so they are never sampled.
     games: the games to sample from, each at most cards_per_game cards.
     cards_per_game: >= 1; a cap, so a large game (MTG) does not dominate.
     seed: for the sample.

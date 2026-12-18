@@ -9,7 +9,7 @@ precision is about the model; training is one of its callers.
 """
 
 import contextlib
-from typing import Any, ContextManager, Iterator, Literal, Protocol
+from typing import Any, ContextManager, Iterator, Literal, Protocol, cast, get_args
 
 import torch
 from torch import nn
@@ -20,6 +20,24 @@ _AUTOCAST_DTYPES: dict[Precision, torch.dtype] = {
     "fp16": torch.float16,
     "bf16": torch.bfloat16,
 }
+
+
+def precision_of(value: object) -> Precision:
+    """value as a Precision, for text read from a file or config.
+
+    Inputs: value. Output: Precision. Side effects: none.
+    Exceptions: ValueError naming the valid precisions for any other
+        value.
+
+    Example:
+        >>> precision_of("fp16")
+        'fp16'
+    """
+    if value not in get_args(Precision):
+        raise ValueError(
+            f"{value!r} is not a precision; want one of {get_args(Precision)}"
+        )
+    return cast(Precision, value)
 
 
 class ParameterOwner(Protocol):
@@ -97,6 +115,28 @@ def autocast_for(model: ParameterOwner, precision: Precision) -> ContextManager[
     if dtype is None:
         return contextlib.nullcontext()
     return torch.autocast(device_type=device_type_of(model), dtype=dtype)
+
+
+def autocast_on(device: torch.device, precision: Precision) -> ContextManager[Any]:
+    """A context that runs ops at exactly `precision` on device's type,
+    whatever autocast the caller has entered: "fp32" switches autocast off
+    rather than leaving an outer one active.
+
+    Inputs: device (its type names the autocast), precision (Precision).
+    Output: torch.autocast(device.type, dtype) for "fp16"/"bf16";
+        torch.autocast(device.type, enabled=False) for "fp32".
+    Side effects: none until entered.
+    Exceptions: none here; torch may raise on entry if the device does not
+        support the dtype.
+
+    Example:
+        >>> with autocast_on(torch.device("cuda"), "fp32"):
+        ...     vectors = frozen_stages(texts)   # fp32 even inside an fp16 autocast
+    """
+    dtype = _autocast_dtype(precision)
+    if dtype is None:
+        return torch.autocast(device_type=device.type, enabled=False)
+    return torch.autocast(device_type=device.type, dtype=dtype)
 
 
 @contextlib.contextmanager

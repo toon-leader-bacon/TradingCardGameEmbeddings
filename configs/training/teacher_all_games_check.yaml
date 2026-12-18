@@ -63,8 +63,8 @@ holdout:
   tier_ratios: [8, 1, 1]
   held_out_games: [gwent]
 
-# Default views: train = TRAIN decks + TRAIN cards, test = TRAIN + TEST
-# decks + TRAIN + TEST cards. Both teachers per game are already cached
+# Default views: train = TRAIN decks + TRAIN cards, validation = TRAIN + VALIDATION
+# decks + TRAIN + VALIDATION cards. Both teachers per game are already cached
 # under data/teachers/ for this holdout.
 teacher:
   games: [mtg, flesh_and_blood, slay_the_spire_2, pokemon, dominion, hearthstone, yugioh, one_piece, digimon, gundam, dragon_ball_fusion_world, dragon_ball_masters, battle_spirits_saga, star_wars_unlimited, lorcana]

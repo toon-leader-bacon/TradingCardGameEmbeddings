@@ -77,6 +77,21 @@ class LossWeighting:
         return weight / max(baseline, self.baseline_floor)
 
 
+def baseline_floor_of(weighting: LossWeighting | None) -> float:
+    """The floor a baseline is clamped to: weighting's, or
+    DEFAULT_BASELINE_FLOOR without loss weighting (the raw-loss control
+    still floors the baselines it logs and scores).
+
+    Inputs: weighting. Output: float > 0. Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> baseline_floor_of(None)
+        0.05
+    """
+    return DEFAULT_BASELINE_FLOOR if weighting is None else weighting.baseline_floor
+
+
 def _require_positive_finite(value: float, context: str) -> None:
     """Check value against LossWeighting's rule.
 

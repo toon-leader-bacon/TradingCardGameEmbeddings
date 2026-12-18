@@ -9,11 +9,11 @@ SPLITS: one teacher per split (TeacherViews in the run config). Split
 S's anchors are the confident rows of S's teacher whose card tier is S
 (CardTier of the same name) and that have at least
 min_neighbours_per_deck neighbours. With the default views, TRAIN
-anchors are TRAIN cards of the TRAIN-only teacher, and TEST anchors are
-TEST cards of the TRAIN + TEST teacher: cards the student never trains
-on, scored against the neighbours (TRAIN or TEST cards) that teacher
-gives them. TRAIN and TEST teachers are required (the trainer scores
-TEST every round); VALIDATION without a teacher deals nothing. Every
+anchors are TRAIN cards of the TRAIN-only teacher, and VALIDATION anchors are
+VALIDATION cards of the TRAIN + VALIDATION teacher: cards the student never trains
+on, scored against the neighbours (TRAIN or VALIDATION cards) that teacher
+gives them. TRAIN and VALIDATION teachers are required (the trainer scores
+VALIDATION every round); TEST without a teacher deals nothing. Every
 teacher must be built under the dealer's holdout and share the game and
 card binder version.
 
@@ -25,7 +25,7 @@ a larger pseudo-deck also yields neighbour-neighbour pairs.
 
 REPRODUCIBILITY: the shuffled pass (TRAIN) permutes anchors and samples
 neighbours from one generator seeded at construction. An unshuffled pass
-(TEST, VALIDATION) deals anchors in teacher row order and samples
+(VALIDATION, TEST) deals anchors in teacher row order and samples
 neighbours from a generator re-seeded per pass from (rng_seed, split),
 so every evaluation pass deals the same pseudo-decks.
 """
@@ -38,18 +38,20 @@ import numpy as np
 
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
-from src.schema.holdout import CardTier, HoldoutSpec
+from src.schema.holdout import HoldoutSpec, own_tier
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
 
 # Names pseudo-decks: uuid5 of the anchor under this namespace
 _PSEUDO_DECK_NAMESPACE = UUID("7a1f3c0e-5b2d-4e8a-9c61-2f4d8b0e6a13")
 
-# Each split's anchors are the cards of this tier
-_ANCHOR_TIERS: Mapping[Split, CardTier] = {
-    Split.TRAIN: CardTier.TRAIN,
-    Split.TEST: CardTier.TEST,
-    Split.VALIDATION: CardTier.VALIDATION,
+# Each unshuffled pass's generator stream, beside rng_seed. Explicit, never
+# enum order: these are the positions the splits had in Split before the
+# 2026-11-30 rename, so evaluation passes draw what they drew before it
+_PASS_STREAMS: Mapping[Split, int] = {
+    Split.TRAIN: 0,
+    Split.TEST: 1,
+    Split.VALIDATION: 2,
 }
 
 
@@ -92,22 +94,22 @@ class NeighbourDealer:
         """Deal pseudo-decks from each split's teacher.
 
         Inputs:
-            teachers: one game's Teacher per split (TRAIN and TEST
-                required; VALIDATION optional).
+            teachers: one game's Teacher per split (TRAIN and VALIDATION
+                required; TEST optional).
             holdout: the run's spec (each anchor's card tier).
             settings: the run's StudentSettings.
             rng_seed: seeds the TRAIN reshuffle and neighbour draws.
         Output: none (constructor).
         Side effects: none.
-        Exceptions: ValueError without a TRAIN or TEST teacher, if a
+        Exceptions: ValueError without a TRAIN or VALIDATION teacher, if a
             teacher was built under another holdout (deck split or card
             tier key) or the teachers disagree on game or card binder
-            version, or if TRAIN or TEST has no anchor (the trainer trains
+            version, or if TRAIN or VALIDATION has no anchor (the trainer trains
             on one and scores the other every round).
 
         Example:
             >>> dealer = NeighbourDealer(
-            ...     {Split.TRAIN: train_teacher, Split.TEST: test_teacher},
+            ...     {Split.TRAIN: train_teacher, Split.VALIDATION: validation_teacher},
             ...     holdout, StudentSettings(), rng_seed=0)
         """
         # Validate inputs: the teachers describe one game under one holdout
@@ -122,7 +124,7 @@ class NeighbourDealer:
                 if teacher is None
                 else _dealt_anchors(teacher, split, holdout, settings)
             )
-        for split in (Split.TRAIN, Split.TEST):
+        for split in (Split.TRAIN, Split.VALIDATION):
             if len(anchors_by_split[split]) == 0:
                 raise ValueError(
                     f"NeighbourDealer: no {teachers[split].table.source_game.value} "
@@ -247,7 +249,7 @@ class NeighbourDealer:
 def _require_consistent_teachers(
     teachers: Mapping[Split, Teacher], holdout: HoldoutSpec
 ) -> None:
-    """Raise unless teachers has TRAIN and TEST teachers, every teacher
+    """Raise unless teachers has TRAIN and VALIDATION teachers, every teacher
     shares the TRAIN teacher's source_game and card snapshot (so binder
     version), and
     every stamp was made under holdout: deck_split_key ==
@@ -259,7 +261,9 @@ def _require_consistent_teachers(
     Exceptions: ValueError naming the first disagreement.
     """
     missing = [
-        split.value for split in (Split.TRAIN, Split.TEST) if split not in teachers
+        split.value
+        for split in (Split.TRAIN, Split.VALIDATION)
+        if split not in teachers
     ]
     if missing:
         raise ValueError(f"NeighbourDealer needs teachers for {missing}")
@@ -288,7 +292,7 @@ def _dealt_anchors(
     """teacher's rows that anchor split: at least
     settings.min_neighbours_per_deck neighbours (so confident; filtered
     first, from the neighbour offsets), then card tier
-    _ANCHOR_TIERS[split] by holdout.tier_of, ascending.
+    own_tier(split) by holdout.tier_of, ascending.
 
     Private helper - single caller is NeighbourDealer.__init__.
     Inputs: teacher, split, holdout, settings.
@@ -301,7 +305,7 @@ def _dealt_anchors(
     # Then the split's tier, one hash per surviving row
     game = teacher.table.source_game
     card_uuids = teacher.table.card_uuids
-    wanted = _ANCHOR_TIERS[split]
+    wanted = own_tier(split)
     keep = [holdout.tier_of(card_uuids[row], game) == wanted for row in rows.tolist()]
     return rows[np.asarray(keep, dtype=bool)].astype(np.int64)
 
@@ -314,7 +318,7 @@ def _pass_generator(rng_seed: int, split: Split) -> np.random.Generator:
     Inputs: rng_seed, split. Output: np.random.Generator.
     Side effects: none. Exceptions: none.
     """
-    return np.random.default_rng([rng_seed, list(Split).index(split)])
+    return np.random.default_rng([rng_seed, _PASS_STREAMS[split]])
 
 
 def _pseudo_deck_uuid(anchor_uuid: UUID) -> UUID:

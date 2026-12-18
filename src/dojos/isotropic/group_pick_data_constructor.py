@@ -1,5 +1,5 @@
-"""GroupPickDataConstructor - an option CardGroup, an optional context
-CardGroup and a list of picked card uuids -> one option-selection datum
+"""GroupPickDataConstructor - an option GroupColumn, an optional context
+GroupColumn and a list of picked card uuids -> one option-selection datum
 per pick.
 
 Serves the isotropic "which card(s)" metrics, whose label is a list of
@@ -20,7 +20,7 @@ import pandas as pd
 
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.dojos.generic.data_constructors.row_values import parsed_uuid
-from src.dojos.isotropic.card_groups import CardGroup
+from src.dojos.isotropic.group_columns import GroupColumn
 from src.schema.card import GenericCard
 from src.schema.type_hints import MultiGroupInput, TrainingDatum, TrainingInput
 
@@ -39,9 +39,9 @@ class GroupPickDataConstructor:
 
     def __init__(
         self,
-        options: CardGroup,
+        options: GroupColumn,
         picks_column: str,
-        context: CardGroup | None = None,
+        context: GroupColumn | None = None,
     ) -> None:
         """
         Inputs:
@@ -69,7 +69,7 @@ class GroupPickDataConstructor:
 
         Example:
             >>> GroupPickDataConstructor(
-            ...     DeckColumnGroup(box, "candidate_pool_uuid"),
+            ...     DeckColumn(box, "candidate_pool_uuid"),
             ...     "vetoed_card_uuids",
             ... ).build(chunk, lookup)
             [([<GenericCard>, ...], 3), ...]

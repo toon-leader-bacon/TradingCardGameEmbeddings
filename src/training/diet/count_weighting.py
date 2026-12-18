@@ -3,8 +3,8 @@
 
 import logging
 
-from src.dojos.dojo import Dojo
 from src.schema.splits import Split
+from src.training.diet.diet_member import DietMember
 from src.training.plan import FlatDietRule, Proportional, Temperature, Uniform
 
 logger = logging.getLogger(__name__)
@@ -18,7 +18,7 @@ class TrainCountCache:
     def __init__(self) -> None:
         self._counts: dict[str, int] = {}
 
-    def count(self, dojo: Dojo) -> int:
+    def count(self, dojo: DietMember) -> int:
         """dojo's TRAIN example count.
 
         Inputs: dojo. Output: int (0 if unreadable).

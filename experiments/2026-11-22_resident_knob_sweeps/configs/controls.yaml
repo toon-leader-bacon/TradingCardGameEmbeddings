@@ -1,0 +1,11 @@
+name: 2026-11-22_resident_knob_sweeps_controls
+holdout_from: experiments/2026-11-22_resident_knob_sweeps/configs/base.yaml
+device: cuda
+precision: fp16
+encoders:
+  - {label: untrained_s0, untrained: experiments/2026-11-22_resident_knob_sweeps/configs/base.yaml}
+  - {label: frozen_mean, frozen_mean: true}
+games: [mtg, yugioh, pokemon, hearthstone, flesh_and_blood, digimon, one_piece, slay_the_spire_2, star_wars_unlimited, dragon_ball_masters, dragon_ball_fusion_world, lorcana, battle_spirits_saga, dominion, gundam, gwent]
+decks_per_game: 512
+min_cards: 4
+seed: 0

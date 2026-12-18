@@ -165,24 +165,24 @@ class TeacherViews:
     that split's pseudo-decks come from (the run config's `teacher:`
     section, see config_parsing/teacher_parsing.py).
 
-    by_split: each view's settings, TRAIN and TEST required (the trainer
-    scores TEST every round), VALIDATION optional. Views may differ only
+    by_split: each view's settings, TRAIN and VALIDATION required (the trainer
+    scores VALIDATION every round), TEST optional. Views may differ only
     in deck_splits and card_tiers (checked). Held read-only.
-    The default views: TRAIN sees TRAIN decks and cards; TEST sees TRAIN +
-    TEST decks and cards, so the student's TEST anchors are cards it
+    The default views: TRAIN sees TRAIN decks and cards; VALIDATION sees TRAIN +
+    VALIDATION decks and cards, so the student's VALIDATION anchors are cards it
     never trained on.
     """
 
     by_split: Mapping[Split, TeacherSettings]
 
     def __post_init__(self) -> None:
-        """Freeze by_split. Raise ValueError without a TRAIN or TEST view,
+        """Freeze by_split. Raise ValueError without a TRAIN or VALIDATION view,
         or if a view differs from TRAIN's in anything but deck_splits and
         card_tiers."""
         # Validate inputs: the views the trainer needs, one fit
         missing = sorted(
             split.value
-            for split in (Split.TRAIN, Split.TEST)
+            for split in (Split.TRAIN, Split.VALIDATION)
             if split not in self.by_split
         )
         if missing:

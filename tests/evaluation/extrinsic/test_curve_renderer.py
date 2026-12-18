@@ -209,7 +209,7 @@ class TestYAxis:
             RoundRow("e", 1, 20, 1.0, "pick", 2.0, 0.4, None, False),
         ]
         seen = self._drawn_axes(tmp_path, monkeypatch, {"a": rows})
-        assert seen["ylabel"] == "TEST loss / baseline"
+        assert seen["ylabel"] == "VALIDATION loss / baseline"
         assert seen["horizontal_at_one"]
         assert seen["first_line_ys"] == [0.8, 0.4]
 
@@ -218,6 +218,6 @@ class TestYAxis:
     ) -> None:
         legacy = [RoundRow("e", 0, 10, 0.0, "pick", 4.0, None, None, False)]
         seen = self._drawn_axes(tmp_path, monkeypatch, {"a": legacy})
-        assert seen["ylabel"] == "TEST loss"
+        assert seen["ylabel"] == "VALIDATION loss"
         assert not seen["horizontal_at_one"]
         assert seen["first_line_ys"] == [4.0]

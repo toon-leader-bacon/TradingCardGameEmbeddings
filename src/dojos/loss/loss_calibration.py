@@ -16,10 +16,10 @@ vectors, option picks) live in prior_baseline_calibrations.py.
 """
 
 import math
-import statistics
 from dataclasses import dataclass
 from typing import Any, Generic, List, Protocol, Sequence
 
+import numpy as np
 import torch
 
 from src.dojos.dojo import require_usable_baseline
@@ -206,25 +206,46 @@ def best_constant_huber_loss(
         >>> best_constant_huber_loss([-1.0, 1.0], delta=1.345)
         1.0
     """
+    # The baseline is the Huber loss at the best constant
+    center = best_constant_huber_location(standardized_labels, delta)
+    values = torch.tensor(list(standardized_labels), dtype=torch.float64)
+    return float(huber_values(values - center, delta).mean())
+
+
+def best_constant_huber_location(
+    standardized_labels: Sequence[float] | np.ndarray, delta: float
+) -> float:
+    """The constant c minimizing mean(huber(z - c)): the location
+    iteration c <- c + mean(clip(z - c, -delta, +delta)), started at the
+    median and stopped when the step is below 1e-9 or after 100 steps.
+
+    Inputs: standardized_labels (z-scored TRAIN labels), delta (> 0).
+    Output: float. Side effects: none.
+    Exceptions: ValueError for an empty sequence, a non-finite value, or a
+        delta that is not finite and > 0.
+
+    Example:
+        >>> best_constant_huber_location([-1.0, 1.0], delta=1.345)
+        0.0
+    """
     # Validate inputs
     if not math.isfinite(delta) or delta <= 0:
         raise ValueError(f"delta must be finite and > 0, got {delta!r}")
-    if not standardized_labels:
+    array = np.asarray(standardized_labels, dtype=np.float64)
+    if not array.size:
         raise ValueError("cannot fit a baseline to no labels")
-    if not all(math.isfinite(value) for value in standardized_labels):
+    if not np.isfinite(array).all():
         raise ValueError("standardized labels must be finite")
 
-    # Iterate c <- c + mean(clip(z - c, -delta, +delta)) from the median
-    values = torch.tensor(list(standardized_labels), dtype=torch.float64)
-    center = float(statistics.median(standardized_labels))
+    # Iterate from the median
+    values = torch.from_numpy(array)
+    center = float(np.median(array))
     for _ in range(_MAX_LOCATION_STEPS):
         step = float((values - center).clamp(-delta, delta).mean())
         center += step
         if abs(step) < _LOCATION_TOLERANCE:
             break
-
-    # The baseline is the Huber loss at that best constant
-    return float(huber_values(values - center, delta).mean())
+    return center
 
 
 def _standardize(

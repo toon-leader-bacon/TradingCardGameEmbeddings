@@ -21,8 +21,8 @@ class WhiteningStats:
     checkpoint: the text encoder the statistics came from; a pipeline
         built on another encoder must refuse them (require_fitted_on).
     holdout: the HoldoutSpec whose TRAIN tier was sampled; a run under a
-        different holdout must refuse them (the fit may have seen its TEST
-        or VALIDATION cards).
+        different holdout must refuse them (the fit may have seen its VALIDATION
+        or TEST cards).
     card_count: how many cards were encoded for the fit.
     mean: (input_dim,) float32, the token mean.
     projection: (input_dim, output_dim) float32, the PCA whitening matrix.

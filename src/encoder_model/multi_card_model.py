@@ -2,10 +2,11 @@
 self-attention (see CardEncoderModel)."""
 
 import torch
-import torch.nn as nn
 
 from src.encoder_model.card_embedding_pipeline import CardEmbeddingPipeline
 from src.encoder_model.card_encoder_model import CardEncoderModel
+from src.encoder_model.group_attention_encoder import build_group_attention_encoder
+from src.encoder_model.group_attention_spec import GroupAttentionSpec
 
 
 class MultiCardModel(CardEncoderModel):
@@ -36,8 +37,9 @@ class MultiCardModel(CardEncoderModel):
             is ReLU.
         Side effects: builds the self-attention layers, which end in a
             LayerNorm without gain or bias (L2 norm sqrt(embedding_dim)).
-        Exceptions: AssertionError from torch if card_pipeline.output_dim
-            is not divisible by num_heads.
+        Exceptions: ValueError if card_pipeline.output_dim is not
+            divisible by num_heads, or for a count below 1 or a dropout
+            outside [0, 1) (GroupAttentionSpec).
         """
         # Dependency injection, the same seam as SingleCardModel: the
         # card pipeline turns each card into a base embedding
@@ -47,24 +49,17 @@ class MultiCardModel(CardEncoderModel):
         super().__init__(card_pipeline)
         width = card_pipeline.output_dim
 
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=width,
-            nhead=num_heads,
-            dim_feedforward=ffn_dim,
-            dropout=dropout,
-            norm_first=norm_first,
-            batch_first=True,
-        )
-        # Nested tensors are a padding speed-up, but torch warns that
-        # pre-norm layers cannot use them; the implement step measures
-        # whether enabling them helps post-norm configs. The
-        # final LayerNorm (no gain or bias, as in EmbeddingHead) closes the
-        # stack: pre-norm layers leave their residual stream unnormalized
-        self.self_attention = nn.TransformerEncoder(
-            encoder_layer,
-            num_layers=num_layers,
-            norm=nn.LayerNorm(width, elementwise_affine=False),
-            enable_nested_tensor=False,
+        # The stack is shared with the chunked model's GroupAttention, so
+        # the two keep one submodule structure
+        self.self_attention = build_group_attention_encoder(
+            width,
+            GroupAttentionSpec(
+                num_layers=num_layers,
+                num_heads=num_heads,
+                ffn_dim=ffn_dim,
+                dropout=dropout,
+                norm_first=norm_first,
+            ),
         )
 
     @property

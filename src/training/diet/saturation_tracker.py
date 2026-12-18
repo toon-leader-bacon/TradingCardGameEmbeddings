@@ -1,4 +1,4 @@
-"""Per-dojo ACTIVE/SATURATED state machine driven by round normalized TEST losses.
+"""Per-dojo ACTIVE/SATURATED state machine driven by round normalized VALIDATION losses.
 
 State pattern: each dojo moves ACTIVE -> SATURATED after `patience_rounds`
 rounds without a > epsilon improvement, and back to ACTIVE if its loss
@@ -43,14 +43,21 @@ class SaturationTracker:
         self._tracks = {name: _DojoTrack() for name in dojo_names}
 
     def record_round(
-        self, per_dojo_normalized_loss: Mapping[str, float]
+        self,
+        per_dojo_normalized_loss: Mapping[str, float],
+        idle: frozenset[str] = frozenset(),
     ) -> Mapping[str, DojoStatus]:
-        """Fold one round's normalized TEST losses into the tracker.
+        """Fold one round's normalized VALIDATION losses into the tracker.
 
         Inputs: per_dojo_normalized_loss, the tracked dojos' normalized
-            TEST loss (SplitLoss.normalized: loss / baseline, so epsilon and
+            VALIDATION loss (SplitLoss.normalized: loss / baseline, so epsilon and
             reactivation_delta are fractions of each dojo's "learned
             nothing" loss); extra names, e.g. held-out dojos, are ignored.
+            idle: dojos whose loss was measured while they were not
+            training (the resident trainer's dojos outside its window). An
+            idle loss can reactivate a SATURATED dojo; an ACTIVE idle
+            dojo's best loss and patience are unchanged, so a dojo waiting
+            its turn does not saturate before it trains.
         Output: current status of every tracked dojo.
         Side effects: updates internal per-dojo state.
         Exceptions: none; a tracked dojo with no loss this round (its
@@ -66,6 +73,10 @@ class SaturationTracker:
                 result[name] = track.status
                 continue
             loss = per_dojo_normalized_loss[name]
+            # An idle loss only ever reactivates
+            if name in idle and track.status is DojoStatus.ACTIVE:
+                result[name] = track.status
+                continue
             if track.status is DojoStatus.ACTIVE:
                 self._advance_active(track, loss)
             else:

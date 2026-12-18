@@ -13,7 +13,7 @@ wrappers:
   so no split can read the answer off raw_content.
 - TRAIN rows are drawn evenly across games (GameBalancedChunkReader), for
   training and for the loss calibration, so MTG's 35k cards do not drown
-  StS2's ~600. TEST and VALIDATION are read in file order.
+  StS2's ~600. VALIDATION and TEST are read in file order.
 """
 
 import random
@@ -63,8 +63,8 @@ class RarityTierDojo(SingleCardFixedClassificationDojo[str]):
     label_values = TIER_1..TIER_4 then SPECIAL. OTHER rows are never
     trained on (RarityTierDataConstructor).
 
-    The loss baseline is fit to the game-balanced TRAIN draw, while TEST and
-    VALIDATION are read in file order (MTG-dominated), so loss / baseline is
+    The loss baseline is fit to the game-balanced TRAIN draw, while VALIDATION and
+    TEST are read in file order (MTG-dominated), so loss / baseline is
     not strictly like-for-like across splits.
 
     Inputs (constructor): card_lookup (a CardLookup spanning every game in

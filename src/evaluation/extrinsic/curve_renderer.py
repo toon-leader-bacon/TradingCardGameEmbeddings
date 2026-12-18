@@ -1,10 +1,10 @@
-"""CurveRenderer: draws one learning-curve chart - every encoder's TEST
+"""CurveRenderer: draws one learning-curve chart - every encoder's VALIDATION
 loss on one dojo - in a CurveStyle.
 
-The y axis is normalized TEST loss (loss / the dojo's baseline), with a
+The y axis is normalized VALIDATION loss (loss / the dojo's baseline), with a
 hairline reference at 1.0 ("learned nothing"), whenever every plotted row
 has it; a chart with any row from a rounds CSV written before that column
-existed falls back to raw TEST loss.
+existed falls back to raw VALIDATION loss.
 
 Follows the dataviz skill's line specs: 2px lines, >= 8px end dots with a
 2px surface-colored ring, hairline solid gridlines, recessive axes, a
@@ -37,8 +37,8 @@ _X_VALUES: dict[XAxis, Callable[[RoundRow], float]] = {
     "elapsed_seconds": lambda row: row.elapsed_seconds,
 }
 
-_NORMALIZED_Y_TITLE = "TEST loss / baseline"
-_RAW_Y_TITLE = "TEST loss"
+_NORMALIZED_Y_TITLE = "VALIDATION loss / baseline"
+_RAW_Y_TITLE = "VALIDATION loss"
 
 _X_AXIS_TITLES: dict[XAxis, str] = {
     "step": "Optimizer step",
@@ -128,7 +128,7 @@ class CurveRenderer(ChartCanvas[CurveStyle]):
         x_axis: XAxis,
         path: Path,
     ) -> Path:
-        """One chart: each encoder's TEST loss on this dojo against x_axis
+        """One chart: each encoder's VALIDATION loss on this dojo against x_axis
         (normalized, with a 1.0 reference line, unless a row lacks it - see
         the module docstring).
 
@@ -327,22 +327,24 @@ def _chart_title(dojo: str, encoders: list[str]) -> str:
 
 
 def _all_rows_normalized(curves: Mapping[str, Sequence[RoundRow]]) -> bool:
-    """Whether every row of every curve has a normalized_test_loss.
+    """Whether every row of every curve has a normalized_validation_loss.
 
     Inputs: encoder -> rows. Output: bool (False if any row comes from a
     rounds CSV written before that column). Side effects: none.
     Exceptions: none.
     """
     return all(
-        row.normalized_test_loss is not None for rows in curves.values() for row in rows
+        row.normalized_validation_loss is not None
+        for rows in curves.values()
+        for row in rows
     )
 
 
 def _y_value(row: RoundRow, normalized: bool) -> float:
-    """row's y value: its normalized TEST loss if normalized, else its raw
-    TEST loss. Inputs: row, normalized (only True when every row has one,
+    """row's y value: its normalized VALIDATION loss if normalized, else its raw
+    VALIDATION loss. Inputs: row, normalized (only True when every row has one,
     see _all_rows_normalized). Output: float. Side effects: none.
     Exceptions: none."""
-    if normalized and row.normalized_test_loss is not None:
-        return row.normalized_test_loss
-    return row.test_loss
+    if normalized and row.normalized_validation_loss is not None:
+        return row.normalized_validation_loss
+    return row.validation_loss

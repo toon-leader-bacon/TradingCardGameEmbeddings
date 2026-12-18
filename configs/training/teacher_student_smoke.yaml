@@ -2,7 +2,7 @@
 # teacher-neighbour pseudo-decks (src/dojos/README.md, "Teacher-sourced
 # contrastive dojos") for MTG and FaB, Gwent held out. Model, cache and
 # batch follow experiments/2026-10-29_throughput_shakeout/configs/quickwins.yaml.
-# Checks the loop runs and checkpoints, and that TEST loss (TEST-tier
+# Checks the loop runs and checkpoints, and that VALIDATION loss (VALIDATION-tier
 # anchors, never trained on) falls below chance; not a quality result.
 # Run with (ROCm venv):
 #   PYTHONPATH=. python scripts/run_training.py configs/training/teacher_student_smoke.yaml
@@ -54,8 +54,8 @@ holdout:
   tier_ratios: [8, 1, 1]
   held_out_games: [gwent]
 
-# Default views: train = TRAIN decks + TRAIN cards, test = TRAIN + TEST
-# decks + TRAIN + TEST cards. Both teachers per game are already cached
+# Default views: train = TRAIN decks + TRAIN cards, validation = TRAIN + VALIDATION
+# decks + TRAIN + VALIDATION cards. Both teachers per game are already cached
 # under data/teachers/ for this holdout.
 teacher:
   games: [mtg, flesh_and_blood]

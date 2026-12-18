@@ -278,8 +278,8 @@ def test_every_batch_respects_the_budget(tmp_path: Path) -> None:
 def test_max_examples_truncates_deterministically(tmp_path: Path) -> None:
     dojo = _dojo(tmp_path, [_card("a")], HoldoutSpec.no_holdout())
 
-    first = list(dojo.batches(Split.TEST, _BUDGET, max_examples=5))
-    second = list(dojo.batches(Split.TEST, _BUDGET, max_examples=5))
+    first = list(dojo.batches(Split.VALIDATION, _BUDGET, max_examples=5))
+    second = list(dojo.batches(Split.VALIDATION, _BUDGET, max_examples=5))
 
     assert sum(len(b) for b in first) == 5
     assert [b.labels for b in first] == [b.labels for b in second]
@@ -315,8 +315,8 @@ def test_held_out_cards_are_invisible_to_the_train_split_only(tmp_path: Path) ->
         }
 
     assert seen(Split.TRAIN) <= by_tier[CardTier.TRAIN]
-    assert not seen(Split.TEST) & by_tier[CardTier.VALIDATION]
-    assert seen(Split.VALIDATION) & by_tier[CardTier.VALIDATION]
+    assert not seen(Split.VALIDATION) & by_tier[CardTier.TEST]
+    assert seen(Split.TEST) & by_tier[CardTier.TEST]
 
 
 def test_reset_head_restores_initial_parameters(tmp_path: Path) -> None:
@@ -565,7 +565,7 @@ class TestCalibration:
 
         assert dojo.label_stats == LabelStats.from_labels(train_labels)
         assert isinstance(dojo.loss_calculator, StandardizedLabelLoss)
-        batch = next(dojo.batches(Split.TEST, _BUDGET))
+        batch = next(dojo.batches(Split.VALIDATION, _BUDGET))
         assert dojo.baseline_loss(batch) == 1.0
 
     def test_the_calibration_sample_is_the_unmodded_train_split(
@@ -582,7 +582,7 @@ class TestCalibration:
         ]
         assert [label for _, label in calibration.sample] == train_labels
         assert dojo.label_stats is None
-        assert dojo.baseline_loss(next(dojo.batches(Split.TEST, _BUDGET))) == 2.0
+        assert dojo.baseline_loss(next(dojo.batches(Split.VALIDATION, _BUDGET))) == 2.0
 
     def test_a_large_train_split_is_sampled_as_a_prefix_up_to_the_cap(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -605,7 +605,7 @@ class TestCalibration:
     def test_an_empty_train_sample_is_a_construction_error(
         self, tmp_path: Path
     ) -> None:
-        # Every card of a held-out game is VALIDATION-tier: TRAIN sees none
+        # Every card of a held-out game is TEST-tier: TRAIN sees none
         holdout = HoldoutSpec(
             seed=0, tier_ratios=(8, 1, 1), held_out_games=frozenset({GameId.MTG})
         )

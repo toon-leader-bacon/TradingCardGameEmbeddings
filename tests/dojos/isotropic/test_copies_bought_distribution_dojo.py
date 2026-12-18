@@ -89,7 +89,7 @@ def test_the_dojo_trains_on_the_metrics_rows(tmp_path: Path) -> None:
 
     labels = {
         label
-        for split in (Split.TRAIN, Split.TEST, Split.VALIDATION)
+        for split in (Split.TRAIN, Split.VALIDATION, Split.TEST)
         for batch in dojo.batches(split, BatchBudget(max_cost=100, cost_of=lambda c: 1))
         for label in batch.labels
     }

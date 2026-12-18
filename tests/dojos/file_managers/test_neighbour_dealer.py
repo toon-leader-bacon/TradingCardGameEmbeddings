@@ -17,7 +17,7 @@ from src.teacher.teacher_table import TeacherStamp, TeacherTable
 
 _CARD_NAMESPACE = UUID("3c9b1e40-8a7d-4f26-b5e1-0d2c6f9a4e77")
 
-# Half the cards TRAIN tier, half TEST; decks split 8/1/1
+# Half the cards TRAIN tier, half VALIDATION; decks split 8/1/1
 _HOLDOUT = HoldoutSpec(
     seed=0,
     tier_ratios=(1, 1, 0),
@@ -84,7 +84,10 @@ def _train_cards() -> list[UUID]:
 
 
 def _teachers(**overrides: Teacher) -> dict[Split, Teacher]:
-    teachers = {Split.TRAIN: _teacher(_train_cards()), Split.TEST: _teacher(_CARDS)}
+    teachers = {
+        Split.TRAIN: _teacher(_train_cards()),
+        Split.VALIDATION: _teacher(_CARDS),
+    }
     teachers.update({Split(key): value for key, value in overrides.items()})
     return teachers
 
@@ -112,38 +115,40 @@ class TestAnchors:
         # Row 0 of the TRAIN teacher has no neighbours, so is no anchor
         assert anchors == _train_cards()[1:]
 
-    def test_test_anchors_are_only_test_cards(self) -> None:
+    def test_validation_anchors_are_only_validation_cards(self) -> None:
         anchors = [
-            deck.card_nocab_uuids[0] for deck in _all_decks(_dealer(), Split.TEST)
+            deck.card_nocab_uuids[0] for deck in _all_decks(_dealer(), Split.VALIDATION)
         ]
 
-        expected = [card for card in _CARDS[1:] if _tier(card) == CardTier.TEST]
+        expected = [card for card in _CARDS[1:] if _tier(card) == CardTier.VALIDATION]
         assert anchors == expected
-        assert anchors  # the fixture has TEST cards
+        assert anchors  # the fixture has VALIDATION cards
 
     def test_split_without_a_teacher_deals_nothing(self) -> None:
         dealer = _dealer()
 
-        assert dealer.deck_count(Split.VALIDATION) == 0
-        assert list(dealer.decks_for(Split.VALIDATION, 4, keep_remainder=True)) == []
+        assert dealer.deck_count(Split.TEST) == 0
+        assert list(dealer.decks_for(Split.TEST, 4, keep_remainder=True)) == []
 
     def test_deck_count_counts_anchors(self) -> None:
         dealer = _dealer()
 
         assert dealer.deck_count(Split.TRAIN) == len(_train_cards()) - 1
-        assert dealer.deck_count(Split.TEST) == len(_all_decks(dealer, Split.TEST))
+        assert dealer.deck_count(Split.VALIDATION) == len(
+            _all_decks(dealer, Split.VALIDATION)
+        )
 
     def test_min_neighbours_drops_anchors(self) -> None:
-        # TRAIN rows have 3 neighbours, TEST rows only 2: no TEST anchor
+        # TRAIN rows have 3 neighbours, VALIDATION rows only 2: no VALIDATION anchor
         teachers = _teachers(train=_teacher(_train_cards(), neighbours_per_row=3))
 
-        with pytest.raises(ValueError, match="test card has 3"):
+        with pytest.raises(ValueError, match="validation card has 3"):
             NeighbourDealer(teachers, _HOLDOUT, StudentSettings(3, 1), 0)
 
     def test_min_neighbours_keeps_rows_with_enough(self) -> None:
         teachers = _teachers(
             train=_teacher(_train_cards(), neighbours_per_row=3),
-            test=_teacher(_CARDS, neighbours_per_row=3),
+            validation=_teacher(_CARDS, neighbours_per_row=3),
         )
 
         dealer = NeighbourDealer(teachers, _HOLDOUT, StudentSettings(3, 1), 0)
@@ -178,8 +183,8 @@ class TestPseudoDecks:
             assert len(set(deck.card_nocab_uuids)) == 3
 
     def test_deck_uuid_is_stable_per_anchor(self) -> None:
-        first = _all_decks(_dealer(), Split.TEST)
-        second = _all_decks(_dealer(seed=7), Split.TEST)
+        first = _all_decks(_dealer(), Split.VALIDATION)
+        second = _all_decks(_dealer(seed=7), Split.VALIDATION)
 
         assert [deck.nocab_uuid for deck in first] == [
             deck.nocab_uuid for deck in second
@@ -191,8 +196,8 @@ class TestDealing:
     def test_unshuffled_passes_repeat(self) -> None:
         dealer = _dealer(StudentSettings(1, 1))
 
-        first = _all_decks(dealer, Split.TEST)
-        second = _all_decks(dealer, Split.TEST)
+        first = _all_decks(dealer, Split.VALIDATION)
+        second = _all_decks(dealer, Split.VALIDATION)
 
         assert first == second
 
@@ -241,27 +246,29 @@ class TestDeckSourceSurface:
 
 
 class TestRejectsInconsistentTeachers:
-    def test_missing_test_teacher(self) -> None:
+    def test_missing_validation_teacher(self) -> None:
         teachers = {Split.TRAIN: _teacher(_train_cards())}
 
-        with pytest.raises(ValueError, match="test"):
+        with pytest.raises(ValueError, match="validation"):
             NeighbourDealer(teachers, _HOLDOUT, StudentSettings(), 0)
 
     def test_teacher_under_another_holdout(self) -> None:
         other = replace(_HOLDOUT, seed=1)
-        teachers = _teachers(test=_teacher(_CARDS, stamp=_stamp(other)))
+        teachers = _teachers(validation=_teacher(_CARDS, stamp=_stamp(other)))
 
         with pytest.raises(ValueError, match="another holdout"):
             NeighbourDealer(teachers, _HOLDOUT, StudentSettings(), 0)
 
     def test_teacher_of_another_card_snapshot(self) -> None:
-        teachers = _teachers(test=_teacher(_CARDS, stamp=_stamp(binder="binder-v2")))
+        teachers = _teachers(
+            validation=_teacher(_CARDS, stamp=_stamp(binder="binder-v2"))
+        )
 
         with pytest.raises(ValueError, match="card snapshot"):
             NeighbourDealer(teachers, _HOLDOUT, StudentSettings(), 0)
 
     def test_teacher_of_another_game(self) -> None:
-        teachers = _teachers(test=_teacher(_CARDS, game=GameId.FLESH_AND_BLOOD))
+        teachers = _teachers(validation=_teacher(_CARDS, game=GameId.FLESH_AND_BLOOD))
 
         with pytest.raises(ValueError, match="flesh_and_blood"):
             NeighbourDealer(teachers, _HOLDOUT, StudentSettings(), 0)

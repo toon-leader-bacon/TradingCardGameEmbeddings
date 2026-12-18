@@ -20,6 +20,7 @@ from typing import ClassVar
 
 import pyarrow as pa
 
+from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_binder.card_lookup import CardLookup
 from src.data_refinement.deck_box.deck_box import DeckBox
@@ -149,6 +150,7 @@ class HeldOutDeckCardMetric(ABC):
                 game=self.SOURCE_GAME,
                 card_binder_version=card_binder_version,
                 requires_deck_box=True,
+                deck_box=MAIN_BOX,
             ),
         )
 
