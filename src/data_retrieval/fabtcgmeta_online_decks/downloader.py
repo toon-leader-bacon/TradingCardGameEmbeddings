@@ -34,10 +34,9 @@ from enum import Enum
 from pathlib import Path
 from typing import ClassVar
 
-import requests
 from tqdm import tqdm
 
-from src.data_retrieval.download_utils import download_to_file
+from src.data_retrieval.download_utils import paced_get
 from src.data_retrieval.downloader import Downloader
 from src.data_retrieval.rate_limiter import RateLimiter
 
@@ -112,7 +111,6 @@ class FabtcgmetaOnlineDecksDownloader(Downloader):
             destination_path = self.raw_data_dir / tier.value / f"{prefix}.json"
             if destination_path.is_file():
                 continue
-            self.rate_limiter.wait()
             if self._download_shard(tier, prefix, destination_path):
                 downloaded += 1
             else:
@@ -129,29 +127,29 @@ class FabtcgmetaOnlineDecksDownloader(Downloader):
     def _download_shard(
         self, tier: ShardTier, prefix: str, destination_path: Path
     ) -> bool:
-        """GET one shard to destination_path.
+        """GET one shard (paced_get) to destination_path.
 
         The shard is written beside it as <prefix>.json.part and renamed
-        into place once complete: a run killed mid-write (which
-        download_to_file's cleanup doesn't catch) leaves only a .part
-        file, which the is_file() skip in _run_phase_1 never sees.
+        into place once complete: a run killed mid-write leaves only a
+        .part file, which the is_file() skip in _run_phase_1 never sees.
 
         Inputs: tier, prefix, destination_path.
-        Output: True if saved, False if the server has no such shard (404).
-        Side effects: one GET (retried); writes destination_path.
+        Output: True if saved, False if the server has no such shard (404,
+            answered at once, not retried).
+        Side effects: one or more paced GETs (retries, 429 waits); writes
+            destination_path.
         Exceptions: requests.RequestException for any failure but a 404.
         """
+        response = paced_get(
+            f"{self.data_url}/{tier.value}/{prefix}.json",
+            rate_limiter=self.rate_limiter,
+            tolerated_statuses=frozenset({_HTTP_NOT_FOUND}),
+        )
+        if response.status_code == _HTTP_NOT_FOUND:
+            return False
         partial_path = destination_path.with_name(destination_path.name + ".part")
-        try:
-            download_to_file(
-                f"{self.data_url}/{tier.value}/{prefix}.json", partial_path
-            )
-        except requests.HTTPError as error:
-            if error.response is not None and (
-                error.response.status_code == _HTTP_NOT_FOUND
-            ):
-                return False
-            raise
+        partial_path.parent.mkdir(parents=True, exist_ok=True)
+        partial_path.write_bytes(response.content)
         partial_path.replace(destination_path)
         return True
 

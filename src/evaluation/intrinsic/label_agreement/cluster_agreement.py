@@ -14,7 +14,9 @@ from src.evaluation.intrinsic.embedding_analysis import (
     write_analysis_result,
 )
 from src.evaluation.intrinsic.label_agreement.labeled_sample import draw_labeled_sample
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 from src.evaluation.intrinsic.cluster_labels.cluster_labels import ClusterLabels
 
 
@@ -48,7 +50,7 @@ class ClusterAgreement:
         self._seed = seed
         self._n_init = n_init
 
-    def run(self, table: EmbeddingTable, output_dir: Path) -> AnalysisResult:
+    def run(self, table: EmbeddingSource, output_dir: Path) -> AnalysisResult:
         """See EmbeddingAnalysis.run. Writes only scalars.json.
 
         Example:

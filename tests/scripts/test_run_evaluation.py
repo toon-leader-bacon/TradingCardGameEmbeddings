@@ -1,7 +1,7 @@
 import importlib.util
 import logging
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -10,6 +10,7 @@ from src.data_refinement.deck_box.deck_box import DeckBox
 from src.schema.card import GenericDeck
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
+from tests.evaluation.intrinsic.tables import labeled_table, separated_clusters
 
 _SCRIPT = Path("scripts/run_evaluation.py")
 
@@ -92,3 +93,28 @@ def test_build_deck_auc_skips_when_no_deck_qualifies(box_path: Path) -> None:
         script.build_deck_auc(_holdout((1, 0, 0)), script.budget_for(smoke=True))
         is None
     )
+
+
+def test_analyze_encoder_also_writes_the_centered_variants(tmp_path: Path) -> None:
+    script = _load_script()
+    vectors, labels = separated_clusters(per_label=5)
+    table, card_labels = labeled_table(tmp_path / "t.db", vectors, labels)
+    table.close()
+    encoder = SimpleNamespace(label="enc")
+
+    script.analyze_encoder(
+        encoder,
+        tmp_path / "t.db",
+        [card_labels],
+        None,
+        tmp_path / "run",
+        script.budget_for(smoke=True),
+    )
+
+    intrinsic = tmp_path / "run" / "intrinsic"
+    raw, centered = intrinsic / "enc", intrinsic / "enc.centered"
+    assert (raw / "unlabeled" / "effective_rank" / "scalars.json").exists()
+    assert not (centered / "unlabeled").exists()  # effective rank centers anyway
+    for analysis in ("cluster_agreement", "label_compactness"):
+        assert (raw / card_labels.grouping / analysis / "scalars.json").exists()
+        assert (centered / card_labels.grouping / analysis / "scalars.json").exists()

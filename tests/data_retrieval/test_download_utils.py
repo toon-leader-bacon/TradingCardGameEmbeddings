@@ -302,6 +302,47 @@ class TestPacedGet:
             )
         assert get.call_count == 3
 
+    def test_a_429_is_waited_out_by_the_ratelimit_reset(self) -> None:
+        responses = [
+            _status_response(429, {"RateLimit": '"50-in-5min"; r=0; t=212'}),
+            _status_response(200),
+        ]
+        with (
+            patch("requests.get", side_effect=responses),
+            patch("src.data_retrieval.download_utils.time.sleep") as sleep,
+        ):
+            paced_get("https://x.test", rate_limiter=_unlimited())
+        # One second past the reset
+        sleep.assert_called_once_with(213.0)
+
+    def test_retry_after_wins_over_the_ratelimit_reset(self) -> None:
+        headers = {"Retry-After": "7", "RateLimit": '"50-in-5min"; r=0; t=212'}
+        responses = [_status_response(429, headers), _status_response(200)]
+        with (
+            patch("requests.get", side_effect=responses),
+            patch("src.data_retrieval.download_utils.time.sleep") as sleep,
+        ):
+            paced_get("https://x.test", rate_limiter=_unlimited())
+        sleep.assert_called_once_with(7.0)
+
+    def test_a_429_naming_no_wait_uses_the_given_default(self) -> None:
+        responses = [_status_response(429), _status_response(200)]
+        with (
+            patch("requests.get", side_effect=responses),
+            patch("src.data_retrieval.download_utils.time.sleep") as sleep,
+        ):
+            paced_get(
+                "https://x.test",
+                rate_limiter=_unlimited(),
+                default_rate_limited_wait_seconds=300.0,
+            )
+        sleep.assert_called_once_with(300.0)
+
+    def test_passes_params_to_requests(self) -> None:
+        with patch("requests.get", return_value=_status_response(200)) as get:
+            paced_get("https://x.test", rate_limiter=_unlimited(), params={"page": 2})
+        assert get.call_args.kwargs["params"] == {"page": 2}
+
     def test_a_huge_retry_after_is_capped(self) -> None:
         responses = [
             _status_response(429, {"Retry-After": "86400"}),

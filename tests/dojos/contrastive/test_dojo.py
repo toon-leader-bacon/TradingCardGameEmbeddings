@@ -10,7 +10,9 @@ import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.dojos.contrastive.contrastive_batch import ContrastiveBatch
+from src.dojos.contrastive.contrastive_loss import ContrastiveTemperature
 from src.dojos.contrastive.styles.missing_card import MissingCardInfoNCELoss
+from src.dojos.contrastive.styles.single_card import SingleCardInfoNCELoss
 from src.dojos.contrastive.dojo import ContrastiveDojo
 from src.dojos.dojo import BatchBudget, Dojo
 from src.dojos.file_managers.deck_box_dealer import DeckBoxDealer
@@ -333,6 +335,40 @@ class TestBudget:
         )
 
         assert dojo.example_count(Split.TRAIN) == 6
+        assert list(dojo.trainable_parameters()) == []
+
+    def test_a_learnable_temperature_is_the_dojo_s_head(self) -> None:
+        temperature = ContrastiveTemperature(0.07, learnable=True)
+        dojo = ContrastiveDojo(
+            dealer=_dealer_with_decks(6),
+            pair_constructor=_ScriptedPairConstructor([]),
+            card_lookup=CardBinder(),
+            holdout=_deck_holdout(),
+            contrastive_loss=SingleCardInfoNCELoss(temperature),
+            strict_version_check=False,
+            loss_modules=(temperature,),
+        )
+        with torch.no_grad():
+            temperature.log_scale.add_(1.0)
+
+        assert list(dojo.trainable_parameters()) == [temperature.log_scale]
+        dojo.move_head_to(torch.device("cpu"))
+        dojo.reset_head()
+        assert float(torch.as_tensor(temperature.current()).detach()) == pytest.approx(
+            0.07
+        )
+
+    def test_a_fixed_temperature_has_no_trainable_parameters(self) -> None:
+        temperature = ContrastiveTemperature(0.07)
+        dojo = ContrastiveDojo(
+            dealer=_dealer_with_decks(6),
+            pair_constructor=_ScriptedPairConstructor([]),
+            card_lookup=CardBinder(),
+            holdout=_deck_holdout(),
+            strict_version_check=False,
+            loss_modules=(temperature,),
+        )
+
         assert list(dojo.trainable_parameters()) == []
 
 

@@ -281,8 +281,7 @@ good worked examples. Measure a stage with `scripts/report_card_content.py
   game's whole card pool: `store_mirrored_card` (create, or merge with
   `keep_incoming_if_content_differs`) and `delete_cards_except` (drop
   the game's cards no row took, never the Unknown sentinel). Used by
-  `ygoprodeck/`; `hearthstonejson/` and `tcgjson/` still carry their
-  own copies (`TODO.md`).
+  `ygoprodeck/`, `hearthstonejson/` and `tcgjson/`.
 - `card_lookup.py` — `CardLookup`, described above, plus
   `uuid_for_name_or_front_face()`.
 - `visible_card_lookup.py` — `VisibleCardLookup`, a `CardLookup` that

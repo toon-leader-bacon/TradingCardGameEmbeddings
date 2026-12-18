@@ -55,17 +55,11 @@
     waits on the next batch, and single-card metric dojos over whole
     games wait 0.9-2.3 s per step. The prefetch depth of 2 no longer
     hides building; profile those dojos' builders first.
-- **Padded heads for multi-group dojos.** Multi-group dojos still receive
-  nested lists (`ModelEmbeddings`' second arm); their heads pack each group
-  with `generic/group_batching.py`. Two follow-ups:
-  - A padded multi-group type (`(examples, groups, max_cards, d)` or
-    groups flattened with an example index), so the heads skip the
-    per-card `from_nested` pack.
-  - Budget: `group_by_budget` charges examples x the costliest example's
-    total cards, but the encoder pads every group to the longest group in
-    the batch. A deck-pair batch can then hold up to (groups per example)
-    times more attention slots than the budget assumes. Charge
-    (examples x groups) x longest group for multi-group inputs.
+- **A padded multi-group type.** Multi-group dojos still receive nested
+  lists (`ModelEmbeddings`' second arm); their heads pack each group with
+  `generic/group_batching.py`. A padded type (`(examples, groups,
+  max_cards, d)` or groups flattened with an example index) would let the
+  heads skip the per-card `from_nested` pack.
 - **Bounded mod variants: follow-ups.** `variants:` is built for the
   three card-field mods (`mods/variant_seeds.py`, `{kind: ..., variants:
   N}`); every default is still unbounded (-1). Open:

@@ -13,7 +13,9 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Mapping, Protocol
 
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 
 _SCALARS_FILE = "scalars.json"
 
@@ -44,11 +46,12 @@ class EmbeddingAnalysis(Protocol):
 
     name: str
 
-    def run(self, table: EmbeddingTable, output_dir: Path) -> AnalysisResult:
+    def run(self, table: EmbeddingSource, output_dir: Path) -> AnalysisResult:
         """Measure table, writing into output_dir (this analysis's own
         directory; run creates it).
 
-        Inputs: table (an open EmbeddingTable), output_dir (Path).
+        Inputs: table (an open EmbeddingTable, or a view of one such as
+            CenteredEmbeddingTable), output_dir (Path).
         Output: AnalysisResult.
         Side effects: creates output_dir and writes its files.
         Exceptions: FileExistsError if output_dir exists and is non-empty;

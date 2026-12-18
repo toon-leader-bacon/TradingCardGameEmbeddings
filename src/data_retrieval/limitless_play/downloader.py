@@ -72,8 +72,6 @@ https://play.limitlesstcg.com/account/settings/api
 
 import json
 import logging
-import re
-import time
 from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar
@@ -83,7 +81,7 @@ from tqdm import tqdm
 
 from src.data_retrieval.download_utils import (
     append_with_manifest,
-    call_with_retries,
+    paced_get,
     read_manifest,
 )
 from src.data_retrieval.downloader import Downloader
@@ -94,11 +92,9 @@ _logger = logging.getLogger(__name__)
 _REQUEST_TIMEOUT_SECONDS = 60
 _MAX_FETCH_ATTEMPTS = 3  # network errors: 1 initial try + up to 2 retries
 _MAX_RATE_LIMITED_WAITS = 5  # 429s tolerated for one request before failing
-_DEFAULT_RATE_LIMITED_WAIT_SECONDS = 300  # the server's window, if unstated
+_RATE_LIMITED_FALLBACK_WAIT_SECONDS = 300.0  # the server's window, if unstated
 _REQUESTS_PER_MINUTE = 9  # server allows 50 per 5 min; see module docstring
 _PAGE_SIZE = 500
-# The RateLimit header's seconds until the window resets: '"50-in-5min"; r=0; t=212'
-_RATE_LIMIT_RESET_PATTERN = re.compile(r"\bt=(\d+)")
 
 
 class LimitlessGame(StrEnum):
@@ -302,13 +298,13 @@ class LimitlessPlayDownloader(Downloader):
         )
 
     def _get_json(self, url: str, params: dict[str, str | int]) -> list[dict]:
-        """GET url and decode its JSON list body, paced, retrying
-        network errors via call_with_retries and waiting out 429s.
+        """GET url (paced_get) and decode its JSON list body.
 
         The two budgets are separate: each request (up to
         _MAX_RATE_LIMITED_WAITS + 1 of them) gets _MAX_FETCH_ATTEMPTS
         tries against network errors and non-429 error statuses, and a
-        429 response is waited out (_rate_limited_wait_seconds) and
+        429 response is waited out (its Retry-After, else its RateLimit
+        header's reset, else _RATE_LIMITED_FALLBACK_WAIT_SECONDS) and
         requested again, at most _MAX_RATE_LIMITED_WAITS times.
 
         Inputs: url, params (query parameters).
@@ -319,51 +315,16 @@ class LimitlessPlayDownloader(Downloader):
             rate limited after every wait; ValueError if the body isn't
             JSON.
         """
-
-        def _attempt() -> requests.Response:
-            self.rate_limiter.wait()
-            response = requests.get(
-                url, params=params, timeout=_REQUEST_TIMEOUT_SECONDS
-            )
-            # A 429 is returned, not raised: call_with_retries would
-            # retry it after 2 s, inside the server's window
-            if response.status_code != 429:
-                response.raise_for_status()
-            return response
-
-        # Request, waiting out each 429 except the last
-        for waits_so_far in range(_MAX_RATE_LIMITED_WAITS + 1):
-            response = call_with_retries(_attempt, max_attempts=_MAX_FETCH_ATTEMPTS)
-            if response.status_code != 429:
-                return response.json()
-            if waits_so_far == _MAX_RATE_LIMITED_WAITS:
-                break
-            wait_seconds = self._rate_limited_wait_seconds(response)
-            _logger.warning("Limitless rate limited; waiting %.0f s", wait_seconds)
-            time.sleep(wait_seconds)
-
-        raise requests.HTTPError(
-            f"still rate limited after {_MAX_RATE_LIMITED_WAITS} waits: {url}"
+        response = paced_get(
+            url,
+            rate_limiter=self.rate_limiter,
+            params=params,
+            timeout_seconds=_REQUEST_TIMEOUT_SECONDS,
+            max_attempts=_MAX_FETCH_ATTEMPTS,
+            max_rate_limited_waits=_MAX_RATE_LIMITED_WAITS,
+            default_rate_limited_wait_seconds=_RATE_LIMITED_FALLBACK_WAIT_SECONDS,
         )
-
-    def _rate_limited_wait_seconds(self, response: requests.Response) -> float:
-        """Seconds to wait after a 429: the Retry-After header, else the
-        RateLimit header's t=<seconds>, else
-        _DEFAULT_RATE_LIMITED_WAIT_SECONDS.
-
-        Inputs: response (a 429). Output: seconds (float).
-        Side effects: none. Exceptions: none.
-        """
-        retry_after = response.headers.get("Retry-After", "")
-        if retry_after.isdigit():
-            return float(retry_after)
-        reset_match = _RATE_LIMIT_RESET_PATTERN.search(
-            response.headers.get("RateLimit", "")
-        )
-        if reset_match is not None:
-            # One second past the reset, so the next request lands after it
-            return float(reset_match.group(1)) + 1
-        return float(_DEFAULT_RATE_LIMITED_WAIT_SECONDS)
+        return response.json()
 
     def _write_tournaments(self, tournaments: list[dict]) -> None:
         """Overwrite tournaments.jsonl with one summary per line.

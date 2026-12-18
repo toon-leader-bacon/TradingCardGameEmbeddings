@@ -27,17 +27,24 @@ class DictClusterLabels:
 
 
 def labeled_table(
-    path: Path, vectors: np.ndarray, labels: list[str | None]
+    path: Path,
+    vectors: np.ndarray,
+    labels: list[str | None],
+    games: list[GameId] | None = None,
 ) -> tuple[EmbeddingTable, DictClusterLabels]:
-    """A new table holding one card per vector, labeled labels[i]."""
+    """A new table holding one card per vector, labeled labels[i], of game
+    games[i] (every card MTG when games is None)."""
+    row_games = games if games is not None else [GameId.MTG] * len(vectors)
     metadata = EmbeddingTableMetadata(
         encoder_label="synthetic",
         checkpoint_dir=None,
         embedding_dim=vectors.shape[1],
-        binder_versions={GameId.MTG: "mtg-v1"},
+        binder_versions={
+            game: f"{game.value}-v1" for game in set(row_games) or {GameId.MTG}
+        },
         created_at=datetime(2026, 9, 29, tzinfo=timezone.utc),
     )
-    rows = [CardRow(uuid4(), GameId.MTG) for _ in range(len(vectors))]
+    rows = [CardRow(uuid4(), game) for game in row_games]
     table = EmbeddingTable.create(path, metadata)
     table.add(rows, vectors.astype(np.float32))
     by_uuid = {row.nocab_uuid: label for row, label in zip(rows, labels)}

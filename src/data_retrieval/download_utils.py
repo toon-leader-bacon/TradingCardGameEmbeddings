@@ -11,7 +11,7 @@ numbers across three copies risk silently drifting apart. See
 src/data_retrieval/README.md.
 
 Retries (added once a second source needed the same retry-on-failure
-loop as PlayGwentDownloader's private _get_with_retries) are built in
+loop as PlayGwentDownloader's old private _get_with_retries) are built in
 here rather than left to each caller. download_to_string() was added
 alongside it once a two-phase downloader (sts_gg) needed to inspect a
 paginated list endpoint's parsed body before deciding whether to keep
@@ -69,6 +69,8 @@ _RETRY_BACKOFF_SECONDS = 2.0
 _DEFAULT_MAX_RATE_LIMITED_WAITS = 5
 _DEFAULT_RATE_LIMITED_WAIT_SECONDS = 60.0  # a 429 without Retry-After
 _MAX_RATE_LIMITED_WAIT_SECONDS = 900.0  # caps a huge Retry-After
+# A RateLimit header's seconds until its window resets: '"50-in-5min"; r=0; t=212'
+_RATE_LIMIT_RESET_PATTERN = re.compile(r"\bt=(\d+)")
 
 _AttemptResult = TypeVar("_AttemptResult")
 
@@ -356,29 +358,31 @@ def paced_get(
     *,
     rate_limiter: RateLimiter,
     headers: dict[str, str] | None = None,
+    params: dict[str, str | int] | None = None,
     timeout_seconds: int = _DEFAULT_TIMEOUT_SECONDS,
     tolerated_statuses: frozenset[int] = frozenset(),
     max_attempts: int = _DEFAULT_MAX_ATTEMPTS,
     max_rate_limited_waits: int = _DEFAULT_MAX_RATE_LIMITED_WAITS,
+    default_rate_limited_wait_seconds: float = _DEFAULT_RATE_LIMITED_WAIT_SECONDS,
     follow_redirects: bool = True,
 ) -> requests.Response:
     """GET url, paced, returning the response when its status is 2xx or
     in tolerated_statuses; retrying network errors and every other
     non-2xx status (call_with_retries; a 5xx, but also an untolerated
-    4xx); waiting out a 429 by its Retry-After header.
+    4xx); waiting out a 429 by its Retry-After or RateLimit header.
 
     For a crawl where a "not found" is an ordinary answer (Archidekt:
     about half of all deck ids are 404s), so it must not be raised into
     call_with_retries and retried. A 429 is not retried through
     call_with_retries either: its fixed backoff falls inside the
     server's rate-limit window (the reason limitless_play waits 429s
-    out itself). hearthstonetopdecks, fabtcgmeta_online_decks and
-    limitless_play carry older copies of these rules (TODO.md).
+    out).
 
     Inputs:
         url: URL to GET.
         rate_limiter: waited on before every request, retries included.
         headers, timeout_seconds: as download_to_string.
+        params: query parameters for requests.get (None: none).
         tolerated_statuses: non-2xx statuses returned, not raised
             (empty by default). Must not hold 429, which is waited out.
             A caller that tolerates every permanent answer (Archidekt:
@@ -387,14 +391,16 @@ def paced_get(
         max_rate_limited_waits: 429s waited out for this one GET before
             raising (>= 0). A Retry-After is capped at
             _MAX_RATE_LIMITED_WAIT_SECONDS.
+        default_rate_limited_wait_seconds: the wait after a 429 that
+            names none (a minute by default; a server with a known,
+            longer window, such as Limitless's 5 minutes, passes it).
         follow_redirects: False returns a 3xx as it is (raise_for_status
             passes 3xx), so a caller can pace the redirect's GET itself;
             True lets requests follow it, unpaced.
     Output: the requests.Response (2xx, a tolerated status, or a 3xx
         when not following redirects).
-    Side effects: one or more paced requests; sleeps on a 429 (the
-        Retry-After seconds, or a minute when absent) and between
-        retries.
+    Side effects: one or more paced requests; sleeps on a 429 (see
+        _rate_limited_wait_seconds) and between retries.
     Exceptions: ValueError if tolerated_statuses holds 429 or
         max_rate_limited_waits < 0;
         requests.HTTPError for any other status, or a 429 past
@@ -418,6 +424,7 @@ def paced_get(
         rate_limiter.wait()
         response = requests.get(
             url,
+            params=params,
             timeout=timeout_seconds,
             headers=headers,
             allow_redirects=follow_redirects,
@@ -438,7 +445,9 @@ def paced_get(
             return response
         if waits_so_far == max_rate_limited_waits:
             break
-        wait_seconds = _retry_after_seconds(response)
+        wait_seconds = _rate_limited_wait_seconds(
+            response, default_rate_limited_wait_seconds
+        )
         _logger.warning("Rate limited by %s; waiting %.0f s", url, wait_seconds)
         time.sleep(wait_seconds)
     raise requests.HTTPError(
@@ -447,18 +456,31 @@ def paced_get(
     )
 
 
-def _retry_after_seconds(response: requests.Response) -> float:
-    """Seconds to wait after a 429: its Retry-After header in seconds
-    (at most _MAX_RATE_LIMITED_WAIT_SECONDS), else
-    _DEFAULT_RATE_LIMITED_WAIT_SECONDS.
+def _rate_limited_wait_seconds(
+    response: requests.Response, default_seconds: float
+) -> float:
+    """Seconds to wait after a 429: its Retry-After header in seconds,
+    else its RateLimit header's t=<seconds until reset> plus one (so the
+    next request lands after the reset), else default_seconds. A header's
+    value is capped at _MAX_RATE_LIMITED_WAIT_SECONDS.
 
-    Inputs: response (a 429). Output: seconds. Side effects: none.
-    Exceptions: none.
+    Inputs: response (a 429), default_seconds.
+    Output: seconds. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> # RateLimit: '"50-in-5min"; r=0; t=212'
+        >>> _rate_limited_wait_seconds(response, 60.0)
+        213.0
     """
     retry_after = response.headers.get("Retry-After", "").strip()
     if retry_after.isdigit():
         return min(float(retry_after), _MAX_RATE_LIMITED_WAIT_SECONDS)
-    return _DEFAULT_RATE_LIMITED_WAIT_SECONDS
+    reset_match = _RATE_LIMIT_RESET_PATTERN.search(
+        response.headers.get("RateLimit", "")
+    )
+    if reset_match is not None:
+        return min(float(reset_match.group(1)) + 1, _MAX_RATE_LIMITED_WAIT_SECONDS)
+    return default_seconds
 
 
 def pick_keys(source: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:

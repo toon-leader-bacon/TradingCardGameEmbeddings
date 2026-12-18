@@ -5,6 +5,7 @@ from typing import Any, cast
 import pytest
 import torch
 
+from src.dojos.contrastive.contrastive_settings import ContrastiveSettings
 from src.dojos.mods.card_field_mods import UNBOUNDED_VARIANTS, FieldMask
 from src.dojos.mods.content_style_mods import BoolSpelling, KeyCase, ValueCase
 from src.dojos.mods.mod_specs import (
@@ -189,6 +190,38 @@ class TestParseRunConfig:
         assert config.plan.phases[0].lr_schedule == LearningRateSchedule(
             5, "cosine", 0.1
         )
+
+    def test_a_wsd_lr_schedule_is_parsed(self) -> None:
+        schedule = {"decay": "wsd", "min_lr_fraction": 0.1, "decay_fraction": 0.2}
+        config = parse_run_config(_with(["phases", 0, "lr_schedule"], schedule))
+        assert config.plan.phases[0].lr_schedule == LearningRateSchedule(
+            decay="wsd", min_lr_fraction=0.1, decay_fraction=0.2
+        )
+
+    def test_a_contrastive_section_is_parsed(self) -> None:
+        section = {"temperature": 0.1, "learnable_temperature": True}
+        config = parse_run_config(_with(["contrastive"], section))
+        assert config.contrastive == ContrastiveSettings(
+            temperature=0.1, learnable_temperature=True
+        )
+
+    def test_a_contrastive_centering_is_parsed(self) -> None:
+        section = {"centering": "running", "centering_momentum": 0.99}
+        config = parse_run_config(_with(["contrastive"], section))
+        assert config.contrastive == ContrastiveSettings(
+            centering="running", centering_momentum=0.99
+        )
+
+    def test_an_unknown_contrastive_centering_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="centering"):
+            parse_run_config(_with(["contrastive"], {"centering": "whiten"}))
+
+    def test_an_absent_contrastive_section_keeps_the_fixed_default(self) -> None:
+        assert parse_run_config(_document()).contrastive == ContrastiveSettings()
+
+    def test_an_unknown_contrastive_key_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="contrastive"):
+            parse_run_config(_with(["contrastive"], {"tempurature": 0.1}))
 
     def test_an_unknown_lr_decay_is_refused(self) -> None:
         document = _with(["phases", 0, "lr_schedule"], {"decay": "step"})

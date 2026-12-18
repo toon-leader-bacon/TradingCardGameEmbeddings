@@ -1,6 +1,7 @@
 """Binder mods (src/training/binder_mods.py): the bake, its saved copy,
 its stamp check, and CardShelf handing out the modded binder."""
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,7 @@ from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
 from src.training.binder_mods import (
+    BINDER_MODS_FORMAT_VERSION,
     BinderModsMismatchError,
     ModdedCardBinder,
     modded_binder,
@@ -189,6 +191,18 @@ class TestSavedBake:
         (directory / "gwent.stamp.json").write_text("{}", encoding="utf-8")
 
         with pytest.raises(ValueError, match="malformed"):
+            modded_binder(_GAME, self._saved(directory))
+
+    def test_a_stamp_of_another_format_version_is_a_mismatch(
+        self, clean_path: Path, tmp_path: Path
+    ) -> None:
+        # A future layout need not carry this one's other keys
+        directory = tmp_path / "bake"
+        modded_binder(_GAME, self._saved(directory))
+        stamp = {"format_version": BINDER_MODS_FORMAT_VERSION + 1, "other": "layout"}
+        (directory / "gwent.stamp.json").write_text(json.dumps(stamp), "utf-8")
+
+        with pytest.raises(BinderModsMismatchError, match="format"):
             modded_binder(_GAME, self._saved(directory))
 
 

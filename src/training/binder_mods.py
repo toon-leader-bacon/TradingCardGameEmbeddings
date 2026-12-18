@@ -179,12 +179,28 @@ class _BinderModsStamp:
 
     @classmethod
     def read(cls, path: Path) -> "_BinderModsStamp":
-        """Inputs: path. Output: the stamp. Side effects: reads path.
-        Exceptions: OSError; ValueError for a malformed file."""
+        """Read a stamp, checking its format_version before anything else,
+        so a stamp written under another layout reads as a mismatch, not
+        as a malformed file.
+
+        Inputs: path. Output: the stamp. Side effects: reads path.
+        Exceptions: OSError; BinderModsMismatchError for a stamp of
+            another format_version; ValueError for a malformed file.
+        """
         raw = json.loads(path.read_text(encoding="utf-8"))
         try:
+            format_version = int(raw["format_version"])
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"malformed binder mods stamp {path}: {error}") from error
+        if format_version != BINDER_MODS_FORMAT_VERSION:
+            raise BinderModsMismatchError(
+                f"{path} has binder_mods format {format_version}, want "
+                f"{BINDER_MODS_FORMAT_VERSION}; delete {path.parent} or pick "
+                "another save_directory"
+            )
+        try:
             return cls(
-                format_version=int(raw["format_version"]),
+                format_version=format_version,
                 source_binder_version=str(raw["source_binder_version"]),
                 mods_fingerprint=str(raw["mods_fingerprint"]),
                 seed=int(raw["seed"]),

@@ -12,7 +12,8 @@ products[]}, TCGplayer's own field names. The mapping:
       extendedData[]              attributes, {name: value}; its "Number"
                                   stored under catalog.NUMBER_ATTRIBUTE
       extendedData Rarity         rarity
-      extendedData CardType       card_types (one type, or none)
+      extendedData CardType       card_types (one type, or none);
+        (or "Card Type")          Riftbound spells it with a space
       extendedData Description    rules_text (raw HTML)
 
 Image URLs, the store URL, cleanName, presale info and modifiedOn are
@@ -38,12 +39,10 @@ from src.schema.json_checks import require_int, require_nonempty_str
 from src.schema.json_types import JsonValue
 
 # extendedData names this reader maps onto TcgjsonProduct fields
-_NUMBER, _RARITY, _CARD_TYPE, _DESCRIPTION = (
-    "Number",
-    "Rarity",
-    "CardType",
-    "Description",
-)
+_NUMBER, _RARITY, _DESCRIPTION = "Number", "Rarity", "Description"
+# The type's extendedData name, in reading order: most games spell it
+# "CardType", Riftbound "Card Type"; the first present string wins
+_CARD_TYPE_NAMES = ("CardType", "Card Type")
 
 
 def read_tcgcsv_catalog(path: Path) -> TcgjsonCatalog:
@@ -97,17 +96,29 @@ def _parse_product(raw: JsonValue) -> TcgjsonProduct:
     if not isinstance(raw, dict):
         raise TypeError(f"tcgcsv product is not an object: {raw!r}")
     attributes = _extended_data(raw.get("extendedData"))
-    rarity, card_type = attributes.get(_RARITY), attributes.get(_CARD_TYPE)
+    rarity, card_type = attributes.get(_RARITY), _card_type(attributes)
     description = attributes.get(_DESCRIPTION)
     return TcgjsonProduct(
         product_id=require_int(raw["productId"]),
         name=require_nonempty_str(raw["name"]),
         set_id=require_int(raw["groupId"]),
         rarity=rarity if isinstance(rarity, str) else "",
-        card_types=(card_type,) if isinstance(card_type, str) and card_type else (),
+        card_types=(card_type,) if card_type is not None else (),
         rules_text=description if isinstance(description, str) else None,
         attributes=MappingProxyType(attributes),
     )
+
+
+def _card_type(attributes: dict[str, JsonValue]) -> str | None:
+    """The product's type: the first of _CARD_TYPE_NAMES with a
+    non-empty string value, None if none has one.
+    Inputs: attributes (from _extended_data). Output: str or None.
+    Side effects: none. Exceptions: none."""
+    for name in _CARD_TYPE_NAMES:
+        value = attributes.get(name)
+        if isinstance(value, str) and value:
+            return value
+    return None
 
 
 def _extended_data(raw: JsonValue) -> dict[str, JsonValue]:

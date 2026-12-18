@@ -4,9 +4,8 @@ replaces (or as a new one), then delete the game's cards nothing took.
 
 Each stage keeps what is source-specific: which stored card a row
 replaces (its alias lookup), how a candidate card is built, and which
-aliases it registers. Used by ygoprodeck/ingestion_stage.py;
-hearthstonejson/ and tcgjson/ still carry their own copies of these two
-steps (card_binder/TODO.md).
+aliases it registers. Used by the ygoprodeck/, hearthstonejson/ and
+tcgjson/ ingestion stages.
 """
 
 from uuid import UUID

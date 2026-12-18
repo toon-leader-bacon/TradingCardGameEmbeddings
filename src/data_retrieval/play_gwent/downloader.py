@@ -37,7 +37,7 @@ from tqdm import tqdm
 
 from src.data_retrieval.download_utils import (
     append_with_manifest,
-    call_with_retries,
+    paced_get,
     read_manifest,
 )
 from src.data_retrieval.downloader import Downloader
@@ -147,7 +147,7 @@ class PlayGwentDownloader(Downloader):
             loop's actual stopping condition — see that constant's
             comment).
         Exceptions: raises on a page that still fails after
-            _MAX_FETCH_ATTEMPTS attempts (see _get_with_retries — one
+            _MAX_FETCH_ATTEMPTS attempts (see _get — one
             page failing this many times in a row is a hard failure
             for the whole call, unlike phase_2()'s per-guide
             best-effort skip; pages are a sequential walk, not a fixed
@@ -171,7 +171,7 @@ class PlayGwentDownloader(Downloader):
                 url = self.deck_id_getter_url.format(
                     offset=offset, limit=self.per_page_count
                 )
-                response = self._get_with_retries(url)
+                response = self._get(url)
 
                 page_guides = response.json()["guides"]
                 collected_ids.extend(guide["id"] for guide in page_guides)
@@ -210,7 +210,7 @@ class PlayGwentDownloader(Downloader):
         guide is done while its data row was never written — a silent,
         undetectable loss.
 
-        A guide that still fails after _get_with_retries's retries (or
+        A guide that still fails after _get's retries (or
         whose page has a malformed/missing data-state payload — see
         _extract_guide_payload) is logged as a warning and skipped,
         not raised — best-effort, same convention and rationale as
@@ -225,7 +225,7 @@ class PlayGwentDownloader(Downloader):
             by phase_1()).
         Output: path to the JSONL data file (raw_data_dir/guides.jsonl).
         Side effects: one paced network request (more on retry — see
-            _get_with_retries) per guide id not already in
+            _get) per guide id not already in
             guides_manifest.txt; appends one line to guides.jsonl and
             one line to guides_manifest.txt per successfully-fetched
             guide, flushing each write immediately; prints a tqdm
@@ -263,12 +263,12 @@ class PlayGwentDownloader(Downloader):
 
             try:
                 url = self.deck_detail_url.format(guide_id=guide_id)
-                response = self._get_with_retries(url)
+                response = self._get(url)
                 guide_payload = self._extract_guide_payload(response.text)
             except Exception as error:
                 # Best-effort, same convention as
                 # HearthstoneJsonDownloader.download_missing_builds: one
-                # guide that's still broken after _get_with_retries's
+                # guide that's still broken after _get's
                 # retries (or has a malformed data-state payload)
                 # shouldn't lose the rest of a run that can be hours
                 # long. It's simply never written to guides.jsonl or
@@ -284,9 +284,10 @@ class PlayGwentDownloader(Downloader):
 
         return guides_path
 
-    def _get_with_retries(self, url: str) -> requests.Response:
-        """GET url, paced by this downloader's rate limiter, retrying via
-        download_utils.call_with_retries up to _MAX_FETCH_ATTEMPTS times.
+    def _get(self, url: str) -> requests.Response:
+        """GET url through download_utils.paced_get, paced by this
+        downloader's rate limiter, up to _MAX_FETCH_ATTEMPTS attempts
+        against network errors and error statuses; a 429 is waited out.
 
         Private helper shared by phase_1() (per-page requests) and
         phase_2() (per-guide requests). It always raises once retries
@@ -296,19 +297,16 @@ class PlayGwentDownloader(Downloader):
         Inputs:
             url: full URL to GET.
         Output: the successful requests.Response (2xx status).
-        Side effects: one paced network request per attempt; sleeps
-            between attempts (see call_with_retries).
-        Exceptions: raises the last attempt's requests.RequestException
-            once every attempt has failed.
+        Side effects: one or more paced network requests (see
+            paced_get).
+        Exceptions: as paced_get.
         """
-
-        def _attempt() -> requests.Response:
-            self.rate_limiter.wait()
-            response = requests.get(url, timeout=_REQUEST_TIMEOUT_SECONDS)
-            response.raise_for_status()
-            return response
-
-        return call_with_retries(_attempt, max_attempts=_MAX_FETCH_ATTEMPTS)
+        return paced_get(
+            url,
+            rate_limiter=self.rate_limiter,
+            timeout_seconds=_REQUEST_TIMEOUT_SECONDS,
+            max_attempts=_MAX_FETCH_ATTEMPTS,
+        )
 
     def _extract_guide_payload(self, html_text: str) -> dict:
         """Extract the "guide" payload embedded in a guide detail page.

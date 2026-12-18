@@ -34,14 +34,19 @@ def require_temperature(temperature: float) -> None:
 
 
 def info_nce(
-    embeddings: Tensor, positives: Tensor, ignored: Tensor, temperature: float
+    embeddings: Tensor,
+    positives: Tensor,
+    ignored: Tensor,
+    temperature: float | Tensor,
 ) -> Tensor:
     """Mean per-positive InfoNCE over the anchors with a positive.
 
     Inputs: embeddings (float [n, D]), positives (float [n, n]: 0 for
         no positive, else the pair's weight; 1 for plain positives),
         ignored (bool [n, n]: pairs that are neither positive nor
-        negative), temperature (> 0), all on one device.
+        negative), temperature (> 0: a float, or a 0-dim tensor such as a
+        learned ContrastiveTemperature's, which then gets the gradient),
+        all on one device.
     Output: scalar Tensor (differentiable; 0 when no anchor has a
         positive).
     Side effects: none beyond autograd. Exceptions: none (no checks per
@@ -88,12 +93,13 @@ def constant_logit_baseline(positives: Tensor, ignored: Tensor) -> Tensor:
         return total / is_anchor.sum().clamp(min=1)
 
 
-def cosine_logits(vectors: Tensor, temperature: float) -> Tensor:
+def cosine_logits(vectors: Tensor, temperature: float | Tensor) -> Tensor:
     """Every pair's cosine similarity over the temperature (an all-zero
     row has cosine 0 with everything). Shared by info_nce and the
     teacher-KL core (teacher_kl.py).
 
-    Inputs: vectors (float [n, D]), temperature (> 0).
+    Inputs: vectors (float [n, D]), temperature (> 0, a float or a 0-dim
+        tensor).
     Output: [n, n]. Side effects: none beyond autograd. Exceptions: none.
 
     Example:

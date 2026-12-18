@@ -21,7 +21,9 @@ from src.evaluation.intrinsic.label_agreement.labeled_sample import (
     draw_labeled_sample,
 )
 from src.evaluation.intrinsic.projection.projection_renderer import ProjectionRenderer
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 from src.evaluation.intrinsic.cluster_labels.cluster_labels import ClusterLabels
 
 _OVERVIEW_FILE = "projection.png"
@@ -99,7 +101,7 @@ class ProjectionPlot:
         self._max_panels = max_panels
         self._renderer = renderer
 
-    def run(self, table: EmbeddingTable, output_dir: Path) -> AnalysisResult:
+    def run(self, table: EmbeddingSource, output_dir: Path) -> AnalysisResult:
         """See EmbeddingAnalysis.run. Also raises ValueError (nothing
         written) if the sample has no more cards than perplexity
         (scikit-learn's t-SNE requires perplexity < n_cards).

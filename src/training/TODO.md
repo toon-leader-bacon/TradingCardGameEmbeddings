@@ -164,9 +164,6 @@ install) is in `Notes.md`.
   `CardShelf()` without a run config, and `scripts/run_evaluation.py`
   loads `--binder_path`. Pointing evaluation at a saved bake works, but
   that file loads as a plain `CardBinder` with its own version.
-- [ ] **A stamp from another format version** reads as a malformed stamp
-  (`ValueError`), not `BinderModsMismatchError`, once the layout changes.
-  Read `format_version` first when `BINDER_MODS_FORMAT_VERSION` is bumped.
 
 ## Housekeeping
 

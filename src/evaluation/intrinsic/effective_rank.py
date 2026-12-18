@@ -9,7 +9,9 @@ from src.evaluation.intrinsic.embedding_analysis import (
     require_fresh_output_dir,
     write_analysis_result,
 )
-from src.evaluation.intrinsic.embedding.embedding_table import EmbeddingTable
+from src.evaluation.intrinsic.embedding.centered_embedding_table import (
+    EmbeddingSource,
+)
 
 _TOP_DIRECTIONS = 5
 # Centered energy below this fraction of the raw energy is rounding, not variance
@@ -43,7 +45,7 @@ class EffectiveRank:
         """Side effects: none. Exceptions: none."""
         self.name = "effective_rank"
 
-    def run(self, table: EmbeddingTable, output_dir: Path) -> AnalysisResult:
+    def run(self, table: EmbeddingSource, output_dir: Path) -> AnalysisResult:
         """See EmbeddingAnalysis.run. Writes only scalars.json. Raises
         ValueError (nothing written) with fewer than two cards, or if every
         card has the same vector (no variance to share out).
