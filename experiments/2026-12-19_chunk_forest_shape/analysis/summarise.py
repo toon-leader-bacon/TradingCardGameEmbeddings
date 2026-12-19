@@ -37,6 +37,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 GIB = 1024**3
+NEVER_DECIDES = {"dominion"}
 
 
 def read_csv(path: Path) -> list[dict]:
@@ -223,8 +224,10 @@ def sizing_rows(
     means = {(r["game"], r["frontier_depth"]): r["mean"] for r in frontier}
     rows = []
     batch = config["batch_size"]
+    # Dominion is reported apart and never decides (NOTEBOOK.md, Method)
+    deciding = [g for g in cards_by_game if g not in NEVER_DECIDES]
     for label in ("1", "2", "-1"):
-        width_game = max(cards_by_game, key=lambda g: p999[(g, label)])
+        width_game = max(deciding, key=lambda g: p999[(g, label)])
         worst = p999[(width_game, label)]
         w_max = power_of_two_at_least(worst)
         column = f"frontier_{label}" if label != "-1" else "frontier_all_leaves"
@@ -232,7 +235,7 @@ def sizing_rows(
             g: round(sum(int(c[column]) > w_max for c in cards) / len(cards), 5)
             for g, cards in cards_by_game.items()
         }
-        mean_game = max(cards_by_game, key=lambda g: means[(g, label)])
+        mean_game = max(deciding, key=lambda g: means[(g, label)])
         worst_mean = means[(mean_game, label)]
         rows.append(
             {

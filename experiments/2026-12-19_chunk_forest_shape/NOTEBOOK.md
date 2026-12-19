@@ -1,6 +1,6 @@
 # Chunk forest shape: how big is every card's chunk tree?
 
-**Status:** proposed
+**Status:** running
 **Dates:** 2026-12-19 -
 **Parent:** none (feeds `plans/chunk_forest.md`, "Open in part 1") · **Branch:** `experiment/2026-12-19_chunk_forest_shape`
 
@@ -89,14 +89,16 @@ needed escaping, and deeper keys spelt exactly like a top-level key.
 **Checks** (any failure means the tree code is wrong, and the run's
 numbers are not used):
 - **Fixture:** before any binder is read, `tree_of` runs on a
-  hand-written card covering every case of the definition (a top-level
-  key holding `.`, a list mixing a dict and a scalar, a list of
-  scalars, an empty dict, a nested key needing escaping). Its node
+  hand-written card covering the definition's cases (top-level keys
+  holding `.` and `[`, a list mixing a dict and a scalar, nested lists,
+  a list of scalars, an empty dict, nested keys needing escapes of `.`,
+  `[`, `]` and a backslash). Its node
   texts and wildcard keys must equal the ones written out by hand in
   `measure.py` (`FIXTURE_TEXTS`). This is the check on depth 2 and
   below.
 - **Structure, per card:** a separate depth-first count from the
-  definition must give the same nodes, leaves and deepest depth as the
+  definition (it shares `is_expandable` and the special-character rule
+  with the tree, so the fixture covers those) must give the same nodes, leaves and deepest depth as the
   breadth-first tree, and the width must never shrink as the frontier
   depth grows.
 - **Today's chunkers, per card:** the depth-0 text (built with
@@ -136,10 +138,10 @@ pilot showed):
 - **X:** if every node of every game passes 4 GiB (a quarter of the RX
   6800's 16 GB), X at full depth needs a depth cap or the feature
   cache's tiers.
-- **Dominion** cannot be the deciding game for `W_max` or `P_max`
-  (the standing rule: it is reported apart, never decides a verdict).
-  `sizing.csv` names the deciding game; if Dominion is named, the rule
-  is applied again without it.
+- **Dominion** is left out of the maximum for `W_max` and `P_max` (the
+  standing rule: it is reported apart, never decides a verdict); its
+  own widths and clamp share are still reported. `sizing.csv` names the
+  deciding game.
 - **Depth cap:** a top-level key is flagged when its leaf count at
   p99, over the cards that hold it, passes 32 (config
   `leaf_heavy_key_threshold`). A flagged key is a candidate for a
@@ -225,6 +227,16 @@ each:
 5. *Two quantile methods.* Response: both scripts now use nearest-rank.
 Re-ran the 2-game pilot after the changes: the fixture passes, and
 there are zero mismatches on all checks.
+
+### 2026-12-19 18:05 · Design re-check (experiment-critic) and launch
+What: re-ran `experiment-critic` on the revision. It found the five
+responses adequate and checked `FIXTURE_TEXTS` by hand. Nothing blocked
+the launch. Three remaining points, all taken: the script now leaves
+Dominion out of the sizing maximum instead of leaving it to a manual
+re-apply; the fixture gained nested lists, a top-level `[` key, and a
+nested key escaping `[`, `]` and a backslash; and the structure check
+is no longer described as fully independent. Committed, then the full
+run was launched (next entry).
 
 ## Results
 

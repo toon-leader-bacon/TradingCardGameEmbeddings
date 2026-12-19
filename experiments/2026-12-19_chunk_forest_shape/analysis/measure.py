@@ -153,35 +153,46 @@ def recursive_shape(raw: dict) -> tuple[int, int, int]:
 FIXTURE = {
     "name": "Bolt",
     "a.b": {"x": 1},
+    "x[1]": {"y": 2},
     "attacks": [{"name": "Zap", "cost": ["Fire", "Colorless"]}, "plain"],
-    "legal": {"std": "yes", "odd.key": [1, 2], "empty": {}},
+    "legal": {"std": "yes", "odd.key": [1, 2], "b[k]\\": 3, "empty": {}},
     "tags": ["x", "y"],
+    "grid": [[[1], 2]],
 }
 FIXTURE_TEXTS = [
     '"name":"Bolt"',
     '"a.b":{"x":1}',
+    '"x[1]":{"y":2}',
     '"attacks":[{"name":"Zap","cost":["Fire","Colorless"]},"plain"]',
-    '"legal":{"std":"yes","odd.key":[1,2],"empty":{}}',
+    '"legal":{"std":"yes","odd.key":[1,2],"b[k]\\\\":3,"empty":{}}',
     '"tags":["x","y"]',
+    '"grid":[[[1],2]]',
     '"attacks[0]":{"name":"Zap","cost":["Fire","Colorless"]}',
     '"attacks[1]":"plain"',
     '"legal.std":"yes"',
     '"legal.odd\\\\.key":[1,2]',
+    '"legal.b\\\\[k\\\\]\\\\\\\\":3',
     '"legal.empty":{}',
+    '"grid[0]":[[1],2]',
     '"attacks[0].name":"Zap"',
     '"attacks[0].cost":["Fire","Colorless"]',
+    '"grid[0][0]":[1]',
+    '"grid[0][1]":2',
 ]
 
 
 def check_fixture() -> None:
-    """A hand-written card with every case of the definition, its node
-    texts written out by hand; raises if tree_of disagrees."""
+    """A hand-written card covering the definition's cases (top-level
+    keys holding "." and "[", a list mixing a dict and a scalar, nested
+    lists, lists of scalars, an empty dict, nested keys needing escapes
+    of ".", "[", "]" and a backslash), its node texts written out by
+    hand; raises if tree_of disagrees."""
     nodes = tree_of(FIXTURE, "<root>")
     texts = [n.concrete_text for n in nodes[1:]]
     if texts != FIXTURE_TEXTS:
         raise AssertionError(f"fixture tree differs:\n{texts}\n{FIXTURE_TEXTS}")
     keys = {n.wildcard_key for n in nodes if n.depth == 3}
-    if keys != {"attacks[*].name", "attacks[*].cost"}:
+    if keys != {"attacks[*].name", "attacks[*].cost", "grid[*][*]"}:
         raise AssertionError(f"fixture wildcard keys differ: {keys}")
     if recursive_shape(FIXTURE) != (len(nodes), sum(n.is_leaf for n in nodes), 3):
         raise AssertionError("fixture recursive shape differs")
