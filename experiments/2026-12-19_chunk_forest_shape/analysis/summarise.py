@@ -13,6 +13,8 @@ Writes, under the experiment's results/:
   held every node down to that depth;
 - leaf_heavy_keys.csv: top-level keys whose leaf count passes the
   config's threshold at p99 over the cards holding them;
+- expanding_keys.csv: top-level keys with more than one leaf below
+  them on some card (leaves p99 and max over the cards holding them);
 - repeated_keys.csv: wildcard keys that occur more than once on a card;
 - key_spelling.csv: top-level keys holding ".", "[" or "]", deeper keys
   that needed escaping, and deeper keys spelt like a top-level key;
@@ -38,6 +40,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 RESULTS = Path(__file__).resolve().parents[1] / "results"
 GIB = 1024**3
 NEVER_DECIDES = {"dominion"}
+EXPANDING: list[dict] = []  # top-level keys with more than one leaf on some card
 
 
 def read_csv(path: Path) -> list[dict]:
@@ -168,6 +171,16 @@ def key_tables(
 ) -> tuple[list[dict], list[dict], list[dict]]:
     heavy, repeated, spelling = [], [], []
     for k in keys:
+        if k.get("leaves_max") and int(k["leaves_max"]) > 1:
+            EXPANDING.append(
+                {
+                    "game": k["game"],
+                    "key": k["key"],
+                    "cards": int(k["cards"]),
+                    "leaves_p99": int(k["leaves_p99"]),
+                    "leaves_max": int(k["leaves_max"]),
+                }
+            )
         if (
             k.get("leaves_p99")
             and int(k["leaves_p99"]) > config["leaf_heavy_key_threshold"]
@@ -268,24 +281,49 @@ def sizing_rows(
 
 
 def plot(frontier: list[dict], config: dict, directory: Path) -> None:
+    """p99 width per frontier depth. Games whose width changes past
+    depth 1 are drawn in colour; games flat from depth 1 on in grey."""
     labels = [str(d) for d in config["frontier_depths"]]
-    figure, axis = plt.subplots(figsize=(10, 6))
-    games = sorted({r["game"] for r in frontier})
     lookup = {(r["game"], r["frontier_depth"]): r for r in frontier}
-    for game in games:
+    games = sorted({r["game"] for r in frontier})
+
+    def series(game: str) -> list[int]:
+        return [int(lookup[(game, label)]["p99"]) for label in labels]
+
+    def p999(game: str) -> list[int]:
+        return [int(lookup[(game, label)]["p99.9"]) for label in labels]
+
+    changing = [
+        g for g in games if len(set(series(g)[1:])) > 1 or len(set(p999(g)[1:])) > 1
+    ]
+    flat = [g for g in games if g not in changing]
+    figure, axis = plt.subplots(figsize=(10, 6))
+    x = range(len(labels))
+    for i, game in enumerate(flat):
         axis.plot(
-            range(len(labels)),
-            [lookup[(game, label)]["p99"] for label in labels],
-            marker="o",
+            x,
+            series(game),
+            color="#b0b0b0",
             linewidth=1,
-            label=game,
+            label=f"{len(flat)} games flat from depth 1" if i == 0 else None,
         )
-    axis.set_xticks(
-        range(len(labels)), [x if x != "-1" else "all leaves" for x in labels]
-    )
+    palette = ["#2a6fbb", "#d1495b", "#edae49", "#00798c", "#66a182", "#8d5a97"]
+    for color, game in zip(palette, changing):
+        axis.plot(
+            x, series(game), color=color, marker="o", linewidth=2, label=f"{game}, p99"
+        )
+        axis.plot(
+            x,
+            p999(game),
+            color=color,
+            linestyle="--",
+            linewidth=1,
+            label=f"{game}, p99.9",
+        )
+    axis.set_xticks(list(x), [v if v != "-1" else "all leaves" for v in labels])
     axis.set_yscale("log", base=2)
     axis.set_xlabel("frontier depth (0 = whole card, 1 = top-level fields)")
-    axis.set_ylabel("chunks per card, p99 over the game's cards (log 2)")
+    axis.set_ylabel("chunks per card over the game's cards (log 2)")
     axis.set_title("How wide a card gets as its tree is expanded")
     axis.grid(alpha=0.3)
     axis.legend(fontsize=7, ncol=2)
@@ -312,6 +350,7 @@ def main() -> None:
     write_csv(out, "depth_profile.csv", depth_profile_rows(cards_by_game))
     write_csv(out, "distinct_nodes.csv", distinct)
     write_csv(out, "leaf_heavy_keys.csv", heavy or [{"game": "", "key": "(none)"}])
+    write_csv(out, "expanding_keys.csv", EXPANDING)
     write_csv(out, "repeated_keys.csv", repeated or [{"game": "", "key": "(none)"}])
     write_csv(out, "key_spelling.csv", spelling or [{"game": "", "key": "(none)"}])
     write_csv(

@@ -1,0 +1,127 @@
+game,frontier_depth,cards,mean,p50,p95,p99,p99.9,max,widest_card,widest_uuid
+battle_spirits_saga,0,1100,1.0,1,1,1,1,1,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,1,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,2,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,3,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,4,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,5,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+battle_spirits_saga,-1,1100,13.4,14,16,16,16,16,Great Aurumancer Synthetria,2b6653d5-5adf-4cd8-9eea-cde2904df0fb
+digimon,0,4386,1.0,1,1,1,1,1,Magnamon,5bb1c234-046a-423b-b964-1c95648c61ed
+digimon,1,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+digimon,2,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+digimon,3,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+digimon,4,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+digimon,5,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+digimon,-1,4386,14.29,15,19,19,20,20,Betamon,4a2a55fd-6f94-448b-9270-74a315e946b1
+dominion,0,817,1.0,1,1,1,1,1,Tea House,6ec5a2d2-01d0-47cc-8994-ea3422614bd0
+dominion,1,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dominion,2,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dominion,3,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dominion,4,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dominion,5,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dominion,-1,817,4.03,4,4,5,5,5,Mountain Shrine,944b2820-4261-4a38-bf4d-454d232956c8
+dragon_ball_fusion_world,0,2004,1.0,1,1,1,1,1,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,1,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,2,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,3,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,4,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,5,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_fusion_world,-1,2004,9.61,10,10,10,10,10,Contingency Plan,44f9d959-507e-45dc-8af6-e89f0a15ebf7
+dragon_ball_masters,0,6636,1.0,1,1,1,1,1,"Son Goku, Fierce Battle",bda72732-0aad-44b1-9492-12ef35d3d4cd
+dragon_ball_masters,1,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+dragon_ball_masters,2,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+dragon_ball_masters,3,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+dragon_ball_masters,4,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+dragon_ball_masters,5,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+dragon_ball_masters,-1,6636,10.99,12,12,12,13,13,"Cell, Metamorphosis of Despair",504e944c-751f-4288-98f4-ff3cfeeba4d7
+flesh_and_blood,0,5406,1.0,1,1,1,1,1,Adaptive Cadaver,a8be8b18-7dd4-41bd-ae08-4e440f67503f
+flesh_and_blood,1,5406,7.87,8,9,10,10,10,Runic Reaving,d7730bb8-65bc-4a33-b329-f03c288f9c02
+flesh_and_blood,2,5406,7.94,8,10,11,13,15,"Singularity // Teklovossen, the Mechropotent",0c650ce9-4db0-49d1-b3d5-7aa8414891a7
+flesh_and_blood,3,5406,7.94,8,10,11,13,15,"Singularity // Teklovossen, the Mechropotent",0c650ce9-4db0-49d1-b3d5-7aa8414891a7
+flesh_and_blood,4,5406,7.94,8,10,11,13,15,"Singularity // Teklovossen, the Mechropotent",0c650ce9-4db0-49d1-b3d5-7aa8414891a7
+flesh_and_blood,5,5406,7.94,8,10,11,13,15,"Singularity // Teklovossen, the Mechropotent",0c650ce9-4db0-49d1-b3d5-7aa8414891a7
+flesh_and_blood,-1,5406,7.94,8,10,11,13,15,"Singularity // Teklovossen, the Mechropotent",0c650ce9-4db0-49d1-b3d5-7aa8414891a7
+gundam,0,1087,1.0,1,1,1,1,1,Soleil,a5b81b88-78e6-4499-bd8e-97ff3ea3a2b3
+gundam,1,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gundam,2,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gundam,3,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gundam,4,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gundam,5,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gundam,-1,1087,11.66,12,13,13,13,13,WaDom,f42ca4c7-fdac-4561-9818-93cbd8a1ea82
+gwent,0,1260,1.0,1,1,1,1,1,Wyvern Scale Shield,f157676e-2b9a-4e69-888b-0b7285d72e77
+gwent,1,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+gwent,2,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+gwent,3,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+gwent,4,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+gwent,5,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+gwent,-1,1260,10.94,11,11,12,12,12,Temple Guard,cad429ff-76d3-4d7a-83d2-f254ca1061b9
+hearthstone,0,6329,1.0,1,1,1,1,1,Foraging Slyvern,d9eb13c7-823a-4986-a5af-1cf0164a13bd
+hearthstone,1,6329,8.89,9,10,11,11,11,Blood Doctor Thal'ena,dd7e98c1-daef-4be1-b910-7c5486af619d
+hearthstone,2,6329,8.89,9,10,11,12,12,Chromatic Broodmother,af9ecf0d-33a5-4786-8ce7-8e4264268573
+hearthstone,3,6329,8.89,9,10,11,12,12,Chromatic Broodmother,af9ecf0d-33a5-4786-8ce7-8e4264268573
+hearthstone,4,6329,8.89,9,10,11,12,12,Chromatic Broodmother,af9ecf0d-33a5-4786-8ce7-8e4264268573
+hearthstone,5,6329,8.89,9,10,11,12,12,Chromatic Broodmother,af9ecf0d-33a5-4786-8ce7-8e4264268573
+hearthstone,-1,6329,8.89,9,10,11,12,12,Chromatic Broodmother,af9ecf0d-33a5-4786-8ce7-8e4264268573
+lorcana,0,2475,1.0,1,1,1,1,1,Vine Entrance - Ominous Passageway,4d35dd88-9ccd-451c-9c91-a71d4cff4f77
+lorcana,1,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+lorcana,2,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+lorcana,3,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+lorcana,4,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+lorcana,5,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+lorcana,-1,2475,11.03,12,12,12,12,13,Sisu - Empowered Sibling,d16b9a38-d95b-4b72-8f24-5dd59de88a09
+mtg,0,35129,1.0,1,1,1,1,1,Sinew Sliver,b7eb757a-60cf-4f30-933c-065e1b90cd99
+mtg,1,35129,12.43,13,14,15,16,16,Rasputin Dreamweaver,9a6e0d15-7264-4ce8-8daf-22cdb7d3810d
+mtg,2,35129,12.47,13,14,15,16,18,"Rofellos, Llanowar Emissary",caf5d807-8b0c-4d85-9a66-b57b1440480d
+mtg,3,35129,12.69,13,15,23,24,29,Who // What // When // Where // Why,9e6da0f5-edc1-433c-aa54-9dd146cc58d9
+mtg,4,35129,12.69,13,15,23,24,29,Who // What // When // Where // Why,9e6da0f5-edc1-433c-aa54-9dd146cc58d9
+mtg,5,35129,12.69,13,15,23,24,29,Who // What // When // Where // Why,9e6da0f5-edc1-433c-aa54-9dd146cc58d9
+mtg,-1,35129,12.69,13,15,23,24,29,Who // What // When // Where // Why,9e6da0f5-edc1-433c-aa54-9dd146cc58d9
+one_piece,0,2818,1.0,1,1,1,1,1,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,1,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,2,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,3,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,4,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,5,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+one_piece,-1,2818,10.16,10,11,11,11,11,Ms. Monday,03956a91-7817-4254-a2b0-163c7547c0b0
+pokemon,0,17031,1.0,1,1,1,1,1,Prism Energy,b2a3ed85-5b03-47f3-945c-fc127a6a2873
+pokemon,1,17031,11.07,12,13,14,15,15,Deoxys VMAX,2d222f7b-7cdb-4208-b0d7-22a8b4db6729
+pokemon,2,17031,11.6,12,14,15,15,18,Greninja V-UNION,05a3c293-2378-4e54-8bbe-216f8bbc55a3
+pokemon,3,17031,16.52,18,21,23,26,34,Greninja V-UNION,05a3c293-2378-4e54-8bbe-216f8bbc55a3
+pokemon,4,17031,16.52,18,21,23,26,34,Greninja V-UNION,05a3c293-2378-4e54-8bbe-216f8bbc55a3
+pokemon,5,17031,16.52,18,21,23,26,34,Greninja V-UNION,05a3c293-2378-4e54-8bbe-216f8bbc55a3
+pokemon,-1,17031,16.52,18,21,23,26,34,Greninja V-UNION,05a3c293-2378-4e54-8bbe-216f8bbc55a3
+riftbound,0,944,1.0,1,1,1,1,1,Empowered // Gold,fbf26150-5aa6-4ef8-a2e4-351a10526386
+riftbound,1,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+riftbound,2,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+riftbound,3,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+riftbound,4,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+riftbound,5,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+riftbound,-1,944,8.9,9,10,10,10,10,"Swain, Visionary",1319419b-a02e-415f-9924-99d44b67a536
+slay_the_spire_2,0,595,1.0,1,1,1,1,1,Zap,60685d48-a60a-45de-a631-bdb3a372ddae
+slay_the_spire_2,1,595,9.16,9,11,12,13,13,Constellation,266701da-2586-402a-ad01-a4c37a81ad9d
+slay_the_spire_2,2,595,9.17,9,11,12,13,13,Mad Science,e1444ddb-1dd9-4c4e-bb3d-50775affc875
+slay_the_spire_2,3,595,9.18,9,11,12,20,20,Mad Science,e1444ddb-1dd9-4c4e-bb3d-50775affc875
+slay_the_spire_2,4,595,9.19,9,11,12,26,26,Mad Science,e1444ddb-1dd9-4c4e-bb3d-50775affc875
+slay_the_spire_2,5,595,9.2,9,11,12,35,35,Mad Science,e1444ddb-1dd9-4c4e-bb3d-50775affc875
+slay_the_spire_2,-1,595,9.2,9,11,12,35,35,Mad Science,e1444ddb-1dd9-4c4e-bb3d-50775affc875
+star_wars_unlimited,0,2200,1.0,1,1,1,1,1,Zam Wesell - Not What She Seems,484da327-d47f-4a7d-be8b-4b5eeb65e83e
+star_wars_unlimited,1,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+star_wars_unlimited,2,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+star_wars_unlimited,3,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+star_wars_unlimited,4,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+star_wars_unlimited,5,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+star_wars_unlimited,-1,2200,10.43,11,12,12,12,12,Padme Amidala - Follow My Lead,1aeaa1cc-514d-40ce-b9ab-6857bbf0ec43
+union_arena,0,2914,1.0,1,1,1,1,1,Hiraikotsu,952d4d55-a5fa-4cac-ab54-a126f234fff0
+union_arena,1,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+union_arena,2,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+union_arena,3,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+union_arena,4,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+union_arena,5,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+union_arena,-1,2914,11.76,12,13,13,13,13,Byakuya of the Dreams,9037cd0d-35d6-49bd-9ca9-20ef119bf5c5
+yugioh,0,14481,1.0,1,1,1,1,1,Zuttomozaurus,07595c06-15dd-46b4-b6f3-5f98bbd0c591
+yugioh,1,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3
+yugioh,2,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3
+yugioh,3,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3
+yugioh,4,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3
+yugioh,5,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3
+yugioh,-1,14481,6.64,8,8,9,9,9,"Zefraxi, Treasure of the Yang Zing",7b5a428e-bcef-41b4-a250-bc40ed08e5c3

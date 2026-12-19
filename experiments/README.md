@@ -59,7 +59,7 @@ session, without `lab_technician`.
 | [2026-11-26_transfer_metrics](2026-11-26_transfer_metrics/NOTEBOOK.md) | 11-26 - 11-27 | Problem + hypothesis: find measures at each tier (TRAIN, TEST) that predict a use-case panel at the tiers above, for unseen cards and unseen games; label recovery (ridge probes) predicts unseen-game transfer best | awaiting review | - | resident_knob_sweeps |
 | [2026-11-27_transfer_levers](2026-11-27_transfer_levers/NOTEBOOK.md) | 11-27 - | Problem + hypotheses: heads lose to the frozen mean on unseen games; is it lost information (an anchor to frozen X fixes it) or game-specific skill (more training games fix it)? Plus frozen/head blends | awaiting review | - | transfer_metrics |
 | [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md) | 11-27 - 11-28 | Spike (understanding): how dense are card fields, do same-meaning keys align across games, and do field / sentence / token inputs beat the whole-card mean, linearly and in trained heads, and do heads that keep fields apart past the pool do better? Which field-set encoder shape (self-attention, query pooling, both)? | awaiting review | - | transfer_levers |
-| [2026-12-19_chunk_forest_shape](2026-12-19_chunk_forest_shape/NOTEBOOK.md) | 12-19 - | Problem: size the chunk forest (X rows, `W_max`, `P_max`, depth cap) from every card's JSON tree | running | - | - |
+| [2026-12-19_chunk_forest_shape](2026-12-19_chunk_forest_shape/NOTEBOOK.md) | 12-19 - | Problem: size the chunk forest (X rows, `W_max`, `P_max`, depth cap) from every card's JSON tree | awaiting review | - | - |
 
 ### Migrated experiments
 
