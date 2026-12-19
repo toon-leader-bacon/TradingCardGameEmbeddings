@@ -1,0 +1,845 @@
+# Step planner (draft, 2026-12-18)
+
+Depends on `chunk_forest.md` (build steps 1-2): its chunk forest (the
+host shape tables priced here) and its three mod stages (stage 1, the
+size-changing mods, runs here on the host). In the card routing vision
+(`batch_routing_vision.md`: pick, embed, route) this is "pick" at the
+step level.
+
+## Summary: how batch planning works (end state, with `packed_slots.md`)
+
+Every training step has a fixed slot budget (`P_max` chunk pointers,
+the one batch-size knob) and a card ceiling (`B_max`), so the GPU always
+sees the same tensor shapes and one compiled graph serves the whole
+run. A planner thread on the CPU works a couple of steps ahead of the
+GPU. It pulls the next block of examples from the scheduled dojo's
+cursor and prices each card's chunk count with precomputed tree tables:
+base depth, plus borrowed and filled chunks (mandatory), plus optional
+`ExpandFields` expansion. It then fills the budget in three passes:
+whole examples up to `(1 - r)` of the slots, randomly prioritized
+expansions into the reserve `r` (and any other room the first pass
+left), and a top-up of unexpanded examples into whatever is left. Examples it didn't use go back to the cursor for
+the next step. Still on the CPU, it builds the final chunk pointers
+(stage 1, the size-changing mods), applies masking and dropping to
+pointers and weights (stage 2, the pointer mods), and chooses which
+slots each vector mod will touch (stage 3's selections). It writes all
+of this into a pinned buffer of fixed size (tens to hundreds of
+kilobytes, set by `P_max` and `B_max`). The GPU copies that buffer, fetches the
+vectors from X, applies the vector edits to the chosen slots, pools
+each card's slots into one embedding, and runs the head and the dojo's
+loss. A one-time probe step at assembly checks that a full step fits in
+VRAM, and the logs show slots used, leftover slots and refused
+expansions, so `P_max` and `r` can be tuned from evidence.
+
+This plan builds the first, padded version (`[B_max, W_max]` buffers),
+with every dojo, round scoring and the final check on it ("One path");
+`packed_slots.md` packs the slots and makes `P_max` bind.
+
+## Role
+
+One component, run on the host ahead of the GPU, turns a request
+"dojo D trains step t" into a step plan: exactly which examples, which
+cards, and which chunk ids fill each card's slots, inside fixed limits.
+It owns every size and pointer decision of a step: stage 1, stage 2
+and the stage-3 selections run here. The GPU only copies, gathers,
+applies the vector edits to the slots chosen for them, and runs the
+model. Every dojo (metric and contrastive), round scoring and the final
+check go through it; there is no second path ("One path").
+
+It is not the StageManager, and it never reads it. The StageManager
+decides what lives on the device (windows of dojos and data slices,
+changing over minutes); the training thread decides which dojo trains
+each step (the round schedule) and sends the planner requests; the
+planner decides what one step holds.
+
+## Current contracts replaced or extended (cited)
+
+- `ResidentDojo.train_order(budget: int, draws: StepDraws) ->
+  CardOrder[TaskT]` fills exactly `budget` card rows;
+  `scoring_orders(split, budget, max_examples, draws) ->
+  Iterator[CardOrder[TaskT]]` scores a fixed permutation of the split's
+  resident examples, cut at `max_examples`
+  (`src/dojos/resident/resident_dojo.py`, `metric/metric_dojo.py`).
+- `CardOrder(segments, examples, task)`, `CardSegment(game, rows int64
+  [n] on the device, chain, grouping, copies=None)` (copies on the rows'
+  device), `Groups(sizes)`, `Singletons()`, `StepDraws(host:
+  np.random.Generator, device: torch.Generator)`
+  (`src/dojos/resident/orders.py`). Losses read `CardOrder.task`;
+  contrastive styles also build their tasks from `segment.rows`
+  (`single_card_style.py`, `pair_objectives.py`).
+- `OrderComposer(assembler)` pads every segment to the run-wide
+  `chunk_width`, copies group ids host to device, and composes one
+  batch; `require_fills` keeps one batch shape per run, so one compiled
+  graph serves every step (`order_composition.py`).
+  `TrainingStep.take(...)` runs one step with no device read
+  (`src/training/resident/`, README).
+- Two kinds of scoring: dojo scoring (`scoring.py`, `SplitScorer`, draws
+  from `scoring_draws(run seed, dojo, split)`) runs each dojo's
+  `scoring_orders`; round scoring (`round_scoring.py`, the encoder
+  suite) and the final check compose device-row `CardSegment`s with no
+  mods.
+- `StageManager.record_step(dojo, examples)` and `set_candidates(...)`
+  decide a window and enter it in the same call; `_consulted` then
+  updates the current training window (`training_window`, "the one
+  place it is kept") and stages the upcoming one; `open_phase` decides
+  and enters the phase's first window; `RoundValidation` calls
+  `enter(validation_window)` per sweep cut, then
+  `enter(stage.training_window)` (`stage_manager.py`,
+  `round_validation.py`). `enter` moves slices; `move_to` changes a
+  dojo's resident ids.
+- The round schedule is drawn on the training thread
+  (`draw_round_schedule(..., _schedule_rng)`, `resident_trainer.py`)
+  and redrawn when a window changes; `step_attempts` counts per phase,
+  and a failed step is not retried (the next attempt is a new index).
+- `MetricDojo` draws candidates on the host, lays out only the prefix
+  that fits by precomputed per-example row bounds (`_row_bounds_of`),
+  and sorts kept ids by game; its labels are pinned on the host, its
+  example tables are plain numpy. Contrastive dojos draw an exact group
+  count per step (`groups_for(budget, k)`, `contrastive_dojo.py`). CSR
+  helpers exist (`contrastive/host_spans.py`,
+  `distinct_draws.padded_spans`).
+- Round scorers declare their fixed device bytes to the StageManager
+  (`fixed_bytes`, `round_scoring.py`).
+- `TransferStream` (`transfer_stream.py`): `InlineStream` for CPU runs
+  and tests; `SideStream.copying` waits for all queued compute first and
+  times each copy until round end. Built for slice moves, not per-step
+  copies.
+
+## Limits
+
+```python
+@dataclass(frozen=True)
+class StepLimits:
+    max_cards: int   # B_max: card rows per step; replaces TrainerSettings.budget
+    max_width: int   # W_max: slots per card
+    max_slots: int   # P_max: slots per step, as the reader sees them
+```
+
+The GPU always sees `[B_max, W_max]` buffers; a step that fills less
+carries padding (weight 0, absent cards). With this padded layout:
+
+- `P_max` must equal `B_max x W_max` (refused otherwise); it binds once
+  a packed layout or reader buckets exist (neither is in this plan).
+- `W_max` is the one source of the step width (one graph per run); it
+  replaces `OrderComposer.chunk_width`'s derivation from `C_max +
+  extra_slots`. The width clamp and its assembly check (below) keep
+  every card within it.
+- The cut is by card rows only, and a step's rows are bounded by the
+  drafter's own row bounds (below). The planner peeks `B_max //
+  min_rows_per_example` examples, so when examples carry more rows the
+  row cut drops the tail of the peek; those examples go back to the
+  cursor and lead the next step. The cut machinery is built
+  now so the packed layout only changes pricing.
+
+`packed_slots.md` (after this plan) replaces the padded layout with one
+packed list of `P_max` slots and makes `P_max` the one batch-size knob:
+examples up to a reserve, `ExpandFields` expansions into the reserve,
+then a top-up of examples. It removes `W_max` and the width clamp,
+keeps `B_max` as a card capacity, replaces `StepBuffers`' step part
+with packed arrays, and adds a VRAM probe step at assembly. Everything below is the padded
+first version.
+
+`W_max` is a config value, set from the "measure first" data read
+(`chunk_forest.md`) high enough that the clamp below is rare.
+
+**Width clamp.** A card whose stage-1 decisions would pass `W_max`
+loses its expansion choices (it stays at its base depth); no example is
+cut for width, so wide cards are not trained less. Clamped cards are
+counted per log window (`StepFill`), so a `W_max` set too low shows.
+Sound because no later stage-1 mod's added count depends on
+ExpandFields' choices (BorrowChunks draws its count alone;
+AbsentKeyFill counts a key present when it or a descendant is there,
+whatever the depth). The run is refused at assembly if a card at its
+chain's base depth plus the chain's maximum stage-1 additions (BorrowChunks' high plus the
+fill's key count) passes `W_max`.
+
+## The dojo / planner split
+
+A planned dojo's TRAIN step becomes four calls:
+
+1. The planner peeks the dojo's example cursor (below): the next
+   examples in use order, enough to reach `B_max` cards by the drafter's
+   row bounds.
+2. The planner prices them, keeps the longest prefix within the limits,
+   and runs stage 1 on the kept cards.
+3. The drafter writes its task data for the kept prefix into the bay's
+   task buffers.
+4. The cursor advances by the kept count. Examples peeked but not kept
+   come first on the next step, so no drawn example is thrown away and a
+   pass over the resident examples uses each one exactly once.
+
+A prefix never splits an example, and the dojo receives whole examples
+in cursor order. Each drafter states its `bounds` (`ExampleBounds`:
+`min_examples` and `max_examples`) once: 1 and None (as many as fit) for metric dojos; for
+a contrastive dojo, its group count G, set in config as fixed
+(`min_examples = max_examples = G`, today's behaviour and the default)
+or a minimum (`min_examples = G`, `max_examples = None`; the loss scale
+then varies per step). They reach the planner on the candidates
+(`Candidates.bounds`), and the planner's cut respects both (the padded
+cut here; `packed_slots.md`'s `SlotBudgetPolicy` later). The lower bound
+holds only when the peek returned at least `min_examples`: the last
+batch of a scoring pass may hold fewer (today's "the last one fewer",
+`ContrastiveDojo.scoring_orders`), and is admitted as it is. Under the padded layout an example's row count
+bounds its cost, so the check is exact and made at assembly; a packed
+layout would reopen it.
+
+### Planned dojos
+
+Every dojo satisfies `PlannedDojo`. It replaces `ResidentDojo`'s step
+interface (`train_order`, `scoring_orders`), which build step 2 deletes;
+the rest of `ResidentDojo` (what the StageManager reads: footprint,
+slices, moves) stays.
+
+```python
+class PlannedDojo(Protocol[TaskT, DrawT]):
+    def drafter(self) -> StepDrafter[DrawT]: ...
+    def task_buffers(self, limits: StepLimits) -> TaskBuffers: ...           # pinned host, one set per bay
+    def device_task_buffers(self, limits: StepLimits) -> DeviceTaskBuffers: ...  # two sets (ping-pong)
+    def device_task(self, host: TaskView, device: DeviceTaskBuffers) -> TaskT:
+        """On the compute stream: expand compact task data copied to the
+        device (contrastive [n, n] masks are derived here, never shipped)."""
+
+class StepDrafter(Protocol[DrawT]):
+    """A dojo's host half: holds only host data (numpy, pinned host
+    copies; never a device tensor, a head, or draws.device). Picklable."""
+    bounds: ExampleBounds         # per step; max == min for fixed G (the one source;
+                                  # cursors copy it onto Candidates.bounds)
+    min_rows_per_example: int     # >= 1; the planner peeks B_max // this many examples
+    max_rows_per_example: int     # for the assembly checks
+    def training_cursor(self, view: DrafterView, window: int) -> ExampleCursor[DrawT]:
+        """A new TRAIN cursor over a training window's resident view,
+        at pass 0. The cursor holds the view it was built over, so no
+        later view (a validation cut) changes it."""
+    def write_task(self, candidates: Candidates[DrawT], kept: int,
+                   into: TaskBuffers) -> TaskLengths: ...
+    def scoring_pass(self, view: DrafterView, split: Split, pass_examples: int,
+                     generator: np.random.Generator) -> ExampleCursor[DrawT]:
+        """One scoring pass over the split's resident examples: a fixed
+        permutation drawn once from generator, cut at pass_examples (the
+        whole pass's length, not a per-step bound); the
+        cursor ends with the pass."""
+```
+
+`TaskBuffers`, `TaskLengths`, `TaskView`, `DeviceTaskBuffers` and
+`DrafterView` are skeleton detail; a metric task needs only length
+fields for its variable id arrays.
+
+### Example cursors
+
+A dojo yields examples on request through a cursor; the planner pulls
+in blocks (one peek per step, never one call per card).
+
+```python
+@dataclass(frozen=True)
+class CursorState:
+    window: int        # the window number whose resident examples it walks
+    pass_index: int
+    position: int      # the next unused example in the pass's order
+
+class ExampleCursor(Protocol[DrawT]):
+    """A dojo's examples in use order: passes over the resident
+    examples, each pass a permutation seeded by (run seed, dojo, window,
+    pass index); the window number is run-wide, never reset at a
+    phase, so no two phases replay a permutation. An example's content (its rows, drawn positives, task
+    data) depends only on the cursor's seed and the example's place, so
+    re-peeking after a rewind gives the same examples."""
+    def peek(self, max_examples: int) -> Candidates[DrawT]:
+        """The next max_examples examples without advancing; a training
+        cursor crosses into the next pass, a scoring cursor returns fewer
+        at its end (none once ended)."""
+    def advance(self, used: int) -> None:
+        """Move past the first used examples of the last peek."""
+    def position(self) -> CursorState: ...
+    def rewind(self, state: CursorState) -> None: ...
+```
+
+A drafter keeps no current view: each cursor is built over the view it
+is given, so a validation sweep (a scoring pass over a cut's view)
+never touches a training cursor's view or position. `rewind` refuses a
+`CursorState` whose `window` is not the cursor's own.
+
+Per-example random content is drawn by place, vectorized (a
+counter-based draw keyed by pass and position, so a block is a fixed
+number of array operations); the draw function is skeleton detail.
+Training and dojo scoring use the same protocol.
+
+A cursor is the seam for several dojos per step: a budget split
+Strategy pulls from several cursors in a ratio (see "Not in this
+plan").
+
+The training thread keeps its own drafter instance (scoring and the
+inline runway use it); a thread or process runway holds another.
+Drafters keep no view; `Runway.send_views` builds the planner side's
+new training cursors, and scoring passes are given their view by the
+training thread.
+
+### Candidates
+
+```python
+@dataclass(frozen=True)
+class CandidateSegment:
+    """One game's candidate cards under one chain, example-major."""
+    game: GameId
+    rows: np.ndarray            # int64 [n], host; card snapshot rows
+    absent: np.ndarray          # bool [n]; Unknown or padding cards (skip stage 1)
+    example_offsets: np.ndarray # int64 [m + 1]; example i is rows[o[i]:o[i+1]] (may be empty)
+    group_sizes: np.ndarray     # int64 [g]; consecutive groups, none spans two examples
+    copies: np.ndarray | None   # float32 [n], each >= 1; None is all 1
+    chain_index: int            # index into the run's composed chain table
+
+@dataclass(frozen=True)
+class Candidates(Generic[DrawT]):
+    """A dojo's candidate examples for one step."""
+    segments: tuple[CandidateSegment, ...]
+    bounds: ExampleBounds       # the drafter's min_examples / max_examples
+    draw: DrawT                 # the drafter's own record of what it drew (opaque)
+
+@dataclass(frozen=True)
+class ExampleBounds:
+    min_examples: int           # >= 1
+    max_examples: int | None    # None: as many as fit; >= min_examples
+```
+
+Invariants, checked when `Candidates` is built: every segment has the
+same example count `m`; example i owns `rows[o[i]:o[i+1]]` in every
+segment (empty where it has no cards there); the cut follows example
+index across all segments, so the kept cards are a prefix of each
+segment.
+
+## The planner
+
+```python
+@dataclass(frozen=True)
+class PlannedChain:
+    """One chain-table entry's host forms (from its StagedChain)."""
+    size_mods: tuple[PlannedMod, ...]
+    pointer_mods: tuple[HostPointerMod, ...]
+    vector_selections: tuple[tuple[HostSelection, int], ...]  # each vector mod's selection
+                                                              # and its vector mod table index
+
+class StepPlanner:
+    def __init__(self, shapes: ForestShapes, chains: tuple[PlannedChain, ...],
+                 limits: StepLimits) -> None:
+        """chains: indexed like the run's chain table (host data only;
+        the training thread keeps only the vector mod table's
+        VectorEdits). Each host form carries the tables it reads (a
+        game's masked chunk ids, the descendant and ancestor tables),
+        built once against the run's mod context, as specs are today
+        (ChunkModContext); ForestShapes stays shape data only."""
+
+    def plan(self, candidates: Candidates[DrawT], seeds: np.random.SeedSequence,
+             into: StepBuffers) -> StepFill:
+        """Price, cut, and run stage 1 for one dojo's candidates (one
+        child generator spawned from seeds per host stage), writing
+        into a bay's step buffers (padding segment included). Host only;
+        a fixed number of array operations independent of B (no Python
+        loop over cards or examples)."""
+
+@dataclass(frozen=True)
+class ForestShapes:
+    """The run's X shape tables, host only, run-wide ids (chunk_forest.md)."""
+    card_roots: np.ndarray     # int32, per (game, card row): its root id; a chain's
+                               # base depth k starts each card at the root's frontier at k
+    card_fields: CsrIds        # (game, card row) -> its depth-1 ids (base depth 1, the common case)
+    card_leaves: CsrIds        # (game, card row) -> its leaf ids (base depth -1, AllLeaves)
+    frontier_sizes: np.ndarray # int32 [sum N + 1, D_max + 1]; [c, k] = size of c's frontier at depth k
+    children: CsrIds           # chunk id -> child chunk ids
+    chunk_key_ids: np.ndarray  # int32 [sum N + 1]
+    lending_rows: Mapping[GameId, np.ndarray]  # int64; rows BorrowChunks may lend from
+
+class StepBuffers:
+    """One bay's step part: fixed-shape arrays in one pinned block."""
+    chunk_ids: np.ndarray      # int32 [B_max, W_max]; run-wide ids, shared pad where empty
+    weights: np.ndarray        # float32 [B_max, W_max]; after stage 2
+    vector_selections: np.ndarray  # bool [V, B_max, W_max]; stage-3 selections ("Stages 2 and 3")
+    rows: np.ndarray           # int64 [B_max]; card snapshot rows (pad where absent)
+    copies: np.ndarray         # float32 [B_max]
+    group_ids: np.ndarray      # int32 [B_max]; the step's grouping (one source)
+    absent: np.ndarray         # bool [B_max]
+    segment_bounds: np.ndarray # int64 [S_max + 1]; segment s is rows [b[s], b[s+1])
+    segment_games: np.ndarray  # int16 [S_max]
+    segment_chains: np.ndarray # int32 [S_max]; chain table index
+    segment_count: np.ndarray  # int32 [1]
+```
+
+Key ids are not stored: they are `chunk_key_ids[chunk_ids]`. `CsrIds` and `StepFill` (cards, slots,
+examples kept and drawn, cards clamped) are skeleton detail.
+
+**Stage 1 on the host.** A size-changing mod's host form runs for real,
+on host chunk-id arrays, and the size falls out; nothing is simulated or
+tabulated per card x mod. Each is a two-step Strategy, called by the
+planner in chain order:
+
+```python
+@dataclass(frozen=True)
+class HostCardChunks:
+    """Each card's current chunk ids, host CSR, run-wide ids."""
+    offsets: np.ndarray        # int64 [cards + 1]
+    chunk_ids: np.ndarray      # int32 [total]
+    games: np.ndarray          # int16 [cards]
+    absent: np.ndarray         # bool [cards]
+
+class PlannedMod(Protocol):
+    """A size-changing mod's host form (chunk_forest.md, SizeMod.planned)."""
+    def decided(self, cards: HostCardChunks, previous: ModDecisions | None,
+                shapes: ForestShapes, generator: np.random.Generator) -> ModDecisions:
+        """Draw this mod's choices for every candidate card, given the
+        earlier mods' decisions. Cheap: table lookups, no ids written."""
+    def written(self, cards: HostCardChunks, decisions: ModDecisions,
+                kept: np.ndarray, expanded: np.ndarray) -> HostCardChunks:
+        """cards (the previous mod's written output) with this mod's
+        choices applied, for the kept cards only (kept: bool [cards]).
+        expanded: bool [cards], the cards whose ExpandFields choices
+        survived the width clamp (and, under packed_slots.md, admission);
+        ExpandFields writes its choices only for those, every other mod
+        ignores it."""
+
+class ModDecisions(Protocol):
+    sizes: np.ndarray          # int64 [cards]; each card's slot count after this mod,
+                               # with every expansion decided so far counted
+    expansion: np.ndarray      # int64 [cards]; slots this mod's expansions add (0 but for ExpandFields)
+    def keys_present(self) -> KeyPresence: ...  # for the next mod's decided
+```
+
+The planner decides every stage-1 mod in turn, applies the width clamp,
+sums sizes per example, cuts, then calls `written` in chain order on
+the kept cards. Sizes come from per-chunk tables shared by every card
+holding the chunk: ExpandFields reads `frontier_sizes[chunk, depth]`,
+BorrowChunks adds its drawn count, AbsentKeyFill adds the fixed keys
+missing after earlier mods. Absent cards skip stage 1. A composed chain
+holds at most one ExpandFields (`composed_chain_of`, chunk_forest.md),
+since a second could not decide before the first has written.
+`KeyPresence` is skeleton detail.
+
+Pricing is sound only if each mod's `written` produces exactly the
+sizes its `decided` priced, less the expansions the planner refused.
+After the clamp (and admission) the planner computes each card's
+refund, `ExpandFields' expansion x ~expanded`, and expects every mod
+from ExpandFields on to write `decisions.sizes - refund` (no later
+stage-1 mod's count depends on ExpandFields' choices, "Width clamp");
+it checks `written` output sizes against that (one array comparison per
+mod, refused on mismatch).
+Every mod decides before any mod writes, so a mod decides only on ids
+known at its turn: ExpandFields expands only the ids a card holds when
+it decides (its base-depth pointers and fills decided before it), never
+chunks a BorrowChunks earlier in the chain will lend, since only their
+count exists then.
+
+## Stages 2 and 3 on the host
+
+After stage 1 and the cut, the planner runs stage 2 and draws the
+stage-3 selections, in numpy. The device keeps only what needs vectors:
+the gather and the vector edits.
+
+```
+planner (host):  stage 1 (decided) -> cut -> stage 1 (written)
+                 -> stage 2 (pointer mods) -> stage-3 selections
+device:          copy -> gather X[chunk_ids] -> vector edits on the selected slots -> model
+```
+
+`HostCardChunks` gains `weights float32 [total]` (stage 1 writes 1).
+Stage-2 mods have a host form:
+
+```python
+class HostPointerMod(Protocol):
+    """A stage-2 mod's host form (chunk_forest.md, PointerMod.planned):
+    edits ids and weights, keeps each card's slot count."""
+    draws_randomly: bool
+    def applied_to(self, cards: HostCardChunks, shapes: ForestShapes,
+                   generator: np.random.Generator) -> HostCardChunks: ...
+
+class HostSelection(Protocol):
+    """Which real slots (weight > 0) an edit touches, on the host: rate,
+    count, key groups (deck key groups included), fixed keys; key
+    selections widened to subtrees (chunk_forest.md, "Subtree masking")."""
+    draws_randomly: bool
+    def chosen(self, cards: HostCardChunks, shapes: ForestShapes,
+               generator: np.random.Generator) -> np.ndarray: ...  # bool [total]
+```
+
+The planner runs each segment's stage-2 mods on that segment's cards (a
+loop over segments, never over cards or examples). Host forms exist for
+`MaskEdit`, `DropEdit`, `ShuffleChunks` and subtree masking. Each
+selection exists once, here; build step 2 deletes the torch selections
+and pointer mods.
+
+**Stage 3: selected on the host, edited on the device.** The run's
+**vector mod table** holds one entry per distinct vector edit spec
+(equal specs, whatever their selection, are one entry; `V` entries); a
+chain listing the same edit spec twice gets a second entry. Each
+segment's selections for an entry are written into that entry's mask
+(segments own disjoint slots, so masks never collide). The device
+applies the table in one fixed run order, each edit over the whole
+batch under its mask; a slot of a segment whose chain does not hold an
+edit is never selected for it. So the order of vector mods within a
+chain is not kept (consistent with "no order within a stage",
+`chunk_forest.md`).
+
+```python
+class VectorEdit(Protocol):
+    """A stage-3 edit's device form (chunk_forest.md, VectorMod.device_edit):
+    elementwise on the selected slots."""
+    def edited(self, batch: ChunkBatch, selected: torch.Tensor,
+               generator: torch.Generator) -> ChunkBatch:
+        """selected: bool, the batch's slot shape. Value draws (noise,
+        dim factors) come from the caller's device generator (the
+        trainer's in training, scoring_draws' in scoring) at fixed
+        shape. Key statistics (KeyMeanBlend, KeyScaledNoise) are indexed
+        by the slots' run-wide key ids, so no game is passed."""
+```
+
+Every stage keeps the mod rules: a new value returned, draws only from
+the caller's generator, no device read.
+
+## From a ready plan to the device
+
+```python
+@dataclass(frozen=True)
+class PlannedStep:
+    """A ready bay, as the training thread takes it."""
+    request: StepRequest
+    fill: StepFill             # examples kept, for record_step
+    step: StepBuffers
+    task: TaskView
+    def release(self) -> None: ...   # hand the bay back (after its copy event)
+```
+
+The training thread, per planned step:
+
+1. `runway.take(step)` returns the `PlannedStep`.
+2. On a dedicated `StepCopyStream`: wait on the target device buffer
+   set's `released` event (on the GPU, not the host), then copy the
+   bay's step and task buffers into that set (two sets, ping-pong; one
+   pair per dojo for task buffers), non-blocking from pinned memory,
+   and record `copied`.
+3. On the compute stream: wait on `copied`; `device_task` derives the
+   task from the dojo's task buffers; the step's device views (segments
+   from the segment arrays, rows, copies and group ids from the step
+   buffers) replace `CardOrder` for the losses and styles.
+4. `OrderComposer`, now the device stage: one gather per step
+   (`X[chunk_ids]`, key ids `chunk_key_ids[chunk_ids]`), then the vector
+   mod table's edits under their masks; it returns `ComposedBatch` as
+   today. The loss, backward and optimizer step follow; after the last
+   kernel of `TrainingStep.take`, record the buffer set's `released`
+   event. Nothing keeps the task or step views past the step.
+5. `release()` in a `finally`, so a failed copy or `device_task` never
+   strands a bay in flight.
+
+Vector edits' value draws come from the trainer's device generator.
+
+Device buffers: two step sets at `[B_max, W_max]` and two task sets per
+dojo, allocated at run start and declared to the StageManager
+as fixed bytes (as round scorers declare theirs).
+
+## One path
+
+Every dojo, metric and contrastive, is a `PlannedDojo`; so are round
+scoring and the final check. Build step 2 deletes the old path in the
+development branch, so the merge carries one path:
+`ResidentDojo.train_order` / `scoring_orders`, `CardOrder`'s device
+rows, `OrderComposer`'s device-row entry, `CardAssembler`'s mod loop,
+the torch selections and pointer mods, and the contrastive dojos'
+device draws (`draws.device`; "Contrastive drafters").
+
+- **Round scoring and the final check** plan through the planner
+  without a dojo or a loss. Each scored game's card list becomes a
+  cursor:
+
+  ```python
+  class FixedCardsCursor(ExampleCursor[None]):
+      """Single cards of one game in the given order (identity, no
+      permutation), each its own example, under one chain; ends after
+      the last card. Bounds (1, None)."""
+      def __init__(self, game: GameId, rows: np.ndarray, chain_index: int) -> None: ...
+  ```
+
+  Round scoring builds one per `GameScoringSet.scored_rows` with the
+  chain table's empty chain, at the run's canonical base depth (any
+  depth, -1 included), calls `plan` synchronously, as dojo scoring does,
+  and declares its fixed device bytes as today (`fixed_bytes`). The
+  final check runs offline over a checkpoint entry's own X
+  (`ChunkTables.build_for_model`, games the model never saw included),
+  so each entry builds its own `ForestShapes` and `StepPlanner` over
+  that X, with one empty chain and the final check's own `StepLimits`
+  (from its config, beside its other controls).
+- **`embed(cards)`** stays the one separate input path: its cards are
+  not in X. It builds each card's frontier at the canonical depth from
+  its tree on the host and encodes the texts (`chunk_forest.md`, "Base
+  depth").
+- **Several dojos per step** need every dojo behind the planner; this
+  is what keeps that extension a matter of new requests and routing,
+  not a second path ("Not in this plan").
+
+Every dojo gets a new random stream and, for metric dojos, a new card
+order within a step (kept ids are no longer sorted by game). Runs are
+reproducible under a seed, not draw-for-draw comparable with runs from
+before the branch.
+
+## Dojo scoring
+
+Dojo scoring of a planned dojo calls the planner synchronously, on the
+training thread, outside the runway, with its own inline buffers. Per
+scoring pass, `scoring_draws(run seed, dojo, split)`'s host generator
+draws the pass's permutation (`StepDrafter.scoring_pass`), and each
+batch's `seeds` are `SeedSequence((run seed, stable hash of dojo,
+split, batch index))`, from which `plan` spawns both host children
+(stage 1, and stage 2 with the stage-3 selections). Vector-edit value
+draws in scoring come from `scoring_draws`' device generator, never the
+trainer's, so scores do not depend on training state (a contrastive
+variant chain such as `jittered` is a task chain, so its dim, blend
+and noise run in scoring). Its chain is the task chain only; its
+stages run on the host like training's. A validation sweep's `enter` of a cut gives the cut's
+view to `scoring_pass`, so a pass scores the resident cut; the training
+cursors are not touched.
+
+## Contrastive drafters
+
+Contrastive dojos draw on the device today (`draws.device`) in
+`split_tensors.py` (`drawn`, `drawn_positions`), `distinct_draws.py`,
+the positive sources (`deck_positives.py`, `self_pair_positives.py`,
+`teacher_neighbour_positives.py`, `positive_source.py`) and the styles
+(`single_card_style.py`, `pooled_units_style.py`, `odd_one_out_style.py`
+via `contrastive_style.py` / `contrastive_dojo.py`). Each becomes a
+drafter:
+
+- **Draws on the host, keyed by place** (the cursor's rule): a positive
+  source's `draw` returns a host `BlockDraw` (numpy `[G, k]` rows, with
+  optional weights). The device draws get numpy forms:
+  `distinct_positions` (Floyd, vectorized), `weighted_distinct_columns`
+  (exponential keys, `argpartition` for the top k), `row_shuffles`,
+  `padded_spans` (beside the existing `host_spans.py`).
+- **Tables on the host.** The sources' own tables already have pinned
+  host copies (`SplitTensors`); the deck positives read host copies of
+  the shared deck tables and keep weights. Whether deck tables then
+  still need device residency (the StageManager's windows) is open; the
+  draws no longer do.
+- **Task data compact, expanded on the device** (`device_task`):
+  positive layouts (`CLIQUE`, `STAR`) and the `[n, n]` masks are derived
+  from group ids and the layout; odd one out's membership
+  (`holds(example_ids, rows)`) is computed on the host and shipped as a
+  small boolean mask; teacher targets are gathered on the device from
+  shipped row indices into the per-card target table.
+
+Acceptance, before the device draws are deleted: distribution tests per
+draw (uniform k-subsets, weighted draws without replacement in
+proportion, star layouts), and equal losses given identical rows.
+
+## Timing
+
+Constraints: host only; on average below the GPU step time minus the
+training thread's own host time; target under about 1 ms per step for
+the whole planned step, the cursor peek and task writing
+included; a fixed number of array operations per step, independent of
+B; no per-step allocation of pinned or device buffers (bays and device
+sets are allocated at run start). Host scratch arrays are allowed:
+stage-1 and stage-2 host forms return new `HostCardChunks`, since mods
+never mutate their input. Profiled on real forest shapes.
+
+The GIL: numpy calls at this size are microseconds and rarely release
+it, so the thread runway lowers the interpreter's switch interval
+(logged); otherwise the planner can hold back the training thread's
+kernel launches. Logged per log window: steps the training thread
+waited for a plan ("planner starved"), mean ready plans, and the
+training thread's host time per step (GIL contention shows here),
+beside the run's hardware utilization numbers.
+
+## Runway
+
+Plans are made ahead of the GPU and wait in a runway, a ring of pinned
+host **bays**. A bay holds one step: its `StepBuffers` and the
+scheduled dojo's `TaskBuffers`.
+
+```python
+@dataclass(frozen=True)
+class StepRequest:
+    phase_index: int
+    step: int                   # the step_attempts index the step will be taken at
+    dojo: str
+    window: int
+
+class Runway(Protocol):
+    def request(self, request: StepRequest) -> None: ...
+    def take(self, step: int) -> PlannedStep:
+        """Block until the bay for step is ready; re-raise its planner
+        exception if it has one."""
+    def cancel_pending(self) -> None:
+        """Cancel every outstanding request; return once the planner is
+        idle (no bay filling, no drafter mid-draw)."""
+    def send_views(self, views: Mapping[str, DrafterView], window: int) -> None:
+        """Replace every planned dojo's training cursor with
+        training_cursor(view, window) (planner idle)."""
+    def stop(self) -> None: ...
+```
+
+- **Allocation.** `planner_runway + 1` bays (the runway plus one in
+  flight), each one pinned block holding its step buffers and one task
+  buffer set per planned dojo, allocated at run start, never per step.
+- **Bay states (a small finite state machine):** free -> filling ->
+  ready -> in flight -> free once its `copied` event has completed. The
+  planner thread queries in-flight bays' events itself (non-blocking,
+  safe from any thread) whenever it needs a free bay, and its wait also
+  wakes on `release`, cancel and stop; so neither thread waits on the
+  other to poll. A bay found stale is dropped: ready -> free at once;
+  in flight -> dropped -> free after its event.
+- **Thread or process behind one interface.** An inline implementation
+  (plans on request, synchronously; CPU runs and tests, as
+  `InlineStream`), then a thread implementation. Requests in, plans out,
+  drafters picklable, the planner holding host forms only: a process
+  implementation (bays in shared pinned memory) can sit behind the same
+  interface if profiling shows GIL contention. Several planner threads
+  are an escape valve, not built in v1.
+- **Determinism.** Examples come from the cursors, keyed by place.
+  Each request's mod generators are spawned from `SeedSequence((run
+  seed, phase index, step))`: one child for stage 1 (decisions and
+  admission priorities), one for stage 2 and the stage-3 selections, so
+  the number of examples peeked never shifts a mod draw. Value draws of
+  vector edits stay on the trainer's device generator. Because a step starts where the previous step's kept count left
+  the cursor, planning is strictly in step order (one planner, as
+  today); a plan depends on the steps taken before it, never on runway
+  length or timing.
+- **Cursor rewind.** Each bay records its dojo's `CursorState` before
+  its peek. `cancel_pending` rewinds each cursor to the state recorded
+  by the earliest cancelled bay (the state after the last step taken),
+  so cancelled steps' examples are used again, by the same replanned
+  steps. A step taken and then failed keeps its examples used (a failed
+  step is not retried, as today).
+- **Errors and stopping.** A planner exception is kept with its
+  request; it is re-raised when that step is taken, and discarded if
+  the request was cancelled. A planner exception during
+  `cancel_pending` still releases the wait. A stop event ends the
+  planner at the safe-halt points (STOP file, phase end).
+- **Configurable.** `planner_runway` in the trainer settings (default
+  2).
+
+### Window changes and stale plans
+
+Each request carries the **window number**: a run-wide counter the
+training thread keeps (never reset at a phase), one more on every
+training window it enters (including the one `open_phase` enters). Validation sweeps run with the runway
+flushed and do not count.
+
+Moving slices while the planner draws would hand it torn resident ids,
+so deciding a training window is split from entering it (a StageManager
+contract change): `record_step` and `set_candidates` return the
+`TrainingWindow` they decided without entering it; a new
+`enter_training(window)` enters it, updates the current training window
+and stages the upcoming one (what `_consulted` does after `enter`
+today). `enter` stays for validation sweeps. `open_phase` keeps
+deciding and entering in one call (the runway is idle at phase start).
+
+On a decided window the training thread:
+
+1. `runway.cancel_pending()` (the planner is idle);
+2. `StageManager.enter_training(window)`; on an exception the counter
+   does not move;
+3. window number + 1; `runway.send_views(...)` with the new resident
+   views and window number (each planned dojo gets a new training
+   cursor, `training_cursor(view, window)`, at pass 0); the schedule is
+   redrawn;
+4. requests restart from the next step to be taken, with the same
+   `(phase index, step)` seeds, so cancelling never costs
+   reproducibility.
+
+Flushes without a window change (round end, scoring, phase end) rewind
+the cursors instead (`cancel_pending`), so the next round starts at the
+first unused example.
+
+After `open_phase`, the same steps 3 and 4. Round end (quarantine
+included), scoring and phase end flush the runway the same way, and
+planning restarts with the next round's requests.
+
+## Not in this plan
+
+- **Several dojos per step.** Important and the next increment after
+  this line of plans (`batch_routing_vision.md`, V1: each dojo a
+  contiguous slice of one batch; a budget split such as decks first,
+  then single-card metrics, then misfits). Here one request is one dojo
+  filling the whole step; `Candidates` and the segment arrays already
+  carry several segments, and a budget split pulls from several
+  example cursors, so the split changes how requests share the limits,
+  not the step's shape. Its first slice: a **misfit filler**, a dojo
+  that takes the slots the main dojo left (cards rare or absent in decks,
+  embedded as singles and used by contrastive dojos as extra
+  negatives). It needs no fair sharing, only "the rest". With cursors
+  and the top-up pass (`packed_slots.md`) the leftover is small unless
+  `B_max` binds first, so the filler matters most for steps of many
+  narrow cards.
+- **The packed layout and a binding `P_max`:** `packed_slots.md`, which
+  also removes `W_max` and adds the VRAM probe.
+
+Extension points for several dojos per step, all additions to this
+plan's contracts:
+
+1. A request naming several dojos, and a budget-split Strategy that
+   divides the limits among their cursors.
+2. A **route table** for one embedding serving several dojos (a card in
+   a deck also feeding a single-card metric dojo and a contrastive
+   dojo): per dojo, the step positions its loss reads, shipped as task
+   data; the step's loss a weighted sum over its dojos; `record_step`
+   once per dojo.
+3. **Mod placement for picky dojos:** chains chosen per card rather
+   than per segment (split segments, or a per-card chain index), so the
+   planner can place a masked-field dojo's mask on cards inside a deck.
+   Stage 2 on the host makes this possible: the planner sees every
+   pointer before anything ships.
+
+## Build order (after `chunk_forest.md` steps 1-2)
+
+1. StageManager decide/enter split (`enter_training`;
+   behaviour-preserving on its own).
+2. **The one path**, synchronous with the inline runway: run-wide
+   chunk ids (`chunk_forest.md`, "Run-wide chunk ids"; one run-wide
+   table and host `ForestShapes`, built here rather than adapted into
+   the device code it deletes); cursors,
+   `PlannedDojo` and a drafter for every dojo (metric first, then each
+   contrastive source and style), `FixedCardsDrafter` for round scoring
+   and the final check; host stage 1 with ExpandFields, base depth -1;
+   host stage 2 with subtree masking; stage-3 selections and the
+   device vector edits; the synchronous dojo-scoring path; then delete
+   the old path. Acceptance: distribution tests for every host draw
+   against its device form, run before the deletion (numpy and torch
+   draws differ); exact equality for draw-free chains (AbsentKeyFill,
+   fixed-key `MaskEdit`; subtree masking at base depth 1 equals today's
+   mask); round-scoring scores of a base-depth-1 checkpoint unchanged
+   (float tolerance). The skeleton may carve this into slices; the old
+   path is deleted at its end.
+3. Threaded runway, `StepCopyStream`, window number, cancelling and
+   cursor rewind.
+
+Then `packed_slots.md`.
+
+## Later: graph capture (not in this plan's build)
+
+Fixed step shapes are the precondition for replaying each step as a
+captured CUDA (HIP) graph; nothing in v2 captures one yet. From
+`plans/archive/graphed_steps.md` (spikes A1-A3, 2026-11-19, on the
+prototype's pre-chunk step; scripts were in a scratchpad, now gone):
+
+- **Value is batch-size bound, so re-measure first.** The step was
+  host-bound (~20-30 us host time per op, ~120-150 ops). Graph replay
+  paid ~1.6x at B = 512, ~1.2x at B = 1,024 (3.35 -> 2.77 ms/step with
+  the GPU-side savings) and nothing at B >= 2,048. The chunk reader adds
+  GPU work per step, so measure the gain on the real step once the
+  planner runs, before building anything.
+- **Everything captured**: `multinomial`, Gumbel `topk`, the KL loss,
+  `clip_grad_norm_`, and `AdamW(fused=True, capturable=True)` with the
+  learning rate as a device tensor written in place. v2's AdamW is
+  fused but not capturable, and its lr is a Python float.
+- **Reset the generator with `manual_seed`**, never by restoring a
+  cloned state (`graphsafe_set_state` gave different batches). With
+  `manual_seed`, graph and eager runs were bitwise equal (1,000 losses,
+  final weights, tallies), so an equivalence test can demand equality.
+- **Lifecycle that worked**: a few warm-up steps per graph at lr scale 0
+  on a side stream (weights bitwise unchanged), capture, then replay in
+  any order with eager scoring and tally reads between replays; reset
+  the AdamW step count after warm-up.
+- **One shared memory pool for all graphs.** Separate pools cost ~42 MiB
+  each at B = 512 (growing with B^2); shared, the pool is one graph's
+  worth. Capture took 4-16 ms per graph.
+- Keep `step.mode` (graph or eager) a run-config choice.
+
+## Open
+
+- If profiling shows the host stage 2 too slow for the runway, pointer
+  mods move to the device in a packed torch form behind the
+  `HostPointerMod` seam (one implementation either way, never both).
