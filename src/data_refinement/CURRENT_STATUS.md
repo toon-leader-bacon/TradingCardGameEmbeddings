@@ -3,8 +3,9 @@
 A snapshot (2026-10-02, `main` at `ef95fae`) of what each
 `data_retrieval` source has in `data_refinement` and the dojo catalog.
 Update a row when its status changes. Bugs and chores live in each
-container's own `TODO.md`. The prioritized pre-training work list is
-`plans/pre_training_data.md` (local only; `plans/` is gitignored).
+container's own `TODO.md`. The pre-training work list was
+`plans/archive/pre_training_data.md` (local only; archived 2026-12-18,
+its open items moved to the containers' `TODO.md` files).
 
 Legend: ✅ exists · ❌ missing · 🟥 brainstorm only · 🟨 partial ·
 🟩 complete or mature. "Keys" counts `dojo_catalog.py` entries, which
@@ -103,7 +104,7 @@ Cross-source:
 
 ## Open work, in priority order
 
-The detail is in `plans/pre_training_data.md`. In short:
+The detail is in `plans/archive/pre_training_data.md`. In short:
 
 1. **Code fixes before any rebuild:** done 2026-10-02. Binder ingestion
    seeds the Unknown sentinel, `play_gwent` no longer writes `gwent.db`,

@@ -85,3 +85,13 @@ little over whitened mean pooling for deck signal, though unwhitened
   ~9.2 GiB; 512 tokens needs gradient checkpointing past bs 16), gradient
   checkpointing, the fp16 GradScaler on the real LM, and watching for
   Windows silently spilling VRAM into system RAM.
+
+- [ ] **Tiered feature serving returns if X outgrows VRAM.** Resident v2
+  keeps all of X on the device and uses `feature_cache/` only to persist
+  frozen-stage outputs while X and the chunk tables are built. The
+  VRAM/RAM/disk tiers, prefetch and slot policies matter again once the
+  corpus no longer fits; ideas for then, from the archived
+  `plans/archive/frozen_feature_cache.md` (v1.4): train-from-cache parity
+  against an uncached run, a fixed pool of K augmentations per card, and
+  locality-aware sampling (N decks or one game's cards per episode, sized
+  to the cache; prior art GNS, ClusterGCN).

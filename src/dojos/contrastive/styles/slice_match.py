@@ -1,4 +1,4 @@
-"""Slice match style (plans/multi_card_contrastive_dojos.md, B).
+"""Slice match style (src/dojos/README.md, contrastive).
 
 The same batches as cross-slice card match (DeckSlicesPairConstructor),
 but each slice is averaged into one vector after attention, and the

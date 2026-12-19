@@ -237,7 +237,7 @@ per-deck offsets.
 - The GPU-resident redesign was planned on 2026-10-29: CSR deck arrays,
   the pooled feature table on the GPU, randint/gather sampling, masks
   on the GPU. On 2026-11-01 it was folded into
-  `plans/teacher_student_training.md` as a deferred item, "multi-card
+  `plans/archive/teacher_student_training.md` as a deferred item, "multi-card
   training on frozen student vectors, GPU-resident". It was never built
   for single-card training.
 - The tiered feature cache (VRAM/RAM/SQLite + prefetch) is meant for
@@ -378,7 +378,7 @@ TRAIN cards and TRAIN decks only, with all TEST and evaluation data
 excluded. For now the resident trainer logs a loud warning instead of
 refusing (plans/resident_training.md). To discuss with the principal
 investigator: refuse by default, keep as an experiment option, or drop
-the option (plans/teacher_student_training.md lists it as one of three
+the option (plans/archive/teacher_student_training.md lists it as one of three
 leakage designs).
 
 ## 17. Small games: duplicate draws turn true positives into negatives — **done**

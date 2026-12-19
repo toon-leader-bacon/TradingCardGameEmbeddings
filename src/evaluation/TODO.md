@@ -58,6 +58,13 @@ docstring.
   add deck AUC on the per-game view (e.g. `<encoder>.game_centered/`). Not
   the game-label analyses: per-game centering erases what separates games.
   Waits on the dojo refactor, since that script builds dojos.
+- **Share the bootstrap in `paired_deck_comparison.py`.** Its
+  `_summarize` and `_add_interval` copy `../bootstrap_intervals.py`:
+  - the per-game resampling is `bootstrap_means`;
+  - the 2.5/97.5 percentiles are `percentile_interval`.
+
+  Call those two instead, keep the `_lo95` / `_hi95` keys, and check
+  that `compare_deck_aucs` gives the same intervals for the same seed.
 
 ## run_evaluation.py: held-out dojos, cards and games
 

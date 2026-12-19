@@ -1,4 +1,4 @@
-"""Cross-slice card match style (plans/multi_card_contrastive_dojos.md, A).
+"""Cross-slice card match style (src/dojos/README.md, contrastive).
 
 Per deck, two disjoint slices (DeckSlicesPairConstructor); each slice
 attends within itself. A card's positives are the other slice's cards, its

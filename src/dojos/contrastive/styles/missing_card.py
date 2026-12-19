@@ -40,7 +40,7 @@ _logger = logging.getLogger(__name__)
 
 class MissingCardPairConstructor:
     """Concrete ContrastivePairConstructor for the missing-card style
-    (plans/multi_card_contrastive_dojos.md, style D).
+    (src/dojos/README.md, contrastive).
 
     Per deck: pick one card, then a slice of slice_size other cards with
     every copy of the picked card removed. Both become multi-card items,
@@ -152,8 +152,8 @@ class _ContextCardPair:
 
 class MissingCardInfoNCELoss:
     """Concrete ContrastiveLoss for the missing-card style
-    (MissingCardPairConstructor; plans/multi_card_contrastive_dojos.md,
-    style D). CLIP-style symmetric InfoNCE between context slices and
+    (MissingCardPairConstructor; src/dojos/README.md, contrastive).
+    CLIP-style symmetric InfoNCE between context slices and
     lone cards:
 
                    card_A   card_B
@@ -342,7 +342,7 @@ def _missing_cards(
 class MissingCardStyle:
     """The missing-card style: a deck slice must pick out, among the
     batch's lone cards, the card held out of it (and each lone card its
-    slice). See plans/multi_card_contrastive_dojos.md, style D.
+    slice). See src/dojos/README.md, contrastive.
 
     slice_size: cards in each context slice (>= 2); a deck then costs
         slice_size + 1 cards of the batch budget. Padding overhead: the

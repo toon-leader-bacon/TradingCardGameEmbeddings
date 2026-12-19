@@ -92,3 +92,37 @@
     too hard a task early on (the model may learn formatting before card
     content); maybe pair it with passing raw tokens, not just the pooled
     vector, into the card embedding model.
+
+## From archived plans (2026-12-18)
+
+- **17lands slices.** A suite of per-slice dojos (per format, per set)
+  and run-config selection of slices; then catalog keys for those dojos.
+  Also set-level holdout as a split policy, grouping on the `set` column
+  that row-stream slice files carry (count-table slices would need one
+  slice per held-out set).
+- **`DECK_MOD_GROUPS` entries** for new deck dojos as they land (the
+  17lands slice dojos above, the StS2 per-floor picks).
+- **Per-dojo mask tables (optional).** A mask dojo whose target is also a
+  row of its game's mask table counts a no-op re-mask as a change
+  (`gwent_one.faction_mask`, `spire_codex.color_mask`). Tally only, not
+  training.
+- **`MultiplayerPlacementMetric` has no dojo.** A placement dojo needs a
+  ranking cell, so it may not be worth it.
+- **Contrastive style ideas** (all six styles are built; candidate arms
+  once the style comparison in `experiments/TODO.md` shows which help):
+  - Missing card with k missing cards (multi-positive, SupCon-style).
+  - Hard negatives for missing card and odd one out: candidates from
+    decks of the same archetype or color, not random decks.
+  - A swap detector: two slices of one deck, one with a card replaced;
+    tell which is original.
+  - **Copy counts.** No style asks how many copies a deck runs: missing
+    card removes every copy, and the odd-one-out intruder is never a card
+    the host deck holds. Count quality is a claim about winning, so it
+    belongs to outcome-labelled full-deck dojos (17lands deck win rate,
+    StS2 run outcomes, isotropic `copies_bought_distribution`). Softmax
+    attention and mean pooling are proportion-sensitive more than
+    count-sensitive (a count-aware or sum-pooled deck head is its own
+    architecture experiment). Variants: *missing card, keep the other
+    copies* (worth an arm: a flag on `MissingCardStyle`; risks a
+    copy-matching shortcut); *odd one out, extra copy* (probably skip:
+    weak labels unless a per-game typical count is defined).

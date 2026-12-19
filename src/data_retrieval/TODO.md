@@ -3,11 +3,10 @@
 ## Pokemon
 
 Player-made decklist sources, surveyed 2026-10-28 (the full write-up is
-in `plans/pokemon_deck_sources.md`, local only). The first,
+in `plans/archive/pokemon_deck_sources.md`, local only). The first,
 the Limitless play API, is built (`limitless_play/`) and was
 downloading when this was written: ~17k tournaments, ~93k decklists
-from the first ~1.8k. `plans/pre_training_data.md` still lists Pokemon decks
-as "nothing more planned" and needs updating.
+from the first ~1.8k.
 
 - [ ] **Limitless play API key.** Check on the API key application
   (https://play.limitlesstcg.com/account/settings/api). A key lifts the
@@ -47,7 +46,7 @@ Considered and rejected:
 ## Hearthstone
 
 Player-made decklist sources, surveyed 2026-10-28 (full write-up:
-`plans/hearthstone_deck_sources.md`, local only). The first,
+`plans/archive/hearthstone_deck_sources.md`, local only). The first,
 HearthstoneTopDecks (~119k deck pages), is built
 (`hearthstonetopdecks/`). Sources that publish deck codes match the
 binder exactly by dbfId; name-only sources need name matching.

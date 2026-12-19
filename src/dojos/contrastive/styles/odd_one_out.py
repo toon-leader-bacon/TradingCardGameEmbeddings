@@ -1,4 +1,4 @@
-"""Odd-one-out style (plans/multi_card_contrastive_dojos.md, E).
+"""Odd-one-out style (src/dojos/README.md, contrastive).
 
 Per deck, a slice with one card from another deck in the batch swapped
 in. The slice attends within itself; each card is scored by how well it

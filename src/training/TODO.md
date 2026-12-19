@@ -7,6 +7,13 @@ install) is in `Notes.md`.
 
 ## Data and dojo readiness
 
+- [ ] **Final gate before heavy training** (from the archived
+  pre-training data plan): regenerate `docs/metric_dojo_inventory.csv`
+  (`scripts/report_metric_dojo_inventory.py`); delete stale split files
+  for every rebuilt key; `run_training.py --check` over every catalog key
+  (last done 2026-10-01, before the 10-08 regen); update
+  `src/data_refinement/CURRENT_STATUS.md`. The regression label
+  spot-check is under "Outlier regression labels" below.
 - [ ] **Build a real inventory.** The code half is done:
   `scripts/report_metric_dojo_inventory.py` regenerates
   `docs/metric_dojo_inventory.csv` (every metric class, its output path,

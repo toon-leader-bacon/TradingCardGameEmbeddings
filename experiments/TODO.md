@@ -29,7 +29,7 @@ this list is about runs and comparisons.
   halted). Its follow-ups are under "From model_by_diet_r2" below.
 - [ ] **2. Contrastive styles against each other.** Single-card,
   cross-slice card match, slice match, missing card, odd one out
-  (`plans/multi_card_contrastive_dojos.md`). Card in contexts is not an
+  (`src/dojos/README.md`, contrastive; more style ideas in `src/dojos/TODO.md`). Card in contexts is not an
   arm: it is an evaluation probe (`src/evaluation/TODO.md`).
 - [ ] **3. Unfrozen ModernBERT.** Repeat the useful arms of series 1 with
   the language model trainable; needs VRAM measurement and likely
@@ -154,7 +154,7 @@ Proposed experiments:
   Instead of a fresh random seed for noise mods (key shuffle, random key
   mask) on every draw, each card gets one of K fixed seeds. Noise mods
   then become cacheable: K text versions per card, each encoded once
-  (`plans/frozen_feature_cache.md`). The question: how small can K be
+  (`plans/archive/frozen_feature_cache.md`). The question: how small can K be
   before the regularization benefit is lost? Arms: K = 1, 2, 4, 8, 16
   against fresh-per-draw and against mods off, same diet and steps.
   The code is built: D's cache, and bounded variants in the three
@@ -352,7 +352,7 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
 ### Teacher-student
 
 - **Teacher leakage vs student validation** (to discuss after the
-  teacher-student smoke test, `plans/teacher_student_training.md`). How
+  teacher-student smoke test, `plans/archive/teacher_student_training.md`). How
   do SotA systems handle it (transductive vs inductive graph embedding,
   cold-start evaluation in recommenders)? Arms, all config changes:
   (1) teacher on TRAIN cards only, student validates on a sub-sample of

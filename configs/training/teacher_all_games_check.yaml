@@ -1,4 +1,4 @@
-# Teacher preflight over every deck-box game (plans/teacher_full_test_readiness.md,
+# Teacher preflight over every deck-box game (plans/archive/teacher_full_test_readiness.md,
 # step 1.3): builds both teachers per game and preflights each
 # teacher_contrastive dojo. A --check only, not a training run; model, cache
 # and batch copy teacher_student_smoke.yaml. Gwent held out.

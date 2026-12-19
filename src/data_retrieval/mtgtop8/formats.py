@@ -1,7 +1,7 @@
 """MTGTop8's formats, as its search form names them (the `format`
 field of /search), in crawl priority order: eternal formats first,
 since they hold the old cards the MTG teacher lacks (see
-plans/mtg_deck_sources.md).
+plans/archive/mtg_deck_sources.md).
 
 The search form also offers COMF and NCOMF, which group other formats;
 they are left out so no deck is listed twice.

@@ -142,7 +142,7 @@ def require_teacher_views_fit(
     if held_out:
         raise ValueError(f"{where}: games {held_out} are held out")
     # deck_splits are deliberately not limited: which decks a view counts
-    # is an experiment choice (plans/teacher_student_training.md)
+    # is an experiment choice (plans/archive/teacher_student_training.md)
     hidden = {
         split.value: sorted(
             tier.value for tier in settings.card_tiers - holdout.visible_tiers(split)

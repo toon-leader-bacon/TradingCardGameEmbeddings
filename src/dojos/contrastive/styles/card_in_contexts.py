@@ -1,4 +1,4 @@
-"""Card across contexts style (plans/multi_card_contrastive_dojos.md, C).
+"""Card across contexts style (src/dojos/README.md, contrastive).
 
 Per deck, one anchor card placed at the front of several different slices
 of its deck; each slice attends within itself, and only the anchor's

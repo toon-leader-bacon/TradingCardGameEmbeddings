@@ -51,3 +51,26 @@ which look like the ids YGOPRODeck gives a card before it has a passcode
 (not checked); `cards.csv` would list such a card under its real
 passcode since. A mapping from old
 temporary ids to passcodes would recover them, if one can be found.
+
+## Take `legalities` out of the MTG card that gets embedded
+
+User, 2026-12-15. Format legality is not part of what a card *is* for
+the embedding model; it is a good label for a metric. The Scryfall binder
+keeps it today, collapsed to legal formats by status
+(`scryfall/ingestion_stage.py`, `_legal_formats_by_status`). Move it out
+of `raw_content` into a per-card legality metric (aggregates and labels
+go in metrics; re-ingest, don't migrate). Knock-ons: the MTG deck mask
+`("set", "legalities")` in `src/utils/chunk_inputs/deck_masks.py` loses
+a key; the binder, chunk snapshots and every MTG X rebuild (heavy).
+Open: the Pokemon binder also keeps `legalities`; ask whether the same
+rule applies there.
+
+## tcgjson follow-ups (until the move to tcgcsv above)
+
+- **Unclosed tags.** If `clean_rules_text` meets an unclosed tag without
+  a following `[` (`<stong text<br>`), its optional `>` lets the match
+  swallow the text up to the next tag; add a test and tighten `_TAG` when
+  one is seen.
+- **Shared mirroring.** The pool-mirroring logic (`_store_group`,
+  `_existing_card`, `_delete_untaken_cards`) exists in `hearthstonejson/`
+  and `tcgjson/`; extract a shared helper when a third stage needs it.
