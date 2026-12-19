@@ -33,10 +33,20 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   - `StepDraws(host, device)`: a numpy generator for sizes and
     structure, a torch generator for which rows fill the positions and
     for the mods.
-  - `ChainPair(task, augmentation)`: `for_split(split)` is the task
-    chain, followed on TRAIN by the config's augmentation chain.
   - `DojoLoss(value, baseline)`: device scalars; the baseline is
     detached and > 0.
+- `chain_sources.py`: what a segment's chain (`CardSegment.chain`, a
+  `StagedChain`, `../../utils/chunk_inputs/staged_chain.py`) is
+  composed from. `ChainSources(task, dojo, game, every_card)`: the
+  dojo's task chain (code-built), its augmentation chain, its segment
+  game's suite and the every-card suite (each empty when absent).
+  `composed_chain_of(sources, split)`: on TRAIN all four, composed
+  stage by stage in that source order within a stage; on VALIDATION and
+  TEST the task alone. `DojoChains.of(game -> sources)`: a dojo's
+  composed chains, one per (segment game, split), built once;
+  `chain_for(game, split)` (a game the dojo does not read is a
+  `ValueError` naming the games it does) and `most_added_slots` (the
+  widest TRAIN chain).
 - `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
   `train_order(budget, draws)`, `scoring_orders(split, budget,
   max_examples, draws)` (from the split's resident examples; draws fixed
@@ -51,9 +61,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   `move_to(tier, parts, slices=NO_SLICES)` (`PartSlices`: a table part
   in `slices` moves as an `ExampleSlice` of its examples; that split's
   orders then draw from the slice alone), `slice_bytes(part,
-  example_slice)`, `chain_pairs()` (every `ChainPair` its
-  segments use; assembly refuses a TRAIN chain that can add more chunks
-  to a card than the run's `extra_slots`), `example_count(split)` (whole,
+  example_slice)`, `chains()` (its `DojoChains`; assembly refuses a
+  TRAIN chain that can add more chunks to a card than the run's
+  `extra_slots`), `example_count(split)` (whole,
   whatever slice is resident) and
   `card_rows_used(split)` (per game, the rows its task data covers; what
   derived dojos leave out). `require_scoring_request(split,
@@ -85,7 +95,8 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
 - `dojo_building.py`: what a dojo is built from.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
-    table_store, embedding_dim, covered_rows=None, teachers=None)`: the
+    table_store, embedding_dim, covered_rows=None, teachers=None,
+    shared_suites=SharedSuites.none())`: the
     run's X and card snapshots, the
     assembler's free slots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
@@ -100,19 +111,26 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     for derived dojos (misfits), built after the others. `teachers`
     (a `TeacherShelf`, None when the config has no `teachers:` section)
     gives a teacher neighbour dojo the views of a named run teacher.
-    `chain_pair(dojo, task, augmentation)` builds a dojo's `ChainPair`
-    from its task chain and a named augmentation chain (none when
-    `None`); `named_chain(dojo, name)` builds one named chain (an
-    augmentation, or a self-pair dojo's variants); `built_chain(dojo,
-    specs)` builds a dojo's own specs (a metric dojo's masked fields). An
-    unknown or unbuildable chain is a `ValueError` naming the dojo.
+    `shared_suites` are the run's game and every-card suites
+    (`../../utils/chunk_inputs/shared_suites.py`, built by run
+    assembly). `dojo_chains(dojo, games, task, augmentation,
+    takes_shared)` builds a dojo's `DojoChains`: per game it reads, its
+    task chain, its named augmentation chain (none when `None`) and,
+    when `takes_shared`, that game's suite and the every-card suite;
+    `named_chain(dojo, name)` builds one named chain (an augmentation,
+    or a self-pair dojo's variants); `built_chain(dojo, specs)` builds a
+    dojo's own specs (a metric dojo's masked fields). Every chain is a
+    `StagedChain`. An unknown or unbuildable chain, or one out of stage
+    order, is a `ValueError` naming the dojo.
   - `TeacherShelf`: `teachers_of(name, game)` -> each student split's
     `Teacher` (`../../teacher/`); training implements it
     (`RunTeachers`), so the dojos name a teacher and never open the decks
     it counts.
   - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
     `name`, `games` (the run builds X for their union), `derived`,
-    `augmentation`, `head_reset` and `built(context)`.
+    `augmentation`, `takes_shared_augmentations` (False:
+    `shared_augmentations: off` in its entry), `head_reset` and
+    `built(context)`.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
   (`TRAIN_TABLES`, `VALIDATION_TABLES`, `TEST_TABLES`, `HEAD`), the
   units a dojo moves; `table_split` names a table part's split (None for

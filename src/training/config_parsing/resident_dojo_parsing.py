@@ -32,13 +32,16 @@ from src.training.config_parsing.config_section import (
 
 class DojoEntry(NamedTuple):
     """The keys every dojo entry shares, parsed: its name, its
-    augmentation chain's name (None: no augmentation) and its head reset
-    policy. A kind's parser builds its spec from these and its own keys.
+    augmentation chain's name (None: no augmentation), its head reset
+    policy and whether it takes the shared augmentation suites (False:
+    `shared_augmentations: off`). A kind's parser builds its spec from
+    these and its own keys.
     """
 
     name: str
     augmentation: str | None
     head_reset: HeadResetPolicy
+    takes_shared_augmentations: bool = True
 
 
 # A kind's parser: its own keys (the entry's section, the shared keys
@@ -105,7 +108,8 @@ def parse_head_reset(section: ConfigSection) -> HeadResetPolicy:
 
 def _parse_entry(section: ConfigSection) -> DojoEntry:
     """The shared keys of one dojo entry: name, [augmentation],
-    [head_reset] (NeverReset when absent).
+    [head_reset] (NeverReset when absent), [shared_augmentations] (a bool;
+    YAML's `off` reads as false; absent: true).
 
     Private helper - single caller is parse_dojo_specs.
     Inputs: section. Output: DojoEntry. Side effects: marks keys read.
@@ -120,7 +124,8 @@ def _parse_entry(section: ConfigSection) -> DojoEntry:
         if section.has("head_reset")
         else NeverReset()
     )
-    return DojoEntry(name, augmentation, head_reset)
+    takes_shared = section.optional("shared_augmentations", bool, True)
+    return DojoEntry(name, augmentation, head_reset, takes_shared)
 
 
 def _parser_of(

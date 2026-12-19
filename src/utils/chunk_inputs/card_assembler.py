@@ -17,6 +17,7 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_inputs.mod_stage import ModStage
 
 
 class ChunkMod(Protocol):
@@ -30,6 +31,13 @@ class ChunkMod(Protocol):
         """False when applied_to gives the same output for any generator
         (a fixed edit); a run refuses such a mod where variety is the task.
         Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
+        ...
+
+    @property
+    def stage(self) -> ModStage:
+        """Which stage it runs in (staged_chain.py refuses a chain out of
+        stage order). Inputs: none. Output: ModStage. Side effects: none.
+        Exceptions: none."""
         ...
 
     @property

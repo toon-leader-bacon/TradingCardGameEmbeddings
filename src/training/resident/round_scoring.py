@@ -48,6 +48,7 @@ from src.training.resident.order_composition import (
 )
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
 
 logger = logging.getLogger(__name__)
 
@@ -132,7 +133,9 @@ class GameEmbeddingScorer:
 
         # Each set's declaration: its scored rows, each card alone, unmodified
         self._segments = tuple(
-            CardSegment(scoring_set.game, scoring_set.scored_rows, (), Singletons())
+            CardSegment(
+                scoring_set.game, scoring_set.scored_rows, EMPTY_CHAIN, Singletons()
+            )
             for scoring_set in sets
         )
 

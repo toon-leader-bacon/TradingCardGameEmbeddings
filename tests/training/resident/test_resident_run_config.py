@@ -19,6 +19,11 @@ from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.feature_cache.feature_storage_dtype import FeatureStorageDtype
 from src.schema.game_id import GameId
 from src.training.config_parsing.config_section import ConfigSection
+from src.training.config_parsing.shared_augmentation_parsing import (
+    DEFAULT_SHARED_AUGMENTATIONS,
+    NamedSuite,
+    NoSuite,
+)
 from src.training.config_parsing.resident_dojo_parsing import (
     DojoEntry,
     DojoSpecParser,
@@ -45,6 +50,7 @@ class _Spec:
     augmentation: str | None
     head_reset: HeadResetPolicy
     derived: bool = False
+    takes_shared_augmentations: bool = True
 
     @property
     def games(self) -> frozenset[GameId]:
@@ -56,7 +62,13 @@ class _Spec:
 
 def _parse_fake(section: ConfigSection, entry: DojoEntry) -> _Spec:
     game = GameId(section.required("game", str))
-    return _Spec(entry.name, game, entry.augmentation, entry.head_reset)
+    return _Spec(
+        entry.name,
+        game,
+        entry.augmentation,
+        entry.head_reset,
+        takes_shared_augmentations=entry.takes_shared_augmentations,
+    )
 
 
 def _parse_misnamed(section: ConfigSection, entry: DojoEntry) -> _Spec:
@@ -204,6 +216,18 @@ class TestRefuses:
             (_with(["dojos", 1, "surprise"], 1), "surprise"),
             (_with(["dojos", 1, "augmentation"], "missing"), "not in chunk_mods"),
             (_with(["dojos", 2, "augmentation"], "borrowing"), "held-out"),
+            (
+                _with(["shared_augmentations"], {"every_card": "missing"}),
+                "shared_augmentations.*not in chunk_mods",
+            ),
+            (
+                _with(["shared_augmentations"], {"games": {"gwent": "borrowing"}}),
+                "'decks.gwent'.*'borrowing'",
+            ),
+            (
+                _with(["shared_augmentations"], {"every_card": "borrowing"}),
+                "'decks.gwent'.*'borrowing'",
+            ),
         ],
     )
     def test_a_bad_document(self, document: dict[str, Any], match: str) -> None:
@@ -350,3 +374,36 @@ class TestScoring:
         }
         with pytest.raises(ValueError, match="selection"):
             _parse(_with(["scoring"], section))
+
+
+class TestSharedAugmentations:
+    def test_absent_is_the_default(self) -> None:
+        config = _parse(DOCUMENT)
+
+        assert config.shared_augmentations == DEFAULT_SHARED_AUGMENTATIONS
+        assert all(spec.takes_shared_augmentations for spec in config.dojos)
+
+    def test_a_named_section_parses(self) -> None:
+        section = {"every_card": "jittered", "games": {"mtg": "none"}}
+
+        shared = _parse(_with(["shared_augmentations"], section)).shared_augmentations
+
+        assert shared.every_card == NamedSuite("jittered")
+        assert shared.games == {GameId.MTG: NoSuite()}
+
+    def test_a_dojo_can_turn_the_suites_off(self) -> None:
+        config = _parse(_with(["dojos", 1, "shared_augmentations"], False))
+
+        assert [spec.takes_shared_augmentations for spec in config.dojos] == [
+            True,
+            False,
+            True,
+        ]
+
+    def test_a_held_out_dojo_off_the_suites_may_borrow_in_them(self) -> None:
+        document = _with(["shared_augmentations"], {"every_card": "borrowing"})
+        document["dojos"][2]["shared_augmentations"] = False
+
+        config = _parse(document)
+
+        assert config.shared_augmentations.every_card == NamedSuite("borrowing")

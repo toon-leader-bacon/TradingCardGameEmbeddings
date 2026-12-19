@@ -192,5 +192,6 @@ def _parse_contrastive(
             temperature,
             per_group,
             style,
+            entry.takes_shared_augmentations,
         ),
     )

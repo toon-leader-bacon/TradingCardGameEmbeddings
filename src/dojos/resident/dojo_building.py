@@ -12,7 +12,7 @@ context's TeacherShelf for a named run teacher. The tensorizer joins the
 context with the metric dojos.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import Any, Mapping, Protocol
 
@@ -20,8 +20,8 @@ import numpy as np
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.chain_sources import ChainSources, DojoChains
 from src.dojos.resident.head_reset_policy import HeadResetPolicy
-from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.card_row_index import CardRowIndex
 from src.dojos.tensor_tables.deck_table import DeckTables
@@ -31,13 +31,14 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
-from src.utils.chunk_inputs.card_assembler import ChunkMod
-from src.utils.chunk_inputs.chunk_mod_building import (
-    ChunkModContext,
-    ChunkModSpec,
-    chain_of,
-)
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.shared_suites import SharedSuites
+from src.utils.chunk_inputs.staged_chain import (
+    EMPTY_CHAIN,
+    StagedChain,
+    built_staged_chain,
+)
 
 
 @dataclass(frozen=True, eq=False)
@@ -46,7 +47,8 @@ class DojoBuildContext:
 
     tables: the run's X. card_snapshots: every run game's.
     extra_slots: the assembler's free chunk slots per card; assembly
-        refuses a dojo whose TRAIN chain can add more (chain_pairs).
+        refuses a dojo whose TRAIN chains can add more
+        (DojoChains.most_added_slots of its chains()).
     regression_loss: the run's regression loss (metric dojos).
     holdout: the run's. mod_context: what chunk mod specs build against.
     chains: the config's named chunk_mods chains, as specs.
@@ -60,6 +62,8 @@ class DojoBuildContext:
         [rows of the game's card snapshot]).
     teachers: the run's named teachers, or None when the config has no
         teachers: section.
+    shared_suites: the run's shared augmentation suites (built once by
+        run assembly; none by default: a whole-card run's, and tests').
     tensorizer (derived, built on first use): the run's metric
         Tensorizer.
     """
@@ -76,6 +80,7 @@ class DojoBuildContext:
     embedding_dim: int
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
     teachers: "TeacherShelf | None" = None
+    shared_suites: SharedSuites = field(default_factory=SharedSuites.none)
 
     @cached_property
     def tensorizer(self) -> Tensorizer:
@@ -98,69 +103,92 @@ class DojoBuildContext:
             self.holdout,
         )
 
-    def chain_pair(
-        self, dojo: str, task: tuple[ChunkMod, ...], augmentation: str | None
-    ) -> ChainPair:
-        """A dojo's ChainPair: its task chain and the named augmentation
-        chain built in the run's mod context (none when augmentation is
-        None). Whether it fits extra_slots is checked at assembly, on
-        every built dojo's chain_pairs.
+    def dojo_chains(
+        self,
+        dojo: str,
+        games: frozenset[GameId],
+        task: StagedChain,
+        augmentation: str | None,
+        takes_shared: bool,
+    ) -> DojoChains:
+        """A dojo's composed chains: per game it reads, its task chain,
+        its named augmentation chain (none when augmentation is None),
+        and, when it takes them, that game's suite and the every-card
+        suite. Whether the TRAIN chains fit
+        extra_slots is checked at assembly (DojoChains.most_added_slots).
 
-        Inputs: dojo (its name, for errors), task (built), augmentation
-            (a chains name, or None).
-        Output: ChainPair.
+        Inputs: dojo (its name, for errors), games (at least one), task
+            (built and staged), augmentation (a chains name, or None),
+            takes_shared (False: `shared_augmentations: off`).
+        Output: DojoChains.
         Side effects: none.
         Exceptions: ValueError as named_chain.
 
         Example:
-            >>> context.chain_pair("decks.mtg", (), "jittered").for_split(Split.TRAIN)
+            >>> chains = context.dojo_chains("decks.mtg", frozenset({GameId.MTG}),
+            ...                              EMPTY_CHAIN, "jittered", True)
+            >>> chains.chain_for(GameId.MTG, Split.TRAIN).flat
+            (borrow, shuffle, deck mask, extra mask, dim, blend, noise)
         """
-        if augmentation is None:
-            return ChainPair(task, ())
-        return ChainPair(task, self.named_chain(dojo, augmentation))
+        result: dict[GameId, ChainSources] = {}
+
+        # The dojo's own augmentation, built once
+        own = EMPTY_CHAIN
+        if augmentation is not None:
+            own = self.named_chain(dojo, augmentation)
+
+        # Each game's sources: the shared suites only when the dojo takes them
+        suites = self.shared_suites if takes_shared else SharedSuites.none()
+        for game in games:
+            result[game] = ChainSources(
+                task, own, suites.game_suite(game), suites.every_card
+            )
+        return DojoChains.of(result)
 
     def built_chain(
         self,
         dojo: str,
         specs: tuple[ChunkModSpec, ...],
         chain_name: str | None = None,
-    ) -> tuple[ChunkMod, ...]:
-        """specs built in the run's mod context, errors naming the dojo
-        (a dojo's own task chain, or a config chain).
+    ) -> StagedChain:
+        """specs built in the run's mod context and staged, errors naming
+        the dojo (a dojo's own task chain, or a config chain). Every chain
+        a dojo uses passes here, so every one is in stage order.
 
         Inputs: dojo (its name, for errors), specs, chain_name (the config
             chain's, for errors; None for a dojo's own).
-        Output: tuple of ChunkMod (empty for no specs).
+        Output: StagedChain (EMPTY_CHAIN for no specs).
         Side effects: none.
         Exceptions: ValueError naming the dojo, for a spec that cannot be
             built in mod_context (a masked field a whole-card run has no
-            key for).
+            key for) or a chain out of stage order.
 
         Example:
             >>> context.built_chain("rarity.mtg", recipe.task_specs())
         """
         try:
-            return chain_of(specs, self.mod_context)
+            return built_staged_chain(specs, self.mod_context)
         except ValueError as error:
             where = f"dojo {dojo!r}"
             if chain_name is not None:
                 where += f", chain {chain_name!r}"
             raise ValueError(f"{where}: {error}") from error
 
-    def named_chain(self, dojo: str, name: str) -> tuple[ChunkMod, ...]:
+    def named_chain(self, dojo: str, name: str) -> StagedChain:
         """The config's chunk_mods chain called name, built in the run's
-        mod context (an augmentation chain, or a self-pair dojo's
-        variants).
+        mod context and staged (an augmentation chain, or a self-pair
+        dojo's variants).
 
         Inputs: dojo (its name, for errors), name (a chains name).
-        Output: tuple of ChunkMod.
+        Output: StagedChain.
         Side effects: none.
         Exceptions: ValueError naming the dojo and the chain, for an
-            unknown chain or a spec that cannot be built in mod_context.
+            unknown chain, a spec that cannot be built in mod_context, or
+            a chain out of stage order.
 
         Example:
-            >>> context.named_chain("self_pairs.mtg", "jittered")
-            (mask, dropout)
+            >>> context.named_chain("self_pairs.mtg", "jittered").flat
+            (borrow, shuffle, dim, blend, noise)
         """
         specs = self.chains.get(name)
         if specs is None:
@@ -222,6 +250,13 @@ class ResidentDojoSpec(Protocol):
         """Its augmentation chain's name in chunk_mods, or None.
         Inputs: none. Output: str | None. Side effects: none.
         Exceptions: none."""
+        ...
+
+    @property
+    def takes_shared_augmentations(self) -> bool:
+        """False when its entry says `shared_augmentations: off`: its TRAIN
+        chains then get neither the game suite nor the every-card suite.
+        Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
         ...
 
     @property

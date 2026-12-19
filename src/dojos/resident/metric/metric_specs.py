@@ -30,6 +30,7 @@ class MetricDojoSpec:
 
     games: the games it reads (a single-game source's own game; a subset
     of a multi-game source's).
+    takes_shared_augmentations: False for `shared_augmentations: off`.
     """
 
     name: str
@@ -38,6 +39,7 @@ class MetricDojoSpec:
     augmentation: str | None
     head_reset: HeadResetPolicy
     knobs: MetricKnobs = MetricKnobs()
+    takes_shared_augmentations: bool = True
 
     def __post_init__(self) -> None:
         """Refuse no games, games other than a single-game source's, and
@@ -79,7 +81,13 @@ class MetricDojoSpec:
         """
         # The chains first: a bad chain fails before any data is read
         task = context.built_chain(self.name, self.recipe.task_specs())
-        chains = context.chain_pair(self.name, task, self.augmentation)
+        chains = context.dojo_chains(
+            self.name,
+            self.games,
+            task,
+            self.augmentation,
+            self.takes_shared_augmentations,
+        )
         declaration = self.recipe.declaration
 
         # Its tables (stored), restricted to its games

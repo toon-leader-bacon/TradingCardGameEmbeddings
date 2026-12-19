@@ -62,6 +62,7 @@ from src.training.resident.order_composition import OrderComposer
 from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
+from src.training.resident.shared_suite_building import shared_suites_of
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
@@ -175,6 +176,9 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         holdout=config.plan.holdout,
         mod_context=mod_context,
         chains=config.chunk_mods,
+        shared_suites=shared_suites_of(
+            config.shared_augmentations, config.chunk_mods, mod_context
+        ),
         deck_tables=deck_tables,
         table_store=TableStore(TABLE_STORE_ROOT),
         embedding_dim=model.output_dim,
@@ -391,8 +395,8 @@ def _require_built_fits(
 ) -> None:
     """Refuse a built dojo that is not its spec's (another name, another
     holdout than the run's) or whose TRAIN chains can add more chunks to a
-    card than context.extra_slots (the sum of added_slots over each
-    chain pair's TRAIN chain), since a mod would then silently do less.
+    card than context.extra_slots (DojoChains.most_added_slots), since a
+    mod would then silently do less.
 
     Private helper - single caller is _built_dojos.
     Inputs: spec, dojo, context. Output: none. Side effects: none.
@@ -404,14 +408,13 @@ def _require_built_fits(
         raise ValueError(
             f"dojo {spec.name!r} was built under another holdout than the run's"
         )
-    for pair in dojo.chain_pairs():
-        added = sum(mod.added_slots for mod in pair.for_split(Split.TRAIN))
-        if added > context.extra_slots:
-            raise ValueError(
-                f"dojo {spec.name!r}: its TRAIN chain can add {added} chunks to a "
-                f"card, but run.extra_slots is {context.extra_slots}; raise "
-                "extra_slots or shorten the chain"
-            )
+    added = dojo.chains().most_added_slots
+    if added > context.extra_slots:
+        raise ValueError(
+            f"dojo {spec.name!r}: its TRAIN chain can add {added} chunks to a "
+            f"card, but run.extra_slots is {context.extra_slots}; raise "
+            "extra_slots or shorten the chain"
+        )
 
 
 def _covered_rows(

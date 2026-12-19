@@ -32,10 +32,18 @@ from src.utils.chunk_inputs.chunk_selections import (
     ChunkSelectionSpec,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.mod_stage import ModStage
 
 
 class ChunkEdit(Protocol):
     """Strategy: one edit of the chosen chunks of a batch."""
+
+    @property
+    def stage(self) -> ModStage:
+        """POINTER for an edit of ids or weights alone (mask, drop),
+        VECTOR for one of vectors or a scaled weight (dim, blend, noise).
+        Inputs: none. Output: ModStage. Side effects: none. Exceptions: none."""
+        ...
 
     @property
     def draws_randomly(self) -> bool:
@@ -73,6 +81,11 @@ class SelectedEdit:
     def draws_randomly(self) -> bool:
         """As ChunkMod.draws_randomly: random if either part is."""
         return self.selection.draws_randomly or self.edit.draws_randomly
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkMod.stage: its edit's."""
+        return self.edit.stage
 
     @property
     def added_slots(self) -> int:
@@ -120,6 +133,11 @@ class DropEdit(BuiltAsIs):
     """Chosen chunks' weights become 0."""
 
     @property
+    def stage(self) -> ModStage:
+        """As ChunkEdit.stage: a weight of 0."""
+        return ModStage.POINTER
+
+    @property
     def draws_randomly(self) -> bool:
         """As ChunkEdit.draws_randomly."""
         return False
@@ -158,6 +176,11 @@ class DimEdit(BuiltAsIs):
             )
 
     @property
+    def stage(self) -> ModStage:
+        """As ChunkEdit.stage: a scaled weight, beside whitening."""
+        return ModStage.VECTOR
+
+    @property
     def draws_randomly(self) -> bool:
         """As ChunkEdit.draws_randomly: a fixed factor when low == high."""
         return self.low < self.high
@@ -189,6 +212,11 @@ class MaskEdit(BuiltAsIs):
     weight and key). A chunk whose key game has no masked chunk for (a
     whole-card chunk, or one borrowed from another game) is left as it is.
     """
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkEdit.stage: swaps a chunk id."""
+        return ModStage.POINTER
 
     @property
     def draws_randomly(self) -> bool:
@@ -264,6 +292,11 @@ class KeyMeanBlend:
 
     spec: KeyMeanBlendSpec
     centres: torch.Tensor
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkEdit.stage: edits vectors."""
+        return ModStage.VECTOR
 
     @property
     def draws_randomly(self) -> bool:
@@ -343,6 +376,11 @@ class KeyScaledNoise:
 
     spec: KeyScaledNoiseSpec
     scales: torch.Tensor
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkEdit.stage: edits vectors."""
+        return ModStage.VECTOR
 
     @property
     def draws_randomly(self) -> bool:

@@ -25,9 +25,9 @@ from typing import Iterator, Mapping, NamedTuple, Protocol
 import numpy as np
 from torch import Tensor, nn
 
+from src.dojos.resident.chain_sources import DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
-    ChainPair,
     DojoLoss,
     StepDraws,
     TaskT,
@@ -165,14 +165,14 @@ class ResidentDojo(Protocol[TaskT]):
         """
         ...
 
-    def chain_pairs(self) -> tuple[ChainPair, ...]:
-        """Every ChainPair its orders' segments use (assembly refuses a
-        TRAIN chain that adds more chunks to a card than the run's
-        extra_slots). Inputs: none. Output: tuple (empty: no mods).
+    def chains(self) -> DojoChains:
+        """The chains its orders' segments use, per segment game and split
+        (assembly refuses a TRAIN chain that adds more chunks to a card
+        than the run's extra_slots). Inputs: none. Output: DojoChains.
         Side effects: none. Exceptions: none.
 
         Example:
-            >>> dojo.chain_pairs()[0].for_split(Split.TRAIN)
+            >>> dojo.chains().chain_for(GameId.MTG, Split.TRAIN).flat
             (mask, dropout)
         """
         ...

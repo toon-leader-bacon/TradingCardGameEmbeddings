@@ -333,7 +333,7 @@ deck tables (step 5 of `plans/resident_training.md`).
 - `resident_run_config.py`: `parse_resident_run_config(document,
   kinds=RESIDENT_DOJO_KINDS)` -> `ResidentRunConfig(run, plan, model,
   feature_cache, regression_loss, chunk_mods, dojos, staging, teachers,
-  scoring)`, parsed strictly
+  scoring, shared_augmentations)`, parsed strictly
   (unknown and unread keys raise, naming their location). `RunSettings`
   is the `run:` section. The plan (phases, holdout, held-out dojos,
   seed, eval cap, faults, loss weighting) is the object trainer's
@@ -341,10 +341,16 @@ deck tables (step 5 of `plans/resident_training.md`).
   `dojos:` trains every dojo not held out. `staging:` is resident-only
   (`../config_parsing/staging_parsing.py`, defaults when absent), and so
 is `scoring:` (`../config_parsing/scoring_parsing.py`: `ScoringConfig(
-games, decks, labels, selection)`, None when absent). The config alone refuses a
-  phase or `held_out_dojos` name that is no dojo, an augmentation
-  chain not in `chunk_mods:`, a same-game borrow on a dojo reading a
-  held-out game (which has no TRAIN rows to lend), a `teachers:` entry
+games, decks, labels, selection)`, None when absent), and so is
+  `shared_augmentations:` (`../config_parsing/shared_augmentation_parsing.py`:
+  which `chunk_mods:` chain is the every-card suite and each game's
+  suite, `none` for no suite; a game not listed keeps its built-in
+  suite, `../../utils/chunk_inputs/shared_suites.py`). The config alone
+  refuses a phase or `held_out_dojos` name that is no dojo, an
+  augmentation or shared suite chain not in `chunk_mods:`, a same-game
+  borrow in a chain a held-out game's segments run (its dojo's
+  augmentation, or a shared suite the dojo takes: a held-out game has
+  no TRAIN rows to lend), a `teachers:` entry
   building a held-out game or keeping cards a view's split cannot see
   (`require_teacher_views_fit`), and a teacher neighbour dojo naming a
   teacher that is not configured or builds no teacher of its game, and a
@@ -356,7 +362,7 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
 - `dojo_catalog.py`: `RESIDENT_DOJO_KINDS`, each dojo kind's parser
   (`DojoSpecParser`, `../config_parsing/resident_dojo_parsing.py`): an
   entry's own keys and its shared ones (`DojoEntry(name, augmentation,
-  head_reset)`) -> its `ResidentDojoSpec`: `decks.single_card`,
+  head_reset, takes_shared_augmentations)`) -> its `ResidentDojoSpec`: `decks.single_card`,
   `self_pairs.single_card`, `teacher_neighbours.single_card` and
   `misfits.single_card` (`../../dojos/resident/contrastive/README.md`).
 - `run_teachers.py`: `RunTeachers(shelf, holdout, views)`, the run's
@@ -372,7 +378,9 @@ games, decks, labels, selection)`, None when absent). The config alone refuses a
   shared with `scripts/fit_key_statistics.py`).
   `assemble_resident_run(config, shelf)` then loads the key statistics
   (`ChunkModContext.of` checks them against the run), seeds torch from
-  the plan and builds the model, builds the dojos (those not derived
+  the plan and builds the model, builds the run's shared suites once
+  (`shared_suite_building.py`: `shared_suites_of(config, chunk_mods,
+  context)`, none for a whole-card run, logged), builds the dojos (those not derived
   first, then the derived ones with the rows the others cover) against
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
@@ -486,13 +494,17 @@ eval_examples_per_dojo: 2000
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
 model: {...}                    # as above
 feature_cache: {ram: {capacity_mib: 4096}}   # optional: tiers only (pooled, fp16)
-chunk_mods: {jittered: [{kind: shuffle}]}    # optional: named chains
+chunk_mods: {jittered: [{kind: shuffle}]}    # optional: named chains, each in stage order
+shared_augmentations:           # optional: the shared suites (TRAIN only)
+  every_card: none              # a chunk_mods chain, or none (the default)
+  games: {gundam: none}         # per game: a chain, or none; unlisted: built-in suite
 teachers:                       # optional: named teachers, each a teacher: section
   ppmi: {games: [mtg], method: {kind: ppmi_svd, dim: 128}, neighbours: {kind: top_k, k: 32}}
 dojos:
   - name: decks.mtg             # unique
     kind: decks.single_card     # a RESIDENT_DOJO_KINDS kind (step 5)
     augmentation: jittered      # optional: a chunk_mods chain, TRAIN only
+    shared_augmentations: off   # optional: this dojo takes neither shared suite
     head_reset: {kind: every_rounds, every: 5}   # optional: never | on_saturation
     game: mtg                   # ...and the kind's own keys
 held_out_dojos: []              # optional: scored every round, never trained

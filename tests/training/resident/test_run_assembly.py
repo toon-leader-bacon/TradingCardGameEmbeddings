@@ -1,7 +1,8 @@
 """Tests for run assembly's parts that need no data on disk: the fixed
 bytes, the built-dojo checks, derived dojos' covered rows,
-and DojoBuildContext.chain_pair."""
+and DojoBuildContext.dojo_chains."""
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,6 @@ import pytest
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
-from src.dojos.resident.orders import ChainPair
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_table import DeckTables
 from src.dojos.tensor_tables.table_store import TableStore
@@ -22,6 +22,8 @@ from src.training.resident import run_assembly
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.shared_suites import SharedSuites
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, built_staged_chain
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.resident_fakes import (
     HOLDOUT,
@@ -34,6 +36,17 @@ from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 # The fake model's embedding width (metric heads read it)
 EMBEDDING_DIM = 8
+_MTG = frozenset({GameId.MTG})
+
+
+def _with_suites(context: DojoBuildContext) -> DojoBuildContext:
+    """context with an mtg game suite (shuffle) and an every-card suite
+    (a same-game borrow)."""
+    suites = SharedSuites(
+        built_staged_chain((BorrowSpec(1, 1),), context.mod_context),
+        {GameId.MTG: built_staged_chain((ShuffleChunks(),), context.mod_context)},
+    )
+    return dataclasses.replace(context, shared_suites=suites)
 
 
 def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
@@ -49,7 +62,11 @@ def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
         RegressionLossKind.MSE,
         HOLDOUT,
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
-        {"shuffled": (ShuffleChunks(),), "borrowing": (BorrowSpec(1, 2),)},
+        {
+            "shuffled": (ShuffleChunks(),),
+            "borrowing": (BorrowSpec(1, 2),),
+            "unordered": (ShuffleChunks(), BorrowSpec(1, 2)),
+        },
         DeckTables(CardShelf(tmp_path / "splits"), snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
         EMBEDDING_DIM,
@@ -73,21 +90,50 @@ class _Spec:
         return self._dojo
 
 
-class TestChainPair:
+class TestDojoChains:
     def test_no_augmentation_is_the_task_alone(self, tmp_path: Path) -> None:
-        pair = _context(tmp_path).chain_pair("d", (), None)
+        chains = _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, None, True)
 
-        assert pair == ChainPair((), ())
+        assert chains.chain_for(GameId.MTG, Split.TRAIN).flat == ()
 
-    def test_the_named_chain_is_built(self, tmp_path: Path) -> None:
-        pair = _context(tmp_path).chain_pair("d", (), "borrowing")
+    def test_the_named_chain_runs_on_train_only(self, tmp_path: Path) -> None:
+        chains = _context(tmp_path).dojo_chains(
+            "d", _MTG, EMPTY_CHAIN, "borrowing", True
+        )
 
-        assert [mod.added_slots for mod in pair.for_split(Split.TRAIN)] == [2]
-        assert pair.for_split(Split.VALIDATION) == ()
+        train = chains.chain_for(GameId.MTG, Split.TRAIN)
+        assert [mod.added_slots for mod in train.flat] == [2]
+        assert chains.chain_for(GameId.MTG, Split.VALIDATION).flat == ()
 
     def test_an_unknown_chain_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="'d'.*'missing'"):
-            _context(tmp_path).chain_pair("d", (), "missing")
+            _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, "missing", True)
+
+    def test_a_chain_out_of_stage_order_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(ValueError, match="'d'.*'unordered'.*stage order"):
+            _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, "unordered", True)
+
+    def test_the_shared_suites_join_a_dojo_that_takes_them(
+        self, tmp_path: Path
+    ) -> None:
+        context = _with_suites(_context(tmp_path))
+
+        taking = context.dojo_chains("d", _MTG, EMPTY_CHAIN, None, True)
+        off = context.dojo_chains("d", _MTG, EMPTY_CHAIN, None, False)
+
+        assert len(taking.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
+        assert taking.chain_for(GameId.MTG, Split.TEST).flat == ()
+        assert off.chain_for(GameId.MTG, Split.TRAIN).flat == ()
+
+    def test_a_game_suite_runs_on_its_own_game_only(self, tmp_path: Path) -> None:
+        context = _with_suites(_context(tmp_path))
+        both = frozenset({GameId.MTG, GameId.GUNDAM})
+
+        chains = context.dojo_chains("d", both, EMPTY_CHAIN, None, True)
+
+        # mtg: its game suite (shuffle) and the every-card suite (borrow)
+        assert len(chains.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
+        assert len(chains.chain_for(GameId.GUNDAM, Split.TRAIN).flat) == 1
 
 
 class TestBuiltDojos:
@@ -121,7 +167,9 @@ class TestBuiltDojos:
     ) -> None:
         context = _context(tmp_path, extra_slots=1)
         dojo = FakeDojo("a", 4)
-        dojo.pairs = (context.chain_pair("a", (), "borrowing"),)
+        dojo.dojo_chains = context.dojo_chains(
+            "a", _MTG, EMPTY_CHAIN, "borrowing", True
+        )
         with pytest.raises(ValueError, match="add 2 chunks.*extra_slots is 1"):
             run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
 

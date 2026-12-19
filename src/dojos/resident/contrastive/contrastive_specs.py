@@ -75,8 +75,8 @@ from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_inputs.card_assembler import ChunkMod
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, StagedChain
 
 DEFAULT_TEMPERATURE = 0.07
 DEFAULT_PER_GROUP = 2
@@ -142,11 +142,11 @@ class PositiveSourceSpec(Protocol):
         """
         ...
 
-    def task_chain(self, dojo: str, context: DojoBuildContext) -> tuple[ChunkMod, ...]:
+    def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """The dojo's task chain (on every split).
 
         Inputs: dojo (its name, for errors), context.
-        Output: tuple of ChunkMod. Side effects: none.
+        Output: StagedChain. Side effects: none.
         Exceptions: ValueError naming the dojo for an unusable chain.
 
         Example:
@@ -211,14 +211,14 @@ class DeckPositivesSpec:
         """
         return InfoNceObjective()
 
-    def task_chain(self, dojo: str, context: DojoBuildContext) -> tuple[ChunkMod, ...]:
+    def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: ().
 
         Example:
             >>> DeckPositivesSpec().task_chain("decks.mtg", context)
             ()
         """
-        return ()
+        return EMPTY_CHAIN
 
     def source_of(
         self, game: GameId, per_group: int, context: DojoBuildContext
@@ -277,7 +277,7 @@ class SelfPairPositivesSpec:
         """
         return InfoNceObjective()
 
-    def task_chain(self, dojo: str, context: DojoBuildContext) -> tuple[ChunkMod, ...]:
+    def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: the variants chain, refused when no mod
         in it draws randomly.
 
@@ -356,14 +356,14 @@ class TeacherNeighbourPositivesSpec:
             return TeacherKlObjective()
         return InfoNceObjective()
 
-    def task_chain(self, dojo: str, context: DojoBuildContext) -> tuple[ChunkMod, ...]:
+    def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: ().
 
         Example:
             >>> TeacherNeighbourPositivesSpec("ppmi").task_chain("teacher.mtg", context)
             ()
         """
-        return ()
+        return EMPTY_CHAIN
 
     def source_of(
         self, game: GameId, per_group: int, context: DojoBuildContext
@@ -432,7 +432,7 @@ class MisfitPositivesSpec:
         """
         return InfoNceObjective()
 
-    def task_chain(self, dojo: str, context: DojoBuildContext) -> tuple[ChunkMod, ...]:
+    def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: as SelfPairPositivesSpec's (refused when
         no mod draws randomly).
 
@@ -482,6 +482,7 @@ class ContrastiveDojoSpec:
     temperature: float = DEFAULT_TEMPERATURE
     per_group: int = DEFAULT_PER_GROUP
     style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD
+    takes_shared_augmentations: bool = True
 
     def __post_init__(self) -> None:
         """Refuse a temperature that is not > 0 and finite, per_group < 2,
@@ -540,7 +541,13 @@ class ContrastiveDojoSpec:
         """
         # The chains first: a bad chain fails before any data is read
         task = self.positives.task_chain(self.name, context)
-        chains = context.chain_pair(self.name, task, self.augmentation)
+        chains = context.dojo_chains(
+            self.name,
+            frozenset({self.game}),
+            task,
+            self.augmentation,
+            self.takes_shared_augmentations,
+        )
 
         # The source, and the style over the game's X
         source = self.positives.source_of(self.game, self.per_group, context)
@@ -653,20 +660,21 @@ def _staple_entry_name(source: DeckSourceId) -> str:
     return f"staples.{source.game.value}.{source.box}"
 
 
-def _variant_chain(
-    dojo: str, variants: str, context: DojoBuildContext
-) -> tuple[ChunkMod, ...]:
+def _variant_chain(dojo: str, variants: str, context: DojoBuildContext) -> StagedChain:
     """The named variants chain, refused when no mod in it draws randomly
-    (identical copies teach nothing).
+    (identical copies teach nothing). As the task chain it composes stage
+    by stage with the TRAIN augmentations: a variant's dim (stage 3) runs
+    after a game suite's masks (stage 2), and a variant's count-selected
+    edit sees an augmentation's borrowed chunks.
 
     Private helper - callers are SelfPairPositivesSpec.task_chain and
     MisfitPositivesSpec.task_chain.
     Inputs: dojo (its name, for errors), variants (a chains name),
-    context. Output: tuple of ChunkMod. Side effects: none.
+    context. Output: StagedChain. Side effects: none.
     Exceptions: ValueError naming the dojo and the chain.
     """
     result = context.named_chain(dojo, variants)
-    if not any(mod.draws_randomly for mod in result):
+    if not result.draws_randomly:
         raise ValueError(
             f"dojo {dojo!r}: variant chain {variants!r} draws nothing random, so "
             "every copy of a card would be identical"

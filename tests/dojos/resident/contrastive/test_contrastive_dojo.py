@@ -18,7 +18,8 @@ from src.dojos.resident.contrastive.pair_objectives import InfoNceObjective, Pai
 from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.head_reset_policy import NeverReset, ResetOnSaturation
-from src.dojos.resident.orders import ChainPair
+from src.dojos.resident.chain_sources import ChainSources, DojoChains
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
@@ -143,7 +144,8 @@ class TestContrastiveDojo:
         source = DeckPositivesSpec().source_of(GameId.MTG, 2, context)
         style = _clique_style(context.tables.chunks_of(GameId.GUNDAM))
         with pytest.raises(ValueError, match="gundam cards but"):
-            ContrastiveDojo("d", context.holdout, source, style, ChainPair((), ()), 0.1)
+            chains = DojoChains.of({GameId.MTG: ChainSources(EMPTY_CHAIN)})
+            ContrastiveDojo("d", context.holdout, source, style, chains, 0.1)
 
 
 class TestSpecs:
@@ -152,8 +154,8 @@ class TestSpecs:
 
         dojo = spec.built(build_context(tmp_path))
 
-        (pair,) = dojo.chain_pairs()
-        assert len(pair.for_split(Split.VALIDATION)) == 1
+        chain = dojo.chains().chain_for(GameId.MTG, Split.VALIDATION)
+        assert len(chain.flat) == 1
         assert dojo.deck_sources() == frozenset()
 
     def test_variants_that_draw_nothing_are_refused(self, tmp_path: Path) -> None:

@@ -190,7 +190,9 @@ toward evaluation: attention that ignores context wins it outright.
   the `TableStore` for its staple frequencies),
   `SelfPairPositivesSpec(variants)` (the named `chunk_mods` chain is
   the task chain, on every split; refused when no mod in it draws
-  randomly, since identical copies teach nothing),
+  randomly, since identical copies teach nothing; on TRAIN it composes
+  stage by stage with the augmentations, so a variant's dim runs after
+  a game suite's masks, `../chain_sources.py`),
   `TeacherNeighbourPositivesSpec(teacher, loss, weighted_draw,
   weighted_positives)` (no task chain; asks the context's
   `TeacherShelf` for the named teacher's views and keeps its tables in

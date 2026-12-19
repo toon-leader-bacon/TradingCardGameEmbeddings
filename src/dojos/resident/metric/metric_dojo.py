@@ -1,6 +1,6 @@
 """MetricDojo: a ResidentDojo predicting a metric's label through a
 MetricHead (Bridge: its tables, an example shape, a readout, its
-ChainPair).
+DojoChains).
 
 Orders are built on the host from the split's example tables: the
 examples are drawn (TRAIN: uniformly with replacement from the resident
@@ -29,10 +29,10 @@ from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
+from src.dojos.resident.chain_sources import DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
-    ChainPair,
     DojoLoss,
     Groups,
     Singletons,
@@ -83,7 +83,7 @@ class MetricDojo:
         recipe: MetricRecipe,
         tables: SplitTables,
         head: MetricHead[Any],
-        chains: ChainPair,
+        chains: DojoChains,
         games: Mapping[GameId, GameParts],
         knobs: MetricKnobs,
     ) -> None:
@@ -205,9 +205,9 @@ class MetricDojo:
         """See ResidentDojo: MetricHead.reset_parameters."""
         self._head.reset_parameters()
 
-    def chain_pairs(self) -> tuple[ChainPair, ...]:
-        """See ResidentDojo: its one ChainPair."""
-        return (self._chains,)
+    def chains(self) -> DojoChains:
+        """See ResidentDojo: its games' chains."""
+        return self._chains
 
     def deck_sources(self) -> frozenset[DeckSourceId]:
         """See ResidentDojo: its tables' deck sources."""
@@ -441,7 +441,7 @@ class MetricDojo:
             )
         grouping = Singletons() if layout.singletons else Groups(layout.group_sizes())
         return CardSegment(
-            game, rows, self._chains.for_split(chain_split), grouping, copies
+            game, rows, self._chains.chain_for(game, chain_split), grouping, copies
         )
 
     def _row_bounds_of(self, split: Split) -> np.ndarray:

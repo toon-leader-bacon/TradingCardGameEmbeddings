@@ -88,7 +88,7 @@ dojo its slice of the embeddings back for its loss. The object trainer
   metadata-checked; `grouping` is `Singletons()` or `Groups(sizes)`; a
   group never spans segments), `CardOrder(segments, examples, task)`
   with `size`, `absent_segment(chunks, count)`, `StepDraws(host,
-  device)`, `ChainPair(task, augmentation).for_split`, `DojoLoss(value,
+  device)`, `DojoLoss(value,
   baseline)`, `TaskT`. `resident_dojo.py`: `ResidentFootprint`,
   `ResidentDojo[TaskT]` (`name`, `holdout`, `train_order`,
   `scoring_orders`, `loss`, `head` (one module for life), `reset_head`
@@ -139,10 +139,12 @@ dojo its slice of the embeddings back for its loss. The object trainer
   `src/training/`, `src/training/recording/`):
   `src/dojos/resident/dojo_building.py` (`DojoBuildContext(tables,
   card_snapshots, extra_slots, regression_loss, holdout, mod_context,
-  chains, deck_tables, covered_rows=None)` with `chain_pair(dojo, task,
-  augmentation)`; `ResidentDojoSpec` with `name`, `games`, `derived`,
-  `augmentation`, `head_reset`, `built(context)`);
-  `ResidentDojo.chain_pairs()` and `deck_sources()`;
+  chains, deck_tables, covered_rows=None, ..., shared_suites)` with
+  `dojo_chains(dojo, games, task, augmentation, takes_shared)`;
+  `ResidentDojoSpec` with `name`, `games`, `derived`, `augmentation`,
+  `takes_shared_augmentations`, `head_reset`, `built(context)`);
+  `ResidentDojo.chains() -> DojoChains` (`chain_sources.py`) and
+  `deck_sources()`;
   `src/training/resident/`:
   `resident_run_config.py` (`parse_resident_run_config(document,
   kinds) -> ResidentRunConfig(run: RunSettings, plan, model,

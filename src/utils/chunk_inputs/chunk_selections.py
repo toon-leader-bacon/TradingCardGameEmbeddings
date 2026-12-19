@@ -127,6 +127,47 @@ class CountSelection(BuiltAsIs):
         return real & (ranks < counts.unsqueeze(1))
 
 
+@dataclass(frozen=True)
+class OneChunkByChance(BuiltAsIs):
+    """Per card, with probability chance, one of its real chunks at
+    random; otherwise none. The built-in game suite's "one more random
+    key masked" (shared_suites.py)."""
+
+    chance: float
+
+    def __post_init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError unless 0 <= chance <= 1."""
+        if not 0.0 <= self.chance <= 1.0:
+            raise ValueError(f"chance must be in [0, 1], got {self.chance}")
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkSelection.draws_randomly: a chance of 0 chooses
+        nothing."""
+        return self.chance > 0.0
+
+    def chosen(
+        self, batch: ChunkBatch, game: GameId, generator: torch.Generator
+    ) -> torch.Tensor:
+        """As ChunkSelection.chosen: a Bernoulli(chance) draw per card, then
+        the card's lowest-ranked real chunk (_random_ranks) where it hit.
+
+        Example:
+            >>> OneChunkByChance(1.0).chosen(batch, GameId.MTG, generator).sum(1).max()
+            tensor(1)
+        """
+        real = batch.weights > 0
+
+        # Which cards hit, then each hit card's first real chunk in a random order
+        hits = (
+            torch.rand((real.shape[0], 1), generator=generator, device=real.device)
+            < self.chance
+        )
+        ranks = _random_ranks(real, generator)
+        return real & hits & (ranks == 0)
+
+
 @dataclass(frozen=True, eq=False)
 class GameKeyGroups:
     """One game's key groups as tensors.
@@ -233,10 +274,18 @@ class KeyGroupSelection:
 @dataclass(frozen=True)
 class DeckKeyGroupsSpec:
     """Key groups from each game's deck-defining mask table
-    (deck_key_groups_for)."""
+    (deck_key_groups_for).
+
+    games: the games whose groups it holds (others choose nothing), None
+        for every game of the tables. A game's built-in suite holds its
+        own game alone, so only that game's table is checked against X.
+    """
+
+    games: frozenset[GameId] | None = None
 
     def built(self, context: ChunkModContext) -> KeyGroupSelection:
-        """KeyGroupSelection over every game of the tables.
+        """KeyGroupSelection over the tables' games (those in games, when
+        given).
 
         Inputs: context. Output: KeyGroupSelection on the tables' device.
         Side effects: none.
@@ -247,7 +296,8 @@ class DeckKeyGroupsSpec:
             >>> DeckKeyGroupsSpec().built(context).groups[GameId.MTG].members.shape
         """
         tables = context.tables
-        groups = {game: deck_key_groups_for(game) for game in tables.games}
+        held = [g for g in tables.games if self.games is None or g in self.games]
+        groups = {game: deck_key_groups_for(game) for game in held}
         return KeyGroupSelection.of(tables.registry, groups, tables.device)
 
 
@@ -289,7 +339,8 @@ def _random_ranks(real: torch.Tensor, generator: torch.Generator) -> torch.Tenso
     """Each slot's rank (0 first) in a random order of its card's real
     slots, the other slots ranked after them.
 
-    Private helper - single consumer is CountSelection.chosen.
+    Private helper - consumers are CountSelection.chosen and
+    OneChunkByChance.chosen.
     Inputs: real (bool [B, C]), generator. Output: int64 [B, C].
     Side effects: advances generator. Exceptions: none.
     """

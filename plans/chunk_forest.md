@@ -48,13 +48,16 @@ never "resolution".
   `KeyRegistry` of `(GameId, key)` names.
 - `src/dojos/resident/` (README): sizes on the host, which rows fill
   the positions may be drawn on the device; no device read while
-  building an order. `ChainPair.for_split(split)`: the task chain, then
-  on TRAIN the augmentation chain; a segment's chain is
-  `tuple[ChunkMod, ...]` (`orders.py`). Task chains are built in code
-  through `DojoBuildContext.built_chain` (`dojo_building.py`);
-  augmentation chains are parsed from config (`chunk_mod_parsing.py`).
-  `MaskedFields.task_specs()` is `(mask the keys, AbsentKeyFill)`
-  (`metric/masked_fields.py`).
+  building an order. A segment's chain is a `StagedChain` from the
+  dojo's `DojoChains` (one composed chain per segment game and split,
+  `chain_sources.py`), built by `DojoBuildContext.dojo_chains` over
+  `ChainSources(task, dojo, game, every_card)` (`dojo_building.py`).
+- `src/utils/chunk_inputs/` (README, "Stages"): `ModStage` on every
+  `ChunkMod`; `StagedChain(size_mods, pointer_mods, vector_mods)`
+  holding today's `ChunkMod`s; `staged_chain_of` refuses a chain out of
+  stage order; the shared suites (`shared_suites.py`, the run's
+  `shared_augmentations:` section) with each `DECK_MASKS` game's
+  built-in suite.
 - `OrderComposer.batch_of` runs each segment's mods at that game's own
   width (`C_max + extra_slots`), then widens to the run's `chunk_width`
   (`src/training/resident/order_composition.py`).
@@ -273,39 +276,26 @@ class VectorMod(Protocol):
     def selection(self) -> HostSelection: ...     # host: which slots (step_planner.md)
     def device_edit(self) -> VectorEdit: ...      # device: the edit on those slots
 
-@dataclass(frozen=True)
-class StagedChain:
-    """A chain split by stage. Built from a flat chain by staged_chain_of,
-    which refuses mods out of stage order."""
-    size_mods: tuple[SizeMod, ...]
-    pointer_mods: tuple[PointerMod, ...]
-    vector_mods: tuple[VectorMod, ...]
 ```
+
+`StagedChain` (built, `staged_chain.py`) changes its field types from
+`tuple[ChunkMod, ...]` to these three protocols when the host forms
+land.
 
 Each selection (rate, count, key groups including deck key groups,
 fixed keys, and subtree widening) exists once, in numpy, on the host;
 today's torch selections and pointer mods are deleted with the old
 path, so no mod has two implementations at merge. `ExpandFields` has
-only a host form. In build steps 1-2, before host forms exist,
-`StagedChain`'s fields hold today's `ChunkMod`s (typed `tuple[ChunkMod,
-...]` there). `added_slots` and `CardAssembler.extra_slots` are replaced
+only a host form. `added_slots` and `CardAssembler.extra_slots` are replaced
 by the step's width limit (`W_max`, `step_planner.md`), and then by the
 step-wide slot budget alone (`packed_slots.md` removes `W_max`).
 
-**Stage rule.** `staged_chain_of(mods)` builds a `StagedChain` from a
-flat chain and refuses mods out of stage order. Every chain goes
-through it, config-parsed (augmentation and the shared suites) and
-code-built (task, through `DojoBuildContext.built_chain`) alike. A
-segment's sources are then composed by one function,
-`composed_chain_of(sources, split) -> StagedChain` ("Chain sources"
-below), stage by stage: every source's stage 1 in source order, then
-every source's stage 2, and so on. `ChainSources` replaces `ChainPair`
-(`ChainPair.for_split` becomes `composed_chain_of`); `DojoBuildContext`
-builds each dojo's sources per segment game.
-So an augmentation's expansion or borrowing runs before a task's mask,
-and subtree masking keeps the mask correct at whatever depth the
-expansion left. Composition is where the rules that span both chains
-live: it refuses two ExpandFields across all sources, and it replaces
+**Stage rule** (built: chunk_inputs README, "Stages"). What remains is
+ExpandFields' part of composition.
+An augmentation's expansion runs before a task's mask (stage 1 before
+stage 2), and subtree masking keeps the mask correct at whatever depth
+the expansion left. `composed_chain_of` refuses two ExpandFields across
+all sources, and it replaces
 the chain's ExpandFields with a new one that holds the composed chain's
 fixed-key masked keys (`ExpandFields.skipping(keys) -> ExpandFields`,
 a new value; mods never mutate). So `SizeMod.planned()` takes no
@@ -315,58 +305,9 @@ game, split).
 
 ### Chain sources: dojo, game and every-card suites
 
-A segment's TRAIN chain has four sources, every one through
-`staged_chain_of`:
-
-1. **task:** the dojo's required mods (a mask, a fill), code-built.
-2. **dojo augmentation:** the config chain the dojo names
-   (`augmentation:`), as today.
-3. **game suite:** the default augmentations of the segment's game.
-4. **every-card suite:** augmentations for every card of every game.
-
-The game and every-card suites add to a dojo's own mods; they never
-replace them. All three augmentation sources run on TRAIN only, as
-augmentation does today; validation and scoring run the task chain
-alone. A chunk borrowed from another game gets the segment's game suite
-(the segment's chain is the only one that runs on it).
-
-```python
-@dataclass(frozen=True)
-class ChainSources:
-    """What one segment's chain is composed from."""
-    task: StagedChain
-    dojo: StagedChain        # empty when the dojo names no augmentation
-    game: StagedChain        # empty when the game has no suite, or the dojo opts out
-    every_card: StagedChain  # empty when the run has none, or the dojo opts out
-
-def composed_chain_of(sources: ChainSources, split: Split) -> StagedChain:
-    """Stage by stage, sources in the order above within each stage;
-    TRAIN takes all four, other splits the task only. Refuses two
-    ExpandFields across the sources."""
-```
-
-Config, in the run file beside `chunk_mods`:
-
-```yaml
-shared_augmentations:
-  every_card: light_drop        # a chunk_mods chain name; default none
-  games:
-    mtg: mtg_heavy              # replaces mtg's built-in default
-    gundam: none                # no game suite for gundam
-```
-
-Each game with a `DECK_MASKS` entry (`src/utils/chunk_inputs/deck_masks.py`)
-has a built-in game suite, the resident spelling of the object path's
-`DEFAULT_AUGMENTATIONS` (`src/dojos/augmentation_defaults.py`): its deck
-mask on one deck key group per card, drawn by its chance
-(`DeckKeyGroupsSpec`, the resident form of `WeightedFieldMaskSpec`),
-then a 10% chance of one more random key masked (`RandomKeyMaskSpec(0.1)`;
-the selection for "one key with a chance" is skeleton detail). Deck key
-groups stay top-level keys on purpose (`deck_key_groups_for` collapses
-nested paths): a deck mask hides a whole top-level field, and subtree
-masking hides its descendants with it. A game without an entry has no
-built-in suite. A dojo turns both shared suites off with
-`shared_augmentations: off` (ablations); there is no partial opt-out.
+Built (`src/dojos/resident/README.md`, "Chain sources";
+`src/training/resident/README.md`, `shared_augmentations:`). Still to
+build, with base depth and ExpandFields:
 
 Rules where a shared suite meets a dojo that cannot take it:
 
@@ -374,35 +315,24 @@ Rules where a shared suite meets a dojo that cannot take it:
   card (the ancestor fallback), and `KeyGroupSelection` refuses a
   whole-card run. So a dojo at base depth 0 runs without the shared
   suites, as if `shared_augmentations: off`, and assembly logs it.
+  Today the rule is per run: a whole-card run builds no shared suites
+  (`shared_suite_building.py`); base depth per dojo (build step 2)
+  makes it per dojo.
 - **ExpandFields.** Before the step planner (build steps 1-2) no chain
   may hold ExpandFields (it has a host form only), shared suites
   included. A dojo whose own augmentation holds ExpandFields while a
   shared suite does too is refused at config (two ExpandFields), naming
   both chains.
 
-`MaskedFields.task_specs()` is reordered to `(AbsentKeyFill, mask the
-keys)`. The output and random stream are the same: the fill writes each
-key's masked chunk, which the mask maps to itself, and draws nothing.
-
 ### Placement of today's mods
+
+Built: every mod's `stage` (chunk_inputs README, "Stages"). To come:
 
 | Mod | Stage |
 |---|---|
 | ExpandFields (new) | 1 |
-| BorrowChunks | 1 (adds) |
-| AbsentKeyFill | 1 (adds) |
 | Compact or remove chunks (future) | 1 |
-| MaskEdit | 2 (swaps an id) |
-| DropEdit | 2 (weight) |
-| ShuffleChunks | 2 (order) |
-| DimEdit | 3 (weight, beside whitening) |
-| KeyMeanBlend (regress to mean), KeyScaledNoise | 3 |
 | Vector-level mask (future) | 3 |
-
-The order between stages is enforced; within a stage mods run in the
-order the chain lists them, and no order is enforced or preferred.
-Pointer mods act on the pointers a card holds; none tracks where a
-pointer came from.
 
 ### Subtree masking
 
@@ -468,46 +398,12 @@ base depth 0 is refused.
 - Absent cards (the Unknown row, step padding) skip stage 1 and keep
   weight 0; the host writes weight 0 for them after stage 2 as a guard.
 
-### Behaviour changes from stage-by-stage composition
-
-Composition changes the order only where a stage-2/3 mod used to
-precede a stage-1 mod. Three cases change:
-
-- Masked fields plus a borrowing augmentation: a same-game borrowed
-  chunk of a masked key is now masked (in build step 1, as a second
-  masked chunk; once subtree masking lands with the planner, collapsed
-  into the key's one masked chunk, so it drops to weight 0), where today
-  it stays unmasked as noise
-  (`masked_fields.py` docstring, rewritten with the change).
-- Self-pair variants plus a borrowing augmentation: a count-selected
-  edit now sees the borrowed chunks.
-- The chain `jittered` (dim, blend, noise, borrow, shuffle) is out of
-  stage order (borrow is stage 1, dim stage 3) and is reordered to
-  borrow first. It is a self-pair and
-  misfit variants chain (`contrastive_dojo_parsing.py`,
-  `contrastive_specs.py`) as well as the documented augmentation
-  example (`chunk_mod_parsing.py` docstring, the chunk_inputs README,
-  `test_chunk_mod_parsing.py`), so those dojos' variants and draw order
-  change.
-
-Every other chain is unchanged. Separately, the built-in game suites
-are on by default, so every TRAIN chain of a game with a `DECK_MASKS`
-entry gains its deck masks; the golden tests run with every dojo's
-`shared_augmentations: off`.
-
 ## Build order
 
 All on the development branch; the old device path is deleted by
 `step_planner.md`'s build step 2, before the branch merges.
 
-1. **Stages.** `ModStage` on every mod; `staged_chain_of` and
-   stage-by-stage composition over `ChainSources`; the game and
-   every-card suites (`shared_augmentations:`, the built-in game suites
-   from `DECK_MASKS`); `MaskedFields` reordered; `jittered`
-   reordered. `StagedChain`'s fields hold today's `ChunkMod`s, all on
-   `ChunkBatch`, on the device. Golden test: identical batches under
-   fixed seeds for every chain pair not in the three cases above;
-   explicit tests for those. Cherry-pickable to `main` on its own.
+1. **Stages.** Built (2026-12-19, branch `chunk_refactor`).
 2. **Tree chunker, snapshot and forest X**, per game as today (run-wide
    chunk ids come with the planner, `step_planner.md` build step 2, so
    no device code is adapted to them only to be deleted), the depth-1

@@ -41,7 +41,7 @@ the config's chains) use it. It imports `data_refinement`,
   tables, generator)` returns a new batch, draws only from the generator,
   reads no device value; `draws_randomly`, False when the output is the
   same for any generator; `added_slots`, the most chunks it can add to one
-  card) and `CardAssembler(tables, extra_slots).assemble(game, rows, mods,
+  card; `stage`, its `ModStage`, below) and `CardAssembler(tables, extra_slots).assemble(game, rows, mods,
   generator)`: rows' chunks gathered from X as float32, weight 1 per real
   chunk and 0 per pad, `extra_slots` (a property) empty slots after
   `C_max` for mods that add chunks, then each mod in order, then every
@@ -68,14 +68,17 @@ the config's chains) use it. It imports `data_refinement`,
 - `chunk_selections.py`: which real chunks (weight > 0) an edit touches.
   `RateSelection(rate)` per chunk; `CountSelection(low, high)` per card;
   `KeyGroupSelection.of(registry, groups_by_game, device)`, one key group
-  per card drawn by its chance; `DeckKeyGroupsSpec` builds that from
-  `deck_key_groups_for` (`deck_masks.py`) for every game of the tables.
+  per card drawn by its chance; `DeckKeyGroupsSpec(games=None)` builds that from
+  `deck_key_groups_for` (`deck_masks.py`) for every game of the tables
+  (only `games`, when given; other games' cards choose nothing).
   Each selection and edit says whether it `draws_randomly` (a rate of 0
   or 1, a count of 0, a game with one key group, drop, mask, and a dim or
   blend with low == high do not). A non-empty group naming none of its game's keys is
   refused (so deck groups refuse a whole-card run). `FixedKeysSpec(keys)`
   always chooses a `FixedKeys`' keys (one group of chance 1 per game), a
-  masked-field dojo's target fields.
+  masked-field dojo's target fields. `OneChunkByChance(chance)`: per
+  card, with that chance, one of its real chunks at random (the built-in
+  game suite's extra mask).
 - `chunk_edits.py`: `SelectedEdit(selection, edit)`, the ChunkMod, and
   its spec. Edits: `DropEdit` (weight 0), `DimEdit(low=0.25, high=0.75)`
   (weight times a draw), `MaskEdit` (the key's masked chunk; chunks the
@@ -94,6 +97,24 @@ the config's chains) use it. It imports `data_refinement`,
   the key's masked chunk in a free slot at weight 1 (`added_slots` = the
   most keys of any game), so after masking every card shows the same
   masked fields.
+- `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
+  `VECTOR` (3), ordered.
+- `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods)`
+  (frozen; each field holds only its stage's mods), with `flat` (the
+  mods in stage order, what `assemble` takes), `added_slots`,
+  `draws_randomly` and `then(other)` (stage by stage: both chains' stage
+  1, then both chains' stage 2, then stage 3). `EMPTY_CHAIN`.
+  `staged_chain_of(mods)` splits a flat chain and refuses one out of
+  stage order, naming the mod; it never reorders. `built_staged_chain(
+  specs, context)` is `chain_of` then `staged_chain_of`, the way every
+  chain (task, augmentation, shared suite) is built.
+- `shared_suites.py`: `SharedSuites(every_card, games)`, a run's shared
+  augmentation chains, built once (`SharedSuites.none()`: no suites;
+  `game_suite(game)`, empty for a game without one).
+  `builtin_game_suite_specs(game)`: for a game with a `DECK_MASKS` entry,
+  a mask on one deck key group per card, then a mask on one more random
+  chunk with chance `EXTRA_MASK_CHANCE` (0.1); none for any other game.
+  Masks only, so a held-out game can run it (nothing to borrow).
 - `fixed_keys.py`: `FixedKeys.of(game -> keys)`, a fixed key set per game
   (hashable, checked once); `key_ids(tables, game)` is strict: every key
   must be a run key with a masked chunk in the game's X, else a
@@ -134,6 +155,19 @@ flowchart LR
   `torch.cuda.set_sync_debug_mode("error")`). A config names chains of
   specs (`src/training/config_parsing/chunk_mod_parsing.py`); `chain_of` builds them
   once per run.
+- **Stages.** Every mod has a stage: `BorrowChunks` and `AbsentKeyFill`
+  change a card's chunk count (1); `MaskEdit`, `DropEdit` and
+  `ShuffleChunks` keep the count and edit ids, weights or order (2);
+  `DimEdit`, `KeyMeanBlend` and `KeyScaledNoise` edit vectors and
+  weights (3); a `SelectedEdit` has its edit's stage. A chain lists its
+  mods in stage order (within a stage, in any order), checked when the
+  run builds it. Chains from several sources compose stage by stage
+  (`then`): wherever an earlier source holds a higher-stage mod than a
+  later one, the later one now runs first. So an augmentation's
+  borrowing runs before a task's mask (a borrowed chunk of a masked key
+  is masked too, and a task's count-selected edit sees borrowed chunks),
+  and a game suite's masks run before self-pair variants' dims. All stages still run
+  as `ChunkMod`s on the device.
 - **No leak through statistics.** Only TRAIN-tier cards of training games
   are fitted; held-out games are neither fitted nor stamped, and their
   keys get the model's unseen-key policy. Borrowing lends only the same
@@ -156,11 +190,11 @@ embeddings = model(batch)
 # Mods: specs from a config's chunk_mods section, built once per run
 context = ChunkModContext.of(tables, card_snapshots, holdout, statistics)
 chains = parse_chunk_mod_chains(top.optional_section("chunk_mods"))
-mods = chain_of(chains["deck_masked"], context)
-batch = assembler.assemble(GameId.MTG, rows, mods, generator)
+chain = built_staged_chain(chains["deck_masked"], context)   # refuses stage disorder
+batch = assembler.assemble(GameId.MTG, rows, chain.flat, generator)
 ```
 
-A `chunk_mods:` section:
+A `chunk_mods:` section (each chain in stage order):
 
 ```yaml
 chunk_mods:
@@ -168,10 +202,10 @@ chunk_mods:
     - {kind: mask, select: {kind: deck_key_groups}}
     - {kind: drop, select: {kind: rate, rate: 0.1}}
   jittered:
+    - {kind: borrow, low: 1, high: 2, source: same_game}
+    - {kind: shuffle}
     - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 2}}
     - {kind: blend, select: {kind: rate, rate: 0.1}}
     - {kind: noise, std: 0.1, select: {kind: rate, rate: 0.2}}
-    - {kind: borrow, low: 1, high: 2, source: same_game}
-    - {kind: shuffle}
   canonical: []
 ```

@@ -1,5 +1,5 @@
-"""Tests for the resident order types: groupings, segments, orders,
-chain pairs and the absent segment."""
+"""Tests for the resident order types: groupings, segments, orders
+and the absent segment."""
 
 from pathlib import Path
 
@@ -9,14 +9,13 @@ import torch
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
-    ChainPair,
     Groups,
     Singletons,
     absent_segment,
 )
 from src.schema.game_id import GameId
-from src.schema.splits import Split
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
@@ -25,7 +24,7 @@ def _segment(count: int = 4, **changes: object) -> CardSegment:
     fields: dict[str, object] = {
         "game": GameId.MTG,
         "rows": torch.arange(count),
-        "chain": (),
+        "chain": EMPTY_CHAIN,
         "grouping": Singletons(),
         "copies": None,
     }
@@ -79,19 +78,6 @@ class TestCardOrder:
             CardOrder((_segment(),), examples=-1, task=None)
 
 
-class TestChainPair:
-    def test_train_runs_task_then_augmentation(self) -> None:
-        task, augmentation = object(), object()
-        pair = ChainPair((task,), (augmentation,))  # type: ignore[arg-type]
-        assert pair.for_split(Split.TRAIN) == (task, augmentation)
-
-    @pytest.mark.parametrize("split", [Split.VALIDATION, Split.TEST])
-    def test_scoring_runs_the_task_only(self, split: Split) -> None:
-        task, augmentation = object(), object()
-        pair = ChainPair((task,), (augmentation,))  # type: ignore[arg-type]
-        assert pair.for_split(split) == (task,)
-
-
 class TestAbsentSegment:
     def test_unknown_rows_alone_without_mods(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -106,7 +92,7 @@ class TestAbsentSegment:
 
         assert segment.game is GameId.GUNDAM
         assert torch.equal(segment.rows, torch.full((3,), chunks.unknown_row))
-        assert segment.chain == ()
+        assert segment.chain is EMPTY_CHAIN
         assert segment.grouping == Singletons()
         assert segment.copies is None
 

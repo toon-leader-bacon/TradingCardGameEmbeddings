@@ -13,7 +13,7 @@ from torch import Tensor
 from src.dojos.resident.contrastive.positive_source import BlockDraw
 from src.dojos.resident.orders import CardOrder, DojoLoss, TaskT
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.card_assembler import ChunkMod
+from src.utils.chunk_inputs.staged_chain import StagedChain
 
 
 class ContrastiveStyle(Protocol[TaskT]):
@@ -48,7 +48,7 @@ class ContrastiveStyle(Protocol[TaskT]):
         self,
         draw: BlockDraw,
         budget: int,
-        chain: tuple[ChunkMod, ...],
+        chain: StagedChain,
         generator: torch.Generator,
     ) -> CardOrder[TaskT]:
         """draw as an order of exactly budget rows (absent rows fill the

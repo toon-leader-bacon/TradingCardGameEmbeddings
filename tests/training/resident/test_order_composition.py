@@ -18,6 +18,8 @@ from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, staged_chain_of
 from src.training.resident.order_composition import (
     DojoOrder,
     OrderComposer,
@@ -48,6 +50,7 @@ class _Doubled:
 
     draws_randomly = False
     added_slots = 0
+    stage = ModStage.VECTOR
 
     def __init__(self) -> None:
         self.games: list[GameId] = []
@@ -70,8 +73,12 @@ def _max_chunks(tables: ChunkTables) -> int:
 class TestComposed:
     def test_layout_width_and_groups(self, tables: ChunkTables) -> None:
         composer = OrderComposer(CardAssembler(tables, EXTRA_SLOTS))
-        mtg = CardSegment(GameId.MTG, torch.tensor([0, 1, 2, 3, 4]), (), Groups((2, 3)))
-        gundam = CardSegment(GameId.GUNDAM, torch.tensor([0, 1]), (), Singletons())
+        mtg = CardSegment(
+            GameId.MTG, torch.tensor([0, 1, 2, 3, 4]), EMPTY_CHAIN, Groups((2, 3))
+        )
+        gundam = CardSegment(
+            GameId.GUNDAM, torch.tensor([0, 1]), EMPTY_CHAIN, Singletons()
+        )
         first = CardOrder((mtg, gundam), examples=2, task=None)
         padding = absent_segment(tables.chunks_of(GameId.MTG), 3)
         second = CardOrder((padding,), examples=0, task=None)
@@ -92,7 +99,7 @@ class TestComposed:
         composer = OrderComposer(assembler)
         rows = torch.tensor([0, 2])
         order = CardOrder(
-            (CardSegment(GameId.GUNDAM, rows, (), Singletons()),), 2, None
+            (CardSegment(GameId.GUNDAM, rows, EMPTY_CHAIN, Singletons()),), 2, None
         )
 
         step = composer.composed([DojoOrder("a", order)], _generator())
@@ -110,8 +117,8 @@ class TestComposed:
         composer = OrderComposer(CardAssembler(tables, 0))
         mod = _Doubled()
         rows = torch.tensor([1])
-        modded = CardSegment(GameId.MTG, rows, (mod,), Singletons())
-        plain = CardSegment(GameId.MTG, rows, (), Singletons())
+        modded = CardSegment(GameId.MTG, rows, staged_chain_of((mod,)), Singletons())
+        plain = CardSegment(GameId.MTG, rows, EMPTY_CHAIN, Singletons())
         order = CardOrder((modded, plain), 1, None)
 
         step = composer.composed([DojoOrder("a", order)], _generator())
@@ -123,7 +130,7 @@ class TestComposed:
         composer = OrderComposer(CardAssembler(tables, 0))
         copies = torch.tensor([3.0, 1.0])
         segment = CardSegment(
-            GameId.MTG, torch.tensor([0, 1]), (), Groups((2,)), copies
+            GameId.MTG, torch.tensor([0, 1]), EMPTY_CHAIN, Groups((2,)), copies
         )
 
         step = composer.composed(
@@ -143,8 +150,10 @@ class TestBatchOf:
     def test_is_composed_without_the_layout(self, tables: ChunkTables) -> None:
         composer = OrderComposer(CardAssembler(tables, 0))
         segments = (
-            CardSegment(GameId.MTG, torch.tensor([1, 2, 3]), (), Groups((2, 1))),
-            CardSegment(GameId.GUNDAM, torch.tensor([1, 2]), (), Singletons()),
+            CardSegment(
+                GameId.MTG, torch.tensor([1, 2, 3]), EMPTY_CHAIN, Groups((2, 1))
+            ),
+            CardSegment(GameId.GUNDAM, torch.tensor([1, 2]), EMPTY_CHAIN, Singletons()),
         )
         order = CardOrder(segments=segments, examples=1, task=None)
 
@@ -168,7 +177,7 @@ class TestEmbeddedSegment:
         rows = torch.tensor([5, 1, 3, 2, 4])
 
         def embedded(order: torch.Tensor, embed_rows: int) -> torch.Tensor:
-            segment = CardSegment(GameId.MTG, order, (), Singletons())
+            segment = CardSegment(GameId.MTG, order, EMPTY_CHAIN, Singletons())
             with torch.no_grad():
                 return embedded_segment(
                     model, composer, segment, embed_rows, _generator()
@@ -198,7 +207,7 @@ class TestEmbeddedSegment:
     ) -> None:
         composer = OrderComposer(CardAssembler(tables, 0))
         segment = CardSegment(
-            GameId.MTG, torch.tensor(rows, dtype=torch.int64), (), grouping
+            GameId.MTG, torch.tensor(rows, dtype=torch.int64), EMPTY_CHAIN, grouping
         )
         with pytest.raises(ValueError, match=match):
             embedded_segment(

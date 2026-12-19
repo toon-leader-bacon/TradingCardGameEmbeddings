@@ -463,15 +463,16 @@ class TestTwoGames:
 
 
 class TestMaskedFields:
-    def test_the_task_chain_masks_then_fills_on_every_split(
+    def test_the_task_chain_fills_then_masks_on_every_split(
         self, fixture: MetricFixture
     ) -> None:
         masked = MaskedFields.of_paths({MTG: [("rarity",)]})
 
-        (chains,) = _card_dojo(fixture, masked).chain_pairs()
+        chains = _card_dojo(fixture, masked).chains()
 
-        assert [type(mod) for mod in chains.task] == [SelectedEdit, AbsentKeyFill]
-        assert chains.for_split(Split.TEST) == chains.task
+        test_chain = chains.chain_for(MTG, Split.TEST)
+        assert [type(mod) for mod in test_chain.flat] == [AbsentKeyFill, SelectedEdit]
+        assert chains.chain_for(MTG, Split.VALIDATION) == test_chain
 
     def test_a_key_the_run_lacks_refuses_the_dojo(self, fixture: MetricFixture) -> None:
         masked = MaskedFields.of_paths({MTG: [("rarity",), ("colour", 0)]})

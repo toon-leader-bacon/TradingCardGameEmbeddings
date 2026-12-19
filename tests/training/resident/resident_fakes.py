@@ -9,10 +9,10 @@ import numpy as np
 import torch
 from torch import nn
 
+from src.dojos.resident.chain_sources import ChainSources, DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
-    ChainPair,
     DojoLoss,
     Singletons,
     StepDraws,
@@ -35,6 +35,7 @@ from src.training.resident.chunked_model_spec import build_chunked_model
 from src.training.resident.order_composition import OrderComposer
 from src.utils.chunk_inputs.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
@@ -113,7 +114,7 @@ class FakeDojo:
         self.moves: list[tuple[StageTier, frozenset[DojoPart]]] = []
         # Each scoring pass's (split, max_examples)
         self.scorings: list[tuple[Split, int]] = []
-        self.pairs: tuple[ChainPair, ...] = ()
+        self.dojo_chains = DojoChains.of({GameId.MTG: ChainSources(EMPTY_CHAIN)})
 
     @property
     def name(self) -> str:
@@ -142,7 +143,7 @@ class FakeDojo:
 
     def _order(self, rows: torch.Tensor) -> CardOrder[torch.Tensor]:
         on_device = rows.to(torch.int64).to(self._device, non_blocking=True)
-        segment = CardSegment(GameId.MTG, on_device, (), Singletons())
+        segment = CardSegment(GameId.MTG, on_device, EMPTY_CHAIN, Singletons())
         return CardOrder((segment,), int(rows.shape[0]), on_device)
 
     def loss(
@@ -165,8 +166,8 @@ class FakeDojo:
         if self._head is not None:
             self._head.reset_parameters()
 
-    def chain_pairs(self) -> tuple[ChainPair, ...]:
-        return self.pairs
+    def chains(self) -> DojoChains:
+        return self.dojo_chains
 
     def deck_sources(self) -> frozenset[DeckSourceId]:
         return frozenset()

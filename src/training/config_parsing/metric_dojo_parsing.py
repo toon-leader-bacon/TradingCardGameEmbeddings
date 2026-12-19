@@ -75,6 +75,7 @@ def parse_metric_dojo(
             entry.augmentation,
             entry.head_reset,
             MetricKnobs(hidden, pooling, game_balanced),
+            entry.takes_shared_augmentations,
         ),
     )
 

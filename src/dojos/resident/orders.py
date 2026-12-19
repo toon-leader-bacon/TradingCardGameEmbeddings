@@ -15,9 +15,8 @@ import numpy as np
 import torch
 
 from src.schema.game_id import GameId
-from src.schema.splits import Split
-from src.utils.chunk_inputs.card_assembler import ChunkMod
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, StagedChain
 
 # A dojo's own per-order task data (CardOrder.task)
 TaskT = TypeVar("TaskT")
@@ -54,8 +53,8 @@ class CardSegment:
     game: whose card snapshot rows.
     rows: int64 [n] (values are the dojo's invariant: not range-checked,
         as that would read the device).
-    chain: applied in order by CardAssembler.assemble; () for the
-        canonical cards and for absent rows.
+    chain: its mods, staged; CardAssembler.assemble applies chain.flat.
+        EMPTY_CHAIN for the canonical cards and for absent rows.
     grouping: Singletons, or Groups whose sizes sum to n.
     copies: float32 [n] (each >= 1, unchecked) on rows' device, or None
         for all 1.
@@ -63,7 +62,7 @@ class CardSegment:
 
     game: GameId
     rows: torch.Tensor
-    chain: tuple[ChunkMod, ...]
+    chain: StagedChain
     grouping: CardGrouping
     copies: torch.Tensor | None = None
 
@@ -143,29 +142,6 @@ class StepDraws(NamedTuple):
     device: torch.Generator
 
 
-class ChainPair(NamedTuple):
-    """A dojo's mods. task: part of the task, on every split.
-    augmentation: the config's chunk_mods chain, on TRAIN only."""
-
-    task: tuple[ChunkMod, ...]
-    augmentation: tuple[ChunkMod, ...]
-
-    def for_split(self, split: Split) -> tuple[ChunkMod, ...]:
-        """The chain a split's target cards run: task, then augmentation
-        on TRAIN; task alone otherwise.
-
-        Inputs: split. Output: tuple of ChunkMod. Side effects: none.
-        Exceptions: none.
-
-        Example:
-            >>> ChainPair((mask,), (dropout,)).for_split(Split.TRAIN)
-            (mask, dropout)
-        """
-        if split is Split.TRAIN:
-            return self.task + self.augmentation
-        return self.task
-
-
 class DojoLoss(NamedTuple):
     """value: scalar on the device, differentiable. baseline: scalar on
     the device, detached, >= 0 (an input-ignoring predictor's loss on the
@@ -178,7 +154,7 @@ class DojoLoss(NamedTuple):
 
 def absent_segment(chunks: GameChunks, count: int) -> CardSegment:
     """count absent cards of chunks' game: its Unknown sentinel row,
-    chain (), each its own group. What fills an order's unused positions.
+    EMPTY_CHAIN, each its own group. What fills an order's unused positions.
 
     Inputs: chunks (the game's X, for its unknown_row and device), count
         (>= 0).
@@ -195,7 +171,7 @@ def absent_segment(chunks: GameChunks, count: int) -> CardSegment:
     rows = torch.full(
         (count,), chunks.unknown_row, dtype=torch.int64, device=chunks.device
     )
-    return CardSegment(chunks.game, rows, (), Singletons())
+    return CardSegment(chunks.game, rows, EMPTY_CHAIN, Singletons())
 
 
 def padded_segments(

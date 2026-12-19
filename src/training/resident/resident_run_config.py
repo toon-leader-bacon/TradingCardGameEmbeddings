@@ -19,6 +19,7 @@ wrong are refused before anything loads.
     model: {...}                  # resident/README.md: the model: section
     feature_cache: {ram: {capacity_mib: 4096}}   # optional: tiers only
     chunk_mods: {jittered: [...]} # optional: named chains
+    shared_augmentations: {...}   # optional: config_parsing/shared_augmentation_parsing.py
     teachers: {ppmi: {...}}       # optional: named teachers (config_parsing/teacher_parsing.py)
     dojos: [...]                  # config_parsing/resident_dojo_parsing.py
     held_out_dojos: []            # optional: scored, never trained
@@ -42,6 +43,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     TeacherNeighbourPositivesSpec,
 )
 from src.dojos.resident.dojo_building import ResidentDojoSpec
+from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
@@ -65,6 +67,12 @@ from src.training.config_parsing.resident_dojo_parsing import (
     parse_dojo_specs,
 )
 from src.training.config_parsing.scoring_parsing import ScoringConfig, parse_scoring
+from src.training.config_parsing.shared_augmentation_parsing import (
+    DEFAULT_SHARED_AUGMENTATIONS,
+    NamedSuite,
+    SharedAugmentations,
+    parse_shared_augmentations,
+)
 from src.training.config_parsing.staging_parsing import parse_staging
 from src.training.config_parsing.teacher_parsing import (
     parse_named_teachers,
@@ -148,6 +156,8 @@ class ResidentRunConfig:
         empty when the config has no teachers: section.
     scoring: round scoring and checkpoint selection; None (no scoring:
         section): no round scoring, the best chosen by the diet loss.
+    shared_augmentations: which chains the shared suites are (defaults:
+        each game's built-in suite, no every-card suite).
     """
 
     run: RunSettings
@@ -160,6 +170,7 @@ class ResidentRunConfig:
     staging: StagingSpec
     teachers: Mapping[str, TeacherViews]
     scoring: ScoringConfig | None = None
+    shared_augmentations: SharedAugmentations = DEFAULT_SHARED_AUGMENTATIONS
 
 
 def parse_resident_run_config(
@@ -176,8 +187,8 @@ def parse_resident_run_config(
     Exceptions: ValueError naming the location for a missing, unknown or
         unread key, a bad value, an unknown dojo kind, a repeated dojo
         name, a phase or held_out_dojos name that is no dojo, a dojo's
-        augmentation chain that is not in chunk_mods, an augmentation
-        chain with a same_game borrow on a dojo reading a held-out game,
+        augmentation or shared suite chain that is not in chunk_mods, a
+        chain with a same_game borrow on a held-out game's segments,
         or a sweep cap below eval_examples_per_dojo.
 
     Example:
@@ -191,8 +202,12 @@ def parse_resident_run_config(
     chunk_mods = parse_chunk_mod_chains(top.optional_section("chunk_mods"))
     dojos = parse_dojo_specs(top.required_section_list("dojos"), kinds)
     holdout = parse_holdout(top.required_section("holdout"))
+    shared = parse_shared_augmentations(top.optional_section("shared_augmentations"))
     _require_known_chains(dojos, chunk_mods, top.location_of("dojos"))
-    _require_lendable_borrows(dojos, chunk_mods, holdout)
+    _require_known_shared_chains(
+        shared, chunk_mods, top.location_of("shared_augmentations")
+    )
+    _require_lendable_borrows(dojos, chunk_mods, shared, holdout)
 
     # The plan, over those dojos
     plan = _parse_plan(top, dojos, holdout)
@@ -224,6 +239,7 @@ def parse_resident_run_config(
         staging,
         teachers,
         scoring,
+        shared,
     )
 
 
@@ -406,30 +422,81 @@ def _require_known_chains(
             )
 
 
+def _require_known_shared_chains(
+    shared: SharedAugmentations,
+    chunk_mods: Mapping[str, tuple[ChunkModSpec, ...]],
+    where: str,
+) -> None:
+    """Raise unless every chain the shared_augmentations section names is
+    a chunk_mods chain.
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: shared, chunk_mods, where. Output: none. Side effects: none.
+    Exceptions: ValueError naming the unknown chains.
+    """
+    unknown = sorted(shared.chain_names - set(chunk_mods))
+    if unknown:
+        raise ValueError(
+            f"{where} names chains {unknown}, not in chunk_mods {sorted(chunk_mods)}"
+        )
+
+
 def _require_lendable_borrows(
     dojos: tuple[ResidentDojoSpec, ...],
     chunk_mods: Mapping[str, tuple[ChunkModSpec, ...]],
+    shared: SharedAugmentations,
     holdout: HoldoutSpec,
 ) -> None:
-    """Raise if a dojo reading a held-out game augments with a same_game
-    borrow: a held-out game has no TRAIN rows to lend.
+    """Raise if a held-out game's segments would run a chain with a
+    same_game borrow: a held-out game has no TRAIN rows to lend. The
+    chains are a dojo's augmentation and, for a dojo that takes the
+    shared suites, the every-card suite and each of its games' named
+    suite (the built-in suites never borrow).
 
     Private helper - single caller is parse_resident_run_config.
-    Inputs: dojos, chunk_mods, holdout. Output: none. Side effects: none.
+    Inputs: dojos, chunk_mods, shared, holdout. Output: none.
+    Side effects: none.
     Exceptions: ValueError naming the dojo, chain and games.
     """
     for spec in dojos:
-        if spec.augmentation is None:
-            continue
-        held_out_read = spec.games & holdout.held_out_games
-        same_game_borrow = any(
-            isinstance(mod, BorrowSpec) and mod.source is BorrowSource.SAME_GAME
-            for mod in chunk_mods[spec.augmentation]
-        )
-        if held_out_read and same_game_borrow:
-            raise ValueError(
-                f"dojo {spec.name!r} reads held-out games "
-                f"{sorted(game.value for game in held_out_read)}, which have no "
-                f"TRAIN rows to lend, but its chain {spec.augmentation!r} "
-                "borrows from the same game; use source: any_game"
+        for chain, games in _augmenting_chains(spec, shared).items():
+            held_out_read = games & holdout.held_out_games
+            same_game_borrow = any(
+                isinstance(mod, BorrowSpec) and mod.source is BorrowSource.SAME_GAME
+                for mod in chunk_mods[chain]
             )
+            if held_out_read and same_game_borrow:
+                raise ValueError(
+                    f"dojo {spec.name!r} reads held-out games "
+                    f"{sorted(game.value for game in held_out_read)}, which have no "
+                    f"TRAIN rows to lend, but its chain {chain!r} "
+                    "borrows from the same game; use source: any_game"
+                )
+
+
+def _augmenting_chains(
+    spec: ResidentDojoSpec, shared: SharedAugmentations
+) -> dict[str, frozenset[GameId]]:
+    """The named chains that run on spec's TRAIN segments -> the games
+    whose segments run each.
+
+    Private helper - single caller is _require_lendable_borrows.
+    Inputs: spec, shared. Output: dict. Side effects: none.
+    Exceptions: none.
+    """
+    result: dict[str, frozenset[GameId]] = {}
+    if spec.augmentation is not None:
+        result[spec.augmentation] = spec.games
+    if not spec.takes_shared_augmentations:
+        return result
+
+    # As DojoBuildContext.dojo_chains composes them (keep the two in step):
+    # the every-card suite runs on every game, a game suite on its own game
+    if isinstance(shared.every_card, NamedSuite):
+        chain = shared.every_card.chain
+        result[chain] = result.get(chain, frozenset()) | spec.games
+    for game in spec.games:
+        choice = shared.games.get(game)
+        if isinstance(choice, NamedSuite):
+            result[choice.chain] = result.get(choice.chain, frozenset()) | {game}
+    return result

@@ -31,11 +31,11 @@ deck_masked:
   - {kind: mask, select: {kind: deck_key_groups}}
   - {kind: drop, select: {kind: rate, rate: 0.1}}
 jittered:
+  - {kind: borrow, low: 1, high: 2, source: same_game}
+  - {kind: shuffle}
   - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 2}}
   - {kind: blend, low: 0.0, high: 1.0, select: {kind: rate, rate: 0.1}}
   - {kind: noise, std: 0.1, select: {kind: rate, rate: 0.2}}
-  - {kind: borrow, low: 1, high: 2, source: same_game}
-  - {kind: shuffle}
 canonical: []
 """
 
@@ -53,11 +53,11 @@ class TestParse:
             SelectedEditSpec(RateSelection(0.1), DropEdit()),
         )
         assert chains["jittered"] == (
+            BorrowSpec(1, 2, BorrowSource.SAME_GAME),
+            ShuffleChunks(),
             SelectedEditSpec(CountSelection(1, 2), DimEdit(0.25, 0.75)),
             SelectedEditSpec(RateSelection(0.1), KeyMeanBlendSpec(0.0, 1.0)),
             SelectedEditSpec(RateSelection(0.2), KeyScaledNoiseSpec(0.1)),
-            BorrowSpec(1, 2, BorrowSource.SAME_GAME),
-            ShuffleChunks(),
         )
         assert chains["canonical"] == ()
 

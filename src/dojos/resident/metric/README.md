@@ -47,10 +47,12 @@ built (never cached).
   they do not cover.
 - `masked_fields.py`: `MaskedFields(keys)` (`FixedKeys`, or `of_paths`
   from a translator's `masked_paths()`): the card fields a label is read
-  from, masked on every split. Its task chain masks each key's chunks
-  (`FixedKeysSpec` + `MaskEdit`), then gives a card lacking a key the
-  key's masked chunk (`AbsentKeysSpec`), so a field's absence does not
-  hint at the label. The field chunker keeps nested values in one chunk,
+  from, masked on every split. Its task chain gives a card lacking a key
+  the key's masked chunk (`AbsentKeysSpec`, stage 1), then masks each
+  key's chunks (`FixedKeysSpec` + `MaskEdit`, stage 2), so a field's
+  absence does not hint at the label. Composed stage by stage with a
+  borrowing augmentation, the mask also masks a same-game borrowed chunk
+  of the key (a second masked chunk on the card). The field chunker keeps nested values in one chunk,
   so a nested path masks its whole top-level field (Pokemon's
   `("attacks", i, "cost")` masks `attacks`). A key the run cannot mask (a
   renamed key, a whole-card run) refuses the dojo with its name.

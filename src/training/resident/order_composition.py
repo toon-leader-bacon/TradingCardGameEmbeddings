@@ -171,7 +171,7 @@ class OrderComposer:
         # Each segment assembled under its chain and widened, in batch order
         for segment in segments:
             batch = self._assembler.assemble(
-                segment.game, segment.rows, segment.chain, generator
+                segment.game, segment.rows, segment.chain.flat, generator
             )
             batches.append(_widened(batch, self._width))
             copies.append(_copies_of(segment))
@@ -308,15 +308,15 @@ def embedded_segment(
     Inputs: model (a BatchEmbedder on the tables' device); composer;
         segment (Singletons only: a group cannot be cut into blocks; at
         least one row);
-        embed_rows (>= 1); generator (the chain's mods draw from it; a
-        () chain draws nothing).
+        embed_rows (>= 1); generator (the chain's mods draw from it;
+        EMPTY_CHAIN draws nothing).
     Output: float32 [segment.size, D] on the device.
     Side effects: device work; advances generator for a non-empty chain.
     Exceptions: ValueError for an empty segment, Groups, or embed_rows
         < 1; whatever composer or model raises.
 
     Example:
-        >>> segment = CardSegment(GameId.MTG, rows, (), Singletons())
+        >>> segment = CardSegment(GameId.MTG, rows, EMPTY_CHAIN, Singletons())
         >>> embedded_segment(model, composer, segment, 1024, generator).shape
         torch.Size([30000, 256])
     """

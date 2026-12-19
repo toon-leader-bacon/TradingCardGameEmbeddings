@@ -6,17 +6,20 @@ for src/utils/chunk_inputs/, built per run by chain_of).
         - {kind: mask, select: {kind: deck_key_groups}}
         - {kind: drop, select: {kind: rate, rate: 0.1}}
       jittered:
+        - {kind: borrow, low: 1, high: 2, source: same_game}
+        - {kind: shuffle}
         - {kind: dim, low: 0.25, high: 0.75, select: {kind: count, low: 1, high: 2}}
         - {kind: blend, low: 0.0, high: 1.0, select: {kind: rate, rate: 0.1}}
         - {kind: noise, std: 0.1, select: {kind: rate, rate: 0.2}}
-        - {kind: borrow, low: 1, high: 2, source: same_game}
-        - {kind: shuffle}
       canonical: []
 
-Edits (drop, dim, mask, blend, noise) require `select:`; borrow and
-shuffle take none. An edit's and borrow's parameters are optional (the
-specs' defaults); a selection's are required (rate; count's low and
-high).
+A chain lists its mods in stage order (src/utils/chunk_inputs/
+staged_chain.py): borrow first (stage 1), then mask, drop and shuffle
+(stage 2), then dim, blend and noise (stage 3); a run refuses a chain
+out of that order when it builds it. Edits (drop, dim, mask, blend,
+noise) require `select:`; borrow and shuffle take none. An edit's and
+borrow's parameters are optional (the specs' defaults); a selection's
+are required (rate; count's low and high).
 """
 
 from functools import partial

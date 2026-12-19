@@ -1,17 +1,18 @@
 """MaskedFields: the card fields a metric's label is read from, masked on
 every split so the encoder cannot copy the answer from the card.
 
-Per game a fixed set of top-level keys (FixedKeys). The task chain masks
-each key's chunks (FixedKeysSpec + MaskEdit) and gives a card that lacks
-a key the key's masked chunk (AbsentKeysSpec), so every card shows the
-same masked fields. The field chunker keeps a nested value as one chunk,
+Per game a fixed set of top-level keys (FixedKeys). The task chain gives
+a card that lacks a key the key's masked chunk (AbsentKeysSpec, stage 1)
+and masks each key's chunks (FixedKeysSpec + MaskEdit, stage 2), so
+every card shows the same masked fields. The field chunker keeps a nested value as one chunk,
 so a nested path masks its whole top-level field (Pokemon's
 ("attacks", i, "cost") masks attacks). Every key must be maskable in the
 run: a renamed key or a whole-card run fails the chain's build, and the
-dojo is refused with its name. A TRAIN augmentation that borrows chunks
-runs after the task chain and may bring in another card's unmasked chunk
-of a masked key: noise, not the card's own label (rarely its own, with
-same-game borrowing).
+dojo is refused with its name. A TRAIN chain is composed stage by stage
+(chain_sources.py), so an augmentation's borrowing (stage 1) runs before
+the mask (stage 2): a same-game borrowed chunk of a masked key is masked
+too, as a second masked chunk on the card. A chunk borrowed from another
+game keeps its text (the mask reads the segment game's masked chunks).
 """
 
 from dataclasses import dataclass
@@ -48,8 +49,10 @@ class MaskedFields:
         return cls(FixedKeys.of({game: top_level_keys(p) for game, p in paths.items()}))
 
     def task_specs(self) -> tuple[ChunkModSpec, ...]:
-        """The task chain: mask the keys' chunks, then fill each key a card
-        lacks with its masked chunk.
+        """The task chain: fill each key a card lacks with its masked chunk
+        (stage 1), then mask the keys' chunks (stage 2). The fill writes
+        each key's masked chunk, which the mask maps to itself, and draws
+        nothing, so the output and random stream match the old order.
 
         Inputs: none. Output: two specs. Side effects: none.
         Exceptions: none.
@@ -59,8 +62,8 @@ class MaskedFields:
             2
         """
         return (
-            SelectedEditSpec(FixedKeysSpec(self.keys), MaskEdit()),
             AbsentKeysSpec(self.keys),
+            SelectedEditSpec(FixedKeysSpec(self.keys), MaskEdit()),
         )
 
     def require_covers(self, games: frozenset[GameId], dojo: str) -> None:

@@ -19,6 +19,7 @@ from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_draws import counts_per_card
 from src.utils.chunk_inputs.chunk_mod_building import BuiltAsIs, ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.mod_stage import ModStage
 from src.utils.chunk_inputs.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.game_chunks import GameChunks
 
@@ -46,6 +47,11 @@ class BorrowSource(StrEnum):
 @dataclass(frozen=True)
 class ShuffleChunks(BuiltAsIs):
     """ChunkMod: each card's chunk slots in a random order."""
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkMod.stage: reorders slots."""
+        return ModStage.POINTER
 
     @property
     def draws_randomly(self) -> bool:
@@ -127,6 +133,11 @@ class BorrowChunks:
 
     spec: BorrowSpec
     lending_rows: Mapping[GameId, torch.Tensor]
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkMod.stage: adds chunks."""
+        return ModStage.SIZE_CHANGING
 
     @property
     def draws_randomly(self) -> bool:
@@ -227,6 +238,11 @@ class AbsentKeyFill:
     """
 
     key_ids: Mapping[GameId, torch.Tensor]
+
+    @property
+    def stage(self) -> ModStage:
+        """As ChunkMod.stage: adds chunks."""
+        return ModStage.SIZE_CHANGING
 
     @property
     def draws_randomly(self) -> bool:

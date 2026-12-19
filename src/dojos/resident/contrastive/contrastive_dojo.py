@@ -1,6 +1,6 @@
 """ContrastiveDojo: a ResidentDojo composing a positive source (what
-belongs together) with a style (how a draw is laid out and scored), a
-ChainPair and a temperature. Headless: no head, nothing to reset.
+belongs together) with a style (how a draw is laid out and scored), its
+DojoChains and a temperature. Headless: no head, nothing to reset.
 
 One example is one block row (a deck for decks, an anchor card for self
 pairs). Training draws G = style.groups_for(budget, k) block rows per
@@ -17,7 +17,8 @@ from torch import Tensor, nn
 from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
 from src.dojos.resident.contrastive.positive_source import PositiveSource
-from src.dojos.resident.orders import CardOrder, ChainPair, DojoLoss, StepDraws, TaskT
+from src.dojos.resident.chain_sources import DojoChains
+from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -41,12 +42,13 @@ class ContrastiveDojo(Generic[TaskT]):
         holdout: HoldoutSpec,
         source: PositiveSource,
         style: ContrastiveStyle[TaskT],
-        chains: ChainPair,
+        chains: DojoChains,
         temperature: float,
     ) -> None:
         """Inputs: name, holdout (the run's), source (built, k fixed),
-            style (over source's game), chains (task: the variant mods
-            for self pairs, () for decks; augmentation: TRAIN only),
+            style (over source's game), chains (its game's composed
+            chains; the task part is the variant mods for self pairs,
+            empty for decks),
             temperature (> 0, finite).
         Output: none. Side effects: none.
         Exceptions: ValueError for a bad temperature or a style over
@@ -101,7 +103,7 @@ class ContrastiveDojo(Generic[TaskT]):
         if self._source.example_count(Split.TRAIN) == 0:
             raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
         draw = self._source.draw(Split.TRAIN, groups, draws)
-        chain = self._chains.for_split(Split.TRAIN)
+        chain = self._chains.chain_for(self._source.game, Split.TRAIN)
         return self._style.order_of(draw, budget, chain, draws.device)
 
     def scoring_orders(
@@ -146,14 +148,14 @@ class ContrastiveDojo(Generic[TaskT]):
             >>> dojo.reset_head()
         """
 
-    def chain_pairs(self) -> tuple[ChainPair, ...]:
-        """See ResidentDojo: its one ChainPair.
+    def chains(self) -> DojoChains:
+        """See ResidentDojo: its game's chains.
 
         Example:
-            >>> dojo.chain_pairs()[0].task
+            >>> dojo.chains().chain_for(GameId.MTG, Split.VALIDATION).flat
             ()
         """
-        return (self._chains,)
+        return self._chains
 
     def deck_sources(self) -> frozenset[DeckSourceId]:
         """See ResidentDojo: the source's.
@@ -229,7 +231,7 @@ class ContrastiveDojo(Generic[TaskT]):
         Output: generator. Side effects: advances draws.
         Exceptions: none.
         """
-        chain = self._chains.for_split(split)
+        chain = self._chains.chain_for(self._source.game, split)
         remaining = max_examples
         while remaining > 0:
             count = min(groups, remaining)
