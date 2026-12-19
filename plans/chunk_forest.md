@@ -202,14 +202,29 @@ ids, so a chunk borrowed from another game stays unmasked, as today).
 
 ### Open in part 1
 
-- Measure first (a data read; after D: is free): per game, nodes per
-  card by depth, distinct nodes (concrete-index texts share less than
-  wildcard texts would), the widest card per depth, and top-level keys
-  holding `.`, `[` or `]`. This sizes X and decides whether any field
-  needs a depth cap.
+- **Measured** (`experiments/2026-12-19_chunk_forest_shape`,
+  concluded 2026-12-19, 18 binders, 107,612 cards):
+  - The cards are nearly flat. 13 of 18 games have no node below depth
+    1. Depth comes from MTG (`legalities` on most cards; `card_faces`
+    on 896 cards, up to 20 leaves), Pokemon (`attacks`, `abilities`,
+    `weaknesses`, `resistances`; 85% of cards reach depth 3), Slay the
+    Spire 2 (5 levels on one card), Hearthstone `runeCost` and Flesh
+    and Blood `back_face`.
+  - X holding every node is 363,547 rows, 0.52 GiB (d 768, fp16),
+    against 0.45 GiB for today's roots plus fields: the forest adds
+    15.5%. No depth cap is needed; no key passes 32 leaves at p99.
+  - Concrete-index texts are 1.02-1.11× the wildcard-spelt count. No
+    top-level key holds `.`, `[` or `]`, and no deeper key needs
+    escaping today.
+  - Long text fields (oracle, attack and ability text) stay whole
+    leaves under this definition, so the forest gives little
+    granularity below the field. Text-level splitting (sentences) is
+    not part of this plan; whether to add it is open.
 - The key registry and AbsentKeyFill assume one chunk per key per card
   (`chunk_slot_mods.py`, AbsentKeyFill's note); a wildcard key repeats
-  on a card (one chunk per list item).
+  on a card (one chunk per list item). Measured: this happens only for
+  MTG `card_faces[*]` (up to 5 per card) and Pokemon `attacks[*]` (up
+  to 4, on 60% of cards with attacks) and `abilities[*]`.
 
 ## Part 2: three stages of mods
 
@@ -507,5 +522,5 @@ All on the development branch; the old device path is deleted by
 
 ## Open
 
-- Measure first (part 1, "Open in part 1") before sizing `W_max` and
-  `P_max`.
+- Measured (part 1, "Open in part 1"): starting `W_max` and `P_max`
+  are in `step_planner.md` and `packed_slots.md`.

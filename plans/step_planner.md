@@ -139,8 +139,12 @@ keeps `B_max` as a card capacity, replaces `StepBuffers`' step part
 with packed arrays, and adds a VRAM probe step at assembly. Everything below is the padded
 first version.
 
-`W_max` is a config value, set from the "measure first" data read
-(`chunk_forest.md`) high enough that the clamp below is rare.
+`W_max` is a config value, set high enough that the clamp below is
+rare. Starting value from the measured forest
+(`experiments/2026-12-19_chunk_forest_shape`, max p99.9 width over games, Dominion
+excluded, rounded up to a power of two): 32 at base depth 1 (p99.9 20,
+Digimon) and 64 at full expansion (p99.9 35, one Slay the Spire 2 card;
+26 without it). Neither clamps any card of today's binders.
 
 **Width clamp.** A card whose stage-1 decisions would pass `W_max`
 loses its expansion choices (it stays at its base depth); no example is

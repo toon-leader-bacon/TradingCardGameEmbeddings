@@ -1,5 +1,17 @@
 # TODO
 
+## Three duplicate cards (byte-identical raw_content, two uuids)
+
+Found by `experiments/2026-12-19_chunk_forest_shape` (2026-12-19): Flesh
+and Blood "Olé" (7e145738-787c-4841-b6d0-30576fcd9e99,
+cb79e7e5-6a7b-45b2-9729-e77ff43fb10c), Union Arena "Sung Jinwoo"
+(08eb8e63-0779-4ab3-bf91-0f17b5ba4817,
+65e35aaa-17ae-4bdf-8163-35cd82e88f16) and Dragon Ball Masters "Videl"
+(001bab83-1add-4bea-add0-464108e767d6,
+dfb0c6c9-82ea-421b-8adb-e2878fb7cc0d). One card, one entry: find why
+ingestion minted two uuids (Unicode forms of the name? a reprint row?),
+fix the ingestion stage, and re-ingest.
+
 ## Store the binder as Arrow instead of JSONL (someday, not urgent)
 
 `CardShelf` loads a game's whole binder into memory today. That fits

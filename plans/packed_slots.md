@@ -239,8 +239,12 @@ max_rows_per_example <= B_max`.
 
 ### Measuring VRAM: the probe step
 
-`P_max` and `B_max` are config values, first sized from the "measure
-first" data read (`chunk_forest.md`). At assembly, after the
+`P_max` and `B_max` are config values. Starting `P_max` from the
+measured forest (`experiments/2026-12-19_chunk_forest_shape`, B = 1,024 × the largest
+mean width over games, rounded up to a power of two): 16,384 at base
+depth 1 (Digimon, mean 14.3) and 32,768 at full expansion (Pokemon, mean
+16.5; the measured need is about 16,900, so the rounding roughly
+doubles it). At assembly, after the
 StageManager has placed its first window and the fixed bytes are
 declared, the trainer runs one probe step at full shapes: every slot
 and card real, the run's largest context-stage groups, forward,

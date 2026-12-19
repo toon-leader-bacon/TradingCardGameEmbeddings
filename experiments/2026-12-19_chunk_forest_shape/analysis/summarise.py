@@ -349,10 +349,28 @@ def main() -> None:
     write_csv(out, "frontier_by_game.csv", frontier)
     write_csv(out, "depth_profile.csv", depth_profile_rows(cards_by_game))
     write_csv(out, "distinct_nodes.csv", distinct)
-    write_csv(out, "leaf_heavy_keys.csv", heavy or [{"game": "", "key": "(none)"}])
+    write_csv(
+        out,
+        "leaf_heavy_keys.csv",
+        heavy
+        or [
+            {"game": "", "key": "(none: no top-level key passes the threshold at p99)"}
+        ],
+    )
     write_csv(out, "expanding_keys.csv", EXPANDING)
     write_csv(out, "repeated_keys.csv", repeated or [{"game": "", "key": "(none)"}])
-    write_csv(out, "key_spelling.csv", spelling or [{"game": "", "key": "(none)"}])
+    write_csv(
+        out,
+        "key_spelling.csv",
+        spelling
+        or [
+            {
+                "game": "",
+                "key": "(none: no top_level_special, deep_escaped or "
+                "spelt_like_top_level_key key in any game)",
+            }
+        ],
+    )
     write_csv(
         out, "sizing.csv", sizing_rows(cards_by_game, frontier, distinct, heavy, config)
     )
