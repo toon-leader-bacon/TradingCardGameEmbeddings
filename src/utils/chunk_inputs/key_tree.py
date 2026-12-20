@@ -1,7 +1,7 @@
 """KeyTree: the run's keys as a forest, host only: each registry key's
 parent key (`attacks[*].cost` -> `attacks[*]` -> `attacks`), and from it
 each key's descendants and ancestors. The tables subtree masking reads
-(plans/chunk_forest.md, "Subtree masking"): selecting a key selects its
+(plans/step_planner.md, "Subtree masking"): selecting a key selects its
 descendants, and a key deeper than a card's pointers reach is hidden
 through its nearest ancestor the card holds.
 

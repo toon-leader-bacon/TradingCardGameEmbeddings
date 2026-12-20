@@ -6,7 +6,7 @@ X is a table of the game's distinct chunk vectors plus a zero pad row,
 each card row's chunk ids padded with the pad row (base depth 1), and
 each card row's root id (base depth 0; the pad row when the chunker's
 trees have no root). Both card layouts are interim device copies until
-the step planner writes every step's ids (plans/chunk_forest.md). Snapshot key ids
+the step planner writes every step's ids (plans/step_planner.md). Snapshot key ids
 are local; GameChunks holds registry ids, mapped by key text. X has a
 row for every card snapshot row whatever its tier: visibility is the
 consumer's job.

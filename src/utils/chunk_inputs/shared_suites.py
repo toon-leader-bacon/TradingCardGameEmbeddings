@@ -10,7 +10,7 @@ chunk. Two differences from the object path: the group is drawn from
 the whole table, not only the masks that fit the card, so a card lacking
 the drawn group's keys gets no deck mask; and the extra mask picks a
 chunk, not a key (the same at field depth; in a tree run a key may hold
-several chunks, a chunk_forest build step 2 question). Each suite's deck
+several chunks, settled with subtree masking in plans/step_planner.md). Each suite's deck
 groups hold its own game alone, so only that game's table is checked
 against X.
 

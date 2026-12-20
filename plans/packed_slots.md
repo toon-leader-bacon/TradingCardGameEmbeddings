@@ -1,6 +1,6 @@
 # Packed slots and the chunk budget (draft, 2026-12-18)
 
-Depends on `chunk_forest.md` (the forest, the three mod stages) and
+Depends on the chunk forest and the three mod stages (built; host forms in `step_planner.md`) and
 `step_planner.md` (the host planner; built after its build steps
 1-3). This
 plan replaces the padded `[B, W]` layout with one packed list of slots
@@ -35,9 +35,9 @@ step.
   `KeyGroupSelection` / `DeckKeyGroupsSpec`, `FixedKeysSpec`;
   `KeyMeanBlend`, `KeyScaledNoise` (the edits whose device forms stay
   as `VectorEdit`s).
-- `chunk_forest.md`: `ModStage` (`SIZE_CHANGING`, `POINTER`, `VECTOR`),
-  `SizeMod`, `PointerMod`, `VectorMod`, `StagedChain`, run-wide chunk
-  ids, the chain table.
+- `ModStage` (`SIZE_CHANGING`, `POINTER`, `VECTOR`) and `StagedChain`
+  (built, `src/utils/chunk_inputs/README.md`); `SizeMod`, `PointerMod`,
+  `VectorMod`, run-wide chunk ids and the chain table (`step_planner.md`).
 - `step_planner.md`: `StepLimits(max_cards, max_width, max_slots)` with
   `P_max = B_max x W_max` required under the padded layout;
   `ExampleCursor` (`peek`, `advance`, `position`, `rewind`);

@@ -1,7 +1,7 @@
 # Step planner (draft, 2026-12-18)
 
-Depends on `chunk_forest.md` (build steps 1-2): its chunk forest (the
-host shape tables priced here) and its three mod stages (stage 1, the
+Builds on `archive/chunk_forest.md` (steps 1-2, built): its chunk
+forest (the host shape tables priced here) and its three mod stages (stage 1, the
 size-changing mods, runs here on the host). In the card routing vision
 (`batch_routing_vision.md`: pick, embed, route) this is "pick" at the
 step level.
@@ -341,7 +341,7 @@ class StepPlanner:
 
 @dataclass(frozen=True)
 class ForestShapes:
-    """The run's X shape tables, host only, run-wide ids (chunk_forest.md)."""
+    """The run's X shape tables, host only, run-wide ids ("Run-wide chunk ids")."""
     card_roots: np.ndarray     # int32, per (game, card row): its root id; a chain's
                                # base depth k starts each card at the root's frontier at k
     card_fields: CsrIds        # (game, card row) -> its depth-1 ids (base depth 1, the common case)
@@ -384,7 +384,7 @@ class HostCardChunks:
     absent: np.ndarray         # bool [cards]
 
 class PlannedMod(Protocol):
-    """A size-changing mod's host form (chunk_forest.md, SizeMod.planned)."""
+    """A size-changing mod's host form ("Host mod forms", SizeMod.planned)."""
     def decided(self, cards: HostCardChunks, previous: ModDecisions | None,
                 shapes: ForestShapes, generator: np.random.Generator) -> ModDecisions:
         """Draw this mod's choices for every candidate card, given the
@@ -411,7 +411,7 @@ the kept cards. Sizes come from per-chunk tables shared by every card
 holding the chunk: ExpandFields reads `frontier_sizes[chunk, depth]`,
 BorrowChunks adds its drawn count, AbsentKeyFill adds the fixed keys
 missing after earlier mods. Absent cards skip stage 1. A composed chain
-holds at most one ExpandFields (`DojoBuildContext.dojo_chains`, chunk_forest.md),
+holds at most one ExpandFields (`DojoBuildContext.dojo_chains`, "ExpandFields in composition"),
 since a second could not decide before the first has written.
 `KeyPresence` is skeleton detail.
 
@@ -446,7 +446,7 @@ Stage-2 mods have a host form:
 
 ```python
 class HostPointerMod(Protocol):
-    """A stage-2 mod's host form (chunk_forest.md, PointerMod.planned):
+    """A stage-2 mod's host form ("Host mod forms", PointerMod.planned):
     edits ids and weights, keeps each card's slot count."""
     draws_randomly: bool
     def applied_to(self, cards: HostCardChunks, shapes: ForestShapes,
@@ -455,7 +455,7 @@ class HostPointerMod(Protocol):
 class HostSelection(Protocol):
     """Which real slots (weight > 0) an edit touches, on the host: rate,
     count, key groups (deck key groups included), fixed keys; key
-    selections widened to subtrees (chunk_forest.md, "Subtree masking")."""
+    selections widened to subtrees ("Subtree masking")."""
     draws_randomly: bool
     def chosen(self, cards: HostCardChunks, shapes: ForestShapes,
                generator: np.random.Generator) -> np.ndarray: ...  # bool [total]
@@ -477,11 +477,11 @@ applies the table in one fixed run order, each edit over the whole
 batch under its mask; a slot of a segment whose chain does not hold an
 edit is never selected for it. So the order of vector mods within a
 chain is not kept (consistent with "no order within a stage",
-`chunk_forest.md`).
+`src/utils/chunk_inputs/README.md`, "Stages").
 
 ```python
 class VectorEdit(Protocol):
-    """A stage-3 edit's device form (chunk_forest.md, VectorMod.device_edit):
+    """A stage-3 edit's device form ("Host mod forms", VectorMod.device_edit):
     elementwise on the selected slots."""
     def edited(self, batch: ChunkBatch, selected: torch.Tensor,
                generator: torch.Generator) -> ChunkBatch:
@@ -568,8 +568,8 @@ device draws (`draws.device`; "Contrastive drafters").
   (from its config, beside its other controls).
 - **`embed(cards)`** stays the one separate input path: its cards are
   not in X. It builds each card's frontier at the canonical depth from
-  its tree on the host and encodes the texts (`chunk_forest.md`, "Base
-  depth").
+  its tree on the host and encodes the texts ("Base depth with the
+  planner").
 - **Several dojos per step** need every dojo behind the planner; this
   is what keeps that extension a matter of new requests and routing,
   not a second path ("Not in this plan").
@@ -787,6 +787,174 @@ plan's contracts:
    Stage 2 on the host makes this possible: the planner sees every
    pointer before anything ships.
 
+## The chunk forest on the host (from `chunk_forest.md`, 2026-12-20)
+
+Built on `chunk_refactor` (`chunk_forest.md` steps 1-2, now archived):
+the three mod stages and `StagedChain` (`src/utils/chunk_inputs/README.md`,
+"Stages"), the tree chunker and `FrontierDepth`
+(`src/data_refinement/card_chunking/README.md`), tree snapshots
+(`src/data_refinement/snapshots/README.md`), `card_roots`, `card_forest`,
+forest key statistics and `KeyTree` (`src/utils/chunk_inputs/README.md`),
+base depth per dojo and the model's canonical depth (0 or 1;
+`src/training/resident/README.md`). The forest's sizes are measured in
+`experiments/2026-12-19_chunk_forest_shape`. Before this plan, every
+stage runs on the device as today's `ChunkMod`s and only base depths 0
+and 1 exist; a dojo at base depth 0 runs vector mods only (its X holds
+one pointer per card, which nothing can open before the planner). This
+section is the rest of the forest, built here with the host path.
+
+**Base depth with the planner.** Every reader goes through the planner
+(round scoring and the final check as planned dojos over a fixed card
+list), so any base depth, -1 (every leaf) included, serves training and
+scoring alike. `card_roots`, `card_chunks` and `card_forest` leave the
+device once the planner writes every step's ids; only the table and
+`chunk_key_ids` stay. `ForestShapes` hold per card its root id and per
+chunk its children and its frontier size at each depth `0..D_max`.
+Setting the canonical depth equal to an experiment's training depth
+keeps its scores free of a train/score depth gap; a run whose dojos
+train at several depths is scored at the one canonical depth (logged).
+
+### Run-wide chunk ids
+
+A chunk id (a pointer) means the same node everywhere in a run: a
+borrowed chunk (`ANY_GAME`) or a multi-game step puts several games'
+chunks in one buffer. One run-wide id space, each
+game's ids offset by its start in one run-wide table `[sum N + 1, d]`,
+one shared pad id, each game's Unknown card all pad, one run-wide
+device `chunk_key_ids`, and each game's `masked_chunk_ids` holding
+run-wide ids; the host `ForestShapes` are built run-wide. Stage-2 mods
+still read the
+segment's own game's tables (`MaskEdit` reads the segment game's masked
+ids, so a chunk borrowed from another game stays unmasked, as today).
+
+### Host mod forms
+
+```python
+class ModStage(Enum):
+    SIZE_CHANGING = 1   # changes a card's chunk count
+    POINTER = 2         # keeps the count; edits chunk ids and weights
+    VECTOR = 3          # keeps the count; edits vectors and weights
+
+class SizeMod(Protocol):
+    """A stage-1 mod."""
+    stage: ModStage                 # SIZE_CHANGING
+    draws_randomly: bool
+    def planned(self) -> PlannedMod: ...          # host form ("The planner")
+
+class PointerMod(Protocol):
+    """A stage-2 mod."""
+    stage: ModStage                 # POINTER
+    draws_randomly: bool
+    def planned(self) -> HostPointerMod: ...      # host form ("The planner")
+
+class VectorMod(Protocol):
+    """A stage-3 mod: the host chooses its slots, the device edits them."""
+    stage: ModStage                 # VECTOR
+    draws_randomly: bool
+    def selection(self) -> HostSelection: ...     # host: which slots
+    def device_edit(self) -> VectorEdit: ...      # device: the edit on those slots
+
+```
+
+`StagedChain` (built, `staged_chain.py`) changes its field types from
+`tuple[ChunkMod, ...]` to these three protocols when the host forms
+land.
+
+Each selection (rate, count, key groups including deck key groups,
+fixed keys, and subtree widening) exists once, in numpy, on the host;
+today's torch selections and pointer mods are deleted with the old
+path, so no mod has two implementations at merge. `ExpandFields` has
+only a host form. `added_slots` and `CardAssembler.extra_slots` are
+replaced by the step's width limit (`W_max`), and then by the step-wide
+slot budget alone (`packed_slots.md` removes `W_max`).
+
+**ExpandFields in composition.** An augmentation's expansion runs
+before a task's mask (stage 1 before stage 2), and subtree masking keeps
+the mask correct at whatever depth the expansion left.
+`DojoBuildContext.dojo_chains` refuses two ExpandFields across all
+sources (a dojo's own augmentation and a shared suite included, named in
+the error), and it replaces the chain's ExpandFields with a new one that holds the composed chain's
+fixed-key masked keys (`ExpandFields.skipping(keys) -> ExpandFields`,
+a new value; mods never mutate). So `SizeMod.planned()` takes no
+argument: the ExpandFields in a composed chain already knows the keys
+it skips. The run's chain table holds composed chains, one per (dojo,
+segment game, split).
+
+### Subtree masking
+
+The descendant and ancestor tables are built: `KeyTree`
+(`src/utils/chunk_inputs/README.md`); the `[G, K]` table below is built
+from it per selection.
+
+Selecting a key selects its whole subtree. Key selections
+(`FixedKeysSpec`, `DeckKeyGroupsSpec`) widen each key group to its
+descendant keys (`attacks` -> `attacks`, `attacks[*]`,
+`attacks[*].cost`, ...) when the selection is built, after the groups
+are sorted by name, so group order is the same in field and tree runs.
+The widening uses two registry tables built once per run: each key's
+descendants, and `ancestor_in_group [G, K] -> key id` (for each group,
+the selected key a slot's key falls under). ExpandFields' own key
+selection is not widened.
+
+A masked subtree reads as one pointer to the selected key's masked
+chunk: per card and selected key, the first slot in slot order whose
+key falls under that key takes the selected key's masked chunk; every
+other slot under it drops to weight 0. So a card's own subtree, a
+filled chunk and a same-game borrowed chunk of that key all collapse to
+one masked chunk, and a masked field reveals neither its children's
+count nor their names. This edits ids and weights, so it is a stage-2
+mod.
+
+A selected key deeper than a card's pointers reach (`attacks[*].cost`
+on a card whose pointer is `attacks`) has no slot of its own, and its
+text sits inside an ancestor's chunk. The selection widens to
+ancestors too, so the nearest ancestor the card holds is masked: the
+dojo's field is always hidden, at the finest depth the card's pointers
+allow. At base depth 0 that ancestor is the root, which hides the whole
+card, so a masked-field dojo with base depth 0 is refused at assembly.
+
+`MaskedFields` in a tree run masks each label's own wildcard path (not
+its top-level key, as `of_paths` collapses it today), so a dojo that
+names `attacks[*].cost` hides the costs and shows the rest of each
+attack wherever the card is expanded that far.
+
+Every stage keeps today's rules: a new value returned, draws only from
+the caller's generator, no device read. A field run has no deeper keys,
+so subtree masking at base depth 1 equals today's mask (an acceptance
+test of build step 2).
+
+### Stage-1 mods in a tree run
+
+Placement: ExpandFields and compacting or removing chunks (future) are
+stage 1; a vector-level mask (future) is stage 3.
+
+
+- **ExpandFields (new).** Selects ids (rate, count or fixed keys) and
+  replaces each selected id by its frontier ids `depth` levels down
+  (`depth` a `FrontierDepth`: a number, or -1 for every leaf). It never expands inside a key the
+  composed chain's fixed-key masks select (that subtree collapses to
+  one chunk anyway, so expanding it only spends width on hidden text);
+  expanding the masked key's ancestors is allowed, which is how a deep
+  masked key gets its own slot. ExpandFields sits in augmentation
+  chains only, so TRAIN steps are expanded while validation and scoring
+  read at the dojo's base depth. Only fixed-key masks are skipped:
+  a rate- or count-selected mask is decided after stage 1 (in stage 2),
+  so the expansion cannot know its choice. Its own selection is rate, count or
+  fixed keys; deck key groups are refused (no use for expanding the
+  deck-defining field, which the game suites mask). A composed chain holds at most one
+  ExpandFields (`DojoBuildContext.dojo_chains` refuses two).
+- **AbsentKeyFill.** A key counts as present when the key or any of its
+  descendant keys is on the card, so a field expanded into children is
+  not filled again. It and the key registry assume one chunk per key per
+  card, but a wildcard key repeats on a card (one chunk per list item):
+  measured only for MTG `card_faces[*]` (up to 5 per card) and Pokemon
+  `attacks[*]` (up to 4, on 60% of cards with attacks) and
+  `abilities[*]`.
+- **BorrowChunks.** Borrows nodes at a configured depth (`depth`,
+  default 1) from the lending card's tree.
+- Absent cards (the Unknown row, step padding) skip stage 1 and keep
+  weight 0; the host writes weight 0 for them after stage 2 as a guard.
+
 ## Later: runway refinements (not in its first version)
 
 Build these only if the runway's "planner starved" numbers show a need:
@@ -798,12 +966,12 @@ Build these only if the runway's "planner starved" numbers show a need:
 - Several planner publishers (threads or processes). This is safe
   because each step's generator is seeded by (run seed, step index).
 
-## Build order (after `chunk_forest.md` steps 1-2)
+## Build order
 
 1. StageManager decide/enter split (`enter_training`;
    behaviour-preserving on its own).
 2. **The one path**, synchronous with the inline runway: run-wide
-   chunk ids (`chunk_forest.md`, "Run-wide chunk ids"; one run-wide
+   chunk ids ("Run-wide chunk ids"; one run-wide
    table and host `ForestShapes`, built here rather than adapted into
    the device code it deletes); cursors,
    `PlannedDojo` and a drafter for every dojo (metric first, then each
