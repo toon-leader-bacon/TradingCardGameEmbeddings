@@ -342,9 +342,9 @@ class StepPlanner:
 # ForestShapes, CsrIds: built (slice 2a, src/utils/step_planning/README.md):
 # run-wide children, frontier_sizes, chunk_key_ids, and card_pointers (each
 # base depth the run uses -> every card's pointers), in place of the
-# card_roots / card_fields / card_leaves sketched here. Still to add:
-#   lending_rows: Mapping[GameId, np.ndarray]  # int64; rows BorrowChunks may
-#                                              # lend from (slice 2c)
+# card_roots / card_fields / card_leaves sketched here, and unknown_cards
+# (each game's Unknown row, always absent). The lending rows live in
+# PlannedBorrow (slice 2c), so ForestShapes stays shape data only.
 
 class StepBuffers:
     """One bay's step part: fixed-shape arrays in one pinned block."""
@@ -364,65 +364,26 @@ class StepBuffers:
 Key ids are not stored: they are `chunk_key_ids[chunk_ids]`. `CsrIds` and `StepFill` (cards, slots,
 examples kept and drawn, cards clamped) are skeleton detail.
 
-**Stage 1 on the host.** A size-changing mod's host form runs for real,
-on host chunk-id arrays, and the size falls out; nothing is simulated or
-tabulated per card x mod. Each is a two-step Strategy, called by the
-planner in chain order:
+**Stage 1 on the host.** Built (slice 2c, `src/utils/step_planning/
+README.md`): `PlannedMod` (decide, then write), `ModDecisions(added,
+expansion)`, `SizeMod.planned(tables)`, host forms of BorrowChunks and
+AbsentKeyFill, the width clamp, the refund check and per-segment
+stage generators. As built, stage 1 runs on the kept cards after the
+cut (the padded layout prices rows only); `packed_slots.md` moves the
+decisions before the cut, since its pricing needs sizes, and `written`
+then takes the kept prefix. Each mod's decisions hold the ids it will
+add, drawn when it decides (BorrowChunks' lent ids included), so a
+later mod sees them: AbsentKeyFill counts them as present. What is
+left for ExpandFields (slice 2c'):
 
-```python
-@dataclass(frozen=True)
-class HostCardChunks:
-    """Each card's current chunk ids, host CSR, run-wide ids."""
-    offsets: np.ndarray        # int64 [cards + 1]
-    chunk_ids: np.ndarray      # int32 [total]
-    games: np.ndarray          # int16 [cards]
-    absent: np.ndarray         # bool [cards]
-
-class PlannedMod(Protocol):
-    """A size-changing mod's host form ("Host mod forms", SizeMod.planned)."""
-    def decided(self, cards: HostCardChunks, previous: ModDecisions | None,
-                shapes: ForestShapes, generator: np.random.Generator) -> ModDecisions:
-        """Draw this mod's choices for every candidate card, given the
-        earlier mods' decisions. Cheap: table lookups, no ids written."""
-    def written(self, cards: HostCardChunks, decisions: ModDecisions,
-                kept: np.ndarray, expanded: np.ndarray) -> HostCardChunks:
-        """cards (the previous mod's written output) with this mod's
-        choices applied, for the kept cards only (kept: bool [cards]).
-        expanded: bool [cards], the cards whose ExpandFields choices
-        survived the width clamp (and, under packed_slots.md, admission);
-        ExpandFields writes its choices only for those, every other mod
-        ignores it."""
-
-class ModDecisions(Protocol):
-    sizes: np.ndarray          # int64 [cards]; each card's slot count after this mod,
-                               # with every expansion decided so far counted
-    expansion: np.ndarray      # int64 [cards]; slots this mod's expansions add (0 but for ExpandFields)
-    def keys_present(self) -> KeyPresence: ...  # for the next mod's decided
-```
-
-The planner decides every stage-1 mod in turn, applies the width clamp,
-sums sizes per example, cuts, then calls `written` in chain order on
-the kept cards. Sizes come from per-chunk tables shared by every card
-holding the chunk: ExpandFields reads `frontier_sizes[chunk, depth]`,
-BorrowChunks adds its drawn count, AbsentKeyFill adds the fixed keys
-missing after earlier mods. Absent cards skip stage 1. A composed chain
-holds at most one ExpandFields (`DojoBuildContext.dojo_chains`, "ExpandFields in composition"),
-since a second could not decide before the first has written.
-`KeyPresence` is skeleton detail.
-
-Pricing is sound only if each mod's `written` produces exactly the
-sizes its `decided` priced, less the expansions the planner refused.
-After the clamp (and admission) the planner computes each card's
-refund, `ExpandFields' expansion x ~expanded`, and expects every mod
-from ExpandFields on to write `decisions.sizes - refund` (no later
-stage-1 mod's count depends on ExpandFields' choices, "Width clamp");
-it checks `written` output sizes against that (one array comparison per
-mod, refused on mismatch).
-Every mod decides before any mod writes, so a mod decides only on ids
-known at its turn: ExpandFields expands only the ids a card holds when
-it decides (its base-depth pointers and fills decided before it), never
-chunks a BorrowChunks earlier in the chain will lend, since only their
-count exists then.
+- It decides from its input cards' ids and the ids earlier mods add
+  (all known at its turn), and reports `expansion` per card (net slots,
+  `frontier_sizes[chunk, depth] - 1` per expanded id); its `written`
+  expands only where `expanded`. Whether it may also expand chunks an
+  earlier BorrowChunks lends is now a choice (their ids exist when it
+  decides); first version: no, it expands the card's own pointers only.
+- The refund check already expects `sizes - expansion x ~expanded`;
+  the width clamp is tested with a fake expanding mod.
 
 ## Stages 2 and 3 on the host
 
@@ -997,8 +958,22 @@ Build these only if the runway's "planner starved" numbers show a need:
      segment; `StepBuffers` is a dataclass of CPU tensors with its one
      writer `fill`; `examples_to_peek` sits on `StepLimits`; `plan` takes
      no seeds until 2c; `game_index_of` / `game_at` in `src/schema/`.
-   - 2c. Stage 1 on the host: BorrowChunks, AbsentKeyFill, ExpandFields
-     (new), the width clamp and the refund check.
+   - 2c. Stage 1 on the host: the decide/clamp/write machinery, the
+     refund check, seeds, BorrowChunks and AbsentKeyFill host forms.
+     Built (`src/utils/step_planning/README.md`; "Stage 1 on the host").
+     Acceptance as built: AbsentKeyFill planned equals assembled (field
+     run); BorrowChunks' mean lent count matches the device form's.
+   - 2c'. ExpandFields (new): spec and config parsing (rate, count or
+     fixed keys; deck key groups refused), `skipping(keys)`,
+     `DojoBuildContext.dojo_chains` refusing two and filling in the
+     fixed-key masked keys, its host form ("Stage 1 on the host",
+     "Stage-1 mods in a tree run"); base depth -1 acceptance.
+   - Before 2d adds more host forms: choose one import direction.
+     Today `chunk_inputs/chunk_slot_mods.py` imports
+     `step_planning/planned_slot_mods.py` (each device mod's `planned()`)
+     and `step_planning` imports `chunk_inputs`; either the host forms
+     are built on the host side (keyed by mod type) or the protocols move
+     where both import them.
    - 2d. Stage 2 and the stage-3 selections on the host (rate, count,
      key groups, fixed keys, subtree widening; MaskEdit, DropEdit,
      ShuffleChunks), the vector mod table.

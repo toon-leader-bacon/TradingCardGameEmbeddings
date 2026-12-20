@@ -30,6 +30,7 @@ from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 _LIMITS = StepLimits.padded(32, 8)
+_SEEDS = np.random.SeedSequence(0)
 
 
 def _run(
@@ -80,7 +81,7 @@ class TestAcceptance:
 
         for game, chunks in tables.games.items():
             rows = np.arange(chunks.card_count)
-            fill = planner.plan(FixedCardsCursor(game, rows, 0).peek(32), bay)
+            fill = planner.plan(FixedCardsCursor(game, rows, 0).peek(32), _SEEDS, bay)
             batch = assembler.assemble(
                 game, torch.from_numpy(rows), (), generator, depth=depth
             )
@@ -99,9 +100,11 @@ class TestCut:
         _, _, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
         sizes = [10, 10, 10, 10]  # 40 cards; B_max is 32
-        segment = _segment([i % 12 for i in range(40)], sizes)
+        segment = _segment([1 + i % 4 for i in range(40)], sizes)
 
-        fill = planner.plan(Candidates((segment,), ExampleBounds(1, None), None), bay)
+        fill = planner.plan(
+            Candidates((segment,), ExampleBounds(1, None), None), _SEEDS, bay
+        )
 
         assert (fill.examples_kept, fill.examples_peeked, fill.cards) == (3, 4, 30)
         assert bay.absent[30:].all() and not bay.absent[:30].any()
@@ -113,7 +116,9 @@ class TestCut:
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
         segment = _segment(list(range(6)), [2, 2, 2])
 
-        fill = planner.plan(Candidates((segment,), ExampleBounds(1, 2), None), bay)
+        fill = planner.plan(
+            Candidates((segment,), ExampleBounds(1, 2), None), _SEEDS, bay
+        )
 
         assert fill.examples_kept == 2
 
@@ -123,7 +128,7 @@ class TestCut:
         segment = _segment([i % 12 for i in range(40)], [20, 20])
 
         with pytest.raises(ValueError, match="needs 2"):
-            planner.plan(Candidates((segment,), ExampleBounds(2, 2), None), bay)
+            planner.plan(Candidates((segment,), ExampleBounds(2, 2), None), _SEEDS, bay)
 
     def test_a_short_last_peek_is_admitted_below_min_examples(
         self, tmp_path: Path
@@ -132,7 +137,9 @@ class TestCut:
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
         segment = _segment([0, 1], [2])
 
-        fill = planner.plan(Candidates((segment,), ExampleBounds(4, 4), None), bay)
+        fill = planner.plan(
+            Candidates((segment,), ExampleBounds(4, 4), None), _SEEDS, bay
+        )
 
         assert fill.examples_kept == 1
 
@@ -144,7 +151,7 @@ class TestLayout:
         mtg = _segment([0, 1, 2], [2, 1])
         gundam = CandidateSegment(
             game=GameId.GUNDAM,
-            rows=np.array([0, 1, 2], dtype=np.int64),
+            rows=np.array([1, 2, 3], dtype=np.int64),
             absent=np.array([False, True, False]),
             example_offsets=np.array([0, 1, 3], dtype=np.int64),
             group_sizes=np.array([1, 2], dtype=np.int64),
@@ -152,7 +159,9 @@ class TestLayout:
             chain_index=0,
         )
 
-        planner.plan(Candidates((mtg, gundam), ExampleBounds(1, None), None), bay)
+        planner.plan(
+            Candidates((mtg, gundam), ExampleBounds(1, None), None), _SEEDS, bay
+        )
 
         assert bay.segment_count.item() == 2
         assert bay.segment_bounds[:3].tolist() == [0, 3, 6]
@@ -174,9 +183,13 @@ class TestLayout:
     ) -> None:
         _, shapes, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
-        planner.plan(FixedCardsCursor(GameId.MTG, np.arange(12), 0).peek(32), bay)
+        planner.plan(
+            FixedCardsCursor(GameId.MTG, np.arange(12), 0).peek(32), _SEEDS, bay
+        )
 
-        planner.plan(FixedCardsCursor(GameId.MTG, np.arange(3), 0).peek(32), bay)
+        planner.plan(
+            FixedCardsCursor(GameId.MTG, np.arange(3), 0).peek(32), _SEEDS, bay
+        )
 
         assert bay.absent[3:].all() and (bay.rows[3:] == -1).all()
         assert not bay.weights[3:].any() and (bay.chunk_ids[3:] == shapes.pad_id).all()
@@ -188,7 +201,21 @@ class TestLayout:
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
 
         with pytest.raises(ValueError, match="rows outside"):
-            planner.plan(FixedCardsCursor(GameId.MTG, np.array([row]), 0).peek(1), bay)
+            planner.plan(
+                FixedCardsCursor(GameId.MTG, np.array([row]), 0).peek(1), _SEEDS, bay
+            )
+
+    def test_the_unknown_row_is_absent_whatever_the_drafter_says(
+        self, tmp_path: Path
+    ) -> None:
+        tables, _, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
+        bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
+        unknown = tables.chunks_of(GameId.MTG).unknown_row
+        rows = np.array([unknown, unknown + 1])
+
+        planner.plan(FixedCardsCursor(GameId.MTG, rows, 0).peek(2), _SEEDS, bay)
+
+        assert bay.absent[:2].tolist() == [True, False]
 
     def test_buffers_of_other_limits_are_refused(self, tmp_path: Path) -> None:
         _, _, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
@@ -196,7 +223,9 @@ class TestLayout:
 
         with pytest.raises(ValueError, match="buffers are for"):
             planner.plan(
-                Candidates((_segment([0], [1]),), ExampleBounds(1, None), None), bay
+                Candidates((_segment([0], [1]),), ExampleBounds(1, None), None),
+                _SEEDS,
+                bay,
             )
 
     def test_a_card_past_w_max_is_refused_at_construction(self, tmp_path: Path) -> None:

@@ -10,8 +10,9 @@ exists for order-sensitive readers and to test that invariance.
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Mapping, NamedTuple
+from typing import Collection, Mapping, NamedTuple
 
+import numpy as np
 import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
@@ -22,6 +23,11 @@ from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.mod_stage import ModStage
 from src.utils.chunk_inputs.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.step_planning.planned_slot_mods import (
+    FillKeys,
+    PlannedAbsentKeyFill,
+    PlannedBorrow,
+)
 
 
 class _Lender(NamedTuple):
@@ -104,6 +110,27 @@ class BorrowSpec:
                 f"borrow needs 0 <= low <= high, high >= 1, got {self.low}, {self.high}"
             )
 
+    def lenders_of(
+        self, game: GameId, lending_games: Collection[GameId]
+    ) -> tuple[GameId, ...]:
+        """The games a card of game borrows from: every lending game in
+        game order (ANY_GAME), else game itself. Shared by the device and
+        host forms, so their draws follow one rule.
+
+        Inputs: game, lending_games (the games with lending rows).
+        Output: non-empty tuple. Side effects: none.
+        Exceptions: ValueError if SAME_GAME and game lends nothing.
+
+        Example:
+            >>> BorrowSpec().lenders_of(GameId.MTG, context.lending_rows)
+            (<GameId.MTG: 'mtg'>,)
+        """
+        if self.source is BorrowSource.ANY_GAME:
+            return tuple(sorted(lending_games, key=lambda lender: lender.value))
+        if game in lending_games:
+            return (game,)
+        raise ValueError(f"{game.value} lends no chunks (no TRAIN-tier cards)")
+
     def built(self, context: ChunkModContext) -> "BorrowChunks":
         """The mod over the context's lending rows.
 
@@ -180,6 +207,16 @@ class BorrowChunks:
         # Write them into the filled slots
         return _written(batch, slots, filled & lent, vectors, keys)
 
+    def planned(self, tables: ChunkTables) -> PlannedBorrow:
+        """As SizeMod.planned: the counts, the source and the lending rows
+        on the host.
+
+        Example:
+            >>> BorrowChunks(BorrowSpec(), context.lending_rows).planned(tables)
+        """
+        rows = {game: r.cpu().numpy() for game, r in self.lending_rows.items()}
+        return PlannedBorrow(self.spec, MappingProxyType(rows))
+
     def _lenders(self, game: GameId, tables: ChunkTables) -> tuple[_Lender, ...]:
         """The (X, lending rows) of each game chunks are borrowed from:
         game's own, or every lending game's in game order.
@@ -188,12 +225,7 @@ class BorrowChunks:
         Side effects: none.
         Exceptions: ValueError if SAME_GAME and game lends nothing.
         """
-        if self.spec.source is BorrowSource.ANY_GAME:
-            games = sorted(self.lending_rows, key=lambda lender: lender.value)
-        elif game in self.lending_rows:
-            games = [game]
-        else:
-            raise ValueError(f"{game.value} lends no chunks (no TRAIN-tier cards)")
+        games = self.spec.lenders_of(game, self.lending_rows.keys())
         return tuple(_Lender(tables.chunks_of(g), self.lending_rows[g]) for g in games)
 
 
@@ -291,6 +323,25 @@ class AbsentKeyFill:
         return _written(
             batch, slots, within & free, masked[order], ids.to(torch.int32)[order]
         )
+
+    def planned(self, tables: ChunkTables) -> PlannedAbsentKeyFill:
+        """As SizeMod.planned: per game, each key's subtree in the registry
+        (KeyTree) and its masked chunk as a run-wide id.
+
+        Example:
+            >>> fill.planned(tables)
+        """
+        result: dict[GameId, FillKeys] = {}
+        registry_size = len(tables.key_tree.parents)
+        for game, ids in self.key_ids.items():
+            keys = ids.cpu().numpy()
+            covered = np.zeros((len(keys), registry_size), dtype=bool)
+            for row, key in enumerate(keys.tolist()):
+                covered[row, [key, *tables.key_tree.descendants_of(key)]] = True
+            local = tables.chunks_of(game).masked_chunk_ids.cpu().numpy()[keys]
+            masked = (local + tables.chunk_starts[game]).astype(np.int32)
+            result[game] = FillKeys(covered, masked)
+        return PlannedAbsentKeyFill(MappingProxyType(result))
 
 
 def _missing_keys(batch: ChunkBatch, ids: torch.Tensor) -> torch.Tensor:

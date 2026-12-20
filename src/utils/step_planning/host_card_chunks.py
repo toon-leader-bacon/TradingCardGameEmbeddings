@@ -41,3 +41,16 @@ class HostCardChunks:
     def card_count(self) -> int:
         """Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         return self.pointers.row_count
+
+    def with_added(self, added: CsrIds) -> "HostCardChunks":
+        """These cards with each card's added ids after its own (a new
+        value).
+
+        Inputs: added (one row per card). Output: HostCardChunks.
+        Side effects: none. Exceptions: ValueError for another row count,
+            or ids added to an absent card.
+
+        Example:
+            >>> cards.with_added(decisions.added)
+        """
+        return HostCardChunks(self.game, self.pointers.joined(added), self.absent)

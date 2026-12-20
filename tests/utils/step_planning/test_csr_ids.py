@@ -60,3 +60,29 @@ class TestCsrIds:
     ) -> None:
         with pytest.raises(ValueError):
             CsrIds(offsets, ids)
+
+
+class TestKeptJoinedEmpty:
+    def test_kept_keeps_rows_in_place(self) -> None:
+        csr = CsrIds.of_lengths(np.array([2, 1, 2]), np.array([1, -1, 2, -1, 3]))
+
+        kept = csr.kept(csr.ids >= 0)
+
+        assert kept.lengths.tolist() == [1, 1, 1]
+        assert kept.ids.tolist() == [1, 2, 3]
+
+    def test_joined_puts_each_rows_ids_after_its_own(self) -> None:
+        left = CsrIds.of_lengths(np.array([1, 0, 2]), np.array([1, 2, 3]))
+        right = CsrIds.of_lengths(np.array([1, 1, 0]), np.array([7, 8]))
+
+        joined = left.joined(right)
+
+        assert joined.lengths.tolist() == [2, 1, 2]
+        assert joined.ids.tolist() == [1, 7, 8, 2, 3]
+
+    def test_joined_refuses_other_row_counts(self) -> None:
+        with pytest.raises(ValueError):
+            CsrIds.empty(2).joined(CsrIds.empty(3))
+
+    def test_empty(self) -> None:
+        assert CsrIds.empty(3).lengths.tolist() == [0, 0, 0]

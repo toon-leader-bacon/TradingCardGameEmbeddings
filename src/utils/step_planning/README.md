@@ -3,8 +3,9 @@
 The step planner's host side (`plans/step_planner.md`, build step 2,
 being built slice by slice): what turns "this dojo trains this step"
 into fixed-shape host buffers of chunk ids, weights and selections. So
-far: the run's forest shape tables, and the planner core over them (the
-cut and base-depth pointers; no mods yet). Host only (numpy); it reads X's
+far: the run's forest shape tables, and the planner over them: the cut,
+base-depth pointers and stage 1 (the size-changing mods); stages 2 and 3
+come next. Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,
 and never a device value but one host copy of the key ids at build.
 
@@ -15,11 +16,14 @@ and never a device value but one host copy of the key ids at build.
   `row_count`, `lengths`, `owners()` (each id's row) and `rows_of(rows)`
   (a vectorized gather of rows, in order, repeats allowed) and
   `expanded(outer)` (each of outer's ids replaced by this one's row for
-  it, outer's rows kept). The planner's one ragged layout.
+  it, outer's rows kept), `empty(rows)`, `kept(mask)` (the ids a mask
+  selects, rows in place) and `joined(other)` (row by row, this row's
+  ids then other's). The planner's one ragged layout.
 - `forest_shapes.py`: `ForestShapes`, the run's forest in run-wide ids
   (`ChunkTables.chunk_starts`; run-wide card indices are card snapshot
   rows plus `card_starts[game]`, `cards_of(game, rows)`, the one check of a game's rows against its
-  `card_counts`): `next_level`
+  `card_counts`), `unknown_cards` (each game's Unknown row: the
+  planner marks it absent whatever a drafter says): `next_level`
   (chunk id -> its children, or itself when a leaf), `frontier_sizes` (int32 `[chunks, D_max +
   1]`: `[c, k]` the size of c's frontier at depth k, 1 for a leaf;
   `max_depth` is `D_max`), `chunk_key_ids`, `card_pointers` (each base
@@ -60,7 +64,7 @@ and never a device value but one host copy of the key ids at build.
 - `host_card_chunks.py`: `HostCardChunks(game, pointers, absent)`, one
   segment's cards' current pointers (run-wide ids, an absent card has
   none): what the planner lays out and every stage host form reads and
-  returns.
+  returns; `with_added(added)` puts each card's added ids after its own.
 - `step_buffers.py`: `StepBuffers`, one bay's fixed-shape CPU tensors
   (pinned when asked; `allocate(limits, max_segments, pinned)`, once per
   bay): `chunk_ids` and `weights` `[B_max, W_max]`, `rows`, `copies`,
@@ -70,16 +74,43 @@ and never a device value but one host copy of the key ids at build.
   segment, each card's pointers left-aligned with weight 1, then padding
   rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a
   step's groups are numbered across its segments.
-- `step_planner.py`: `PlannedChain(base_depth)` (a chain-table entry's
-  host form; its mods' host forms come with slices 2c and 2d),
-  `StepFill(examples_kept, examples_peeked, cards, slots)` and
+- `size_mods.py`: stage 1's two-step Strategy. `PlannedMod` (a size
+  mod's host form): `decided(cards, earlier, shapes, generator) ->
+  ModDecisions` draws its choices for every kept card, seeing the
+  chain's earlier decisions; `written(cards, decisions, expanded)`
+  applies them; `depths_read` and `max_added(game)` feed the assembly
+  check. `ModDecisions(added, expansion)`: the ids the mod will add per
+  card (known when it decides, so later mods see them) and the net
+  slots its expansions add (ExpandFields only). `SizeMod`: a device mod
+  with `planned(tables) -> PlannedMod`.
+- `planned_slot_mods.py`: `PlannedBorrow(spec, lending_rows)`
+  (BorrowChunks' host form: a count per card uniform in `[low, high]`,
+  each slot a lender from `BorrowSpec.lenders_of`, the one rule both
+  forms use, a card of its lending rows and one of its depth-1 chunks; a
+  card with no chunk lends nothing) and `PlannedAbsentKeyFill(keys)`
+  (AbsentKeyFill's; `FillKeys(covered, masked_ids)` per game: each fixed
+  key a card lacks gets its masked chunk, in key order; a key counts as
+  present when it or a descendant key is among the card's ids or the ids
+  earlier mods add). Distributions match the device forms, not draws.
+- `step_planner.py`: `PlannedChain(base_depth, size_mods)`
+  (`PlannedChain.of(staged_chain, tables)` builds each size mod's host
+  form; refuses stage-2 and stage-3 mods until their host forms land),
+  `StepFill(examples_kept, examples_peeked, cards, slots,
+  cards_clamped)` and
   `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth
-  the shapes lack, or a card wider than `W_max` at a chain's base depth).
-  `plan(candidates, into)` keeps the longest example prefix whose cards
+  or read depths the shapes lack, or under which a game's widest card at
+  the base depth plus the chain's most added ids passes `W_max`).
+  `plan(candidates, seeds, into)` keeps the longest example prefix whose cards
   fit `B_max` (at most `max_examples`; refused below `min_examples` when
   the peek held that many), takes each kept card's pointers at its
-  chain's base depth and fills the bay. The caller advances the cursor by
-  `examples_kept`. At base depth 1 or 0, the planned pointers gathered
+  chain's base depth, runs stage 1 on them and fills the bay. Stage 1:
+  every size mod decides in chain order, the width clamp refuses the
+  expansions of a card that would pass `W_max` (counted in
+  `cards_clamped`), every mod writes, and each written size is checked
+  against its decisions (the refund check). Each segment's stage
+  generator derives from `seeds`' entropy and spawn key plus (segment,
+  stage), without spawning, so the same seeds plan the same step. The
+  caller advances the cursor by `examples_kept`. At base depth 1 or 0, the planned pointers gathered
   from the run table are `CardAssembler.assemble(game, rows, ())` slot
   for slot (tested for the field, tree and whole-card chunkers).
 

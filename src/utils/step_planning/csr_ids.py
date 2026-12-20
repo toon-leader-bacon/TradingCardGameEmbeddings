@@ -113,3 +113,54 @@ class CsrIds:
         """
         inner = self.rows_of(outer.ids)
         return CsrIds(inner.offsets[outer.offsets], inner.ids)
+
+    @classmethod
+    def empty(cls, rows: int) -> "CsrIds":
+        """rows empty rows.
+
+        Inputs: rows (>= 0). Output: CsrIds. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> CsrIds.empty(3).lengths
+            array([0, 0, 0])
+        """
+        return cls(np.zeros(rows + 1, dtype=np.int64), np.zeros(0, dtype=np.int32))
+
+    def kept(self, mask: np.ndarray) -> "CsrIds":
+        """The ids mask selects, each in its row and order (rows keep
+        their places, some emptied).
+
+        Inputs: mask (bool [total]). Output: CsrIds of the same rows.
+        Side effects: none. Exceptions: ValueError for a mask of another
+            length.
+
+        Example:
+            >>> csr.kept(csr.ids >= 0)
+        """
+        if mask.shape != self.ids.shape:
+            raise ValueError(f"a mask of {mask.shape} for {len(self.ids)} ids")
+        lengths = np.bincount(self.owners()[mask], minlength=self.row_count)
+        return CsrIds.of_lengths(lengths, self.ids[mask])
+
+    def joined(self, other: "CsrIds") -> "CsrIds":
+        """Row by row, this row's ids then other's (vectorized).
+
+        Inputs: other (the same row count). Output: CsrIds.
+        Side effects: none. Exceptions: ValueError for another row count.
+
+        Example:
+            >>> cards.pointers.joined(decisions.added)
+        """
+        if other.row_count != self.row_count:
+            raise ValueError(f"{other.row_count} rows joined to {self.row_count}")
+        # Row r starts at both rows' starts summed: own ids, then other's
+        offsets = self.offsets + other.offsets
+        ids = np.empty(int(offsets[-1]), dtype=np.int32)
+        ids[np.arange(len(self.ids)) + np.repeat(other.offsets[:-1], self.lengths)] = (
+            self.ids
+        )
+        ids[np.arange(len(other.ids)) + np.repeat(self.offsets[1:], other.lengths)] = (
+            other.ids
+        )
+        return CsrIds(offsets, ids)

@@ -51,6 +51,9 @@ class ForestShapes:
     chunk_key_ids: int32 [chunks], registry ids (ChunkTables').
     card_pointers: base depth -> each run-wide card's pointers there
         (empty for the Unknown row), for the run's base depths.
+    unknown_cards: bool [cards], run-wide: each game's Unknown sentinel
+        row (always absent: the planner marks it so whatever a drafter
+        says, as the device assembler guards it).
     pad_id: the shared pad (a zero row of the run table).
     """
 
@@ -60,6 +63,7 @@ class ForestShapes:
     frontier_sizes: np.ndarray
     chunk_key_ids: np.ndarray
     card_pointers: Mapping[FrontierDepth, CsrIds]
+    unknown_cards: np.ndarray
     pad_id: int
 
     def __post_init__(self) -> None:
@@ -90,6 +94,13 @@ class ForestShapes:
         card_counts = {p.row_count for p in self.card_pointers.values()}
         if len(card_counts) != 1:
             problems.append(f"card_pointers hold {sorted(card_counts)} card counts")
+        elif self.unknown_cards.dtype != np.bool_ or self.unknown_cards.shape != (
+            next(iter(card_counts)),
+        ):
+            problems.append(
+                f"unknown_cards is {self.unknown_cards.dtype} "
+                f"{self.unknown_cards.shape} for {next(iter(card_counts))} cards"
+            )
         if problems:
             raise ValueError(f"the forest shapes disagree: {'; '.join(problems)}")
 
@@ -242,13 +253,18 @@ def forest_shapes_of(
         depth: _card_pointers_of(snapshots, chunk_starts, next_level, max_depth, depth)
         for depth in base_depths
     }
+    card_starts = _card_starts_of(snapshots)
+    unknown = np.zeros(next(iter(pointers.values())).row_count, dtype=bool)
+    for game, start in card_starts.items():
+        unknown[start + tables.chunks_of(game).unknown_row] = True
     return ForestShapes(
         chunk_starts=chunk_starts,
-        card_starts=_card_starts_of(snapshots),
+        card_starts=card_starts,
         next_level=next_level,
         frontier_sizes=frontier_sizes,
         chunk_key_ids=tables.run_chunk_key_ids.cpu().numpy(),
         card_pointers=pointers,
+        unknown_cards=unknown,
         pad_id=tables.pad_id,
     )
 
