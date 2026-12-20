@@ -15,9 +15,11 @@ from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import (
     CardChunk,
     FieldChunker,
+    TreeChunker,
     WholeCardChunker,
     chunker_of,
 )
+from src.data_refinement.card_chunking.card_tree import ChunkNode, card_tree_of
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
 from src.schema.game_id import GameId
@@ -86,6 +88,50 @@ class TestWholeCardChunker:
 
     def test_an_empty_card_has_no_chunks(self) -> None:
         assert WholeCardChunker().chunks_of(_card({})) == ()
+
+
+class TestTreeChunker:
+    def test_its_chunks_are_the_field_chunks(self) -> None:
+        card = _card(_RICH)
+
+        assert TreeChunker().chunks_of(card) == FieldChunker().chunks_of(card)
+
+    def test_its_tree_is_the_whole_card_tree(self) -> None:
+        card = _card(_RICH)
+
+        tree = TreeChunker().chunk_tree_of(card)
+
+        assert tree == card_tree_of(card)
+        assert [node.key for node in tree] == [
+            None, "name", "cost", "colors", "faces", "legal",
+            "faces.front", "faces.back",
+        ]  # fmt: skip
+
+    def test_a_wildcard_key_masks_like_a_field(self) -> None:
+        masked = TreeChunker().masked_chunk_of("attacks[*].cost")
+
+        assert masked.text == '"attacks[*].cost":"[MASK]"'
+
+
+class TestDefaultChunkTree:
+    def test_field_chunks_are_top_nodes_with_no_root(self) -> None:
+        tree = FieldChunker().chunk_tree_of(_card({"name": "Bolt", "cost": 1}))
+
+        assert tree == (
+            ChunkNode("name", '"name":"Bolt"', None),
+            ChunkNode("cost", '"cost":1', None),
+        )
+
+    def test_the_whole_card_chunk_is_a_lone_root(self) -> None:
+        card = _card(_RICH)
+
+        tree = WholeCardChunker().chunk_tree_of(card)
+
+        assert tree == (ChunkNode(None, serialize_card_to_json(card), None),)
+
+    @pytest.mark.parametrize("kind", list(ChunkerKind))
+    def test_an_empty_card_has_no_tree(self, kind: ChunkerKind) -> None:
+        assert chunker_of(kind).chunk_tree_of(_card({})) == ()
 
 
 class TestUnserializable:

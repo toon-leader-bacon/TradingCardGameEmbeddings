@@ -4,7 +4,8 @@ A chunk is one piece of a card's text (the retrieval-augmented-generation
 term: a document split into separately embedded pieces, the whole
 document as one chunk being a normal case). The field chunker gives one
 chunk per top-level key-value pair; the whole-card chunker gives the
-card's whole text as one chunk.
+card's whole text as one chunk; the tree chunker gives the card's whole
+chunk tree (card_tree.py), whose depth-1 nodes are the field chunks.
 
 The chunk snapshot builder and the model's live path both call the same
 Chunker, so a checkpoint embeds a new card exactly as training saw
@@ -20,6 +21,7 @@ from src.data_refinement.card_chunking.card_text import (
     field_text,
     serialize_card_to_json,
 )
+from src.data_refinement.card_chunking.card_tree import ChunkNode, card_tree_of
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.schema.card import GenericCard
 
@@ -28,7 +30,9 @@ from src.schema.card import GenericCard
 class CardChunk:
     """One chunk of a card.
 
-    key: the top-level key the chunk holds; None for a whole-card chunk.
+    key: the top-level key the chunk holds (a tree chunker's deeper
+        nodes have wildcard paths, see ChunkNode); None for a whole-card
+        chunk.
     text: exactly the text the encoder reads.
     """
 
@@ -62,11 +66,30 @@ class Chunker(ABC):
         Exceptions: TypeError for a non-JSON-serializable raw_content value.
         """
 
+    def chunk_tree_of(self, card: GenericCard) -> tuple[ChunkNode, ...]:
+        """card's chunk tree, nodes breadth-first; () for an empty
+        raw_content. By default each chunk is a top node with no
+        children (FieldChunker: the fields, no root; WholeCardChunker:
+        its one chunk); TreeChunker overrides it with the whole tree.
+
+        Inputs: card. Output: tuple[ChunkNode, ...].
+        Side effects: none.
+        Exceptions: TypeError for a non-JSON-serializable raw_content value.
+
+        Example:
+            >>> chunker_of(ChunkerKind.FIELD).chunk_tree_of(card)
+            (ChunkNode(key='name', text='"name":"Bolt"', parent=None), ...)
+        """
+        return tuple(
+            ChunkNode(chunk.key, chunk.text, None) for chunk in self.chunks_of(card)
+        )
+
     def masked_chunk_of(self, key: str) -> CardChunk:
         """The chunk a field of key becomes when its value is hidden:
         `"key":"[MASK]"`, spelt exactly like a real field chunk. The same
         for every chunker (a whole-card chunker's chunks have no key, so
-        nothing asks it for one).
+        nothing asks it for one); a tree chunker's wildcard key reads
+        `"attacks[*].cost":"[MASK]"`.
 
         Inputs: key. Output: CardChunk.
         Side effects: none. Exceptions: none.
@@ -105,10 +128,7 @@ class FieldChunker(Chunker):
             >>> FieldChunker().chunks_of(card)
             (CardChunk(key='name', text='"name":"Bolt"'), CardChunk(key='cost', text='"cost":1'))
         """
-        return tuple(
-            CardChunk(key, field_text(key, value))
-            for key, value in card.raw_content.items()
-        )
+        return _field_chunks_of(card)
 
 
 class WholeCardChunker(Chunker):
@@ -143,9 +163,67 @@ class WholeCardChunker(Chunker):
         return (CardChunk(None, serialize_card_to_json(card)),)
 
 
+class TreeChunker(Chunker):
+    """A card's whole chunk tree (card_tree.py): the root, the top-level
+    fields, and every nested dict and list opened below them."""
+
+    @property
+    def kind(self) -> ChunkerKind:
+        """ChunkerKind.TREE. Inputs: none. Output: ChunkerKind.
+        Side effects: none. Exceptions: none."""
+        return ChunkerKind.TREE
+
+    @property
+    def version(self) -> int:
+        """1. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return 1
+
+    def chunks_of(self, card: GenericCard) -> tuple[CardChunk, ...]:
+        """The tree's depth-1 nodes: exactly FieldChunker's chunks.
+
+        Inputs: card. Output: tuple[CardChunk, ...] (each key set).
+        Side effects: none.
+        Exceptions: TypeError for a non-JSON-serializable value.
+
+        Example:
+            >>> TreeChunker().chunks_of(card) == FieldChunker().chunks_of(card)
+            True
+        """
+        return _field_chunks_of(card)
+
+    def chunk_tree_of(self, card: GenericCard) -> tuple[ChunkNode, ...]:
+        """card's whole tree (card_tree_of): the root, then the fields,
+        then each deeper level; () for an empty raw_content.
+
+        Inputs: card. Output: tuple[ChunkNode, ...].
+        Side effects: none.
+        Exceptions: TypeError for a non-JSON-serializable value.
+
+        Example:
+            >>> [n.key for n in TreeChunker().chunk_tree_of(card)]  # {"atk": [{"dmg": 3}]}
+            [None, 'atk', 'atk[*]', 'atk[*].dmg']
+        """
+        return card_tree_of(card)
+
+
+def _field_chunks_of(card: GenericCard) -> tuple[CardChunk, ...]:
+    """One chunk per top-level key of card.raw_content, in its order
+    (FieldChunker's and TreeChunker's chunks_of).
+
+    Inputs: card. Output: tuple[CardChunk, ...]. Side effects: none.
+    Exceptions: TypeError for a non-JSON-serializable value.
+    """
+    return tuple(
+        CardChunk(key, field_text(key, value))
+        for key, value in card.raw_content.items()
+    )
+
+
 _CHUNKERS: dict[ChunkerKind, Chunker] = {
     ChunkerKind.FIELD: FieldChunker(),
     ChunkerKind.WHOLE_CARD: WholeCardChunker(),
+    ChunkerKind.TREE: TreeChunker(),
 }
 
 

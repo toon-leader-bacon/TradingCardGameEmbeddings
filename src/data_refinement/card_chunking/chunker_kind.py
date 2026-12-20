@@ -9,3 +9,4 @@ class ChunkerKind(StrEnum):
 
     FIELD = "field"
     WHOLE_CARD = "whole_card"
+    TREE = "tree"
