@@ -15,7 +15,7 @@ from src.dojos.resident.orders import (
 )
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 

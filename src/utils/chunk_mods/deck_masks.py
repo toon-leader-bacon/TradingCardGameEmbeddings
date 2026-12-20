@@ -17,7 +17,7 @@ from typing import Mapping
 
 from src.schema.card_factory import FieldPath
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.fixed_keys import top_level_keys
+from src.utils.chunk_mods.fixed_keys import top_level_keys
 from src.utils.drop_table import DropTable
 
 FieldPaths = tuple[FieldPath, ...]

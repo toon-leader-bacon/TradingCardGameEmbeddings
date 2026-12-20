@@ -1,6 +1,6 @@
 """Stage 1 on the host: the two-step Strategy every size-changing mod's
 host form follows (PlannedMod: decide, then write), its decisions
-(ModDecisions), and SizeMod, the device mod that has a host form.
+(ModDecisions). The forms themselves live in ../chunk_mods/.
 
 The planner decides every mod of a chain in turn on the kept cards, then
 applies the width clamp, then writes each mod in chain order, and
@@ -11,13 +11,12 @@ when they decided).
 """
 
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Protocol
 
 import numpy as np
 
 from src.data_refinement.card_chunking.frontier_depth import FrontierDepth
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
@@ -110,18 +109,5 @@ class PlannedMod(Protocol):
         Inputs: cards, decisions (this mod's, from decided), expanded.
         Output: HostCardChunks (a new value).
         Side effects: none. Exceptions: none.
-        """
-        ...
-
-
-@runtime_checkable
-class SizeMod(Protocol):
-    """A stage-1 device mod with a host form."""
-
-    def planned(self, tables: ChunkTables) -> PlannedMod:
-        """Its host form over the run's tables (built once per run).
-
-        Inputs: tables. Output: PlannedMod. Side effects: one host read
-            of the tensors it needs. Exceptions: none.
         """
         ...

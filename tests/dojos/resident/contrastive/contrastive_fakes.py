@@ -18,8 +18,8 @@ from src.dojos.tensor_tables.deck_table import DeckTables
 from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
-from src.utils.chunk_inputs.chunk_slot_mods import ShuffleChunks
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunks
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT, FakeShelf, deck_snapshot
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder

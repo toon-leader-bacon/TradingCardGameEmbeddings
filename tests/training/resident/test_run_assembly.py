@@ -26,12 +26,12 @@ from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.training.dojo_recipes.card_shelf import CardShelf
 from src.training.resident import run_assembly
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
-from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.shared_suites import SharedSuites
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.staged_chain import (
+from src.utils.chunk_mods.shared_suites import SharedSuites
+from src.utils.step_planning.mod_stage import ModStage
+from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
     StagedChain,
     built_staged_chain,

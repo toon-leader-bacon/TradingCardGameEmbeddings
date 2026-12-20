@@ -5,7 +5,7 @@ distribution matches the device form's, not its draws.
 """
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Mapping
+from typing import Mapping
 
 import numpy as np
 
@@ -16,24 +16,38 @@ from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.size_mods import ModDecisions
 
-if TYPE_CHECKING:  # the device module builds these forms, so imports this one
-    from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec
-
 
 @dataclass(frozen=True, eq=False)
 class PlannedBorrow:
     """BorrowChunks' host form: per present card, a count uniform in
-    [spec.low, spec.high]; per borrowed slot, a lending game
-    (BorrowSpec.lenders_of, uniformly), a card of its lending rows and
+    [low, high]; per borrowed slot, a lending game (of its lenders,
+    uniformly), a card of its lending rows and
     one of that card's depth-1 chunks, uniformly; a card with no chunk
     lends nothing.
 
-    spec: the device mod's. lending_rows: game -> its lending card
-        snapshot rows (int64; ChunkModContext.lending_rows).
+    low, high: the device mod's BorrowSpec counts. lenders: game -> the
+        games its cards borrow from (BorrowSpec.lenders_of, non-empty);
+        a game missing lends nothing. lending_rows: game -> its lending
+        card snapshot rows (int64; ChunkModContext.lending_rows).
     """
 
-    spec: "BorrowSpec"
+    low: int
+    high: int
+    lenders: Mapping[GameId, tuple[GameId, ...]]
     lending_rows: Mapping[GameId, np.ndarray]
+
+    def __post_init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError for low > high, an empty lender tuple or a
+        lender without lending rows."""
+        if not 0 <= self.low <= self.high:
+            raise ValueError(f"borrow counts [{self.low}, {self.high}] are not a range")
+        for game, found in self.lenders.items():
+            if not found:
+                raise ValueError(f"{game.value} has an empty lender list")
+            missing = [g.value for g in found if g not in self.lending_rows]
+            if missing:
+                raise ValueError(f"{game.value}'s lenders {missing} have no rows")
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
@@ -41,8 +55,8 @@ class PlannedBorrow:
         return frozenset({FIELD_DEPTH})
 
     def max_added(self, game: GameId) -> int:
-        """As PlannedMod: spec.high."""
-        return self.spec.high
+        """As PlannedMod: high."""
+        return self.high
 
     def decided(
         self,
@@ -55,15 +69,19 @@ class PlannedBorrow:
         for every card, absent ones zeroed, so a card's draw does not
         depend on its neighbours' absence).
 
-        Exceptions: ValueError as BorrowSpec.lenders_of.
+        Exceptions: ValueError if cards' game has no lenders.
 
         Example:
             >>> borrow.decided(cards, (), shapes, generator).added.lengths
         """
-        lenders = self.spec.lenders_of(cards.game, self.lending_rows.keys())
+        lenders = self.lenders.get(cards.game, ())
+        if not lenders:
+            raise ValueError(
+                f"{cards.game.value} lends no chunks (no TRAIN-tier cards)"
+            )
 
         # A count per present card, a lender per borrowed slot
-        drawn = generator.integers(self.spec.low, self.spec.high + 1, cards.card_count)
+        drawn = generator.integers(self.low, self.high + 1, cards.card_count)
         counts = np.where(cards.absent, 0, drawn)
         picks = generator.integers(0, len(lenders), int(counts.sum()))
 

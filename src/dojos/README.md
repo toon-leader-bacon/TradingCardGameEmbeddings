@@ -487,7 +487,7 @@ Files:
 Augmentation defaults: `augmentation_defaults.py` (at the top of
 `dojos/`) holds each game's default train-only augmentations as
 `ModSpec`s (`mods/mod_specs.py`): a `DropTable` of `FieldMask`s (each
-game's deck mask table from `src/utils/chunk_inputs/deck_masks.py`, its
+game's deck mask table from `src/utils/chunk_mods/deck_masks.py`, its
 outcomes wrapped in `FieldMask`s) and a small random-key mask, all unbounded (`variants` -1). The key shuffle is
 no longer a default: each shuffle is a new, uncacheable text, which
 defeated the feature cache (2026-10-21); a run config can still add

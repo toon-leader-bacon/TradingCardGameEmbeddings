@@ -34,7 +34,7 @@ from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.key_registry import KeyRegistry
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.device_copy import to_device
 

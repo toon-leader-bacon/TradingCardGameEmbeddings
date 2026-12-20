@@ -13,7 +13,7 @@ from torch import Tensor
 from src.dojos.resident.contrastive.positive_source import BlockDraw
 from src.dojos.resident.orders import CardOrder, DojoLoss, TaskT
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.staged_chain import StagedChain
+from src.utils.chunk_mods.staged_chain import StagedChain
 
 
 class ContrastiveStyle(Protocol[TaskT]):

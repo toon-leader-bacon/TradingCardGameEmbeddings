@@ -31,12 +31,13 @@ step.
   (per vector, by key id); `CardGroups(group_ids [B], copies [B])`; the
   `ContextStage` on `[B, D]`; `ChunkedCardModel.forward(batch, groups)`
   and `embed(cards)` (the isolated view).
-- `src/utils/chunk_inputs/` (README): `RateSelection`, `CountSelection`,
+- `src/utils/chunk_mods/` (README): `RateSelection`, `CountSelection`,
   `KeyGroupSelection` / `DeckKeyGroupsSpec`, `FixedKeysSpec`;
   `KeyMeanBlend`, `KeyScaledNoise` (the edits whose device forms stay
   as `VectorEdit`s).
-- `ModStage` (`SIZE_CHANGING`, `POINTER`, `VECTOR`) and `StagedChain`
-  (built, `src/utils/chunk_inputs/README.md`); `SizeMod`, `PointerMod`,
+- `ModStage` (`SIZE_CHANGING`, `POINTER`, `VECTOR`, built,
+  `src/utils/step_planning/README.md`) and `StagedChain` (built,
+  `src/utils/chunk_mods/README.md`); `SizeMod`, `PointerMod`,
   `VectorMod`, run-wide chunk ids and the chain table (`step_planner.md`).
 - `step_planner.md`: `StepLimits(max_cards, max_width, max_slots)` with
   `P_max = B_max x W_max` required under the padded layout;

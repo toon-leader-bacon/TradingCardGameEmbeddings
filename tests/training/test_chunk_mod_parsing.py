@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 import yaml
 
-from src.utils.chunk_inputs.chunk_edits import (
+from src.utils.chunk_mods.chunk_edits import (
     DimEdit,
     DropEdit,
     KeyMeanBlendSpec,
@@ -13,12 +13,12 @@ from src.utils.chunk_inputs.chunk_edits import (
     MaskEdit,
     SelectedEditSpec,
 )
-from src.utils.chunk_inputs.chunk_selections import (
+from src.utils.chunk_mods.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
     RateSelection,
 )
-from src.utils.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,

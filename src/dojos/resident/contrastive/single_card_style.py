@@ -38,7 +38,7 @@ from src.dojos.resident.orders import (
     padded_segments,
 )
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.staged_chain import StagedChain
+from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_inputs.game_chunks import GameChunks
 
 

@@ -37,7 +37,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     detached and > 0.
 - `dojo_chains.py`: `DojoChains(task, train)`, a dojo's segment chains
   (`CardSegment.chain`, a `StagedChain`,
-  `../../utils/chunk_inputs/staged_chain.py`), built once:
+  `../../utils/chunk_mods/staged_chain.py`), built once:
   VALIDATION and TEST run the task chain (code-built); `train` maps
   each game the dojo reads to its TRAIN chain (composed by
   `DojoBuildContext.dojo_chains`; a dojo reading no game is a
@@ -109,7 +109,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     (a `TeacherShelf`, None when the config has no `teachers:` section)
     gives a teacher neighbour dojo the views of a named run teacher.
     `shared_suites` are the run's game and every-card suites
-    (`../../utils/chunk_inputs/shared_suites.py`, built by run
+    (`../../utils/chunk_mods/shared_suites.py`, built by run
     assembly). `dojo_chains(spec, task)` builds a dojo's `DojoChains`:
     per game the spec reads, the task chain then, stage by stage, its
     named augmentation chain (if any) and, when the spec

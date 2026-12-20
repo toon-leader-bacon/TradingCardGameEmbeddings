@@ -165,7 +165,7 @@ Top level:
   `student_parsing.py` parse the `diet:`, `model:`, `mods:`,
   `binder_mods:`, `teacher:` and `student:` sections. `chunk_mod_parsing.py`
   parses a `chunk_mods:` section into named chunk-mod chains for the
-  chunked model (`../utils/chunk_inputs/README.md`), and
+  chunked model (`../utils/chunk_mods/README.md`), and
   `chunked_model_parsing.py` the chunked model's `model:` section
   (`resident/README.md`); the resident run config reads both, and its
   `staging:` section through `staging_parsing.py`. `ConfigSection.

@@ -14,7 +14,7 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
 )
 from src.schema.game_id import GameId, game_at
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.candidates import (
     CandidateSegment,

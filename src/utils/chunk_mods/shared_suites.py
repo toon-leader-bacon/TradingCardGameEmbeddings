@@ -25,14 +25,14 @@ from types import MappingProxyType
 from typing import Mapping
 
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_edits import MaskEdit, SelectedEditSpec
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModSpec
-from src.utils.chunk_inputs.chunk_selections import (
+from src.utils.chunk_mods.chunk_edits import MaskEdit, SelectedEditSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_mods.chunk_selections import (
     DeckKeyGroupsSpec,
     OneChunkByChance,
 )
-from src.utils.chunk_inputs.deck_masks import DECK_MASKS
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, StagedChain
+from src.utils.chunk_mods.deck_masks import DECK_MASKS
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, StagedChain
 
 # The built-in game suite's chance of one more random chunk masked
 # (RandomKeyMaskSpec(probability=0.1) in DEFAULT_AUGMENTATIONS)

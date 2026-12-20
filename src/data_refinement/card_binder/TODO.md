@@ -72,7 +72,7 @@ keeps it today, collapsed to legal formats by status
 (`scryfall/ingestion_stage.py`, `_legal_formats_by_status`). Move it out
 of `raw_content` into a per-card legality metric (aggregates and labels
 go in metrics; re-ingest, don't migrate). Knock-ons: the MTG deck mask
-`("set", "legalities")` in `src/utils/chunk_inputs/deck_masks.py` loses
+`("set", "legalities")` in `src/utils/chunk_mods/deck_masks.py` loses
 a key; the binder, chunk snapshots and every MTG X rebuild (heavy).
 Open: the Pokemon binder also keeps `legalities`; ask whether the same
 rule applies there.

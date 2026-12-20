@@ -1,6 +1,6 @@
 """A run config's `shared_augmentations:` section -> SharedAugmentations,
 which chain each game's suite and the every-card suite are
-(src/utils/chunk_inputs/shared_suites.py).
+(src/utils/chunk_mods/shared_suites.py).
 
     shared_augmentations:
       every_card: light_drop        # a chunk_mods chain name; default none

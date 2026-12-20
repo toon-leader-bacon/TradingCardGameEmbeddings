@@ -7,15 +7,15 @@ import pytest
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
-from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
+from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
-from src.utils.chunk_inputs.card_assembler import CardAssembler
-from src.utils.chunk_inputs.chunk_edits import (
+from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.utils.chunk_mods.chunk_edits import (
     DimEdit,
     DropEdit,
     KeyMeanBlendSpec,
@@ -24,22 +24,22 @@ from src.utils.chunk_inputs.chunk_edits import (
     SelectedEdit,
     SelectedEditSpec,
 )
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, chain_of
-from src.utils.chunk_inputs.chunk_selections import (
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, chain_of
+from src.utils.chunk_mods.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
     KeyGroupSelection,
     RateSelection,
 )
-from src.utils.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.fixed_keys import FixedKeys, top_level_keys
+from src.utils.chunk_mods.fixed_keys import FixedKeys, top_level_keys
 from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import GameFiles, two_games

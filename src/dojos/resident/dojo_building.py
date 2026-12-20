@@ -36,10 +36,10 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.shared_suites import NO_SHARED_SUITES, SharedSuites
-from src.utils.chunk_inputs.staged_chain import (
+from src.utils.chunk_mods.shared_suites import NO_SHARED_SUITES, SharedSuites
+from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
     StagedChain,
     built_staged_chain,

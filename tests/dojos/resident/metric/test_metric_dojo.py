@@ -40,8 +40,8 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.metric_declaration import MetricDeclaration
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_inputs.chunk_edits import SelectedEdit
-from src.utils.chunk_inputs.chunk_slot_mods import AbsentKeyFill
+from src.utils.chunk_mods.chunk_edits import SelectedEdit
+from src.utils.chunk_mods.chunk_slot_mods import AbsentKeyFill
 from tests.dojos.resident.contrastive.contrastive_fakes import OWN_TIER_ROWS, draws
 from tests.dojos.resident.metric.metric_dojo_fakes import MTG, MetricFixture, embeddings
 

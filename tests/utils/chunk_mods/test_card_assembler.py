@@ -21,7 +21,7 @@ from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.encoder_model.chunked.context_stages import NoContext
 from src.encoder_model.embedding_head import LinearEmbeddingHead
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.encoder_model.fakes import HIDDEN

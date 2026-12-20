@@ -21,18 +21,18 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_draws import uniform_between
-from src.utils.chunk_inputs.chunk_mod_building import (
+from src.utils.chunk_mods.chunk_draws import uniform_between
+from src.utils.chunk_mods.chunk_mod_building import (
     BuiltAsIs,
     ChunkModContext,
     SpecOf,
 )
-from src.utils.chunk_inputs.chunk_selections import (
+from src.utils.chunk_mods.chunk_selections import (
     ChunkSelection,
     ChunkSelectionSpec,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.step_planning.mod_stage import ModStage
 
 
 class ChunkEdit(Protocol):

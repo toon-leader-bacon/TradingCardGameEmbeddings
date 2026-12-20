@@ -16,10 +16,10 @@ from src.dojos.resident.orders import (
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, staged_chain_of
+from src.utils.step_planning.mod_stage import ModStage
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, staged_chain_of
 from src.training.resident.order_composition import (
     DojoOrder,
     OrderComposer,

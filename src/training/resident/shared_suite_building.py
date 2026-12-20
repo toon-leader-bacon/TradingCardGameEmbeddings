@@ -1,6 +1,6 @@
 """A run's shared suites built from its config: which chain each game's
 suite and the every-card suite are (SharedAugmentations), built in the
-run's mod context and staged (src/utils/chunk_inputs/shared_suites.py).
+run's mod context and staged (src/utils/chunk_mods/shared_suites.py).
 
 A whole-card run gets no shared suites: its key selections name no key
 (KeyGroupSelection refuses a whole-card run), so the suites are skipped
@@ -18,13 +18,13 @@ from src.schema.game_id import GameId
 from src.training.config_parsing.shared_augmentation_parsing import (
     SharedAugmentations,
 )
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
-from src.utils.chunk_inputs.shared_suites import (
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.shared_suites import (
     NO_SHARED_SUITES,
     SharedSuites,
     builtin_game_suite_specs,
 )
-from src.utils.chunk_inputs.staged_chain import (
+from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
     StagedChain,
     built_staged_chain,

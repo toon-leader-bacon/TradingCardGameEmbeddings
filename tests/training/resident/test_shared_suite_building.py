@@ -14,10 +14,10 @@ from src.training.config_parsing.shared_augmentation_parsing import (
     SharedAugmentations,
 )
 from src.training.resident.shared_suite_building import shared_suites_of
-from src.utils.chunk_inputs import chunk_selections
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
-from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
+from src.utils.chunk_mods import chunk_selections
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games_context
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))

@@ -1,4 +1,4 @@
-"""Tests for stage 1 on the host: PlannedChain.of, the size mods' host
+"""Tests for stage 1 on the host: planned_chains_of, the size mods' host
 forms (PlannedBorrow, PlannedAbsentKeyFill), the width clamp and the
 refund check."""
 
@@ -12,16 +12,18 @@ import torch
 from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH, FrontierDepth
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.utils.chunk_inputs.card_assembler import CardAssembler
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
-from src.utils.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.utils.chunk_mods.chain_planning import planned_chains_of
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,
 )
-from src.utils.chunk_inputs.fixed_keys import FixedKeys
-from src.utils.chunk_inputs.staged_chain import StagedChain
+from src.utils.chunk_mods.fixed_keys import FixedKeys
+from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
@@ -253,21 +255,23 @@ class TestAssembly:
         with pytest.raises(ValueError, match="mods add up to 16"):
             run.planner(borrow)
 
-    def test_planned_chain_of_builds_host_forms(self, tmp_path: Path) -> None:
+    def test_planned_chains_of_builds_host_forms(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         borrow = BorrowSpec().built(run.context)
 
-        chain = PlannedChain.of(StagedChain(size_mods=(borrow,)), run.tables)
+        (chain,) = planned_chains_of((StagedChain(size_mods=(borrow,)),), run.tables)
 
         assert len(chain.size_mods) == 1 and chain.base_depth == FIELD_DEPTH
 
-    def test_planned_chain_of_refuses_later_stages_until_2d(
+    def test_planned_chains_of_refuses_later_stages_until_2d(
         self, tmp_path: Path
     ) -> None:
         run = _Run(tmp_path)
 
         with pytest.raises(ValueError, match="slice 2d"):
-            PlannedChain.of(StagedChain(pointer_mods=(ShuffleChunks(),)), run.tables)
+            planned_chains_of(
+                (StagedChain(pointer_mods=(ShuffleChunks(),)),), run.tables
+            )
 
 
 class TestLenders:
@@ -276,9 +280,25 @@ class TestLenders:
 
         lenders = spec.lenders_of(GameId.GUNDAM, [GameId.MTG, GameId.GUNDAM])
 
+        assert set(lenders) == {GameId.MTG, GameId.GUNDAM}
         assert lenders == tuple(sorted(lenders, key=lambda g: g.value))
 
     def test_same_game_needs_the_game_to_lend(self) -> None:
         assert BorrowSpec().lenders_of(GameId.MTG, [GameId.MTG]) == (GameId.MTG,)
-        with pytest.raises(ValueError):
-            BorrowSpec().lenders_of(GameId.GUNDAM, [GameId.MTG])
+        assert BorrowSpec().lenders_of(GameId.GUNDAM, [GameId.MTG]) == ()
+
+    @pytest.mark.parametrize(
+        "low, lenders, match",
+        [
+            (3, {GameId.MTG: (GameId.MTG,)}, "not a range"),
+            (1, {GameId.MTG: ()}, "empty lender list"),
+            (1, {GameId.MTG: (GameId.GUNDAM,)}, "have no rows"),
+        ],
+    )
+    def test_planned_borrow_refuses_an_impossible_form(
+        self, low: int, lenders: dict[GameId, tuple[GameId, ...]], match: str
+    ) -> None:
+        rows = {GameId.MTG: np.arange(3)}
+
+        with pytest.raises(ValueError, match=match):
+            PlannedBorrow(low, 2, lenders, rows)

@@ -50,9 +50,9 @@ from src.training.resident.order_composition import (
     OrderComposer,
     embedded_segment,
 )
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 
 logger = logging.getLogger(__name__)
 

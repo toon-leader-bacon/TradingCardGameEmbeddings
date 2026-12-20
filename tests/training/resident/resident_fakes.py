@@ -33,9 +33,9 @@ from src.schema.splits import Split
 from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.chunked_model_spec import build_chunked_model
 from src.training.resident.order_composition import OrderComposer
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games

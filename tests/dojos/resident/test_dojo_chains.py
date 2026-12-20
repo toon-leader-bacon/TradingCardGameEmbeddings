@@ -7,8 +7,8 @@ import pytest
 from src.dojos.resident.dojo_chains import DojoChains
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, staged_chain_of
+from src.utils.step_planning.mod_stage import ModStage
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, staged_chain_of
 from tests.utils.chunk_inputs.chunk_input_fakes import StageMod
 
 _TASK = staged_chain_of((StageMod(ModStage.VECTOR, "task"),))

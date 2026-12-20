@@ -12,35 +12,35 @@ from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH, ROOT_D
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.utils.chunk_inputs import chunk_selections
-from src.utils.chunk_inputs.card_assembler import CardAssembler, ChunkMod
-from src.utils.chunk_inputs.chunk_edits import (
+from src.utils.chunk_mods import chunk_selections
+from src.utils.chunk_mods.card_assembler import CardAssembler, ChunkMod
+from src.utils.chunk_mods.chunk_edits import (
     DimEdit,
     MaskEdit,
     SelectedEditSpec,
 )
-from src.utils.chunk_inputs.chunk_mod_building import chain_of
-from src.utils.chunk_inputs.chunk_selections import (
+from src.utils.chunk_mods.chunk_mod_building import chain_of
+from src.utils.chunk_mods.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
     OneChunkByChance,
     RateSelection,
 )
-from src.utils.chunk_inputs.chunk_slot_mods import (
+from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
     ShuffleChunks,
 )
-from src.utils.chunk_inputs.fixed_keys import FixedKeys
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.shared_suites import (
+from src.utils.chunk_mods.fixed_keys import FixedKeys
+from src.utils.step_planning.mod_stage import ModStage
+from src.utils.chunk_mods.shared_suites import (
     EXTRA_MASK_CHANCE,
     NO_SHARED_SUITES,
     builtin_game_suite_specs,
 )
-from src.utils.chunk_inputs.staged_chain import (
+from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
     StagedChain,
     built_staged_chain,

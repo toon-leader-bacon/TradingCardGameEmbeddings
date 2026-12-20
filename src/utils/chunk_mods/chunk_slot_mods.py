@@ -17,13 +17,13 @@ import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_draws import counts_per_card
-from src.utils.chunk_inputs.chunk_mod_building import BuiltAsIs, ChunkModContext
+from src.utils.chunk_mods.chunk_draws import counts_per_card
+from src.utils.chunk_mods.chunk_mod_building import BuiltAsIs, ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.fixed_keys import FixedKeys
+from src.utils.step_planning.mod_stage import ModStage
+from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.step_planning.planned_slot_mods import (
+from src.utils.chunk_mods.planned_slot_mods import (
     FillKeys,
     PlannedAbsentKeyFill,
     PlannedBorrow,
@@ -114,12 +114,12 @@ class BorrowSpec:
         self, game: GameId, lending_games: Collection[GameId]
     ) -> tuple[GameId, ...]:
         """The games a card of game borrows from: every lending game in
-        game order (ANY_GAME), else game itself. Shared by the device and
-        host forms, so their draws follow one rule.
+        game order (ANY_GAME), else game itself; empty when SAME_GAME and
+        game lends nothing (each form refuses to borrow then). Shared by
+        the device and host forms, so their draws follow one rule.
 
         Inputs: game, lending_games (the games with lending rows).
-        Output: non-empty tuple. Side effects: none.
-        Exceptions: ValueError if SAME_GAME and game lends nothing.
+        Output: tuple. Side effects: none. Exceptions: none.
 
         Example:
             >>> BorrowSpec().lenders_of(GameId.MTG, context.lending_rows)
@@ -129,7 +129,7 @@ class BorrowSpec:
             return tuple(sorted(lending_games, key=lambda lender: lender.value))
         if game in lending_games:
             return (game,)
-        raise ValueError(f"{game.value} lends no chunks (no TRAIN-tier cards)")
+        return ()
 
     def built(self, context: ChunkModContext) -> "BorrowChunks":
         """The mod over the context's lending rows.
@@ -208,14 +208,23 @@ class BorrowChunks:
         return _written(batch, slots, filled & lent, vectors, keys)
 
     def planned(self, tables: ChunkTables) -> PlannedBorrow:
-        """As SizeMod.planned: the counts, the source and the lending rows
-        on the host.
+        """As SizeMod.planned: the counts, each run game's lenders
+        (lenders_of; a game that lends nothing left out) and the lending
+        rows on the host.
 
         Example:
             >>> BorrowChunks(BorrowSpec(), context.lending_rows).planned(tables)
         """
         rows = {game: r.cpu().numpy() for game, r in self.lending_rows.items()}
-        return PlannedBorrow(self.spec, MappingProxyType(rows))
+        lenders = {
+            game: self.spec.lenders_of(game, rows.keys()) for game in tables.games
+        }
+        return PlannedBorrow(
+            self.spec.low,
+            self.spec.high,
+            MappingProxyType({g: found for g, found in lenders.items() if found}),
+            MappingProxyType(rows),
+        )
 
     def _lenders(self, game: GameId, tables: ChunkTables) -> tuple[_Lender, ...]:
         """The (X, lending rows) of each game chunks are borrowed from:
@@ -226,6 +235,8 @@ class BorrowChunks:
         Exceptions: ValueError if SAME_GAME and game lends nothing.
         """
         games = self.spec.lenders_of(game, self.lending_rows.keys())
+        if not games:
+            raise ValueError(f"{game.value} lends no chunks (no TRAIN-tier cards)")
         return tuple(_Lender(tables.chunks_of(g), self.lending_rows[g]) for g in games)
 
 

@@ -355,7 +355,7 @@ games, decks, labels, selection)`, None when absent), and so is
   `shared_augmentations:` (`../config_parsing/shared_augmentation_parsing.py`:
   which `chunk_mods:` chain is the every-card suite and each game's
   suite, `none` for no suite; a game not listed keeps its built-in
-  suite, `../../utils/chunk_inputs/shared_suites.py`). The config alone
+  suite, `../../utils/chunk_mods/shared_suites.py`). The config alone
   refuses a phase or `held_out_dojos` name that is no dojo, an
   augmentation or shared suite chain not in `chunk_mods:`, a same-game
   borrow in a chain a held-out game's segments run (its dojo's

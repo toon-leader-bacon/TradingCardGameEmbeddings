@@ -9,6 +9,11 @@ come next. Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,
 and never a device value but one host copy of the key ids at build.
 
+It sits between the chunk packages: it imports `../chunk_inputs/` and
+never `../chunk_mods/`, which builds every mod's host form and the
+chains' `PlannedChain`s (`chunk_mods/chain_planning.py`) against the
+protocols here (`tests/utils/test_layering.py`).
+
 ## Files
 
 - `csr_ids.py`: `CsrIds(offsets, ids)`, a ragged list of int32 id lists
@@ -81,20 +86,13 @@ and never a device value but one host copy of the key ids at build.
   applies them; `depths_read` and `max_added(game)` feed the assembly
   check. `ModDecisions(added, expansion)`: the ids the mod will add per
   card (known when it decides, so later mods see them) and the net
-  slots its expansions add (ExpandFields only). `SizeMod`: a device mod
-  with `planned(tables) -> PlannedMod`.
-- `planned_slot_mods.py`: `PlannedBorrow(spec, lending_rows)`
-  (BorrowChunks' host form: a count per card uniform in `[low, high]`,
-  each slot a lender from `BorrowSpec.lenders_of`, the one rule both
-  forms use, a card of its lending rows and one of its depth-1 chunks; a
-  card with no chunk lends nothing) and `PlannedAbsentKeyFill(keys)`
-  (AbsentKeyFill's; `FillKeys(covered, masked_ids)` per game: each fixed
-  key a card lacks gets its masked chunk, in key order; a key counts as
-  present when it or a descendant key is among the card's ids or the ids
-  earlier mods add). Distributions match the device forms, not draws.
-- `step_planner.py`: `PlannedChain(base_depth, size_mods)`
-  (`PlannedChain.of(staged_chain, tables)` builds each size mod's host
-  form; refuses stage-2 and stage-3 mods until their host forms land),
+  slots its expansions add (ExpandFields only). The forms:
+  `../chunk_mods/` (`planned_slot_mods.py`).
+- `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
+  `VECTOR` (3), ordered: every mod's stage, and part of each stage
+  generator's seed.
+- `step_planner.py`: `PlannedChain(base_depth, size_mods)` (one chain's
+  host form; `chunk_mods.chain_planning.planned_chains_of` builds them),
   `StepFill(examples_kept, examples_peeked, cards, slots,
   cards_clamped)` and
   `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth

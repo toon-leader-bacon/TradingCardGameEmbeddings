@@ -3,8 +3,11 @@
 General-purpose helpers ported from the author's other libraries. Treat
 this directory like a vendored external library: its modules import
 nothing from the rest of `src/` and know nothing about cards, dojos or
-training, so any container may use them. The one exception is the
-`chunk_inputs/` package below.
+training, so any container may use them. The exceptions are the three
+chunk packages below, layered one way: `chunk_inputs/` <-
+`step_planning/` <- `chunk_mods/` (a package never imports one to its
+right; `tests/utils/test_layering.py`). They import `data_refinement`,
+`encoder_model` and `schema`, which must never import them.
 
 - [drop_table.py](drop_table.py): `DropTable[T]`, a weighted random choice
   over outcomes, ported from nocabLib's `NocabRNG/DropTable.cs`. Tables
@@ -23,11 +26,14 @@ training, so any container may use them. The one exception is the
   staging directory is the name plus `STAGING_SUFFIX` (`.tmp`). Used by
   the checkpointers and the resident dojos' `TableStore`.
 - [chunk_inputs/](chunk_inputs/README.md): the chunked model's inputs (a
-  run's X per game on the device, the card assembler, chunk mods, key
-  statistics fitting, the per-game deck mask tables). Shared by the
-  resident dojos and the trainer, so it sits below both. Unlike the rest
-  of `src/utils/`, it imports `data_refinement`, `encoder_model` and
-  `schema`; those three must never import it.
+  run's X per game on the device, the key tree, key statistics
+  fitting). Shared by the resident dojos and the trainer, so it sits
+  below both.
 - [step_planning/](step_planning/README.md): the step planner's host
   side (`plans/step_planner.md`, being built): the run's forest shape
-  tables in run-wide ids. Imports `chunk_inputs` and what it imports.
+  tables in run-wide ids, the planner, mod stages and the host-form
+  protocols it runs.
+- [chunk_mods/](chunk_mods/README.md): the chunk mods (config specs,
+  device mods, staged chains, shared suites, the per-game deck mask
+  tables), the card assembler that applies them, and the mods' host
+  forms for the planner.

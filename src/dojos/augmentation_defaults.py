@@ -2,7 +2,7 @@
 and how often.
 
 Each game's deck-defining mask table is data knowledge kept in
-src/utils/chunk_inputs/deck_masks.py (shared with the chunk mods' deck key
+src/utils/chunk_mods/deck_masks.py (shared with the chunk mods' deck key
 groups); here each of its outcomes becomes a FieldMask. The preflight
 tally report (scripts/run_training.py) flags a mask that stops matching.
 
@@ -24,7 +24,7 @@ from src.dojos.mods.mod_specs import (
     WeightedFieldMaskSpec,
 )
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.deck_masks import DECK_MASKS, FieldPaths
+from src.utils.chunk_mods.deck_masks import DECK_MASKS, FieldPaths
 from src.utils.drop_table import DropTable
 
 

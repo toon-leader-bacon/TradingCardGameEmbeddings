@@ -18,9 +18,9 @@ from src.data_refinement.snapshots.chunk_snapshot_build import build_chunk_snaps
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.step_planning.mod_stage import ModStage
 from tests.encoder_model.chunked.chunk_fakes import CPU, card, frozen_encoder
 
 # MTG: twelve cards sharing fields; Gundam: three cards with a "cost" key

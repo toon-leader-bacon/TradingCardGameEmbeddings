@@ -16,7 +16,7 @@ import torch
 
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, StagedChain
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, StagedChain
 
 # A dojo's own per-order task data (CardOrder.task)
 TaskT = TypeVar("TaskT")

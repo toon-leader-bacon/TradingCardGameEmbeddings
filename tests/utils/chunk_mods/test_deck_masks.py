@@ -7,7 +7,7 @@ from src.dojos.augmentation_defaults import DEFAULT_AUGMENTATIONS
 from src.dojos.mods.card_field_mods import FieldMask
 from src.dojos.mods.mod_specs import WeightedFieldMaskSpec
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.deck_masks import DECK_MASKS, deck_key_groups_for
+from src.utils.chunk_mods.deck_masks import DECK_MASKS, deck_key_groups_for
 
 
 @pytest.mark.parametrize("game", list(DECK_MASKS))

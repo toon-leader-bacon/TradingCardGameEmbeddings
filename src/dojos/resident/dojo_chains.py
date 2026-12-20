@@ -1,5 +1,5 @@
 """DojoChains: a dojo's chunk-mod chain per segment game and split. The
-stages themselves: src/utils/chunk_inputs/staged_chain.py.
+stages themselves: src/utils/chunk_mods/staged_chain.py.
 
 Every split runs the dojo's task chain (a mask, a fill; a self-pair
 dojo's variants). A TRAIN segment runs the task composed, stage by
@@ -14,7 +14,7 @@ from typing import Mapping
 
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_inputs.staged_chain import StagedChain
+from src.utils.chunk_mods.staged_chain import StagedChain
 
 
 @dataclass(frozen=True, eq=False)

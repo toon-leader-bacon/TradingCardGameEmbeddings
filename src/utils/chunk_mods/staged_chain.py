@@ -16,13 +16,13 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
     depth_value_of,
 )
-from src.utils.chunk_inputs.card_assembler import ChunkMod
-from src.utils.chunk_inputs.chunk_mod_building import (
+from src.utils.chunk_mods.card_assembler import ChunkMod
+from src.utils.chunk_mods.chunk_mod_building import (
     ChunkModContext,
     ChunkModSpec,
     chain_of,
 )
-from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.step_planning.mod_stage import ModStage
 
 
 @dataclass(frozen=True)

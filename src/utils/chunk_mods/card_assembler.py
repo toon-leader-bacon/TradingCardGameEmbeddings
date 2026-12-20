@@ -23,7 +23,7 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.step_planning.mod_stage import ModStage
 
 # The base depths the device gathers (card_roots, card_chunks); deeper
 # ones come with the step planner, which writes every step's ids

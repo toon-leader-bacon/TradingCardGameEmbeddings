@@ -39,7 +39,7 @@ import torch
 
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.data_refinement.card_chunking.frontier_depth import ROOT_DEPTH, depth_value_of
-from src.utils.chunk_inputs.card_assembler import GATHERED_DEPTHS
+from src.utils.chunk_mods.card_assembler import GATHERED_DEPTHS
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.contrastive.contrastive_specs import (
     ContrastiveDojoSpec,
@@ -84,8 +84,8 @@ from src.training.plan import FaultPolicy, TrainingPlan
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.staging_spec import StagingSpec
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModSpec
-from src.utils.chunk_inputs.chunk_slot_mods import BorrowSource, BorrowSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSource, BorrowSpec
 
 _MIB = 2**20
 

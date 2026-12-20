@@ -19,7 +19,7 @@ from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLa
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.head_reset_policy import NeverReset, ResetOnSaturation
 from src.dojos.resident.dojo_chains import DojoChains
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId

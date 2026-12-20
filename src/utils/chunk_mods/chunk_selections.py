@@ -17,14 +17,14 @@ import torch
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_draws import counts_per_card
-from src.utils.chunk_inputs.chunk_mod_building import (
+from src.utils.chunk_mods.chunk_draws import counts_per_card
+from src.utils.chunk_mods.chunk_mod_building import (
     BuiltAsIs,
     ChunkModContext,
     SpecOf,
 )
-from src.utils.chunk_inputs.deck_masks import deck_key_groups_for
-from src.utils.chunk_inputs.fixed_keys import FixedKeys
+from src.utils.chunk_mods.deck_masks import deck_key_groups_for
+from src.utils.chunk_mods.fixed_keys import FixedKeys
 
 # How far a game's group chances may sum from 1 (they are fractions of
 # integer weights)

@@ -312,10 +312,20 @@ segment.
 
 ## The planner
 
+Package placement (built 2026-12-20, `src/utils/README.md`): the chunk
+packages are layered one way, `chunk_inputs` <- `step_planning` <-
+`chunk_mods`, pinned by `tests/utils/test_layering.py`. `step_planning`
+holds the planner and every protocol it calls (`PlannedMod`, and in 2d
+`HostPointerMod` and `HostSelection`); `chunk_mods` holds every concrete
+host form, `VectorEdit` and its device forms (they take a `ChunkBatch`),
+and builds the planned chains.
+
 ```python
 @dataclass(frozen=True)
 class PlannedChain:
-    """One chain-table entry's host forms (from its StagedChain)."""
+    """One chain-table entry's host forms (from its StagedChain, by
+    chunk_mods' planned_chains_of)."""
+    base_depth: FrontierDepth
     size_mods: tuple[PlannedMod, ...]
     pointer_mods: tuple[HostPointerMod, ...]
     vector_selections: tuple[tuple[HostSelection, int], ...]  # each vector mod's selection
@@ -338,6 +348,12 @@ class StepPlanner:
         into a bay's step buffers (padding segment included). Host only;
         a fixed number of array operations independent of B (no Python
         loop over cards or examples)."""
+
+# chunk_mods/chain_planning.py, built for stage 1; in 2d it also returns
+# the run's vector mod table, which only a run-level builder can number
+# (one entry per distinct vector edit spec across all chains):
+def planned_chains_of(chains: Sequence[StagedChain], tables: ChunkTables
+                      ) -> tuple[tuple[PlannedChain, ...], VectorModTable]: ...
 
 # ForestShapes, CsrIds: built (slice 2a, src/utils/step_planning/README.md):
 # run-wide children, frontier_sizes, chunk_key_ids, and card_pointers (each
@@ -365,9 +381,9 @@ Key ids are not stored: they are `chunk_key_ids[chunk_ids]`. `CsrIds` and `StepF
 examples kept and drawn, cards clamped) are skeleton detail.
 
 **Stage 1 on the host.** Built (slice 2c, `src/utils/step_planning/
-README.md`): `PlannedMod` (decide, then write), `ModDecisions(added,
-expansion)`, `SizeMod.planned(tables)`, host forms of BorrowChunks and
-AbsentKeyFill, the width clamp, the refund check and per-segment
+README.md`, `src/utils/chunk_mods/README.md`): `PlannedMod` (decide,
+then write), `ModDecisions(added, expansion)`, `SizeMod.planned(tables)`
+and `planned_chains_of`, host forms of BorrowChunks and AbsentKeyFill, the width clamp, the refund check and per-segment
 stage generators. As built, stage 1 runs on the kept cards after the
 cut (the padded layout prices rows only); `packed_slots.md` moves the
 decisions before the cut, since its pricing needs sizes, and `written`
@@ -433,7 +449,7 @@ applies the table in one fixed run order, each edit over the whole
 batch under its mask; a slot of a segment whose chain does not hold an
 edit is never selected for it. So the order of vector mods within a
 chain is not kept (consistent with "no order within a stage",
-`src/utils/chunk_inputs/README.md`, "Stages").
+`src/utils/chunk_mods/README.md`, "Stages").
 
 ```python
 class VectorEdit(Protocol):
@@ -744,7 +760,7 @@ plan's contracts:
 ## The chunk forest on the host (from `chunk_forest.md`, 2026-12-20)
 
 Built on `chunk_refactor` (`chunk_forest.md` steps 1-2, now archived):
-the three mod stages and `StagedChain` (`src/utils/chunk_inputs/README.md`,
+the three mod stages and `StagedChain` (`src/utils/chunk_mods/README.md`,
 "Stages"), the tree chunker and `FrontierDepth`
 (`src/data_refinement/card_chunking/README.md`), tree snapshots
 (`src/data_refinement/snapshots/README.md`), `card_roots`, `card_forest`,
@@ -789,32 +805,43 @@ ids, so a chunk borrowed from another game stays unmasked, as today).
 
 ### Host mod forms
 
-```python
-class ModStage(Enum):
-    SIZE_CHANGING = 1   # changes a card's chunk count
-    POINTER = 2         # keeps the count; edits chunk ids and weights
-    VECTOR = 3          # keeps the count; edits vectors and weights
+`ModStage` is built (`src/utils/step_planning/mod_stage.py`). The
+protocols below live in `src/utils/chunk_mods/` (`SizeMod` is built, in
+`chain_planning.py`); each concrete host form sits there beside its mod,
+and `planned_chains_of` is their one caller.
 
+```python
 class SizeMod(Protocol):
     """A stage-1 mod."""
     stage: ModStage                 # SIZE_CHANGING
     draws_randomly: bool
-    def planned(self) -> PlannedMod: ...          # host form ("The planner")
+    def planned(self, tables: ChunkTables) -> PlannedMod: ...      # host form ("The planner")
 
 class PointerMod(Protocol):
     """A stage-2 mod."""
     stage: ModStage                 # POINTER
     draws_randomly: bool
-    def planned(self) -> HostPointerMod: ...      # host form ("The planner")
+    def planned(self, tables: ChunkTables) -> HostPointerMod: ...  # host form ("The planner")
 
 class VectorMod(Protocol):
     """A stage-3 mod: the host chooses its slots, the device edits them."""
     stage: ModStage                 # VECTOR
     draws_randomly: bool
-    def selection(self) -> HostSelection: ...     # host: which slots
-    def device_edit(self) -> VectorEdit: ...      # device: the edit on those slots
+    def selection(self, tables: ChunkTables) -> HostSelection: ... # host: which slots
+    def device_edit(self) -> VectorEdit: ...                       # device: the edit on those slots
 
 ```
+
+`planned(tables)` reads back to the host what the device form holds
+(`BorrowChunks.planned` copies its lending rows), once per run. This is
+the form until 2h. **At 2h** the device mods go and these objects would
+only hold `planned`, so the step disappears: each spec's
+`built(context)` (`ChunkModContext`, which then holds host arrays)
+returns the host form directly, `StagedChain` holds host forms and
+`VectorMod`s, and `planned_chains_of` only splits them and numbers the
+vector mod table. 2d's pointer forms are written so that move is a
+change of caller, not of the form: each form is built from its spec's
+values and host arrays, never from a device mod's tensors.
 
 `StagedChain` (built, `staged_chain.py`) changes its field types from
 `tuple[ChunkMod, ...]` to these three protocols when the host forms
@@ -824,7 +851,9 @@ Each selection (rate, count, key groups including deck key groups,
 fixed keys, and subtree widening) exists once, in numpy, on the host;
 today's torch selections and pointer mods are deleted with the old
 path, so no mod has two implementations at merge. `ExpandFields` has
-only a host form. `added_slots` and `CardAssembler.extra_slots` are
+only a host form: it lives in `src/utils/chunk_mods/`, is a `SizeMod`
+(so `planned_chains_of` takes it like the others) and the old device
+path refuses a chain that holds it. `added_slots` and `CardAssembler.extra_slots` are
 replaced by the step's width limit (`W_max`), and then by the step-wide
 slot budget alone (`packed_slots.md` removes `W_max`).
 
@@ -835,15 +864,15 @@ the mask correct at whatever depth the expansion left.
 sources (a dojo's own augmentation and a shared suite included, named in
 the error), and it replaces the chain's ExpandFields with a new one that holds the composed chain's
 fixed-key masked keys (`ExpandFields.skipping(keys) -> ExpandFields`,
-a new value; mods never mutate). So `SizeMod.planned()` takes no
-argument: the ExpandFields in a composed chain already knows the keys
-it skips. The run's chain table holds composed chains, one per (dojo,
+a new value; mods never mutate). So `SizeMod.planned(tables)` takes
+the run's tables only: the ExpandFields in a composed chain already
+knows the keys it skips. The run's chain table holds composed chains, one per (dojo,
 segment game, split).
 
 ### Subtree masking
 
 The descendant and ancestor tables are built: `KeyTree`
-(`src/utils/chunk_inputs/README.md`); the `[G, K]` table below is built
+(`src/utils/chunk_inputs/README.md`, the data layer); the `[G, K]` table below is built
 from it per selection.
 
 Selecting a key selects its whole subtree. Key selections
@@ -960,7 +989,10 @@ Build these only if the runway's "planner starved" numbers show a need:
      no seeds until 2c; `game_index_of` / `game_at` in `src/schema/`.
    - 2c. Stage 1 on the host: the decide/clamp/write machinery, the
      refund check, seeds, BorrowChunks and AbsentKeyFill host forms.
-     Built (`src/utils/step_planning/README.md`; "Stage 1 on the host").
+     Built (`src/utils/step_planning/README.md`,
+     `src/utils/chunk_mods/README.md`; "Stage 1 on the host"). Then the
+     chunk packages' one-way layering ("The planner"): the mods moved
+     from `chunk_inputs` to `chunk_mods`, `ModStage` to `step_planning`.
      Acceptance as built: AbsentKeyFill planned equals assembled (field
      run); BorrowChunks' mean lent count matches the device form's.
    - 2c'. ExpandFields (new): spec and config parsing (rate, count or
@@ -968,21 +1000,18 @@ Build these only if the runway's "planner starved" numbers show a need:
      `DojoBuildContext.dojo_chains` refusing two and filling in the
      fixed-key masked keys, its host form ("Stage 1 on the host",
      "Stage-1 mods in a tree run"); base depth -1 acceptance.
-   - Before 2d adds more host forms: choose one import direction.
-     Today `chunk_inputs/chunk_slot_mods.py` imports
-     `step_planning/planned_slot_mods.py` (each device mod's `planned()`)
-     and `step_planning` imports `chunk_inputs`; either the host forms
-     are built on the host side (keyed by mod type) or the protocols move
-     where both import them.
    - 2d. Stage 2 and the stage-3 selections on the host (rate, count,
      key groups, fixed keys, subtree widening; MaskEdit, DropEdit,
-     ShuffleChunks), the vector mod table.
+     ShuffleChunks), the vector mod table. `HostPointerMod` and
+     `HostSelection` in `step_planning`, their forms in `chunk_mods`;
+     `planned_chains_of` gains the vector mod table.
    - 2e. The device stage (gather from planned buffers, `VectorEdit`s);
      round scoring and the final check through the planner.
    - 2f. Metric drafters and cursors, the inline runway, metric dojos
      and dojo scoring on the planner.
    - 2g. Contrastive drafters (host draws).
-   - 2h. Delete the old path.
+   - 2h. Delete the old path; specs build host forms directly ("Host mod
+     forms").
 3. Threaded runway, `StepCopyStream`, window number, cancelling and
    cursor rewind.
 

@@ -40,7 +40,7 @@ from src.training.resident.game_scoring import (
 )
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
 from src.training.resident.run_assembly import _require_scoring_fits
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.evaluation.device_scoring.scoring_fixtures import (
     card_snapshot,

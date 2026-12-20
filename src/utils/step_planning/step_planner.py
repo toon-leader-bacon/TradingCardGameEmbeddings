@@ -16,18 +16,17 @@ import numpy as np
 from src.data_refinement.card_chunking.frontier_depth import FrontierDepth
 from src.utils.step_planning.candidates import CandidateSegment, Candidates, DrawT
 from src.utils.step_planning.forest_shapes import ForestShapes
-from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.mod_stage import ModStage
-from src.utils.chunk_inputs.staged_chain import StagedChain
+from src.utils.step_planning.mod_stage import ModStage
 from src.utils.step_planning.host_card_chunks import HostCardChunks
-from src.utils.step_planning.size_mods import ModDecisions, PlannedMod, SizeMod
+from src.utils.step_planning.size_mods import ModDecisions, PlannedMod
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
 
 @dataclass(frozen=True)
 class PlannedChain:
-    """One chain-table entry's host form.
+    """One chain-table entry's host form (built by
+    chunk_mods.chain_planning.planned_chains_of).
 
     base_depth: where its cards' pointers start (the StagedChain's).
     size_mods: its stage-1 mods' host forms, in chain order.
@@ -35,28 +34,6 @@ class PlannedChain:
 
     base_depth: FrontierDepth
     size_mods: tuple[PlannedMod, ...] = ()
-
-    @classmethod
-    def of(cls, chain: StagedChain, tables: ChunkTables) -> "PlannedChain":
-        """chain's host form over the run's tables.
-
-        Inputs: chain, tables. Output: PlannedChain.
-        Side effects: none.
-        Exceptions: ValueError if chain holds a stage-2 or stage-3 mod
-            (their host forms land in slice 2d) or a size mod with no
-            host form.
-
-        Example:
-            >>> PlannedChain.of(staged_chain_of(mods), tables)
-        """
-        if chain.pointer_mods or chain.vector_mods:
-            raise ValueError("stage-2 and stage-3 host forms land in slice 2d")
-        result: list[PlannedMod] = []
-        for mod in chain.size_mods:
-            if not isinstance(mod, SizeMod):
-                raise ValueError(f"{type(mod).__name__} has no host form")
-            result.append(mod.planned(tables))
-        return cls(chain.base_depth, tuple(result))
 
 
 @dataclass(frozen=True)

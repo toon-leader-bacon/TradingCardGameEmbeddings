@@ -70,7 +70,7 @@ from src.training.resident.final_check_output import FinalCheckOutput
 from src.training.resident.final_check_scores import CheckpointScores, HostGameScores
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.round_scoring import GameEmbeddingScorer
-from src.utils.chunk_inputs.card_assembler import CardAssembler
+from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 _logger = logging.getLogger(__name__)

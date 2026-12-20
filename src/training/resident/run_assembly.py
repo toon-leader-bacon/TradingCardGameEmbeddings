@@ -66,8 +66,8 @@ from src.training.resident.shared_suite_building import shared_suites_of
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
-from src.utils.chunk_inputs.card_assembler import CardAssembler
-from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 
