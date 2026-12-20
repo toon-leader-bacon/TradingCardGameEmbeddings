@@ -35,18 +35,15 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     for the mods.
   - `DojoLoss(value, baseline)`: device scalars; the baseline is
     detached and > 0.
-- `chain_sources.py`: what a segment's chain (`CardSegment.chain`, a
-  `StagedChain`, `../../utils/chunk_inputs/staged_chain.py`) is
-  composed from. `ChainSources(task, dojo, game, every_card)`: the
-  dojo's task chain (code-built), its augmentation chain, its segment
-  game's suite and the every-card suite (each empty when absent).
-  `composed_chain_of(sources, split)`: on TRAIN all four, composed
-  stage by stage in that source order within a stage; on VALIDATION and
-  TEST the task alone. `DojoChains.of(game -> sources)`: a dojo's
-  composed chains, one per (segment game, split), built once;
-  `chain_for(game, split)` (a game the dojo does not read is a
-  `ValueError` naming the games it does) and `most_added_slots` (the
-  widest TRAIN chain).
+- `dojo_chains.py`: `DojoChains(task, train)`, a dojo's segment chains
+  (`CardSegment.chain`, a `StagedChain`,
+  `../../utils/chunk_inputs/staged_chain.py`), built once:
+  VALIDATION and TEST run the task chain (code-built); `train` maps
+  each game the dojo reads to its TRAIN chain (composed by
+  `DojoBuildContext.dojo_chains`; a dojo reading no game is a
+  `ValueError`). `chain_for(game, split)` (a game the dojo does not
+  read is a `ValueError` naming the games it does) and
+  `most_added_slots` (the widest TRAIN chain).
 - `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
   `train_order(budget, draws)`, `scoring_orders(split, budget,
   max_examples, draws)` (from the split's resident examples; draws fixed
@@ -96,7 +93,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   - `DojoBuildContext(tables, card_snapshots, extra_slots,
     regression_loss, holdout, mod_context, chains, deck_tables,
     table_store, embedding_dim, covered_rows=None, teachers=None,
-    shared_suites=SharedSuites.none())`: the
+    shared_suites=NO_SHARED_SUITES)`: the
     run's X and card snapshots, the
     assembler's free slots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
@@ -113,10 +110,12 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     gives a teacher neighbour dojo the views of a named run teacher.
     `shared_suites` are the run's game and every-card suites
     (`../../utils/chunk_inputs/shared_suites.py`, built by run
-    assembly). `dojo_chains(dojo, games, task, augmentation,
-    takes_shared)` builds a dojo's `DojoChains`: per game it reads, its
-    task chain, its named augmentation chain (none when `None`) and,
-    when `takes_shared`, that game's suite and the every-card suite;
+    assembly). `dojo_chains(spec, task)` builds a dojo's `DojoChains`:
+    per game the spec reads, the task chain then, stage by stage, its
+    named augmentation chain (if any) and, when the spec
+    `takes_shared_augmentations`, that game's suite and the every-card
+    suite (so an augmentation's borrowing, stage 1, runs before a
+    task's mask, stage 2);
     `named_chain(dojo, name)` builds one named chain (an augmentation,
     or a self-pair dojo's variants); `built_chain(dojo, specs)` builds a
     dojo's own specs (a metric dojo's masked fields). Every chain is a

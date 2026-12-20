@@ -541,13 +541,7 @@ class ContrastiveDojoSpec:
         """
         # The chains first: a bad chain fails before any data is read
         task = self.positives.task_chain(self.name, context)
-        chains = context.dojo_chains(
-            self.name,
-            frozenset({self.game}),
-            task,
-            self.augmentation,
-            self.takes_shared_augmentations,
-        )
+        chains = context.dojo_chains(self, task)
 
         # The source, and the style over the game's X
         source = self.positives.source_of(self.game, self.per_group, context)

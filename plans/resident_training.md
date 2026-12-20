@@ -140,10 +140,10 @@ dojo its slice of the embeddings back for its loss. The object trainer
   `src/dojos/resident/dojo_building.py` (`DojoBuildContext(tables,
   card_snapshots, extra_slots, regression_loss, holdout, mod_context,
   chains, deck_tables, covered_rows=None, ..., shared_suites)` with
-  `dojo_chains(dojo, games, task, augmentation, takes_shared)`;
+  `dojo_chains(spec, task)`;
   `ResidentDojoSpec` with `name`, `games`, `derived`, `augmentation`,
   `takes_shared_augmentations`, `head_reset`, `built(context)`);
-  `ResidentDojo.chains() -> DojoChains` (`chain_sources.py`) and
+  `ResidentDojo.chains() -> DojoChains` (`dojo_chains.py`) and
   `deck_sources()`;
   `src/training/resident/`:
   `resident_run_config.py` (`parse_resident_run_config(document,

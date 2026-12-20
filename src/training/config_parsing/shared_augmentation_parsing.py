@@ -27,31 +27,16 @@ NO_SUITE = "none"
 
 
 @dataclass(frozen=True)
-class NamedSuite:
-    """A suite is the chunk_mods chain called chain."""
-
-    chain: str
-
-
-@dataclass(frozen=True)
-class NoSuite:
-    """No suite."""
-
-
-# What the config says a suite is (a game not listed keeps its built-in suite)
-SuiteChoice = NamedSuite | NoSuite
-
-
-@dataclass(frozen=True)
 class SharedAugmentations:
     """The parsed section.
 
-    every_card: the every-card suite.
-    games: the games the config lists -> their suite.
+    every_card: the every-card suite's chain name, or None for none.
+    games: each game the config lists -> its suite's chain name, or None
+        for no suite (a game not listed keeps its built-in suite).
     """
 
-    every_card: SuiteChoice
-    games: Mapping[GameId, SuiteChoice]
+    every_card: str | None
+    games: Mapping[GameId, str | None]
 
     @property
     def chain_names(self) -> frozenset[str]:
@@ -66,13 +51,11 @@ class SharedAugmentations:
             frozenset({'light_drop', 'mtg_heavy'})
         """
         choices = (self.every_card, *self.games.values())
-        return frozenset(
-            choice.chain for choice in choices if isinstance(choice, NamedSuite)
-        )
+        return frozenset(chain for chain in choices if chain is not None)
 
 
 # What an absent section means
-DEFAULT_SHARED_AUGMENTATIONS = SharedAugmentations(NoSuite(), MappingProxyType({}))
+DEFAULT_SHARED_AUGMENTATIONS = SharedAugmentations(None, MappingProxyType({}))
 
 
 def parse_shared_augmentations(section: ConfigSection) -> SharedAugmentations:
@@ -85,31 +68,31 @@ def parse_shared_augmentations(section: ConfigSection) -> SharedAugmentations:
 
     Example:
         >>> parse_shared_augmentations(top.optional_section("shared_augmentations"))
-        SharedAugmentations(every_card=NamedSuite(chain='light_drop'), games={...})
+        SharedAugmentations(every_card='light_drop', games={...})
     """
-    games: dict[GameId, SuiteChoice] = {}
+    games: dict[GameId, str | None] = {}
 
     # The every-card suite: a chain name, "none" or absent
-    every_card: SuiteChoice = NoSuite()
+    every_card = None
     if section.has("every_card"):
-        every_card = _suite_choice_of(section.required("every_card", str))
+        every_card = _chain_name_of(section.required("every_card", str))
 
     # Each listed game's suite
     if section.has("games"):
         listed = section.required_section("games")
         for key in listed.keys():
             game = choice_of(key, GameId, listed.location_of(key))
-            games[game] = _suite_choice_of(listed.required(key, str))
+            games[game] = _chain_name_of(listed.required(key, str))
         listed.reject_unread_keys()
     section.reject_unread_keys()
     return SharedAugmentations(every_card, MappingProxyType(games))
 
 
-def _suite_choice_of(value: str) -> SuiteChoice:
-    """NoSuite for NO_SUITE, else the chain called value.
+def _chain_name_of(value: str) -> str | None:
+    """None for NO_SUITE, else value (a chain name).
 
     Private helper - consumer is parse_shared_augmentations.
-    Inputs: value. Output: SuiteChoice. Side effects: none.
+    Inputs: value. Output: str | None. Side effects: none.
     Exceptions: none.
     """
-    return NoSuite() if value == NO_SUITE else NamedSuite(value)
+    return None if value == NO_SUITE else value

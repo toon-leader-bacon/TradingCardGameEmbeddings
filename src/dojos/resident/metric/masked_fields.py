@@ -9,7 +9,7 @@ so a nested path masks its whole top-level field (Pokemon's
 ("attacks", i, "cost") masks attacks). Every key must be maskable in the
 run: a renamed key or a whole-card run fails the chain's build, and the
 dojo is refused with its name. A TRAIN chain is composed stage by stage
-(chain_sources.py), so an augmentation's borrowing (stage 1) runs before
+(dojo_chains.py), so an augmentation's borrowing (stage 1) runs before
 the mask (stage 2): a same-game borrowed chunk of a masked key is masked
 too, as a second masked chunk on the card. A chunk borrowed from another
 game keeps its text (the mask reads the segment game's masked chunks).

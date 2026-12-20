@@ -11,22 +11,24 @@ logged and ignored.
 
 import logging
 from types import MappingProxyType
-from typing import Mapping, assert_never
+from typing import Mapping
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.schema.game_id import GameId
 from src.training.config_parsing.shared_augmentation_parsing import (
-    NamedSuite,
-    NoSuite,
     SharedAugmentations,
-    SuiteChoice,
 )
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
 from src.utils.chunk_inputs.shared_suites import (
+    NO_SHARED_SUITES,
     SharedSuites,
     builtin_game_suite_specs,
 )
-from src.utils.chunk_inputs.staged_chain import StagedChain, built_staged_chain
+from src.utils.chunk_inputs.staged_chain import (
+    EMPTY_CHAIN,
+    StagedChain,
+    built_staged_chain,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -42,7 +44,7 @@ def shared_suites_of(
     Inputs: config (the parsed section; its chain names are in
         chunk_mods, checked at parse), chunk_mods (the run's chains),
         context (the run's mod context).
-    Output: SharedSuites (SharedSuites.none() for a whole-card run).
+    Output: SharedSuites (NO_SHARED_SUITES for a whole-card run).
     Side effects: logs a whole-card skip and any listed game the run
         does not read.
     Exceptions: ValueError naming the suite, for a chain that cannot be
@@ -65,55 +67,24 @@ def shared_suites_of(
                 "whole-card run: shared_augmentations chains %s are not run",
                 sorted(config.chain_names),
             )
-        return SharedSuites.none()
+        return NO_SHARED_SUITES
     unread = sorted(game.value for game in config.games if game not in tables.games)
     if unread:
         _LOG.info("shared_augmentations lists games the run does not read: %s", unread)
 
     # The every-card suite, then each game's: listed, or built in
-    every_card_specs = _specs_of(config.every_card, chunk_mods)
-    every_card = _suite_chain("every_card", every_card_specs, context)
+    every_card = EMPTY_CHAIN
+    if config.every_card is not None:
+        every_card = built_staged_chain(
+            chunk_mods[config.every_card], context, "shared_augmentations.every_card"
+        )
     for game in tables.games:
-        choice = config.games.get(game)
-        if choice is None:
+        if game not in config.games:
             specs = builtin_game_suite_specs(game)
         else:
-            specs = _specs_of(choice, chunk_mods)
+            chain = config.games[game]
+            specs = () if chain is None else chunk_mods[chain]
         if specs:
-            games[game] = _suite_chain(f"games.{game.value}", specs, context)
+            where = f"shared_augmentations.games.{game.value}"
+            games[game] = built_staged_chain(specs, context, where)
     return SharedSuites(every_card, MappingProxyType(games))
-
-
-def _specs_of(
-    choice: SuiteChoice, chunk_mods: Mapping[str, tuple[ChunkModSpec, ...]]
-) -> tuple[ChunkModSpec, ...]:
-    """The specs a suite choice names: its chain's, or () for none.
-
-    Private helper - consumer is shared_suites_of.
-    Inputs: choice, chunk_mods (holding every named chain).
-    Output: tuple of ChunkModSpec. Side effects: none. Exceptions: none.
-    """
-    match choice:
-        case NoSuite():
-            return ()
-        case NamedSuite(chain):
-            return chunk_mods[chain]
-        case _:
-            assert_never(choice)
-
-
-def _suite_chain(
-    where: str, specs: tuple[ChunkModSpec, ...], context: ChunkModContext
-) -> StagedChain:
-    """specs built in context and staged, errors naming the suite.
-
-    Private helper - consumer is shared_suites_of.
-    Inputs: where (e.g. "games.mtg"), specs, context.
-    Output: StagedChain. Side effects: none.
-    Exceptions: ValueError prefixed "shared_augmentations.<where>: ", as
-        built_staged_chain.
-    """
-    try:
-        return built_staged_chain(specs, context)
-    except ValueError as error:
-        raise ValueError(f"shared_augmentations.{where}: {error}") from error

@@ -50,8 +50,8 @@ never "resolution".
   the positions may be drawn on the device; no device read while
   building an order. A segment's chain is a `StagedChain` from the
   dojo's `DojoChains` (one composed chain per segment game and split,
-  `chain_sources.py`), built by `DojoBuildContext.dojo_chains` over
-  `ChainSources(task, dojo, game, every_card)` (`dojo_building.py`).
+  `dojo_chains.py`), built by `DojoBuildContext.dojo_chains(spec, task)`
+  (`dojo_building.py`).
 - `src/utils/chunk_inputs/` (README, "Stages"): `ModStage` on every
   `ChunkMod`; `StagedChain(size_mods, pointer_mods, vector_mods)`
   holding today's `ChunkMod`s; `staged_chain_of` refuses a chain out of
@@ -294,7 +294,7 @@ step-wide slot budget alone (`packed_slots.md` removes `W_max`).
 ExpandFields' part of composition.
 An augmentation's expansion runs before a task's mask (stage 1 before
 stage 2), and subtree masking keeps the mask correct at whatever depth
-the expansion left. `composed_chain_of` refuses two ExpandFields across
+the expansion left. `DojoBuildContext.dojo_chains` refuses two ExpandFields across
 all sources, and it replaces
 the chain's ExpandFields with a new one that holds the composed chain's
 fixed-key masked keys (`ExpandFields.skipping(keys) -> ExpandFields`,
@@ -389,7 +389,7 @@ base depth 0 is refused.
   so the expansion cannot know its choice. Its own selection is rate, count or
   fixed keys; deck key groups are refused (no use for expanding the
   deck-defining field, which the game suites mask). A composed chain holds at most one
-  ExpandFields (`composed_chain_of` refuses two).
+  ExpandFields (`DojoBuildContext.dojo_chains` refuses two).
 - **AbsentKeyFill.** A key counts as present when the key or any of its
   descendant keys is on the card, so a field expanded into children is
   not filled again.

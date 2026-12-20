@@ -411,7 +411,7 @@ the kept cards. Sizes come from per-chunk tables shared by every card
 holding the chunk: ExpandFields reads `frontier_sizes[chunk, depth]`,
 BorrowChunks adds its drawn count, AbsentKeyFill adds the fixed keys
 missing after earlier mods. Absent cards skip stage 1. A composed chain
-holds at most one ExpandFields (`composed_chain_of`, chunk_forest.md),
+holds at most one ExpandFields (`DojoBuildContext.dojo_chains`, chunk_forest.md),
 since a second could not decide before the first has written.
 `KeyPresence` is skeleton detail.
 

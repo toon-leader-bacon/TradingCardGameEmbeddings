@@ -17,7 +17,7 @@ from torch import Tensor, nn
 from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
 from src.dojos.resident.contrastive.positive_source import PositiveSource
-from src.dojos.resident.chain_sources import DojoChains
+from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.stage_tier import (

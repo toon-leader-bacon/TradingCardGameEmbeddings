@@ -106,10 +106,11 @@ the config's chains) use it. It imports `data_refinement`,
   1, then both chains' stage 2, then stage 3). `EMPTY_CHAIN`.
   `staged_chain_of(mods)` splits a flat chain and refuses one out of
   stage order, naming the mod; it never reorders. `built_staged_chain(
-  specs, context)` is `chain_of` then `staged_chain_of`, the way every
-  chain (task, augmentation, shared suite) is built.
+  specs, context, where)` is `chain_of` then `staged_chain_of`, its
+  errors prefixed with `where`: the way every chain (task,
+  augmentation, shared suite) is built.
 - `shared_suites.py`: `SharedSuites(every_card, games)`, a run's shared
-  augmentation chains, built once (`SharedSuites.none()`: no suites;
+  augmentation chains, built once (`NO_SHARED_SUITES`: no suites;
   `game_suite(game)`, empty for a game without one).
   `builtin_game_suite_specs(game)`: for a game with a `DECK_MASKS` entry,
   a mask on one deck key group per card, then a mask on one more random
@@ -190,7 +191,7 @@ embeddings = model(batch)
 # Mods: specs from a config's chunk_mods section, built once per run
 context = ChunkModContext.of(tables, card_snapshots, holdout, statistics)
 chains = parse_chunk_mod_chains(top.optional_section("chunk_mods"))
-chain = built_staged_chain(chains["deck_masked"], context)   # refuses stage disorder
+chain = built_staged_chain(chains["deck_masked"], context, "deck_masked")  # refuses stage disorder
 batch = assembler.assemble(GameId.MTG, rows, chain.flat, generator)
 ```
 

@@ -9,7 +9,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from src.dojos.resident.chain_sources import ChainSources, DojoChains
+from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
@@ -114,7 +114,7 @@ class FakeDojo:
         self.moves: list[tuple[StageTier, frozenset[DojoPart]]] = []
         # Each scoring pass's (split, max_examples)
         self.scorings: list[tuple[Split, int]] = []
-        self.dojo_chains = DojoChains.of({GameId.MTG: ChainSources(EMPTY_CHAIN)})
+        self.dojo_chains = DojoChains(EMPTY_CHAIN, {GameId.MTG: EMPTY_CHAIN})
 
     @property
     def name(self) -> str:

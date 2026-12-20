@@ -4,7 +4,7 @@ the one way a flat chain becomes one (chunk_inputs README, "Stages").
 Every chain a run builds goes through staged_chain_of: config chains
 (a dojo's augmentation, the shared suites) and code-built task chains
 alike. Two chains combine with StagedChain.then, stage by stage, which
-is how a segment's sources are composed (chain_sources.py). Until the
+is how a dojo's TRAIN chains are composed (dojo_chains.py). Until the
 step planner lands, every field holds today's device ChunkMods.
 """
 
@@ -133,7 +133,11 @@ def staged_chain_of(mods: Sequence[ChunkMod]) -> StagedChain:
     # Each mod into its stage's list; a lower stage after a higher one is refused
     for index, mod in enumerate(mods):
         if mod.stage < latest:
-            _raise_out_of_order(index, mod, latest)
+            raise ValueError(
+                f"chunk mod {index} ({type(mod).__name__}, stage {mod.stage.name}) "
+                f"follows a {latest.name} mod: list a chain's mods in stage order "
+                "(SIZE_CHANGING, then POINTER, then VECTOR)"
+            )
         latest = mod.stage
         result[mod.stage].append(mod)
 
@@ -145,35 +149,24 @@ def staged_chain_of(mods: Sequence[ChunkMod]) -> StagedChain:
     )
 
 
-def _raise_out_of_order(index: int, mod: ChunkMod, latest: ModStage) -> None:
-    """Raise the out-of-order ValueError for mod at index.
-
-    Private helper - single caller is staged_chain_of.
-    Inputs: index, mod, latest (the highest stage seen before it).
-    Output: none (always raises). Side effects: none.
-    Exceptions: ValueError, always.
-    """
-    raise ValueError(
-        f"chunk mod {index} ({type(mod).__name__}, stage {mod.stage.name}) "
-        f"follows a {latest.name} mod: list a chain's mods in stage order "
-        "(SIZE_CHANGING, then POINTER, then VECTOR)"
-    )
-
-
 def built_staged_chain(
-    specs: Sequence[ChunkModSpec], context: ChunkModContext
+    specs: Sequence[ChunkModSpec], context: ChunkModContext, where: str
 ) -> StagedChain:
     """A config's or a dojo's specs built for one run and staged: the one
     way a run turns specs into a chain, so every chain is in stage order.
 
-    Inputs: specs (one chain, in order), context.
+    Inputs: specs (one chain, in order), context, where (the chain's
+        owner for errors, e.g. "dojo 'rarity.mtg'").
     Output: StagedChain (EMPTY_CHAIN for no specs).
     Side effects: none (copies the tensors a mod needs to the device).
-    Exceptions: ValueError as chain_of (a spec that cannot be built) or
-        staged_chain_of (out of stage order); callers prefix where.
+    Exceptions: ValueError prefixed "<where>: ", as chain_of (a spec that
+        cannot be built) or staged_chain_of (out of stage order).
 
     Example:
-        >>> built_staged_chain(chains["jittered"], context).size_mods
+        >>> built_staged_chain(chains["jittered"], context, "suite").size_mods
         (BorrowChunks(...),)
     """
-    return staged_chain_of(chain_of(specs, context))
+    try:
+        return staged_chain_of(chain_of(specs, context))
+    except ValueError as error:
+        raise ValueError(f"{where}: {error}") from error

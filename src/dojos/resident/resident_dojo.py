@@ -25,7 +25,7 @@ from typing import Iterator, Mapping, NamedTuple, Protocol
 import numpy as np
 from torch import Tensor, nn
 
-from src.dojos.resident.chain_sources import DojoChains
+from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
     DojoLoss,

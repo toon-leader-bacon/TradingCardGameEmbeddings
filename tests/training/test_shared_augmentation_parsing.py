@@ -8,8 +8,6 @@ from src.schema.game_id import GameId
 from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.shared_augmentation_parsing import (
     DEFAULT_SHARED_AUGMENTATIONS,
-    NamedSuite,
-    NoSuite,
     SharedAugmentations,
     parse_shared_augmentations,
 )
@@ -28,10 +26,10 @@ class TestParse:
             }
         )
 
-        assert shared.every_card == NamedSuite("light_drop")
+        assert shared.every_card == "light_drop"
         assert shared.games == {
-            GameId.MTG: NamedSuite("mtg_heavy"),
-            GameId.GUNDAM: NoSuite(),
+            GameId.MTG: "mtg_heavy",
+            GameId.GUNDAM: None,
         }
         assert shared.chain_names == frozenset({"light_drop", "mtg_heavy"})
 
@@ -42,7 +40,7 @@ class TestParse:
         assert shared.chain_names == frozenset()
 
     def test_every_card_none_is_no_suite(self) -> None:
-        assert _parsed({"every_card": "none"}).every_card == NoSuite()
+        assert _parsed({"every_card": "none"}).every_card is None
 
 
 class TestRefuses:

@@ -21,8 +21,6 @@ from src.schema.game_id import GameId
 from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.shared_augmentation_parsing import (
     DEFAULT_SHARED_AUGMENTATIONS,
-    NamedSuite,
-    NoSuite,
 )
 from src.training.config_parsing.resident_dojo_parsing import (
     DojoEntry,
@@ -388,8 +386,8 @@ class TestSharedAugmentations:
 
         shared = _parse(_with(["shared_augmentations"], section)).shared_augmentations
 
-        assert shared.every_card == NamedSuite("jittered")
-        assert shared.games == {GameId.MTG: NoSuite()}
+        assert shared.every_card == "jittered"
+        assert shared.games == {GameId.MTG: None}
 
     def test_a_dojo_can_turn_the_suites_off(self) -> None:
         config = _parse(_with(["dojos", 1, "shared_augmentations"], False))
@@ -406,4 +404,4 @@ class TestSharedAugmentations:
 
         config = _parse(document)
 
-        assert config.shared_augmentations.every_card == NamedSuite("borrowing")
+        assert config.shared_augmentations.every_card == "borrowing"

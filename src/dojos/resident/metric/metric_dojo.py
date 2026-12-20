@@ -29,7 +29,7 @@ from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
-from src.dojos.resident.chain_sources import DojoChains
+from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,

@@ -1,9 +1,12 @@
 """Small real chunk snapshots for two games, built in a temporary
-directory, for the chunk_inputs tests."""
+directory, for the chunk_inputs tests; a run's mod context over them;
+and StageMod, a fake chunk mod of a stage."""
 
 from dataclasses import dataclass
 from pathlib import Path
 from uuid import NAMESPACE_URL, uuid5
+
+import torch
 
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
@@ -12,8 +15,13 @@ from src.data_refinement.snapshots.build import build_card_snapshot
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.data_refinement.snapshots.chunk_snapshot_build import build_chunk_snapshot
+from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from tests.encoder_model.chunked.chunk_fakes import card
+from src.schema.holdout import HoldoutSpec
+from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.mod_stage import ModStage
+from tests.encoder_model.chunked.chunk_fakes import CPU, card, frozen_encoder
 
 # MTG: twelve cards sharing fields; Gundam: three cards with a "cost" key
 # that is not MTG's
@@ -66,3 +74,36 @@ def two_games(
         GameId.MTG: game_files(root, GameId.MTG, MTG_CARDS, kind, id_salt),
         GameId.GUNDAM: game_files(root, GameId.GUNDAM, GUNDAM_CARDS, kind, id_salt),
     }
+
+
+def two_games_context(
+    root: Path, holdout: HoldoutSpec, kind: ChunkerKind = ChunkerKind.FIELD
+) -> ChunkModContext:
+    """A mod context over two_games' X (built on the CPU), with holdout;
+    its tables are context.tables."""
+    files = two_games(root, kind)
+    tables = ChunkTables.build(
+        {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
+    )
+    snapshots = {g: f.card_snapshot for g, f in files.items()}
+    return ChunkModContext.of(tables, snapshots, holdout, None)
+
+
+@dataclass(frozen=True)
+class StageMod:
+    """A fake chunk mod of a stage (never applied); label tells mods
+    apart."""
+
+    stage: ModStage
+    label: str = ""
+    added_slots: int = 0
+    draws_randomly: bool = False
+
+    def applied_to(
+        self,
+        batch: ChunkBatch,
+        game: GameId,
+        tables: ChunkTables,
+        generator: torch.Generator,
+    ) -> ChunkBatch:
+        raise AssertionError("never applied")

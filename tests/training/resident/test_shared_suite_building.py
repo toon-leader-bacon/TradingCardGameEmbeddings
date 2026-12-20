@@ -11,19 +11,14 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.training.config_parsing.shared_augmentation_parsing import (
     DEFAULT_SHARED_AUGMENTATIONS,
-    NamedSuite,
-    NoSuite,
     SharedAugmentations,
-    SuiteChoice,
 )
 from src.training.resident.shared_suite_building import shared_suites_of
 from src.utils.chunk_inputs import chunk_selections
 from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext, ChunkModSpec
 from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
-from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN
-from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import two_games_context
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
 _CHAINS: dict[str, tuple[ChunkModSpec, ...]] = {
@@ -34,22 +29,17 @@ _CHAINS: dict[str, tuple[ChunkModSpec, ...]] = {
 
 
 def _context(root: Path, kind: ChunkerKind = ChunkerKind.FIELD) -> ChunkModContext:
-    files = two_games(root, kind)
-    tables = ChunkTables.build(
-        {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
-    )
-    snapshots = {g: f.card_snapshot for g, f in files.items()}
-    return ChunkModContext.of(tables, snapshots, _HOLDOUT, None)
+    return two_games_context(root, _HOLDOUT, kind)
 
 
 def _config(
-    every_card: SuiteChoice = NoSuite(),
-    games: dict[GameId, SuiteChoice] | None = None,
+    every_card: str | None = None,
+    games: dict[GameId, str | None] | None = None,
 ) -> SharedAugmentations:
     # The fixture's cards lack the deck masks' keys: name each game's suite
-    listed: dict[GameId, SuiteChoice] = {
-        GameId.MTG: NoSuite(),
-        GameId.GUNDAM: NoSuite(),
+    listed: dict[GameId, str | None] = {
+        GameId.MTG: None,
+        GameId.GUNDAM: None,
     }
     listed.update(games or {})
     return SharedAugmentations(every_card, MappingProxyType(listed))
@@ -57,7 +47,7 @@ def _config(
 
 class TestSharedSuitesOf:
     def test_named_suites_are_built(self, tmp_path: Path) -> None:
-        config = _config(NamedSuite("borrowing"), {GameId.MTG: NamedSuite("shuffled")})
+        config = _config("borrowing", {GameId.MTG: "shuffled"})
 
         suites = shared_suites_of(config, _CHAINS, _context(tmp_path))
 
@@ -74,9 +64,7 @@ class TestSharedSuitesOf:
     def test_an_unlisted_game_takes_its_builtin_suite(self, tmp_path: Path) -> None:
         # The built-in mtg suite masks deck key groups the fixture lacks,
         # so building it is refused under the suite's name
-        config = SharedAugmentations(
-            NoSuite(), MappingProxyType({GameId.GUNDAM: NoSuite()})
-        )
+        config = SharedAugmentations(None, MappingProxyType({GameId.GUNDAM: None}))
         with pytest.raises(ValueError, match="shared_augmentations.games.mtg: "):
             shared_suites_of(config, _CHAINS, _context(tmp_path))
 
@@ -88,9 +76,7 @@ class TestSharedSuitesOf:
         tables = {GameId.MTG: {rarity: 1.0}, GameId.GUNDAM: {rarity: 1.0}}
         monkeypatch.setattr(chunk_selections, "deck_key_groups_for", tables.__getitem__)
         context = _context(tmp_path)
-        opted_out = SharedAugmentations(
-            NoSuite(), MappingProxyType({GameId.GUNDAM: NoSuite()})
-        )
+        opted_out = SharedAugmentations(None, MappingProxyType({GameId.GUNDAM: None}))
 
         suites = shared_suites_of(opted_out, _CHAINS, context)
 
@@ -100,7 +86,7 @@ class TestSharedSuitesOf:
             shared_suites_of(DEFAULT_SHARED_AUGMENTATIONS, _CHAINS, context)
 
     def test_a_chain_out_of_stage_order_is_named(self, tmp_path: Path) -> None:
-        config = _config(NamedSuite("unordered"))
+        config = _config("unordered")
         with pytest.raises(
             ValueError, match="shared_augmentations.every_card: .*stage"
         ):
@@ -110,7 +96,7 @@ class TestSharedSuitesOf:
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         context = _context(tmp_path, ChunkerKind.WHOLE_CARD)
-        config = _config(NamedSuite("borrowing"))
+        config = _config("borrowing")
 
         with caplog.at_level(logging.INFO):
             suites = shared_suites_of(config, _CHAINS, context)
@@ -122,7 +108,7 @@ class TestSharedSuitesOf:
     def test_a_listed_game_the_run_does_not_read_is_logged(
         self, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
-        config = _config(games={GameId.GWENT: NamedSuite("shuffled")})
+        config = _config(games={GameId.GWENT: "shuffled"})
 
         with caplog.at_level(logging.INFO):
             suites = shared_suites_of(config, _CHAINS, _context(tmp_path))

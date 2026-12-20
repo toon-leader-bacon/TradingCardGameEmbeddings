@@ -1,6 +1,6 @@
 """The shared augmentation suites: a per-game suite and an every-card
 suite, built once per run and added to every TRAIN chain of a dojo that
-takes them (src/dojos/resident/chain_sources.py composes them).
+takes them (DojoBuildContext.dojo_chains composes them).
 
 Each game with a DECK_MASKS entry has a built-in game suite, modelled on
 the object path's DEFAULT_AUGMENTATIONS
@@ -73,20 +73,6 @@ class SharedSuites:
     every_card: StagedChain
     games: Mapping[GameId, StagedChain]
 
-    @classmethod
-    def none(cls) -> "SharedSuites":
-        """No suites: what a whole-card run (whose key selections name no
-        key) and tests use.
-
-        Inputs: none. Output: SharedSuites. Side effects: none.
-        Exceptions: none.
-
-        Example:
-            >>> SharedSuites.none().game_suite(GameId.MTG) is EMPTY_CHAIN
-            True
-        """
-        return cls(EMPTY_CHAIN, MappingProxyType({}))
-
     def game_suite(self, game: GameId) -> StagedChain:
         """game's suite, EMPTY_CHAIN when it has none.
 
@@ -98,3 +84,8 @@ class SharedSuites:
             (deck mask, extra mask)
         """
         return self.games.get(game, EMPTY_CHAIN)
+
+
+# No suites: what a whole-card run (whose key selections name no key), a
+# dojo that opts out, and tests use
+NO_SHARED_SUITES = SharedSuites(EMPTY_CHAIN, MappingProxyType({}))

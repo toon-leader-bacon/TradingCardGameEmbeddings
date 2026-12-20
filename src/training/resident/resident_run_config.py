@@ -43,7 +43,6 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     TeacherNeighbourPositivesSpec,
 )
 from src.dojos.resident.dojo_building import ResidentDojoSpec
-from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
@@ -69,7 +68,6 @@ from src.training.config_parsing.resident_dojo_parsing import (
 from src.training.config_parsing.scoring_parsing import ScoringConfig, parse_scoring
 from src.training.config_parsing.shared_augmentation_parsing import (
     DEFAULT_SHARED_AUGMENTATIONS,
-    NamedSuite,
     SharedAugmentations,
     parse_shared_augmentations,
 )
@@ -450,53 +448,34 @@ def _require_lendable_borrows(
     """Raise if a held-out game's segments would run a chain with a
     same_game borrow: a held-out game has no TRAIN rows to lend. The
     chains are a dojo's augmentation and, for a dojo that takes the
-    shared suites, the every-card suite and each of its games' named
+    shared suites, the every-card suite and each held-out game's named
     suite (the built-in suites never borrow).
 
     Private helper - single caller is parse_resident_run_config.
     Inputs: dojos, chunk_mods, shared, holdout. Output: none.
     Side effects: none.
-    Exceptions: ValueError naming the dojo, chain and games.
+    Exceptions: ValueError naming the dojo, chain and held-out games.
     """
     for spec in dojos:
-        for chain, games in _augmenting_chains(spec, shared).items():
-            held_out_read = games & holdout.held_out_games
-            same_game_borrow = any(
+        held_out_read = spec.games & holdout.held_out_games
+        if not held_out_read:
+            continue
+
+        # The named chains its held-out games' TRAIN segments run
+        chains = {spec.augmentation}
+        if spec.takes_shared_augmentations:
+            chains |= {shared.every_card}
+            chains |= {shared.games.get(game) for game in held_out_read}
+
+        # Any one borrowing from the same game is refused
+        for chain in sorted(name for name in chains if name is not None):
+            if any(
                 isinstance(mod, BorrowSpec) and mod.source is BorrowSource.SAME_GAME
                 for mod in chunk_mods[chain]
-            )
-            if held_out_read and same_game_borrow:
+            ):
                 raise ValueError(
                     f"dojo {spec.name!r} reads held-out games "
                     f"{sorted(game.value for game in held_out_read)}, which have no "
                     f"TRAIN rows to lend, but its chain {chain!r} "
                     "borrows from the same game; use source: any_game"
                 )
-
-
-def _augmenting_chains(
-    spec: ResidentDojoSpec, shared: SharedAugmentations
-) -> dict[str, frozenset[GameId]]:
-    """The named chains that run on spec's TRAIN segments -> the games
-    whose segments run each.
-
-    Private helper - single caller is _require_lendable_borrows.
-    Inputs: spec, shared. Output: dict. Side effects: none.
-    Exceptions: none.
-    """
-    result: dict[str, frozenset[GameId]] = {}
-    if spec.augmentation is not None:
-        result[spec.augmentation] = spec.games
-    if not spec.takes_shared_augmentations:
-        return result
-
-    # As DojoBuildContext.dojo_chains composes them (keep the two in step):
-    # the every-card suite runs on every game, a game suite on its own game
-    if isinstance(shared.every_card, NamedSuite):
-        chain = shared.every_card.chain
-        result[chain] = result.get(chain, frozenset()) | spec.games
-    for game in spec.games:
-        choice = shared.games.get(game)
-        if isinstance(choice, NamedSuite):
-            result[choice.chain] = result.get(choice.chain, frozenset()) | {game}
-    return result

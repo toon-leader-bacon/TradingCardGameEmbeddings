@@ -10,6 +10,7 @@ import pytest
 
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_building import DojoBuildContext
+from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_table import DeckTables
@@ -43,10 +44,29 @@ def _with_suites(context: DojoBuildContext) -> DojoBuildContext:
     """context with an mtg game suite (shuffle) and an every-card suite
     (a same-game borrow)."""
     suites = SharedSuites(
-        built_staged_chain((BorrowSpec(1, 1),), context.mod_context),
-        {GameId.MTG: built_staged_chain((ShuffleChunks(),), context.mod_context)},
+        built_staged_chain((BorrowSpec(1, 1),), context.mod_context, "every"),
+        {
+            GameId.MTG: built_staged_chain(
+                (ShuffleChunks(),), context.mod_context, "mtg"
+            )
+        },
     )
     return dataclasses.replace(context, shared_suites=suites)
+
+
+@dataclasses.dataclass(frozen=True)
+class _ChainSpec:
+    """What DojoBuildContext.dojo_chains reads of a dojo spec."""
+
+    augmentation: str | None = None
+    takes_shared_augmentations: bool = True
+    games: frozenset[GameId] = _MTG
+    name: str = "d"
+
+
+def _chains(context: DojoBuildContext, spec: _ChainSpec) -> DojoChains:
+    """spec's chains over an empty task chain."""
+    return context.dojo_chains(spec, EMPTY_CHAIN)  # type: ignore[arg-type]
 
 
 def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
@@ -92,14 +112,12 @@ class _Spec:
 
 class TestDojoChains:
     def test_no_augmentation_is_the_task_alone(self, tmp_path: Path) -> None:
-        chains = _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, None, True)
+        chains = _chains(_context(tmp_path), _ChainSpec())
 
         assert chains.chain_for(GameId.MTG, Split.TRAIN).flat == ()
 
     def test_the_named_chain_runs_on_train_only(self, tmp_path: Path) -> None:
-        chains = _context(tmp_path).dojo_chains(
-            "d", _MTG, EMPTY_CHAIN, "borrowing", True
-        )
+        chains = _chains(_context(tmp_path), _ChainSpec("borrowing"))
 
         train = chains.chain_for(GameId.MTG, Split.TRAIN)
         assert [mod.added_slots for mod in train.flat] == [2]
@@ -107,19 +125,19 @@ class TestDojoChains:
 
     def test_an_unknown_chain_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="'d'.*'missing'"):
-            _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, "missing", True)
+            _chains(_context(tmp_path), _ChainSpec("missing"))
 
     def test_a_chain_out_of_stage_order_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="'d'.*'unordered'.*stage order"):
-            _context(tmp_path).dojo_chains("d", _MTG, EMPTY_CHAIN, "unordered", True)
+            _chains(_context(tmp_path), _ChainSpec("unordered"))
 
     def test_the_shared_suites_join_a_dojo_that_takes_them(
         self, tmp_path: Path
     ) -> None:
         context = _with_suites(_context(tmp_path))
 
-        taking = context.dojo_chains("d", _MTG, EMPTY_CHAIN, None, True)
-        off = context.dojo_chains("d", _MTG, EMPTY_CHAIN, None, False)
+        taking = _chains(context, _ChainSpec())
+        off = _chains(context, _ChainSpec(takes_shared_augmentations=False))
 
         assert len(taking.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
         assert taking.chain_for(GameId.MTG, Split.TEST).flat == ()
@@ -129,7 +147,7 @@ class TestDojoChains:
         context = _with_suites(_context(tmp_path))
         both = frozenset({GameId.MTG, GameId.GUNDAM})
 
-        chains = context.dojo_chains("d", both, EMPTY_CHAIN, None, True)
+        chains = _chains(context, _ChainSpec(games=both))
 
         # mtg: its game suite (shuffle) and the every-card suite (borrow)
         assert len(chains.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
@@ -167,9 +185,7 @@ class TestBuiltDojos:
     ) -> None:
         context = _context(tmp_path, extra_slots=1)
         dojo = FakeDojo("a", 4)
-        dojo.dojo_chains = context.dojo_chains(
-            "a", _MTG, EMPTY_CHAIN, "borrowing", True
-        )
+        dojo.dojo_chains = _chains(context, _ChainSpec("borrowing"))
         with pytest.raises(ValueError, match="add 2 chunks.*extra_slots is 1"):
             run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
 
