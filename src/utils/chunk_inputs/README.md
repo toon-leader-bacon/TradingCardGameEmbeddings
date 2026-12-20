@@ -44,13 +44,22 @@ the config's chains) use it. It imports `data_refinement`,
   never off key text; a field or whole-card run's keys are all
   top-level. The tables the step planner's subtree masking reads.
 - `chunk_tables.py`: `ChunkTables(registry, frozen_stages, games,
-  key_tree)`, a
+  key_tree, run_table)`, a
   run's X: one registry, one set of frozen stages, one chunker, one
   device, checked at construction. `ChunkTables.build(snapshots, encoder,
   device)` is the way a run makes one; `ChunkTables.build_for_model(
   snapshots, encoder, registry, device)` builds X for a trained model
   over its registry and frozen stages (the final check);
-  `chunks_of(game)`, `chunker`, `device`.
+  `chunks_of(game)`, `chunker`, `device`. **Run-wide ids:** `run_table`
+  (fp16 `[sum(N + 1), d]`) holds every game's table back to back, in the
+  tables' game order, each with its own pad row; each game's `table` is a
+  view of it (checked: the views tile it exactly). A run-wide chunk id is
+  a game's local id plus `chunk_starts[game]`; `pad_id` is the last row
+  (the shared pad); `run_chunk_key_ids` (int32 `[sum(N + 1)]`) every
+  run-wide id's key. The build allocates the run table once and copies
+  each game in (peak: the run table plus about two of a game's tables). The step planner
+  (`../step_planning/`) writes run-wide ids; the device mods still read
+  each game's view with local ids.
 - `card_assembler.py`: the `ChunkMod` Strategy (`applied_to(batch, game,
   tables, generator)` returns a new batch, draws only from the generator,
   reads no device value; `draws_randomly`, False when the output is the

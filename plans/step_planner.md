@@ -339,17 +339,12 @@ class StepPlanner:
         a fixed number of array operations independent of B (no Python
         loop over cards or examples)."""
 
-@dataclass(frozen=True)
-class ForestShapes:
-    """The run's X shape tables, host only, run-wide ids ("Run-wide chunk ids")."""
-    card_roots: np.ndarray     # int32, per (game, card row): its root id; a chain's
-                               # base depth k starts each card at the root's frontier at k
-    card_fields: CsrIds        # (game, card row) -> its depth-1 ids (base depth 1, the common case)
-    card_leaves: CsrIds        # (game, card row) -> its leaf ids (base depth -1, AllLeaves)
-    frontier_sizes: np.ndarray # int32 [sum N + 1, D_max + 1]; [c, k] = size of c's frontier at depth k
-    children: CsrIds           # chunk id -> child chunk ids
-    chunk_key_ids: np.ndarray  # int32 [sum N + 1]
-    lending_rows: Mapping[GameId, np.ndarray]  # int64; rows BorrowChunks may lend from
+# ForestShapes, CsrIds: built (slice 2a, src/utils/step_planning/README.md):
+# run-wide children, frontier_sizes, chunk_key_ids, and card_pointers (each
+# base depth the run uses -> every card's pointers), in place of the
+# card_roots / card_fields / card_leaves sketched here. Still to add:
+#   lending_rows: Mapping[GameId, np.ndarray]  # int64; rows BorrowChunks may
+#                                              # lend from (slice 2c)
 
 class StepBuffers:
     """One bay's step part: fixed-shape arrays in one pinned block."""
@@ -806,8 +801,9 @@ section is the rest of the forest, built here with the host path.
 list), so any base depth, -1 (every leaf) included, serves training and
 scoring alike. `card_roots`, `card_chunks` and `card_forest` leave the
 device once the planner writes every step's ids; only the table and
-`chunk_key_ids` stay. `ForestShapes` hold per card its root id and per
-chunk its children and its frontier size at each depth `0..D_max`.
+`chunk_key_ids` stay. `ForestShapes` (built, slice 2a) hold each card's
+pointers at each of the run's base depths, each chunk's next level and
+its frontier size at each depth `0..D_max`.
 Setting the canonical depth equal to an experiment's training depth
 keeps its scores free of a train/score depth gap; a run whose dojos
 train at several depths is scored at the one canonical depth (logged).
@@ -818,9 +814,14 @@ A chunk id (a pointer) means the same node everywhere in a run: a
 borrowed chunk (`ANY_GAME`) or a multi-game step puts several games'
 chunks in one buffer. One run-wide id space, each
 game's ids offset by its start in one run-wide table `[sum N + 1, d]`,
-one shared pad id, each game's Unknown card all pad, one run-wide
+one shared pad id, each game's Unknown card with no pointers (all pad
+once laid out in a step), one run-wide
 device `chunk_key_ids`, and each game's `masked_chunk_ids` holding
-run-wide ids; the host `ForestShapes` are built run-wide. Stage-2 mods
+run-wide ids; the host `ForestShapes` are built run-wide. Built (slice
+2a): the run table with each game's table a view of it, `chunk_starts`,
+`pad_id`, `run_chunk_key_ids`, `ForestShapes`. Each game's
+`masked_chunk_ids` stays local until stage 2 moves to the host (slice
+2d), where the host `MaskEdit` offsets them. Stage-2 mods
 still read the
 segment's own game's tables (`MaskEdit` reads the segment game's masked
 ids, so a chunk borrowed from another game stays unmasked, as today).
@@ -982,8 +983,26 @@ Build these only if the runway's "planner starved" numbers show a need:
    draws differ); exact equality for draw-free chains (AbsentKeyFill,
    fixed-key `MaskEdit`; subtree masking at base depth 1 equals today's
    mask); round-scoring scores of a base-depth-1 checkpoint unchanged
-   (float tolerance). The skeleton may carve this into slices; the old
-   path is deleted at its end.
+   (float tolerance). Carved into slices (2026-12-20), each committed on
+   its own; every slice until 2h adds the host path beside the old one
+   and tests it against it:
+   - 2a. Run-wide X (one device table, each game's a view of it;
+     run-wide ids) and `ForestShapes` (children, frontier sizes, each
+     base depth's card pointers).
+   - 2b. Planner core: `StepLimits`, `ExampleBounds`, `Candidates`,
+     `StepBuffers`, `HostCardChunks`, base-depth pointers, the row cut,
+     `FixedCardsCursor`; no mods yet.
+   - 2c. Stage 1 on the host: BorrowChunks, AbsentKeyFill, ExpandFields
+     (new), the width clamp and the refund check.
+   - 2d. Stage 2 and the stage-3 selections on the host (rate, count,
+     key groups, fixed keys, subtree widening; MaskEdit, DropEdit,
+     ShuffleChunks), the vector mod table.
+   - 2e. The device stage (gather from planned buffers, `VectorEdit`s);
+     round scoring and the final check through the planner.
+   - 2f. Metric drafters and cursors, the inline runway, metric dojos
+     and dojo scoring on the planner.
+   - 2g. Contrastive drafters (host draws).
+   - 2h. Delete the old path.
 3. Threaded runway, `StepCopyStream`, window number, cancelling and
    cursor rewind.
 

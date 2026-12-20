@@ -28,3 +28,6 @@ training, so any container may use them. The one exception is the
   resident dojos and the trainer, so it sits below both. Unlike the rest
   of `src/utils/`, it imports `data_refinement`, `encoder_model` and
   `schema`; those three must never import it.
+- [step_planning/](step_planning/README.md): the step planner's host
+  side (`plans/step_planner.md`, being built): the run's forest shape
+  tables in run-wide ids. Imports `chunk_inputs` and what it imports.

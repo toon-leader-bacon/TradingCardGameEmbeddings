@@ -180,6 +180,7 @@ class TestChunkTables:
                 tables.frozen_stages,
                 {GameId.GUNDAM: foreign},
                 tables.key_tree,
+                foreign.table,
             )
 
     def test_build_for_model_keeps_the_models_registry(self, tmp_path: Path) -> None:
@@ -204,6 +205,7 @@ class TestChunkTables:
                 frozen_encoder().fingerprint,
                 {},
                 key_tree_of({}, KeyRegistry([])),
+                torch.empty((0, frozen_encoder().output_dim), dtype=torch.float16),
             )
 
 
@@ -212,6 +214,51 @@ _NESTED_CARDS = [
     {"name": "Plain"},
     {},
 ]
+
+
+class TestRunTable:
+    def test_each_games_table_is_a_view_of_the_run_table(self, tmp_path: Path) -> None:
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in two_games(tmp_path).items()},
+            frozen_encoder(),
+            CPU,
+        )
+
+        for game, chunks in tables.games.items():
+            start = tables.chunk_starts[game]
+            rows = tables.run_table[start : start + chunks.table.shape[0]]
+            assert chunks.table.data_ptr() == rows.data_ptr()
+            assert torch.equal(chunks.table, rows)
+        assert tables.pad_id == tables.run_table.shape[0] - 1
+        assert not tables.run_table[tables.pad_id].any()
+        assert torch.equal(
+            tables.run_chunk_key_ids,
+            torch.cat([c.chunk_key_ids for c in tables.games.values()]),
+        )
+
+    def test_a_run_table_the_games_do_not_tile_is_refused(self, tmp_path: Path) -> None:
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in two_games(tmp_path).items()},
+            frozen_encoder(),
+            CPU,
+        )
+
+        with pytest.raises(ValueError, match="not the run table's view"):
+            ChunkTables(
+                tables.registry,
+                tables.frozen_stages,
+                tables.games,
+                tables.key_tree,
+                tables.run_table.clone(),
+            )
+        with pytest.raises(ValueError, match="rows"):
+            ChunkTables(
+                tables.registry,
+                tables.frozen_stages,
+                tables.games,
+                tables.key_tree,
+                tables.run_table[:-1],
+            )
 
 
 class TestCardForest:
@@ -309,6 +356,7 @@ class TestChunkTablesRefuses:
                 tables.frozen_stages,
                 {GameId.POKEMON: tables.chunks_of(GameId.MTG)},
                 tables.key_tree,
+                tables.run_table,
             )
 
     def test_another_width(self, tmp_path: Path) -> None:
@@ -321,7 +369,9 @@ class TestChunkTablesRefuses:
         )
 
         with pytest.raises(ValueError, match="width"):
-            ChunkTables(tables.registry, wider, tables.games, tables.key_tree)
+            ChunkTables(
+                tables.registry, wider, tables.games, tables.key_tree, tables.run_table
+            )
 
     def test_two_chunkers(self, tmp_path: Path) -> None:
         field = game_files(tmp_path / "f", GameId.MTG, MTG_CARDS, ChunkerKind.FIELD)
@@ -352,5 +402,9 @@ class TestChunkTablesRefuses:
 
         with pytest.raises(ValueError, match="2 devices"):
             ChunkTables(
-                registry, encoder.fingerprint, games, key_tree_of(snapshots, registry)
+                registry,
+                encoder.fingerprint,
+                games,
+                key_tree_of(snapshots, registry),
+                games[GameId.MTG].table,
             )
