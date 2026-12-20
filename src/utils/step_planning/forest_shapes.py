@@ -18,6 +18,8 @@ recursion, never a loop over cards.
 """
 
 from dataclasses import dataclass
+from functools import cached_property
+from types import MappingProxyType
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -98,16 +100,33 @@ class ForestShapes:
         Exceptions: none."""
         return int(self.frontier_sizes.shape[1]) - 1
 
+    @cached_property
+    def card_counts(self) -> Mapping[GameId, int]:
+        """Each game's card snapshot rows (from the card starts and the run's
+        card total). Inputs: none. Output: game -> int. Side effects: none.
+        Exceptions: none."""
+        total = next(iter(self.card_pointers.values())).row_count
+        starts = list(self.card_starts.values()) + [total]
+        return MappingProxyType(
+            {game: starts[i + 1] - starts[i] for i, game in enumerate(self.card_starts)}
+        )
+
     def cards_of(self, game: GameId, rows: np.ndarray) -> np.ndarray:
-        """game's card snapshot rows as run-wide card indices.
+        """game's card snapshot rows as run-wide card indices (the one place
+        a game's rows are checked against its card count).
 
         Inputs: game (one of the run's), rows (int [n]).
         Output: int64 [n].
-        Side effects: none. Exceptions: KeyError for a game not in the run.
+        Side effects: none.
+        Exceptions: KeyError for a game not in the run; ValueError for a
+            row outside [0, the game's card count).
 
         Example:
             >>> shapes.cards_of(GameId.MTG, np.array([0, 5]))
         """
+        count = self.card_counts[game]
+        if len(rows) and (rows.min() < 0 or rows.max() >= count):
+            raise ValueError(f"{game.value} rows outside [0, {count})")
         return rows.astype(np.int64) + self.card_starts[game]
 
     def pointers_at(self, depth: FrontierDepth, cards: np.ndarray) -> CsrIds:

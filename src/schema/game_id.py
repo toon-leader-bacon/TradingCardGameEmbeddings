@@ -55,3 +55,38 @@ class GameId(str, Enum):
     DRAGON_BALL_MASTERS = "dragon_ball_masters"  # Dragon Ball Super Card
     # Game, called Masters since Fusion World launched
     BATTLE_SPIRITS_SAGA = "battle_spirits_saga"
+
+
+_GAMES: tuple[GameId, ...] = tuple(GameId)
+_GAME_INDICES: dict[GameId, int] = {game: index for index, game in enumerate(_GAMES)}
+
+
+def game_index_of(game: GameId) -> int:
+    """game's index in GameId's declaration order: a compact int for host
+    and device arrays (segment games). Run-local only, never stored:
+    adding a game to the enum can reorder it.
+
+    Inputs: game. Output: int. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> game_at(game_index_of(GameId.MTG)) is GameId.MTG
+        True
+    """
+    return _GAME_INDICES[game]
+
+
+def game_at(index: int) -> GameId:
+    """The game at index in GameId's declaration order (game_index_of's
+    inverse).
+
+    Inputs: index. Output: GameId. Side effects: none.
+    Exceptions: IndexError for an index outside [0, len(GameId)) (a
+        negative one too: -1 marks no game in the step buffers).
+
+    Example:
+        >>> game_at(0) is GameId.MTG
+        True
+    """
+    if not 0 <= index < len(_GAMES):
+        raise IndexError(f"no game at index {index}")
+    return _GAMES[index]

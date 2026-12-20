@@ -991,7 +991,12 @@ Build these only if the runway's "planner starved" numbers show a need:
      base depth's card pointers).
    - 2b. Planner core: `StepLimits`, `ExampleBounds`, `Candidates`,
      `StepBuffers`, `HostCardChunks`, base-depth pointers, the row cut,
-     `FixedCardsCursor`; no mods yet.
+     `FixedCardsCursor`; no mods yet. Built (`src/utils/step_planning/
+     README.md`). As built: `HostCardChunks` is per segment (one game,
+     `pointers` a `CsrIds`); padding rows past the kept cards are no
+     segment; `StepBuffers` is a dataclass of CPU tensors with its one
+     writer `fill`; `examples_to_peek` sits on `StepLimits`; `plan` takes
+     no seeds until 2c; `game_index_of` / `game_at` in `src/schema/`.
    - 2c. Stage 1 on the host: BorrowChunks, AbsentKeyFill, ExpandFields
      (new), the width clamp and the refund check.
    - 2d. Stage 2 and the stage-3 selections on the host (rate, count,

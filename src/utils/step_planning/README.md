@@ -3,7 +3,8 @@
 The step planner's host side (`plans/step_planner.md`, build step 2,
 being built slice by slice): what turns "this dojo trains this step"
 into fixed-shape host buffers of chunk ids, weights and selections. So
-far: the run's forest shape tables. Host only (numpy); it reads X's
+far: the run's forest shape tables, and the planner core over them (the
+cut and base-depth pointers; no mods yet). Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,
 and never a device value but one host copy of the key ids at build.
 
@@ -17,7 +18,8 @@ and never a device value but one host copy of the key ids at build.
   it, outer's rows kept). The planner's one ragged layout.
 - `forest_shapes.py`: `ForestShapes`, the run's forest in run-wide ids
   (`ChunkTables.chunk_starts`; run-wide card indices are card snapshot
-  rows plus `card_starts[game]`, `cards_of(game, rows)`): `next_level`
+  rows plus `card_starts[game]`, `cards_of(game, rows)`, the one check of a game's rows against its
+  `card_counts`): `next_level`
   (chunk id -> its children, or itself when a leaf), `frontier_sizes` (int32 `[chunks, D_max +
   1]`: `[c, k]` the size of c's frontier at depth k, 1 for a leaf;
   `max_depth` is `D_max`), `chunk_key_ids`, `card_pointers` (each base
@@ -37,3 +39,47 @@ and never a device value but one host copy of the key ids at build.
   depths)` builds it once per run from the snapshots X was built from
   (refused otherwise); over the 18 binders' tree snapshots it takes about
   0.25 s.
+- `step_limits.py`: `StepLimits(max_cards, max_width, max_slots)`
+  (`B_max`, `W_max`, `P_max`; the padded layout needs `P_max = B_max x
+  W_max`, `StepLimits.padded(cards, width)`), and `examples_to_peek(
+  min_rows_per_example)`: `B_max // min_rows`, at least 1.
+- `candidates.py`: `ExampleBounds(min_examples, max_examples)` (None: as
+  many as fit), `CandidateSegment(game, rows, absent, example_offsets,
+  group_sizes, copies, chain_index)` (one game's candidate cards under one
+  chain, example-major; checked: groups cover the cards and never span
+  two examples; `singles(...)`, `prefix(examples)`: the first examples, whole groups kept) and
+  `Candidates(segments, bounds, draw)` (every segment the same example
+  count; `cards_per_example()`; `draw` is the drafter's opaque record).
+- `example_cursors.py`: `CursorState(window, pass_index, position)`, the
+  `ExampleCursor` protocol (`peek(max_examples)` without advancing,
+  `advance(used)`, `position()`, `rewind(state)`; an ending cursor peeks
+  no examples once it ended) and `FixedCardsCursor(game, rows,
+  chain_index)`: one game's cards in the given order, each its own
+  example, bounds (1, None), window 0, pass 0 (round scoring and the
+  final check).
+- `host_card_chunks.py`: `HostCardChunks(game, pointers, absent)`, one
+  segment's cards' current pointers (run-wide ids, an absent card has
+  none): what the planner lays out and every stage host form reads and
+  returns.
+- `step_buffers.py`: `StepBuffers`, one bay's fixed-shape CPU tensors
+  (pinned when asked; `allocate(limits, max_segments, pinned)`, once per
+  bay): `chunk_ids` and `weights` `[B_max, W_max]`, `rows`, `copies`,
+  `group_ids`, `absent` `[B_max]`, `segment_bounds`, `segment_games`
+  (`game_index_of`), `segment_chains`, `segment_count`. `fill(segments,
+  kept, pad_id)` is the layout's one writer: the kept cards segment by
+  segment, each card's pointers left-aligned with weight 1, then padding
+  rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a
+  step's groups are numbered across its segments.
+- `step_planner.py`: `PlannedChain(base_depth)` (a chain-table entry's
+  host form; its mods' host forms come with slices 2c and 2d),
+  `StepFill(examples_kept, examples_peeked, cards, slots)` and
+  `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth
+  the shapes lack, or a card wider than `W_max` at a chain's base depth).
+  `plan(candidates, into)` keeps the longest example prefix whose cards
+  fit `B_max` (at most `max_examples`; refused below `min_examples` when
+  the peek held that many), takes each kept card's pointers at its
+  chain's base depth and fills the bay. The caller advances the cursor by
+  `examples_kept`. At base depth 1 or 0, the planned pointers gathered
+  from the run table are `CardAssembler.assemble(game, rows, ())` slot
+  for slot (tested for the field, tree and whole-card chunkers).
+
