@@ -6,8 +6,7 @@ resident on the device, over dojos that keep the contract in
 `../../dojos/resident/`. Here: the model's settings, builders and
 checkpoint files; the run config, the dojo catalog and run assembly; and
 the trainer, from order composition and the StageManager to the step and
-round loop. The catalog has no dojo kind yet: the first come with the
-deck tables (step 5 of `plans/resident_training.md`).
+round loop.
 
 ## Files
 

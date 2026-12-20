@@ -157,6 +157,46 @@ install) is in `Notes.md`.
   overfitting or as a TRAIN/VALIDATION label shift (2026-10-11_model_by_diet_r2,
   Corrections).
 
+## Resident trainer
+
+Folded from `plans/archive/resident_training.md` and
+`plans/archive/resident_v2_todo.md` (2026-12-20); the built trainer is in
+`src/training/resident/README.md`.
+
+- [ ] **Diet shares across windows.** Inside a window the diet sampler
+  renormalizes over the resident dojos. Across windows,
+  `ExhaustionRotation` gives each dojo `passes` x its TRAIN examples,
+  which is an example-proportional diet whatever the phase's diet rule
+  says. Its queue also stops at a dojo that does not fit yet, so the
+  window stays under-filled until it does. Decide whether the rotation
+  should follow the diet rule's shares (for example, enter the dojo
+  furthest behind its share) once a run depends on it.
+- [ ] **Validation windows chosen by a policy** (a resident dojo trading
+  its TRAIN slice for its VALIDATION data) in place of the sweep's
+  first-fit packing. Open until a run needs it.
+- [ ] **Shared deck tables under slicing.** Today the shared table stays
+  whole and each dojo's usable deck ids are sliced. Slicing the table
+  itself (MTG's is 728 MiB) is open if it stops fitting.
+- [ ] **Best-checkpoint rule.** A selection metric may replace the
+  sweep's mean normalized VALIDATION loss; sweeps would then stay as
+  monitoring. Which scalar to use is an experiment ("Selection
+  statistic beyond trained-game deck AUC", `experiments/TODO.md`).
+- [ ] **`GameEmbeddingScorer` embeds every row of X**, TEST-tier rows
+  included, though they are never scored: wasted work about the size of
+  the TEST tier. Goes away once round scoring runs as a planned dojo over
+  a fixed card list (`plans/step_planner.md`).
+- [ ] **The deck-AUC working memory** (about 0.2 GB at 512 decks) sits in
+  the activation reserve rather than being counted on its own.
+- [ ] **V2 items outside the active plans** (`plans/batch_routing_vision.md`
+  is the direction):
+  - a grouped live path (`ChunkedCardModel.embed_groups`), added when
+    evaluation needs it; `embed(cards)` stays the isolated view;
+  - packed variable-length group attention, if B grows far past 1,024
+    (today it is one `[B, B]` bias; the score matrix kept for backward
+    is about 16 MB per layer at 4 heads in fp32);
+  - X larger than VRAM: X becomes a StageManager unit, with its rows
+    remapped for the dojos' tables. Until then all of X stays resident.
+
 ## Binder mods
 
 - [ ] **Check mod order at load time.** Reject a config whose

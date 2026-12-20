@@ -27,6 +27,7 @@ recipe ports; `src/dojos/tensor_tables/README.md`,
 
 ## V2 (priority)
 
-- Sub-field masking: now the open chunk-resolution research item
-  (`resident_training.md`, V2, "Chunk resolution"); `AbsentKeyFill`
-  assumes one chunk per key per card and needs a look if it is built.
+- Sub-field masking: comes with the step planner's subtree masking
+  (`step_planner.md`; the dojos it serves are in `src/dojos/TODO.md`,
+  "Nested masks for metric dojos"). `AbsentKeyFill` assumes one chunk
+  per key per card and needs a look when it is built.

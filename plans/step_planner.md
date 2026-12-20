@@ -787,6 +787,17 @@ plan's contracts:
    Stage 2 on the host makes this possible: the planner sees every
    pointer before anything ships.
 
+## Later: runway refinements (not in its first version)
+
+Build these only if the runway's "planner starved" numbers show a need:
+
+- Plan across known window changes. The StageManager already guesses
+  the next window (`StagingPolicy.upcoming_window`, used by staging
+  ahead), so the planner could plan the steps after a boundary against
+  it, and the runway need not empty at each window change.
+- Several planner publishers (threads or processes). This is safe
+  because each step's generator is seeded by (run seed, step index).
+
 ## Build order (after `chunk_forest.md` steps 1-2)
 
 1. StageManager decide/enter split (`enter_training`;

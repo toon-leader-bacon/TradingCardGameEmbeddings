@@ -95,3 +95,13 @@ little over whitened mean pooling for deck signal, though unwhitened
   against an uncached run, a fixed pool of K augmentations per card, and
   locality-aware sampling (N decks or one game's cards per episode, sized
   to the cache; prior art GNS, ClusterGCN).
+
+## Chunk reader with self-attention (from `plans/archive/resident_training.md`, 2026-12-20)
+
+- [ ] **Let a card's chunks see each other before pooling** (SAB/ISAB
+  before PMA). Today's PMA never lets chunks attend to one another, so
+  any test of finer chunks (the chunk forest, `plans/chunk_forest.md`)
+  is biased against them: text that BERT embeds together (an attack's
+  cost, damage and text) must be re-linked by the model. This needs its
+  own plan (`architect`), and is an arm of the chunk depth experiment
+  (`experiments/TODO.md`, "Card inputs and variants").

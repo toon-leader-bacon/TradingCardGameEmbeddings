@@ -637,6 +637,16 @@ method's order and track the deck metric; better attributions fall
 faster than random order and than equal-weight order. Cost: no training,
 minutes to an hour per head on cached unit vectors.
 
+- **Chunk depth below the fields** (needs the step planner:
+  `ExpandFields`, base depth -1). Depth 0 (whole card) against depth 1
+  (fields) is settled: the two are similar and depth 1 wins. What is
+  still open is whether going deeper helps: expansion rates, a nested
+  field opened against the field kept whole, a field-vs-expanded self
+  pair, each with and without a self-attention chunk reader
+  (`src/encoder_model/TODO.md`). The field + PMA reader is the control.
+  Deeper chunks cost slots per card (step time).
+- **Token whitening refit on chunk texts** in place of whole cards.
+
 ### Selection statistic beyond trained-game deck AUC
 
 The most important follow-up of the knob sweeps (human, 2026-11-26).

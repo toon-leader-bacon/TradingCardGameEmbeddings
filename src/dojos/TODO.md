@@ -93,6 +93,13 @@
     content); maybe pair it with passing raw tokens, not just the pooled
     vector, into the card embedding model.
 
+## Nested masks for metric dojos (2026-12-20)
+
+- [ ] Dojos that predict a nested field (Pokemon attack costs, Spire
+  Codex upgrade costs, the FaB `back_face.name` deck mask) mask the
+  whole top-level field today. Once the step planner's subtree masking
+  exists (`plans/step_planner.md`), point them at the nested key.
+
 ## From archived plans (2026-12-18)
 
 - **17lands slices.** A suite of per-slice dojos (per format, per set)
