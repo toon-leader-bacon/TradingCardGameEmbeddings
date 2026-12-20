@@ -28,6 +28,10 @@ NO_LOCAL_KEY_ID = -1
 # Every chunk snapshot id column (key_id, masked_chunk_id, chunk_ids' items)
 CHUNK_ID_TYPE = pa.int32()
 
+# ...and its children in the chunk tree (chunks.arrow rows, in tree
+# order; empty for a leaf and for every masked chunk)
+CHILD_IDS_COLUMN = "child_ids"
+
 # Chunk snapshot, keys.arrow: one row per distinct key of the game's chunks
 KEY_TEXT_COLUMN = "key"
 MASKED_CHUNK_ID_COLUMN = "masked_chunk_id"
@@ -36,13 +40,23 @@ MASKED_CHUNK_ID_COLUMN = "masked_chunk_id"
 # chunk ids (chunks.arrow rows) in the card's key order
 CHUNK_IDS_COLUMN = "chunk_ids"
 CHUNK_IDS_TYPE = pa.list_(CHUNK_ID_TYPE)
+# ...and its tree's root (a chunks.arrow row), NO_ROOT_CHUNK_ID when the
+# chunker's trees have no root (FieldChunker) and for the Unknown row
+ROOT_CHUNK_ID_COLUMN = "root_chunk_id"
+NO_ROOT_CHUNK_ID = -1
 
 # The chunk snapshot's three schemas (stamps are added as metadata): the
 # one definition the builder writes and the reader checks
 CHUNKS_SCHEMA = pa.schema(
-    [(CHUNK_TEXT_COLUMN, pa.string()), (CHUNK_KEY_ID_COLUMN, CHUNK_ID_TYPE)]
+    [
+        (CHUNK_TEXT_COLUMN, pa.string()),
+        (CHUNK_KEY_ID_COLUMN, CHUNK_ID_TYPE),
+        (CHILD_IDS_COLUMN, CHUNK_IDS_TYPE),
+    ]
 )
 KEYS_SCHEMA = pa.schema(
     [(KEY_TEXT_COLUMN, pa.string()), (MASKED_CHUNK_ID_COLUMN, CHUNK_ID_TYPE)]
 )
-CARD_CHUNKS_SCHEMA = pa.schema([(CHUNK_IDS_COLUMN, CHUNK_IDS_TYPE)])
+CARD_CHUNKS_SCHEMA = pa.schema(
+    [(CHUNK_IDS_COLUMN, CHUNK_IDS_TYPE), (ROOT_CHUNK_ID_COLUMN, CHUNK_ID_TYPE)]
+)

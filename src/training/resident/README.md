@@ -21,7 +21,10 @@ deck tables (step 5 of `plans/resident_training.md`).
   - `EmbeddingHeadSpec = LinearHeadSpec(size) |
     ResidualMlpHeadSpec(size, hidden_dim=512, num_blocks=3)`.
   - `ChunkedModelSpec(chunker, chunker_version, frozen, key_normalization,
-    reader, head, context)`: the model's identity. The feature cache is
+    reader, head, context, canonical_depth=FIELD_DEPTH)`: the model's
+    identity. `canonical_depth` is the base depth the canonical readers
+    read cards at (the live `embed`, round scoring, the final check, the
+    evaluation module); depth 0 under the field chunker is refused. The feature cache is
     not part of it (a runtime setting, passed beside it), nor the
     `KeyRegistry` (derived from the run's chunk snapshots).
   - `build_frozen_chunk_encoder(spec, device, feature_cache=None)`: the
@@ -257,7 +260,9 @@ deck tables (step 5 of `plans/resident_training.md`).
   `scores(model)` runs them in eval mode under `no_grad` (the mode
   restored after); a scorer that raises is logged and left out of the
   round; `working_bytes` is the largest scorer's (they run one after
-  another). `GameEmbeddingScorer(assembler, sets, embed_rows)` declares
+  another). `GameEmbeddingScorer(assembler, sets, embed_rows, *,
+  canonical_depth)` (the model's canonical depth, the base depth every
+  scored card is read at) declares
   each set's `scored_rows` as one `CardSegment` (no mods, each card
   alone) and embeds only those rows (`embedded_segment`, `embed_rows`
   per call: the run's step budget), so a game scored on VALIDATION never
@@ -461,6 +466,7 @@ strict `ConfigSection` rules: unknown or unread keys raise), and
 model:
   chunker: field                       # a ChunkerKind
   chunker_version: 1                   # optional: the code's when absent
+  canonical_depth: 1                   # optional: 1 (fields) or 0 (whole card; not under chunker field)
   frozen:
     text_encoder: answerdotai/ModernBERT-base
     whitening_stats: data/whitening/modernbert_tokens.pt   # optional
@@ -505,6 +511,7 @@ dojos:
     kind: decks.single_card     # a RESIDENT_DOJO_KINDS kind (step 5)
     augmentation: jittered      # optional: a chunk_mods chain, TRAIN only
     shared_augmentations: off   # optional: this dojo takes neither shared suite
+    base_depth: 1               # optional: 1 (fields) or 0 (whole card: vector mods only; not under chunker field)
     head_reset: {kind: every_rounds, every: 5}   # optional: never | on_saturation
     game: mtg                   # ...and the kind's own keys
 held_out_dojos: []              # optional: scored every round, never trained

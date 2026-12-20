@@ -21,6 +21,11 @@ the context stage are the model's state.
 import torch
 import torch.nn as nn
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
+)
 from src.data_refinement.card_chunking.chunkers import CardChunk, Chunker
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
@@ -47,17 +52,21 @@ class ChunkedCardModel(nn.Module):
         reader: ChunkReader,
         head: EmbeddingHead,
         context: ContextStage,
+        *,
+        canonical_depth: FrontierDepth = FIELD_DEPTH,
     ) -> None:
         """Inputs: chunker and encoder (the live path's frozen input),
             registry (the run's key ids), normalization (None: none),
-            reader, head, context (NoContext for the single-card model).
+            reader, head, context (NoContext for the single-card model),
+            canonical_depth (the base depth embed reads cards at).
         Output: none (constructor).
         Side effects: registers normalization, reader, head and context
             as submodules.
         Exceptions: ValueError if the widths do not chain (encoder.output_dim
             -> normalization's width -> reader.input_dim, reader.output_dim
-            -> head.input_dim, head.output_dim -> context.input_dim) or the
-            normalization's rows are not the registry's length.
+            -> head.input_dim, head.output_dim -> context.input_dim), the
+            normalization's rows are not the registry's length, or
+            canonical_depth is 0 and the chunker has no roots.
 
         Example:
             >>> model = ChunkedCardModel(chunker_of(ChunkerKind.FIELD), encoder, registry,
@@ -67,6 +76,11 @@ class ChunkedCardModel(nn.Module):
         super().__init__()
         # Validate: widths chain and the normalization covers the registry
         _require_chained(encoder, registry, normalization, reader, head, context)
+        if canonical_depth == ROOT_DEPTH and not chunker.has_roots:
+            raise ValueError(
+                f"canonical depth 0 reads whole cards; the {chunker.kind.value} "
+                f"chunker's cards have no root"
+            )
         self.normalization = normalization
         self.reader = reader
         self.head = head
@@ -75,6 +89,14 @@ class ChunkedCardModel(nn.Module):
         self._chunker = chunker
         self._encoder = encoder
         self._registry = registry
+        self._canonical_depth = canonical_depth
+
+    @property
+    def canonical_depth(self) -> FrontierDepth:
+        """The base depth embed reads a card at (and the canonical readers
+        over X). Inputs: none. Output: FrontierDepth. Side effects: none.
+        Exceptions: none."""
+        return self._canonical_depth
 
     @property
     def chunker(self) -> Chunker:
@@ -138,7 +160,8 @@ class ChunkedCardModel(nn.Module):
         Side effects: runs the frozen stages on chunk texts the encoder's
             cache lacks; the cache may keep them, except the texts of a
             card with the do-not-cache stamp (GenericCard.cacheable).
-        Exceptions: ValueError if cards is empty; TypeError for a
+        Exceptions: ValueError if cards is empty, or the canonical depth
+            is 0 and the chunker's trees have no root; TypeError for a
             non-JSON-serializable raw_content; whatever the stages raise.
 
         Example:
@@ -149,9 +172,12 @@ class ChunkedCardModel(nn.Module):
         if not cards:
             raise ValueError("embed needs at least one card")
 
-        # Chunk every card, then encode all their texts at once; a stamped
-        # card's texts are never stored
-        chunks = [self._chunker.chunks_of(card) for card in cards]
+        # Chunk every card at the canonical depth, then encode all their
+        # texts at once; a stamped card's texts are never stored
+        chunks = [
+            self._chunker.frontier_chunks_of(card, self._canonical_depth)
+            for card in cards
+        ]
         texts = [chunk.text for card_chunks in chunks for chunk in card_chunks]
         cacheable = [
             card.cacheable

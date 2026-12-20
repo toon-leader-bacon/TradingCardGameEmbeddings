@@ -29,6 +29,10 @@ from typing import Any, Mapping, Protocol
 
 import numpy as np
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+)
 from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
@@ -483,6 +487,7 @@ class ContrastiveDojoSpec:
     per_group: int = DEFAULT_PER_GROUP
     style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD
     takes_shared_augmentations: bool = True
+    base_depth: FrontierDepth = FIELD_DEPTH
 
     def __post_init__(self) -> None:
         """Refuse a temperature that is not > 0 and finite, per_group < 2,

@@ -302,7 +302,10 @@ def score_checkpoint(
     # model comes back in eval mode)
     tables = _model_tables(encoder.model, config.games, shelf, config.device)
     scorer = GameEmbeddingScorer(
-        CardAssembler(tables, extra_slots=0), sets, config.embed_rows
+        CardAssembler(tables, extra_slots=0),
+        sets,
+        config.embed_rows,
+        canonical_depth=encoder.model.canonical_depth,
     )
     with torch.no_grad():
         game_scores = scorer.game_scores(encoder.embedder)

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH, ROOT_DEPTH
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -115,6 +116,20 @@ class TestStagedChain:
         assert first.then(second).flat == (_SIZE, _POINTER, _VECTOR, _VECTOR)
         assert first.then(EMPTY_CHAIN) == first
         assert EMPTY_CHAIN.then(first) == first
+
+    def test_the_default_base_depth_is_the_fields(self) -> None:
+        assert EMPTY_CHAIN.base_depth == FIELD_DEPTH
+
+    def test_at_depth_keeps_the_mods(self) -> None:
+        chain = StagedChain(pointer_mods=(_POINTER,)).at_depth(ROOT_DEPTH)
+
+        assert chain.base_depth == ROOT_DEPTH
+        assert chain.flat == (_POINTER,)
+        assert chain.then(EMPTY_CHAIN.at_depth(ROOT_DEPTH)).base_depth == ROOT_DEPTH
+
+    def test_then_refuses_two_base_depths(self) -> None:
+        with pytest.raises(ValueError, match="base depth"):
+            EMPTY_CHAIN.at_depth(ROOT_DEPTH).then(EMPTY_CHAIN)
 
 
 class TestStagedChainOf:

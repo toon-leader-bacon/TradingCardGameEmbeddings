@@ -19,6 +19,10 @@ from typing import Any, Mapping, Protocol
 
 import numpy as np
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    ROOT_DEPTH,
+    FrontierDepth,
+)
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_chains import DojoChains
@@ -108,14 +112,22 @@ class DojoBuildContext:
         """A dojo's chains: task on every split; on TRAIN, per game it
         reads, task then its augmentation chain (if it names one), and,
         when it takes them, that game's suite and the every-card suite,
-        composed stage by stage. Whether the TRAIN chains fit extra_slots
-        is checked at assembly (DojoChains.most_added_slots).
+        composed stage by stage; every chain at the dojo's base depth.
+        Whether the TRAIN chains fit extra_slots is checked at assembly
+        (DojoChains.most_added_slots).
 
-        Inputs: spec (its name, games, augmentation and
-            takes_shared_augmentations), task (built and staged).
+        Inputs: spec (its name, games, augmentation,
+            takes_shared_augmentations and base_depth), task (built and
+            staged, at FIELD_DEPTH).
         Output: DojoChains.
         Side effects: none.
-        Exceptions: ValueError as named_chain.
+        Exceptions: ValueError as named_chain, or for a dojo at ROOT_DEPTH
+            whose task or TRAIN chains hold a stage-1 or stage-2 mod: a
+            whole card is one keyless pointer, so a mod that edits
+            pointers (a masked field, a deck mask, a borrow, a drop)
+            would hide nothing or empty the card; vector mods are
+            allowed. A dojo at depth 0 with shared suites turns them off
+            (`shared_augmentations: off`) unless they are vector-only.
 
         Example:
             >>> chains = context.dojo_chains(spec, EMPTY_CHAIN)  # jittered
@@ -134,10 +146,14 @@ class DojoBuildContext:
             self.shared_suites if spec.takes_shared_augmentations else NO_SHARED_SUITES
         )
         for game in spec.games:
-            result[game] = (
-                task.then(own).then(suites.game_suite(game)).then(suites.every_card)
-            )
-        return DojoChains(task, MappingProxyType(result))
+            train = task.then(own).then(suites.game_suite(game)).then(suites.every_card)
+            result[game] = train.at_depth(spec.base_depth)
+
+        # Validate: a whole card has no pointers of its own to edit
+        if spec.base_depth == ROOT_DEPTH:
+            for chain in (task, *result.values()):
+                _require_vector_mods_only(spec.name, chain)
+        return DojoChains(task.at_depth(spec.base_depth), MappingProxyType(result))
 
     def built_chain(self, dojo: str, specs: tuple[ChunkModSpec, ...]) -> StagedChain:
         """A dojo's own task specs built in the run's mod context and
@@ -243,6 +259,13 @@ class ResidentDojoSpec(Protocol):
         ...
 
     @property
+    def base_depth(self) -> FrontierDepth:
+        """Where its cards' pointers start before any mod runs, on every
+        split (FIELD_DEPTH by default). Inputs: none. Output:
+        FrontierDepth. Side effects: none. Exceptions: none."""
+        ...
+
+    @property
     def head_reset(self) -> HeadResetPolicy:
         """When its head resets. Inputs: none. Output: HeadResetPolicy.
         Side effects: none. Exceptions: none."""
@@ -260,3 +283,22 @@ class ResidentDojoSpec(Protocol):
             >>> dojo = spec.built(context)
         """
         ...
+
+
+def _require_vector_mods_only(dojo: str, chain: StagedChain) -> None:
+    """Raise unless chain holds only stage-3 (vector) mods: what a dojo
+    reading whole cards (base depth 0) may run.
+
+    Private helper - single consumer is DojoBuildContext.dojo_chains.
+    Inputs: dojo (its name, for the message), chain. Output: none.
+    Side effects: none.
+    Exceptions: ValueError naming the dojo and the first such mod.
+    """
+    pointer_editing = chain.size_mods + chain.pointer_mods
+    if pointer_editing:
+        raise ValueError(
+            f"dojo {dojo!r} reads whole cards (base depth 0), where "
+            f"{type(pointer_editing[0]).__name__} has no field pointers to edit; "
+            f"give it base depth 1, or keep its chains (and shared "
+            f"augmentations) to vector mods"
+        )

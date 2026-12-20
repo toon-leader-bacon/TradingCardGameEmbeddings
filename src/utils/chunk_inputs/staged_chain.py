@@ -8,9 +8,14 @@ is how a dojo's TRAIN chains are composed (dojo_chains.py). Until the
 step planner lands, every field holds today's device ChunkMods.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Sequence
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+    depth_value_of,
+)
 from src.utils.chunk_inputs.card_assembler import ChunkMod
 from src.utils.chunk_inputs.chunk_mod_building import (
     ChunkModContext,
@@ -28,11 +33,16 @@ class StagedChain:
     size_mods: stage 1 (ModStage.SIZE_CHANGING).
     pointer_mods: stage 2 (ModStage.POINTER).
     vector_mods: stage 3 (ModStage.VECTOR).
+    base_depth: where a card's pointers start before any mod runs
+        (FIELD_DEPTH: the top-level fields, v1; ROOT_DEPTH: the whole
+        card). A dojo sets its own (DojoBuildContext.dojo_chains); the
+        canonical readers use the model's canonical depth.
     """
 
     size_mods: tuple[ChunkMod, ...] = ()
     pointer_mods: tuple[ChunkMod, ...] = ()
     vector_mods: tuple[ChunkMod, ...] = ()
+    base_depth: FrontierDepth = FIELD_DEPTH
 
     def __post_init__(self) -> None:
         """Refuse a mod in another stage's field.
@@ -88,22 +98,42 @@ class StagedChain:
 
     def then(self, other: "StagedChain") -> "StagedChain":
         """This chain composed with other, stage by stage: this chain's
-        stage-1 mods then other's, likewise for stages 2 and 3. A new
-        value; neither chain changes.
+        stage-1 mods then other's, likewise for stages 2 and 3, at their
+        one base depth. A new value; neither chain changes.
 
-        Inputs: other. Output: StagedChain. Side effects: none.
-        Exceptions: none.
+        Inputs: other (at this chain's base depth).
+        Output: StagedChain. Side effects: none.
+        Exceptions: ValueError if the base depths differ.
 
         Example:
             >>> task = StagedChain(pointer_mods=(mask,))
             >>> task.then(StagedChain(size_mods=(borrow,))).flat
             (borrow, mask)
         """
+        if other.base_depth != self.base_depth:
+            raise ValueError(
+                f"cannot compose a chain at base depth "
+                f"{depth_value_of(self.base_depth)} with one at "
+                f"{depth_value_of(other.base_depth)}"
+            )
         return StagedChain(
             self.size_mods + other.size_mods,
             self.pointer_mods + other.pointer_mods,
             self.vector_mods + other.vector_mods,
+            self.base_depth,
         )
+
+    def at_depth(self, depth: FrontierDepth) -> "StagedChain":
+        """This chain's mods at base depth depth. A new value.
+
+        Inputs: depth. Output: StagedChain. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> EMPTY_CHAIN.at_depth(ROOT_DEPTH).base_depth
+            Levels(count=0)
+        """
+        return replace(self, base_depth=depth)
 
 
 # The chain of no mods: the canonical cards

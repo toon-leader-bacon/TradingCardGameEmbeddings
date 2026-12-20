@@ -115,7 +115,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     named augmentation chain (if any) and, when the spec
     `takes_shared_augmentations`, that game's suite and the every-card
     suite (so an augmentation's borrowing, stage 1, runs before a
-    task's mask, stage 2);
+    task's mask, stage 2), every chain at the spec's `base_depth`; a
+    dojo at depth 0 (whole cards) may run vector mods only, since a
+    whole card has no field pointers to edit;
     `named_chain(dojo, name)` builds one named chain (an augmentation,
     or a self-pair dojo's variants); `built_chain(dojo, specs)` builds a
     dojo's own specs (a metric dojo's masked fields). Every chain is a
@@ -128,7 +130,8 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   - `ResidentDojoSpec`, the Protocol a kind's parsed config entry keeps:
     `name`, `games` (the run builds X for their union), `derived`,
     `augmentation`, `takes_shared_augmentations` (False:
-    `shared_augmentations: off` in its entry), `head_reset` and
+    `shared_augmentations: off` in its entry), `base_depth` (a
+    `FrontierDepth`, `FIELD_DEPTH` by default), `head_reset` and
     `built(context)`.
 - `stage_tier.py`: `StageTier` (`DEVICE`, `PINNED`) and `DojoPart`
   (`TRAIN_TABLES`, `VALIDATION_TABLES`, `TEST_TABLES`, `HEAD`), the

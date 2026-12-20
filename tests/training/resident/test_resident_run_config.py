@@ -8,6 +8,12 @@ from typing import Any
 
 import pytest
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
+)
+
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import (
     HeadResetPolicy,
@@ -49,6 +55,7 @@ class _Spec:
     head_reset: HeadResetPolicy
     derived: bool = False
     takes_shared_augmentations: bool = True
+    base_depth: FrontierDepth = FIELD_DEPTH
 
     @property
     def games(self) -> frozenset[GameId]:
@@ -66,6 +73,7 @@ def _parse_fake(section: ConfigSection, entry: DojoEntry) -> _Spec:
         entry.augmentation,
         entry.head_reset,
         takes_shared_augmentations=entry.takes_shared_augmentations,
+        base_depth=entry.base_depth,
     )
 
 
@@ -194,6 +202,21 @@ class TestParses:
         )
 
 
+class TestBaseDepths:
+    def test_dojos_read_fields_by_default(self) -> None:
+        assert {spec.base_depth for spec in _parse(DOCUMENT).dojos} == {FIELD_DEPTH}
+
+    def test_a_tree_run_may_read_whole_cards(self) -> None:
+        document = _with(["model", "chunker"], "tree")
+        document["dojos"][1]["base_depth"] = 0
+        document["model"]["canonical_depth"] = 0
+
+        config = _parse(document)
+
+        assert config.dojos[1].base_depth == ROOT_DEPTH
+        assert config.model.canonical_depth == ROOT_DEPTH
+
+
 class TestRefuses:
     @pytest.mark.parametrize(
         "document, match",
@@ -226,6 +249,11 @@ class TestRefuses:
                 _with(["shared_augmentations"], {"every_card": "borrowing"}),
                 "'decks.gwent'.*'borrowing'",
             ),
+            (_with(["dojos", 1, "base_depth"], 0), "'decks.gundam'.*no root"),
+            (_with(["model", "canonical_depth"], 0), "canonical_depth.*no root"),
+            (_with(["dojos", 1, "base_depth"], 2), "'decks.gundam'.*step planner"),
+            (_with(["dojos", 1, "base_depth"], -1), "'decks.gundam'.*step planner"),
+            (_with(["dojos", 1, "base_depth"], -3), "base_depth"),
         ],
     )
     def test_a_bad_document(self, document: dict[str, Any], match: str) -> None:

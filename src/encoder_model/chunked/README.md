@@ -72,8 +72,10 @@ X, or which `embed(cards)` builds from any card JSON.
   `GroupAttentionSpec`); `context_stage_of(spec, width)` builds the
   stage (`ValueError` when the heads do not divide the width).
 - `chunked_card_model.py`: `ChunkedCardModel(chunker, encoder, registry,
-  normalization, reader, head, context)`: `forward(batch, groups)` and
-  `embed(cards)`. Its state is the normalization's buffers, the reader,
+  normalization, reader, head, context, *, canonical_depth=FIELD_DEPTH)`:
+  `forward(batch, groups)` and `embed(cards)`, which reads each card at
+  the canonical depth (`Chunker.frontier_chunks_of`; depth 0 is refused
+  for a chunker without roots). Its state is the normalization's buffers, the reader,
   the head and the context stage; the chunker, encoder and registry are
   plain attributes (read-only properties). The constructor checks that every width chains, the
   context stage's included; `forward` refuses groups whose card count or
@@ -85,7 +87,7 @@ Two ways in, one way out:
 
 ```mermaid
 flowchart LR
-    Cards[cards] --> Chunker[chunker.chunks_of] --> Encoder[FrozenChunkEncoder.encode]
+    Cards[cards] --> Chunker[chunker.frontier_chunks_of at the canonical depth] --> Encoder[FrozenChunkEncoder.encode]
     Encoder --> Padded[padded ChunkBatch, key ids from KeyRegistry]
     Assembler[training's card assembler: X + mods] --> Batch[ChunkBatch + CardGroups]
     Padded --> Forward

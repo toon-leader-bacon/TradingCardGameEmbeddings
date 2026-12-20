@@ -259,7 +259,12 @@ def _game_embedding_scorer(
         )
         sets.append(scoring_set.moved_to(device))
     assembler = CardAssembler(run_tables.tables, 0)
-    return GameEmbeddingScorer(assembler, sets, config.run.step_budget)
+    return GameEmbeddingScorer(
+        assembler,
+        sets,
+        config.run.step_budget,
+        canonical_depth=config.model.canonical_depth,
+    )
 
 
 def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:
@@ -297,15 +302,7 @@ def fixed_bytes_of(
     # X, then the model with a gradient and two AdamW states per parameter
     total = activation_reserve + scoring_bytes
     for chunks in tables.games.values():
-        total += sum(
-            _tensor_bytes(tensor)
-            for tensor in (
-                chunks.table,
-                chunks.card_chunks,
-                chunks.chunk_key_ids,
-                chunks.masked_chunk_ids,
-            )
-        )
+        total += sum(_tensor_bytes(tensor) for tensor in chunks.device_parts.values())
     total += sum(_tensor_bytes(buffer) for buffer in model.buffers())
     total += sum(_tensor_bytes(parameter) * 4 for parameter in model.parameters())
 

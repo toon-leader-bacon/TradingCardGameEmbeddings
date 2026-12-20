@@ -6,6 +6,7 @@ and model_config_of writes the same shape back.
     model:
       chunker: field                       # a ChunkerKind
       chunker_version: 1                   # optional: the code's when absent
+      canonical_depth: 1                   # optional: 1 (fields, the default) or 0 (whole card)
       frozen:
         text_encoder: answerdotai/ModernBERT-base
         whitening_stats: data/whitening/modernbert_tokens.pt   # optional
@@ -24,6 +25,11 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Callable, assert_never
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    depth_value_of,
+    frontier_depth_of,
+)
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.context_stages import ContextStageSpec, NoContextSpec
@@ -58,7 +64,8 @@ _GROUP_ATTENTION = "group_attention"
 
 
 def parse_chunked_model(section: ConfigSection) -> ChunkedModelSpec:
-    """{"chunker", ["chunker_version"], "frozen", ["key_normalization"],
+    """{"chunker", ["chunker_version"], ["canonical_depth"], "frozen",
+    ["key_normalization"],
     "reader", "head", "context"} -> ChunkedModelSpec.
 
     Inputs: section ("model", or a model_spec.yaml's whole mapping).
@@ -79,6 +86,12 @@ def parse_chunked_model(section: ConfigSection) -> ChunkedModelSpec:
     chunker_version = section.optional(
         "chunker_version", int, chunker_of(chunker).version
     )
+    canonical_depth = construct_at(
+        section.location_of("canonical_depth"),
+        lambda: frontier_depth_of(
+            section.optional("canonical_depth", int, depth_value_of(FIELD_DEPTH))
+        ),
+    )
 
     # The frozen stages and the optional key normalization
     frozen = _parse_frozen(section.required_section("frozen"))
@@ -97,7 +110,14 @@ def parse_chunked_model(section: ConfigSection) -> ChunkedModelSpec:
     return construct_at(
         section.location_of("context"),
         lambda: ChunkedModelSpec(
-            chunker, chunker_version, frozen, key_normalization, reader, head, context
+            chunker,
+            chunker_version,
+            frozen,
+            key_normalization,
+            reader,
+            head,
+            context,
+            canonical_depth,
         ),
     )
 
@@ -116,6 +136,7 @@ def model_config_of(spec: ChunkedModelSpec) -> dict[str, object]:
     result: dict[str, object] = {
         "chunker": spec.chunker.value,
         "chunker_version": spec.chunker_version,
+        "canonical_depth": depth_value_of(spec.canonical_depth),
         "frozen": _frozen_config(spec.frozen),
         "reader": _reader_config(spec.reader),
         "head": _head_config(spec.head),

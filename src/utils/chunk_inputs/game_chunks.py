@@ -3,7 +3,10 @@ from its chunk snapshot; and the run's KeyRegistry, built from every
 game's snapshot.
 
 X is a table of the game's distinct chunk vectors plus a zero pad row,
-and each card row's chunk ids padded with the pad row. Snapshot key ids
+each card row's chunk ids padded with the pad row (base depth 1), and
+each card row's root id (base depth 0; the pad row when the chunker's
+trees have no root). Both card layouts are interim device copies until
+the step planner writes every step's ids (plans/chunk_forest.md). Snapshot key ids
 are local; GameChunks holds registry ids, mapped by key text. X has a
 row for every card snapshot row whatever its tier: visibility is the
 consumer's job.
@@ -24,8 +27,9 @@ from typing import Mapping
 import numpy as np
 import torch
 
+from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
-from src.data_refinement.snapshots.columns import NO_LOCAL_KEY_ID
+from src.data_refinement.snapshots.columns import NO_LOCAL_KEY_ID, NO_ROOT_CHUNK_ID
 from src.data_refinement.snapshots.stamps import ChunkSnapshotStamp
 from src.encoder_model.chunked.frozen_chunk_encoder import (
     CHUNK_VECTOR_DTYPE,
@@ -42,7 +46,10 @@ class GameChunks:
     game: whose. stamp: the chunk snapshot it was built from.
     table: CHUNK_VECTOR_DTYPE [N + 1, d]; row N (pad_row) is zeros.
     card_chunks: int32 [n, C_max], card snapshot row -> its chunk ids,
-        padded with pad_row (C_max >= 1).
+        padded with pad_row (C_max >= 1): base depth 1.
+    card_roots: int32 [n], card snapshot row -> its tree's root chunk id
+        (pad_row for the Unknown row and when the chunker's trees have no
+        root, holds_roots): base depth 0.
     chunk_key_ids: int32 [N + 1], chunk id -> registry id (NO_KEY for a
         whole-card chunk and the pad row).
     masked_chunk_ids: int32 [K] (K = the registry's length), registry id
@@ -56,15 +63,16 @@ class GameChunks:
     stamp: ChunkSnapshotStamp
     table: torch.Tensor
     card_chunks: torch.Tensor
+    card_roots: torch.Tensor
     chunk_key_ids: torch.Tensor
     masked_chunk_ids: torch.Tensor
     unknown_row: int
 
     def __post_init__(self) -> None:
         """Refuse parts that disagree (metadata only: no device read):
-        dtypes, a 2-D table, card_chunks [n, C_max >= 1], chunk_key_ids one
-        per table row, every part on the table's device, unknown_row a
-        card row.
+        dtypes, a 2-D table, card_chunks [n, C_max >= 1], card_roots [n],
+        chunk_key_ids one per table row, every part on the table's device,
+        unknown_row a card row.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming every disagreement.
@@ -75,16 +83,19 @@ class GameChunks:
             problems.append(f"table is {table.dtype} {tuple(table.shape)}")
         if card_chunks.dim() != 2 or card_chunks.shape[1] < 1:
             problems.append(f"card_chunks is {tuple(card_chunks.shape)}")
+        if self.card_roots.shape != (card_chunks.shape[0],):
+            problems.append(
+                f"card_roots is {tuple(self.card_roots.shape)} for "
+                f"{card_chunks.shape[0]} card rows"
+            )
         if self.chunk_key_ids.shape != (table.shape[0],):
             problems.append(
                 f"chunk_key_ids is {tuple(self.chunk_key_ids.shape)} for "
                 f"{table.shape[0]} table rows"
             )
-        for name, part in (
-            ("card_chunks", card_chunks),
-            ("chunk_key_ids", self.chunk_key_ids),
-            ("masked_chunk_ids", self.masked_chunk_ids),
-        ):
+        for name, part in self.device_parts.items():
+            if name == "table":
+                continue
             if part.dtype != torch.int32 or part.device != table.device:
                 problems.append(f"{name} is {part.dtype} on {part.device}")
         if not 0 <= self.unknown_row < card_chunks.shape[0]:
@@ -102,6 +113,34 @@ class GameChunks:
         """N: the table's zero row, which pads card_chunks. Inputs: none.
         Output: int. Side effects: none. Exceptions: none."""
         return int(self.table.shape[0]) - 1
+
+    @property
+    def device_parts(self) -> dict[str, torch.Tensor]:
+        """Every tensor of X on the device, by name: the one list the
+        checks and the run's memory budget read.
+
+        Inputs: none. Output: dict name -> tensor. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> sorted(chunks.device_parts)
+            ['card_chunks', 'card_roots', 'chunk_key_ids', 'masked_chunk_ids', 'table']
+        """
+        return {
+            "table": self.table,
+            "card_chunks": self.card_chunks,
+            "card_roots": self.card_roots,
+            "chunk_key_ids": self.chunk_key_ids,
+            "masked_chunk_ids": self.masked_chunk_ids,
+        }
+
+    @property
+    def holds_roots(self) -> bool:
+        """Whether its chunker's trees have roots (False for FieldChunker),
+        known on the host so a reader at base depth 0 is refused without
+        a device read. Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        return chunker_of(self.stamp.chunker).has_roots
 
     @property
     def card_count(self) -> int:
@@ -180,10 +219,13 @@ def build_game_chunks(
     table = torch.cat([vectors, pad])
     pad_row = snapshot.chunk_count
 
-    # Card rows, chunk keys and masked chunks, in registry ids
+    # Card rows (base depths 1 and 0), chunk keys and masked chunks, in
+    # registry ids
     card_chunks = _padded_card_chunks(
         snapshot.card_offsets, snapshot.card_chunk_ids, pad_row
     )
+    roots = snapshot.card_root_ids
+    card_roots = np.where(roots == NO_ROOT_CHUNK_ID, pad_row, roots).astype(np.int32)
     chunk_key_ids = _chunk_registry_ids(
         snapshot.chunk_key_ids, registry_ids_of_local_keys
     )
@@ -195,6 +237,7 @@ def build_game_chunks(
         stamp=snapshot.stamp,
         table=table,
         card_chunks=torch.from_numpy(card_chunks).to(device),
+        card_roots=torch.from_numpy(card_roots).to(device),
         chunk_key_ids=torch.from_numpy(chunk_key_ids).to(device),
         masked_chunk_ids=torch.from_numpy(masked_chunk_ids).to(device),
         unknown_row=snapshot.card_snapshot.unknown_index,

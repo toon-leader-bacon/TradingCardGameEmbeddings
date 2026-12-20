@@ -29,7 +29,8 @@ SNAPSHOT_ROOT = Path("data/derived")
 # another format_version is stale
 CARD_SNAPSHOT_FORMAT_VERSION = 1
 DECK_SNAPSHOT_FORMAT_VERSION = 1
-CHUNK_SNAPSHOT_FORMAT_VERSION = 1
+# 2: the chunk tree (child_ids, root_chunk_id)
+CHUNK_SNAPSHOT_FORMAT_VERSION = 2
 
 # The command every stale-snapshot message names
 BUILD_COMMAND = "PYTHONPATH=. python3 scripts/build_training_snapshots.py --game <game>"

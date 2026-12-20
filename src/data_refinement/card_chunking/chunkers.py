@@ -21,7 +21,15 @@ from src.data_refinement.card_chunking.card_text import (
     field_text,
     serialize_card_to_json,
 )
-from src.data_refinement.card_chunking.card_tree import ChunkNode, card_tree_of
+from src.data_refinement.card_chunking.card_tree import (
+    ChunkNode,
+    card_tree_of,
+    tree_frontier_of,
+)
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+)
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.schema.card import GenericCard
 
@@ -57,6 +65,13 @@ class Chunker(ABC):
         snapshots and checkpoints). Inputs: none. Output: int.
         Side effects: none. Exceptions: none."""
 
+    @property
+    @abstractmethod
+    def has_roots(self) -> bool:
+        """Whether its trees have a root, so a card can be read at depth 0
+        (False only for FieldChunker). Inputs: none. Output: bool.
+        Side effects: none. Exceptions: none."""
+
     @abstractmethod
     def chunks_of(self, card: GenericCard) -> tuple[CardChunk, ...]:
         """card's chunks, in its key order; () for an empty raw_content.
@@ -84,6 +99,30 @@ class Chunker(ABC):
             ChunkNode(chunk.key, chunk.text, None) for chunk in self.chunks_of(card)
         )
 
+    def frontier_chunks_of(
+        self, card: GenericCard, depth: FrontierDepth
+    ) -> tuple[CardChunk, ...]:
+        """card's chunks at a base depth: chunks_of at FIELD_DEPTH (the
+        v1 reading, unchanged), else the tree's frontier at depth
+        (tree_frontier_of) as CardChunks. What the live embed path reads
+        at the model's canonical depth.
+
+        Inputs: card, depth.
+        Output: tuple[CardChunk, ...]; () for an empty raw_content.
+        Side effects: none.
+        Exceptions: ValueError for depth 0 when this chunker's trees have
+            no root (FieldChunker); TypeError for a non-JSON-serializable
+            value.
+
+        Example:
+            >>> chunker_of(ChunkerKind.TREE).frontier_chunks_of(card, ROOT_DEPTH)
+            (CardChunk(key=None, text='{"name":"Bolt","cost":1}'),)
+        """
+        if depth == FIELD_DEPTH:
+            return self.chunks_of(card)
+        frontier = tree_frontier_of(self.chunk_tree_of(card), depth)
+        return tuple(CardChunk(node.key, node.text) for node in frontier)
+
     def masked_chunk_of(self, key: str) -> CardChunk:
         """The chunk a field of key becomes when its value is hidden:
         `"key":"[MASK]"`, spelt exactly like a real field chunk. The same
@@ -110,6 +149,12 @@ class FieldChunker(Chunker):
         """ChunkerKind.FIELD. Inputs: none. Output: ChunkerKind.
         Side effects: none. Exceptions: none."""
         return ChunkerKind.FIELD
+
+    @property
+    def has_roots(self) -> bool:
+        """False. Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        return False
 
     @property
     def version(self) -> int:
@@ -142,6 +187,12 @@ class WholeCardChunker(Chunker):
         return ChunkerKind.WHOLE_CARD
 
     @property
+    def has_roots(self) -> bool:
+        """True. Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        return True
+
+    @property
     def version(self) -> int:
         """1. Inputs: none. Output: int. Side effects: none.
         Exceptions: none."""
@@ -172,6 +223,12 @@ class TreeChunker(Chunker):
         """ChunkerKind.TREE. Inputs: none. Output: ChunkerKind.
         Side effects: none. Exceptions: none."""
         return ChunkerKind.TREE
+
+    @property
+    def has_roots(self) -> bool:
+        """True. Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        return True
 
     @property
     def version(self) -> int:

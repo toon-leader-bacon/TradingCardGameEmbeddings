@@ -29,6 +29,10 @@ from typing import Iterator, Mapping, Protocol, Sequence
 
 import torch
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+)
 from src.dojos.resident.orders import CardSegment, Singletons
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import (
@@ -109,11 +113,15 @@ class GameEmbeddingScorer:
         assembler: CardAssembler,
         sets: Sequence[GameScoringSet],
         embed_rows: int = DEFAULT_EMBED_ROWS,
+        *,
+        canonical_depth: FrontierDepth = FIELD_DEPTH,
     ) -> None:
         """Inputs: assembler (the run's, over X); sets (at least one, on
             X's device, no game twice, each over its game's X rows);
             embed_rows (rows per model call, >= 1: the run's step budget,
-            so scoring's activations stay within what training uses).
+            so scoring's activations stay within what training uses);
+            canonical_depth (the model's: the base depth cards are read
+            at).
         Output: none. Side effects: one host read per set with decks
             (its names).
         Exceptions: ValueError for no set, a game twice, a game X lacks,
@@ -131,10 +139,12 @@ class GameEmbeddingScorer:
         self._embed_rows = embed_rows
         self._generator = torch.Generator(device=tables.device)
 
-        # Each set's declaration: its scored rows, each card alone, unmodified
+        # Each set's declaration: its scored rows, each card alone,
+        # unmodified, at the canonical depth
+        canonical = EMPTY_CHAIN.at_depth(canonical_depth)
         self._segments = tuple(
             CardSegment(
-                scoring_set.game, scoring_set.scored_rows, EMPTY_CHAIN, Singletons()
+                scoring_set.game, scoring_set.scored_rows, canonical, Singletons()
             )
             for scoring_set in sets
         )

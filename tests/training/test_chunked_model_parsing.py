@@ -6,6 +6,8 @@ from typing import Any
 
 import pytest
 
+from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH, ROOT_DEPTH
+
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.encoder_model.chunked.context_stages import NoContextSpec
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
@@ -94,6 +96,19 @@ class TestParse:
     def test_a_pinned_chunker_version_is_kept(self) -> None:
         assert _parse(_with(["chunker_version"], 7)).chunker_version == 7
 
+    def test_the_canonical_depth_defaults_to_the_fields(self) -> None:
+        assert _parse(_SECTION).canonical_depth == FIELD_DEPTH
+
+    def test_a_canonical_depth_is_read(self) -> None:
+        raw = _with(["canonical_depth"], 0)
+        raw["chunker"] = "tree"
+
+        assert _parse(raw).canonical_depth == ROOT_DEPTH
+
+    def test_whole_cards_under_the_field_chunker_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="canonical_depth 0.*no root"):
+            _parse(_with(["canonical_depth"], 0))
+
 
 class TestRefuses:
     @pytest.mark.parametrize(
@@ -120,6 +135,7 @@ class TestRefuses:
             (["context"], {"kind": "none", "num_heads": 2}, "num_heads"),
             (["extra"], 1, "extra"),
             (["context"], _ABSENT, "context"),
+            (["canonical_depth"], -2, "model.canonical_depth"),
         ],
     )
     def test_a_bad_section(self, path: list[str], value: Any, problem: str) -> None:

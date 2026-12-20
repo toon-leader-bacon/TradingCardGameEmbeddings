@@ -23,20 +23,29 @@ Per game, under `data/derived/` (not in git):
   count: uint8>>`, with one entry per distinct card, ascending by
   index. A deck's name and provenance are not kept.
 - **Chunk snapshot**, `chunk_snapshots/<game>/<chunker>/`, one per
-  chunker (`../card_chunking/`): the game's distinct chunk texts and
-  each card row's chunk ids. Three files, all carrying the same stamp:
+  chunker (`../card_chunking/`): the game's distinct chunk texts, each
+  card row's chunk ids and root, and each chunk's children in the chunk
+  tree. Three files, all carrying the same stamp (format version 2):
   - `chunks.arrow`: one row per distinct chunk text (row = chunk id):
-    `text string`, `key_id int32` (`keys.arrow`'s row, -1 for a
+    `text string`, `key_id int32` (`keys.arrow`'s row, -1 for a keyless
+    chunk, a root), `child_ids list<int32>` (its children, in tree
+    order; empty for a leaf, a masked chunk and every field or
     whole-card chunk). Includes one masked chunk (`"key":"[MASK]"`) per
-    key.
+    key, wildcard keys (`attacks[*].cost`) included.
   - `keys.arrow`: one row per distinct key (row = local key id): `key
     string`, `masked_chunk_id int32`.
   - `card_chunks.arrow`: one row per card snapshot row, in its order:
-    `chunk_ids list<int32>`, in the card's key order; the sentinel's
-    list is empty.
+    `chunk_ids list<int32>`, in the card's key order (the tree's depth-1
+    frontier: the fields; a whole-card chunker's one chunk) and
+    `root_chunk_id int32` (the tree's root; -1 for the field chunker,
+    whose trees have none); the sentinel's list is empty and its root
+    -1.
 
   Chunk and key ids are local to one game and one build, assigned in
-  first-seen order over the card rows (masked chunks last), so a
+  first-seen order over each card row's tree (masked chunks last); a
+  field or whole-card tree is its chunks, so their ids are as before
+  the tree columns. A node's children depend only on its text, so one
+  text with two sets of children is refused. A
   rebuild from the same inputs writes the same files. Texts are
   deduplicated within the game only; the feature cache, keyed by text,
   shares them across games.

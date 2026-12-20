@@ -19,7 +19,11 @@ the config's chains) use it. It imports `data_refinement`,
 
 - `game_chunks.py`: `GameChunks`, one game's X: `table` (fp16 `[N + 1,
   d]`, row `pad_row` = N zeros), `card_chunks` (int32 `[n, C_max]`, card
-  snapshot row -> chunk ids, padded with `pad_row`), `chunk_key_ids`
+  snapshot row -> chunk ids, padded with `pad_row`: base depth 1),
+  `card_roots` (int32 `[n]`, each card's root id, `pad_row` for none:
+  base depth 0; `holds_roots`, from the chunker, says whether it has
+  any; both card layouts are interim device copies until the step
+  planner), `chunk_key_ids`
   (int32 `[N + 1]`, registry ids; `NO_KEY` for whole-card chunks and the
   pad) and `masked_chunk_ids` (int32 `[K]`, registry id -> the game's
   masked chunk, `pad_row` where it lacks the key) and `unknown_row` (the
@@ -42,7 +46,10 @@ the config's chains) use it. It imports `data_refinement`,
   reads no device value; `draws_randomly`, False when the output is the
   same for any generator; `added_slots`, the most chunks it can add to one
   card; `stage`, its `ModStage`, below) and `CardAssembler(tables, extra_slots).assemble(game, rows, mods,
-  generator)`: rows' chunks gathered from X as float32, weight 1 per real
+  generator, *, depth=FIELD_DEPTH)`: rows' chunks at base depth
+  (`FIELD_DEPTH`: `card_chunks`; `ROOT_DEPTH`: `card_roots`, one slot;
+  `GATHERED_DEPTHS` are the only two until the step planner, and depth
+  0 is refused for a game without roots) gathered from X as float32, weight 1 per real
   chunk and 0 per pad, `extra_slots` (a property) empty slots after
   `C_max` for mods that add chunks, then each mod in order, then every
   Unknown-row card's weights reset to 0 (so no mod makes an absent card
@@ -99,11 +106,14 @@ the config's chains) use it. It imports `data_refinement`,
   masked fields.
 - `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
   `VECTOR` (3), ordered.
-- `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods)`
-  (frozen; each field holds only its stage's mods), with `flat` (the
-  mods in stage order, what `assemble` takes), `added_slots`,
-  `draws_randomly` and `then(other)` (stage by stage: both chains' stage
-  1, then both chains' stage 2, then stage 3). `EMPTY_CHAIN`.
+- `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods,
+  base_depth=FIELD_DEPTH)` (frozen; each field holds only its stage's
+  mods; `base_depth` is where a card's pointers start, which
+  `OrderComposer` passes to `assemble`), with `flat` (the mods in stage
+  order, what `assemble` takes), `added_slots`, `draws_randomly`,
+  `then(other)` (stage by stage: both chains' stage 1, then both chains'
+  stage 2, then stage 3; refuses two base depths) and `at_depth(depth)`.
+  `EMPTY_CHAIN`.
   `staged_chain_of(mods)` splits a flat chain and refuses one out of
   stage order, naming the mod; it never reorders. `built_staged_chain(
   specs, context, where)` is `chain_of` then `staged_chain_of`, its

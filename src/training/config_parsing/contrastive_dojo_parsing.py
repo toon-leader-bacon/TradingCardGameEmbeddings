@@ -193,5 +193,6 @@ def _parse_contrastive(
             per_group,
             style,
             entry.takes_shared_augmentations,
+            entry.base_depth,
         ),
     )

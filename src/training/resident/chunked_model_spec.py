@@ -16,6 +16,11 @@ from typing import assert_never, cast
 
 import torch
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
+)
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.chunk_readers import (
@@ -159,6 +164,9 @@ class ChunkedModelSpec:
     key_normalization: the key statistics and unseen-key policy, or None
         (no key normalization).
     reader, head, context: the trained stages' settings.
+    canonical_depth: the base depth the canonical readers read cards at
+        (the live embed path, round scoring, the final check, the
+        evaluation module); FIELD_DEPTH by default.
     """
 
     chunker: ChunkerKind
@@ -168,17 +176,28 @@ class ChunkedModelSpec:
     reader: ReaderSpec
     head: EmbeddingHeadSpec
     context: ContextStageSpec
+    canonical_depth: FrontierDepth = FIELD_DEPTH
 
     def __post_init__(self) -> None:
         """Refuse a context stage that cannot be built at the head's
-        width, at config load rather than at build time.
+        width, and a canonical depth of 0 under a chunker with no roots,
+        at config load rather than at build time.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError for a GroupAttentionSpec whose num_heads
-            does not divide head.size.
+            does not divide head.size, or canonical_depth 0 under
+            FieldChunker.
         """
         if isinstance(self.context, GroupAttentionSpec):
             self.context.require_fits_width(self.head.size)
+        if (
+            self.canonical_depth == ROOT_DEPTH
+            and not chunker_of(self.chunker).has_roots
+        ):
+            raise ValueError(
+                f"canonical_depth 0 reads whole cards, but the {self.chunker.value} "
+                f"chunker's cards have no root"
+            )
 
 
 def build_frozen_chunk_encoder(
@@ -277,6 +296,7 @@ def build_chunked_model(
         reader,
         head,
         context,
+        canonical_depth=spec.canonical_depth,
     )
     return result.to(device)
 

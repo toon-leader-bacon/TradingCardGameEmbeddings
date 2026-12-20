@@ -5,13 +5,17 @@ Three files under data/derived/chunk_snapshots/<game>/<chunker>/, each
 carrying the same ChunkSnapshotStamp:
 
 - chunks.arrow: one row per distinct chunk text of the game (row = chunk
-  id): text string, key_id int32 (keys.arrow's row; -1 for a whole-card
-  chunk). Includes one masked chunk per key.
+  id): text string, key_id int32 (keys.arrow's row; -1 for a keyless
+  chunk: a root), child_ids list<int32> (its children in the chunk tree,
+  in tree order; empty for a leaf). Includes one masked chunk per key
+  (no children).
 - keys.arrow: one row per distinct key (row = local key id): key string,
   masked_chunk_id int32.
 - card_chunks.arrow: one row per card snapshot row, in cards.arrow's
-  order: chunk_ids list<int32>, in the card's key order. The Unknown
-  sentinel's list is empty.
+  order: chunk_ids list<int32>, in the card's key order (a tree
+  chunker's depth-1 nodes), and root_chunk_id int32 (its tree's root;
+  -1 when the chunker's trees have none, FieldChunker). The Unknown
+  sentinel's list is empty and its root -1.
 
 Ids are local to one game and one build; only training's X build reads
 them, and it maps keys by their text.
@@ -31,6 +35,7 @@ from src.data_refinement.snapshots.card_snapshot import (
 )
 from src.data_refinement.snapshots.columns import (
     CARD_CHUNKS_SCHEMA,
+    CHILD_IDS_COLUMN,
     CHUNK_IDS_COLUMN,
     CHUNK_KEY_ID_COLUMN,
     CHUNK_TEXT_COLUMN,
@@ -39,6 +44,8 @@ from src.data_refinement.snapshots.columns import (
     KEYS_SCHEMA,
     MASKED_CHUNK_ID_COLUMN,
     NO_LOCAL_KEY_ID,
+    NO_ROOT_CHUNK_ID,
+    ROOT_CHUNK_ID_COLUMN,
 )
 from src.data_refinement.snapshots.stamps import (
     BUILD_COMMAND,
@@ -70,6 +77,11 @@ class ChunkSnapshot:
     card_offsets: int32 (card_count + 1,); card row r's chunks are
         card_chunk_ids[card_offsets[r]:card_offsets[r + 1]]; read-only.
     card_chunk_ids: int32, every card's chunk ids back to back; read-only.
+    card_root_ids: int32 (card_count,), card row -> its tree's root chunk
+        id (NO_ROOT_CHUNK_ID for none); read-only.
+    child_offsets: int32 (chunk_count + 1,); chunk c's children are
+        child_ids[child_offsets[c]:child_offsets[c + 1]]; read-only.
+    child_ids: int32, every chunk's children back to back; read-only.
     tables: the three mapped tables the views point into.
     """
 
@@ -81,6 +93,9 @@ class ChunkSnapshot:
     masked_chunk_ids: np.ndarray
     card_offsets: np.ndarray
     card_chunk_ids: np.ndarray
+    card_root_ids: np.ndarray
+    child_offsets: np.ndarray
+    child_ids: np.ndarray
     # The mapped tables, kept so the views' files stay mapped
     tables: tuple[pa.Table, ...] = field(repr=False)
 
@@ -160,8 +175,12 @@ class ChunkSnapshot:
 
         # Read the columns as views (texts as lists, once)
         chunk_texts, chunk_key_ids = _chunk_columns_of(chunks)
+        child_offsets, child_ids = _list_arrays_of(chunks, CHILD_IDS_COLUMN)
         key_texts, masked_chunk_ids = _key_columns_of(keys)
-        card_offsets, card_chunk_ids = _card_chunk_arrays_of(card_chunks)
+        card_offsets, card_chunk_ids = _list_arrays_of(card_chunks, CHUNK_IDS_COLUMN)
+        card_root_ids = _contiguous_array(card_chunks, ROOT_CHUNK_ID_COLUMN).to_numpy(
+            zero_copy_only=True
+        )
 
         result = cls(
             card_snapshot=card_snapshot,
@@ -172,6 +191,9 @@ class ChunkSnapshot:
             masked_chunk_ids=masked_chunk_ids,
             card_offsets=card_offsets,
             card_chunk_ids=card_chunk_ids,
+            card_root_ids=card_root_ids,
+            child_offsets=child_offsets,
+            child_ids=child_ids,
             tables=(chunks, keys, card_chunks),
         )
 
@@ -282,20 +304,20 @@ def _key_columns_of(table: pa.Table) -> tuple[list[str], np.ndarray]:
     return keys, masked_chunk_ids
 
 
-def _card_chunk_arrays_of(table: pa.Table) -> tuple[np.ndarray, np.ndarray]:
-    """card_chunks.arrow's chunk_ids column as (offsets, values) zero-copy
-    views (written as one unsliced batch, so the offsets index the
-    values directly).
+def _list_arrays_of(table: pa.Table, column_name: str) -> tuple[np.ndarray, np.ndarray]:
+    """A list<int32> column (card_chunks.arrow's chunk_ids, chunks.arrow's
+    child_ids) as (offsets, values) zero-copy views (written as one
+    unsliced batch, so the offsets index the values directly).
 
     Private helper - single consumer is ChunkSnapshot.open.
-    Inputs: table. Output: (int32 offsets, int32 chunk ids).
+    Inputs: table, column_name. Output: (int32 offsets, int32 ids).
     Side effects: none.
     Exceptions: StaleSnapshotError if the column has more than one Arrow
         chunk.
     """
-    chunk_ids = _contiguous_array(table, CHUNK_IDS_COLUMN)
-    offsets = chunk_ids.offsets.to_numpy(zero_copy_only=True)
-    values = chunk_ids.values.to_numpy(zero_copy_only=True)
+    ids = _contiguous_array(table, column_name)
+    offsets = ids.offsets.to_numpy(zero_copy_only=True)
+    values = ids.values.to_numpy(zero_copy_only=True)
     return offsets, values
 
 
@@ -342,6 +364,10 @@ def _require_consistent_ids(snapshot: ChunkSnapshot, card_count: int) -> None:
         problems.append("a masked chunk id is outside chunks.arrow")
     if not _all_within(snapshot.card_chunk_ids, 0, snapshot.chunk_count):
         problems.append("a card's chunk id is outside chunks.arrow")
+    if not _all_within(snapshot.card_root_ids, NO_ROOT_CHUNK_ID, snapshot.chunk_count):
+        problems.append("a card's root id is outside chunks.arrow")
+    if not _all_within(snapshot.child_ids, 0, snapshot.chunk_count):
+        problems.append("a chunk's child id is outside chunks.arrow")
     if problems:
         raise StaleSnapshotError(
             f"chunk snapshot is inconsistent ({'; '.join(problems)}); rebuild "

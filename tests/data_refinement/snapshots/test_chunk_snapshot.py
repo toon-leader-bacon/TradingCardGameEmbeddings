@@ -12,11 +12,7 @@ import pytest
 from src.data_refinement.card_binder.card_binder import CardBinder
 from src.data_refinement.card_chunking.card_text import MASK_TOKEN
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
-from src.data_refinement.card_chunking.chunkers import (
-    CardChunk,
-    FieldChunker,
-    chunker_of,
-)
+from src.data_refinement.card_chunking.chunkers import FieldChunker, chunker_of
 from src.data_refinement.snapshots import chunk_snapshot as chunk_snapshot_module
 from src.data_refinement.snapshots import chunk_snapshot_build as build_module
 from src.data_refinement.snapshots.arrow_files import (
@@ -36,7 +32,13 @@ from src.data_refinement.snapshots.chunk_snapshot_build import (
     _ChunkCollector,
     build_chunk_snapshot,
 )
-from src.data_refinement.snapshots.columns import CHUNK_IDS_COLUMN, NO_LOCAL_KEY_ID
+from src.data_refinement.card_chunking.card_tree import ChunkNode
+from src.data_refinement.snapshots.columns import (
+    CHUNK_IDS_COLUMN,
+    NO_LOCAL_KEY_ID,
+    NO_ROOT_CHUNK_ID,
+    ROOT_CHUNK_ID_COLUMN,
+)
 from src.data_refinement.snapshots.stamps import StaleSnapshotError
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
@@ -180,6 +182,95 @@ class TestWholeCardSnapshot:
         assert len(snapshot.masked_chunk_ids) == 0
 
 
+def _children_of(snapshot: ChunkSnapshot, chunk_id: int) -> list[str]:
+    start, end = snapshot.child_offsets[chunk_id], snapshot.child_offsets[chunk_id + 1]
+    return [snapshot.chunk_texts[int(c)] for c in snapshot.child_ids[start:end]]
+
+
+def _tree_binder() -> CardBinder:
+    """Two MTG cards sharing a nested field (faces), one plain."""
+    binder = CardBinder()
+    faces = {"front": "A", "back": "B"}
+    binder.create(_card({"name": "Bolt", "faces": faces}))
+    binder.create(_card({"name": "Shock", "faces": faces}))
+    binder.create(_card({"name": "Giant"}))
+    return binder
+
+
+class TestTreeSnapshot:
+    def test_each_card_row_holds_its_root(self, tmp_path: Path) -> None:
+        snapshot = _built(_tree_binder(), tmp_path, ChunkerKind.TREE)
+        cards = snapshot.card_snapshot
+
+        for row in range(snapshot.card_count):
+            root = int(snapshot.card_root_ids[row])
+            if row == cards.unknown_index:
+                assert root == NO_ROOT_CHUNK_ID
+                continue
+            assert snapshot.chunk_texts[root].startswith("{")
+            assert snapshot.chunk_key_ids[root] == NO_LOCAL_KEY_ID
+
+    def test_a_roots_children_are_the_cards_field_chunks(self, tmp_path: Path) -> None:
+        snapshot = _built(_tree_binder(), tmp_path, ChunkerKind.TREE)
+        row = next(
+            r
+            for r in range(snapshot.card_count)
+            if r != snapshot.card_snapshot.unknown_index
+        )
+
+        fields = [snapshot.chunk_texts[c] for c in _chunks_of_row(snapshot, row)]
+
+        assert _children_of(snapshot, int(snapshot.card_root_ids[row])) == fields
+
+    def test_a_shared_nested_field_is_one_chunk_with_its_children(
+        self, tmp_path: Path
+    ) -> None:
+        snapshot = _built(_tree_binder(), tmp_path, ChunkerKind.TREE)
+
+        faces = snapshot.chunk_texts.index('"faces":{"front":"A","back":"B"}')
+
+        assert _children_of(snapshot, faces) == [
+            '"faces.front":"A"',
+            '"faces.back":"B"',
+        ]
+        assert "faces.front" in snapshot.key_texts
+
+    def test_masked_chunks_and_leaves_have_no_children(self, tmp_path: Path) -> None:
+        snapshot = _built(_tree_binder(), tmp_path, ChunkerKind.TREE)
+
+        for chunk_id in snapshot.masked_chunk_ids:
+            assert _children_of(snapshot, int(chunk_id)) == []
+        leaf = snapshot.chunk_texts.index('"name":"Giant"')
+        assert _children_of(snapshot, leaf) == []
+
+    def test_a_field_snapshot_has_no_roots_and_no_children(
+        self, tmp_path: Path
+    ) -> None:
+        snapshot = _built(_tree_binder(), tmp_path)
+
+        assert set(snapshot.card_root_ids.tolist()) == {NO_ROOT_CHUNK_ID}
+        assert len(snapshot.child_ids) == 0
+
+    def test_the_tree_chunks_extend_the_field_chunks(self, tmp_path: Path) -> None:
+        binder = _tree_binder()
+        field = _built(binder, tmp_path / "f")
+        tree = _built(binder, tmp_path / "t", ChunkerKind.TREE)
+
+        assert set(field.chunk_texts) < set(tree.chunk_texts)
+        for row in range(field.card_count):
+            assert [field.chunk_texts[c] for c in _chunks_of_row(field, row)] == [
+                tree.chunk_texts[c] for c in _chunks_of_row(tree, row)
+            ]
+
+    def test_a_whole_card_root_is_its_one_chunk(self, tmp_path: Path) -> None:
+        snapshot = _built(_tree_binder(), tmp_path, ChunkerKind.WHOLE_CARD)
+
+        for row in range(snapshot.card_count):
+            ids = _chunks_of_row(snapshot, row)
+            root = int(snapshot.card_root_ids[row])
+            assert ids == ([] if root == NO_ROOT_CHUNK_ID else [root])
+
+
 class TestEmptyGame:
     def test_only_the_sentinel_row_with_no_chunks(self, tmp_path: Path) -> None:
         snapshot = _built(CardBinder(), tmp_path)
@@ -228,7 +319,7 @@ class TestStale:
         build_chunk_snapshot(binder, card_snapshot, _FIELD, tmp_path / "chunks")
         monkeypatch.setattr(chunk_snapshot_module, "CHUNK_SNAPSHOT_FORMAT_VERSION", 99)
 
-        with pytest.raises(StaleSnapshotError, match="format 1"):
+        with pytest.raises(StaleSnapshotError, match="format 2"):
             ChunkSnapshot.open(tmp_path / "chunks", card_snapshot, _FIELD)
 
     def test_a_rebuilt_card_snapshot_makes_it_stale(self, tmp_path: Path) -> None:
@@ -249,7 +340,10 @@ class TestStale:
         table = open_mapped_table(path)
         rows: list[list[int]] = [[] for _ in range(table.num_rows)]
         rows[0] = [10_000]
-        corrupt = pa.table({CHUNK_IDS_COLUMN: rows}, schema=table.schema)
+        roots = [NO_ROOT_CHUNK_ID] * table.num_rows
+        corrupt = pa.table(
+            {CHUNK_IDS_COLUMN: rows, ROOT_CHUNK_ID_COLUMN: roots}, schema=table.schema
+        )
         write_table_atomically(corrupt, path)
 
         with pytest.raises(StaleSnapshotError, match="outside chunks.arrow"):
@@ -263,7 +357,11 @@ class TestStale:
         table = open_mapped_table(path)
         widened = table.cast(
             pa.schema(
-                [("text", pa.string()), ("key_id", pa.int64())],
+                [
+                    ("text", pa.string()),
+                    ("key_id", pa.int64()),
+                    ("child_ids", pa.list_(pa.int32())),
+                ],
                 metadata=table.schema.metadata,
             )
         )
@@ -320,14 +418,16 @@ class TestChunkCollector:
         collector = _ChunkCollector()
 
         with pytest.raises(ValueError, match="two keys"):
-            collector.add_card((CardChunk("a", "same"), CardChunk("b", "same")))
+            collector.add_card(
+                (ChunkNode("a", "same", None), ChunkNode("b", "same", None))
+            )
 
     def test_no_card_after_the_masked_chunks(self) -> None:
         collector = _ChunkCollector()
         collector.add_masked_chunks(_WHOLE)
 
         with pytest.raises(ValueError, match="after add_masked_chunks"):
-            collector.add_card((CardChunk(None, "{}"),))
+            collector.add_card((ChunkNode(None, "{}", None),))
 
     def test_masked_chunks_are_added_once_even_with_no_keys(self) -> None:
         collector = _ChunkCollector()
@@ -336,9 +436,16 @@ class TestChunkCollector:
         with pytest.raises(ValueError, match="already"):
             collector.add_masked_chunks(_WHOLE)
 
+    def test_a_chunk_with_other_children_is_refused(self) -> None:
+        collector = _ChunkCollector()
+        collector.add_card((ChunkNode(None, "p", None), ChunkNode("a", "x", 0)))
+
+        with pytest.raises(ValueError, match="children"):
+            collector.add_card((ChunkNode(None, "p", None), ChunkNode("a", "y", 0)))
+
     def test_masked_chunks_are_added_once(self) -> None:
         collector = _ChunkCollector()
-        collector.add_card((CardChunk("a", '"a":1'),))
+        collector.add_card((ChunkNode("a", '"a":1', None),))
         collector.add_masked_chunks(_FIELD)
 
         with pytest.raises(ValueError, match="already"):
@@ -349,3 +456,25 @@ def test_default_directory_is_per_game_and_chunker() -> None:
     assert ChunkSnapshot.default_directory(GameId.MTG, ChunkerKind.FIELD) == Path(
         "data/derived/chunk_snapshots/mtg/field"
     )
+
+
+def test_a_leaf_seen_later_as_a_parent_is_refused() -> None:
+    collector = _ChunkCollector()
+    collector.add_card((ChunkNode(None, "p", None), ChunkNode("a", "x", 0)))
+
+    with pytest.raises(ValueError, match="children"):
+        collector.add_card(
+            (
+                ChunkNode(None, "q", None),
+                ChunkNode("a", "x", 0),
+                ChunkNode("b", "y", 1),
+            )
+        )
+
+
+def test_a_parent_seen_later_as_a_leaf_is_refused() -> None:
+    collector = _ChunkCollector()
+    collector.add_card((ChunkNode(None, "p", None), ChunkNode("a", "x", 0)))
+
+    with pytest.raises(ValueError, match="children"):
+        collector.add_card((ChunkNode(None, "p", None),))

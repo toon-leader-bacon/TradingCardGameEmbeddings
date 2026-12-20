@@ -46,6 +46,15 @@ imports only `src/schema/`.
     backslash; a top-level key holding `.`, `[` or `]` keeps its
     spelling and is a leaf.
   - `parent` is the parent's index in the tree, None for a top node.
+- `frontier_depth.py`: `FrontierDepth = Levels(count) | AllLeaves`,
+  one type for every depth knob (a reader's base depth, an expansion's
+  depth); `ROOT_DEPTH` (`Levels(0)`) and `FIELD_DEPTH` (`Levels(1)`);
+  `frontier_depth_of(value)` parses a config int (-1 is `AllLeaves`) and
+  `depth_value_of(depth)` writes it back.
+  `card_tree.tree_frontier_of(tree, depth)` is a card's frontier: the
+  nodes at depth plus every leaf above it, in tree order (a rootless
+  tree's top nodes sit at depth 1; depth 0 on it is refused), and
+  `tree_root_of(tree)` its root's index (None for a rootless tree).
 - `chunker_kind.py`: `ChunkerKind` (`field`, `whole_card`, `tree`), the
   name configs, snapshot paths and stamps use.
 - `chunkers.py`: `CardChunk(key, text)` (key None for a whole-card
@@ -55,7 +64,10 @@ imports only `src/schema/`.
   - `WholeCardChunker`: one chunk, the whole card's text, key None.
   - `TreeChunker`: `chunk_tree_of` is `card_tree_of`; `chunks_of` is
     the depth-1 nodes, exactly `FieldChunker`'s chunks.
-  - every chunker has `kind`, `version`, `chunks_of(card)` (`()` for an
+  - every chunker has `kind`, `version`, `has_roots` (False only for
+    `FieldChunker`), `frontier_chunks_of(card, depth)` (`chunks_of` at
+    `FIELD_DEPTH`, else the tree's frontier as `CardChunk`s: what the
+    live path reads at a model's canonical depth), `chunks_of(card)` (`()` for an
     empty `raw_content`), `chunk_tree_of(card)` (by default each chunk
     as a top node with no children: the fields with no root, or the
     whole card's one chunk) and the shared `masked_chunk_of(key)`

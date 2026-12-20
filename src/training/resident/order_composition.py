@@ -171,7 +171,11 @@ class OrderComposer:
         # Each segment assembled under its chain and widened, in batch order
         for segment in segments:
             batch = self._assembler.assemble(
-                segment.game, segment.rows, segment.chain.flat, generator
+                segment.game,
+                segment.rows,
+                segment.chain.flat,
+                generator,
+                depth=segment.chain.base_depth,
             )
             batches.append(_widened(batch, self._width))
             copies.append(_copies_of(segment))

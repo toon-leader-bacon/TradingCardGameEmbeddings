@@ -8,6 +8,10 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Mapping
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+)
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import HeadResetPolicy
 from src.dojos.resident.metric.example_shapes import HeadSpec
@@ -31,6 +35,7 @@ class MetricDojoSpec:
     games: the games it reads (a single-game source's own game; a subset
     of a multi-game source's).
     takes_shared_augmentations: False for `shared_augmentations: off`.
+    base_depth: where its cards' pointers start (FIELD_DEPTH default).
     """
 
     name: str
@@ -40,6 +45,7 @@ class MetricDojoSpec:
     head_reset: HeadResetPolicy
     knobs: MetricKnobs = MetricKnobs()
     takes_shared_augmentations: bool = True
+    base_depth: FrontierDepth = FIELD_DEPTH
 
     def __post_init__(self) -> None:
         """Refuse no games, games other than a single-game source's, and

@@ -404,7 +404,13 @@ All on the development branch; the old device path is deleted by
 `step_planner.md`'s build step 2, before the branch merges.
 
 1. **Stages.** Built (2026-12-19, branch `chunk_refactor`).
-2. **Tree chunker, snapshot and forest X**, per game as today (run-wide
+2. Built so far (branch `chunk_refactor`): the tree chunker
+   (`card_chunking/card_tree.py`, `TreeChunker`), the snapshot's tree
+   columns (format 2), `card_roots`, base depth per dojo and the model's
+   canonical depth (0 or 1; `FrontierDepth`), all in the READMEs. Still
+   to build in this step: key statistics over the whole forest, and the
+   key descendant and ancestor tables.
+   **Tree chunker, snapshot and forest X**, per game as today (run-wide
    chunk ids come with the planner, `step_planner.md` build step 2, so
    no device code is adapted to them only to be deleted), the depth-1
    view kept and `card_roots` added (device copies interim only); base depth per dojo and the

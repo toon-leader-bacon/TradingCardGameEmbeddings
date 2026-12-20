@@ -8,6 +8,12 @@ import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.chunkers import chunker_of
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    Levels,
+)
+from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.chunk_readers import QueryChunkReader
 from src.encoder_model.chunked.card_groups import CardGroups
@@ -168,6 +174,66 @@ class TestAssemble:
         assert torch.equal(batch.weights[1], torch.ones(batch.weights.shape[1]))
 
 
+class TestBaseDepth:
+    def test_root_depth_gathers_each_cards_root_in_one_slot(
+        self, tmp_path: Path
+    ) -> None:
+        tables = _tables(two_games(tmp_path, ChunkerKind.TREE))
+        chunks = tables.chunks_of(GameId.MTG)
+        rows = torch.tensor([1, 2])
+
+        batch = CardAssembler(tables, extra_slots=2).assemble(
+            GameId.MTG, rows, (), _generator(), depth=ROOT_DEPTH
+        )
+
+        roots = chunks.card_roots[rows].long()
+        assert batch.vectors.shape == (2, 1 + 2, HIDDEN)
+        assert torch.equal(batch.vectors[:, 0], chunks.table[roots].float())
+        assert torch.equal(batch.weights, torch.tensor([[1.0, 0, 0], [1.0, 0, 0]]))
+        assert torch.equal(
+            batch.key_ids[:, 0], torch.full((2,), KeyRegistry.NO_KEY, dtype=torch.int32)
+        )
+
+    def test_the_unknown_row_has_no_root(self, tmp_path: Path) -> None:
+        tables = _tables(two_games(tmp_path, ChunkerKind.TREE))
+        chunks = tables.chunks_of(GameId.MTG)
+
+        batch = CardAssembler(tables, 0).assemble(
+            GameId.MTG, torch.tensor([chunks.unknown_row]), (), _generator(),
+            depth=ROOT_DEPTH,
+        )  # fmt: skip
+
+        assert torch.equal(batch.weights, torch.zeros(1, 1))
+
+    def test_field_depth_is_the_default(self, tmp_path: Path) -> None:
+        tables = _tables(two_games(tmp_path, ChunkerKind.TREE))
+        assembler = CardAssembler(tables, 0)
+        rows = torch.tensor([1, 2])
+
+        default = assembler.assemble(GameId.MTG, rows, (), _generator())
+        fields = assembler.assemble(
+            GameId.MTG, rows, (), _generator(), depth=FIELD_DEPTH
+        )
+
+        assert torch.equal(default.vectors, fields.vectors)
+
+    def test_root_depth_without_roots_is_refused(self, tmp_path: Path) -> None:
+        tables = _tables(two_games(tmp_path))
+
+        with pytest.raises(ValueError, match="no root"):
+            CardAssembler(tables, 0).assemble(
+                GameId.MTG, torch.tensor([1]), (), _generator(), depth=ROOT_DEPTH
+            )
+
+    def test_deeper_depths_wait_for_the_step_planner(self, tmp_path: Path) -> None:
+        tables = _tables(two_games(tmp_path, ChunkerKind.TREE))
+
+        with pytest.raises(ValueError, match="step planner"):
+            CardAssembler(tables, 0).assemble(
+                GameId.MTG, torch.tensor([1]), (), _generator(), depth=Levels(2)
+            )
+
+
 class TestResidentMatchesLive:
     @pytest.mark.parametrize("kind", list(ChunkerKind))
     def test_assembled_cards_embed_as_the_live_path_does(
@@ -192,6 +258,36 @@ class TestResidentMatchesLive:
 
         batch = CardAssembler(tables, extra_slots=2).assemble(
             GameId.GUNDAM, torch.tensor(rows), (), _generator()
+        )
+
+        groups = CardGroups.singletons(len(rows), torch.device("cpu"))
+        live = model.embed(cards)  # type: ignore[arg-type]
+        assert torch.allclose(model(batch, groups), live, atol=1e-5)
+
+    @pytest.mark.parametrize("kind", [ChunkerKind.TREE, ChunkerKind.WHOLE_CARD])
+    def test_root_depth_embeds_as_the_live_path_does(
+        self, tmp_path: Path, kind: ChunkerKind
+    ) -> None:
+        files = two_games(tmp_path, kind)
+        tables = _tables(files)
+        torch.manual_seed(0)
+        model = ChunkedCardModel(
+            chunker_of(kind),
+            frozen_encoder(),
+            tables.registry,
+            None,
+            QueryChunkReader(HIDDEN, 2),
+            LinearEmbeddingHead(2 * HIDDEN, 4),
+            NoContext(4),
+            canonical_depth=ROOT_DEPTH,
+        )
+        game_files = files[GameId.MTG]
+        snapshot = game_files.card_snapshot
+        rows = [r for r in range(snapshot.card_count) if r != snapshot.unknown_index]
+        cards = [game_files.binder.get_by_uuid(snapshot.card_uuids[r]) for r in rows]
+
+        batch = CardAssembler(tables, extra_slots=0).assemble(
+            GameId.MTG, torch.tensor(rows), (), _generator(), depth=ROOT_DEPTH
         )
 
         groups = CardGroups.singletons(len(rows), torch.device("cpu"))

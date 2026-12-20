@@ -8,6 +8,12 @@ from typing import Any
 
 import pytest
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
+)
+
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.dojo_chains import DojoChains
@@ -24,7 +30,12 @@ from src.utils.chunk_inputs.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_slot_mods import BorrowSpec, ShuffleChunks
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.shared_suites import SharedSuites
-from src.utils.chunk_inputs.staged_chain import EMPTY_CHAIN, built_staged_chain
+from src.utils.chunk_inputs.mod_stage import ModStage
+from src.utils.chunk_inputs.staged_chain import (
+    EMPTY_CHAIN,
+    StagedChain,
+    built_staged_chain,
+)
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.resident_fakes import (
     HOLDOUT,
@@ -33,7 +44,7 @@ from tests.training.resident.resident_fakes import (
     chunked_model,
     run_tables,
 )
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import StageMod, two_games
 
 # The fake model's embedding width (metric heads read it)
 EMBEDDING_DIM = 8
@@ -62,6 +73,7 @@ class _ChainSpec:
     takes_shared_augmentations: bool = True
     games: frozenset[GameId] = _MTG
     name: str = "d"
+    base_depth: FrontierDepth = FIELD_DEPTH
 
 
 def _chains(context: DojoBuildContext, spec: _ChainSpec) -> DojoChains:
@@ -130,6 +142,40 @@ class TestDojoChains:
     def test_a_chain_out_of_stage_order_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="'d'.*'unordered'.*stage order"):
             _chains(_context(tmp_path), _ChainSpec("unordered"))
+
+    @pytest.mark.parametrize("split", list(Split))
+    def test_every_chain_is_at_the_dojos_base_depth(
+        self, tmp_path: Path, split: Split
+    ) -> None:
+        chains = _chains(_context(tmp_path), _ChainSpec(base_depth=ROOT_DEPTH))
+
+        assert chains.chain_for(GameId.MTG, split).base_depth == ROOT_DEPTH
+
+    def test_vector_mods_run_at_root_depth(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        task = StagedChain(vector_mods=(StageMod(ModStage.VECTOR),))
+
+        chains = context.dojo_chains(
+            _ChainSpec(base_depth=ROOT_DEPTH), task  # type: ignore[arg-type]
+        )
+
+        assert chains.chain_for(GameId.MTG, Split.TRAIN).base_depth == ROOT_DEPTH
+
+    def test_an_augmentation_that_edits_chunks_is_refused_at_root_depth(
+        self, tmp_path: Path
+    ) -> None:
+        with pytest.raises(ValueError, match="'d'.*base depth 0.*BorrowChunks"):
+            _chains(_context(tmp_path), _ChainSpec("borrowing", base_depth=ROOT_DEPTH))
+
+    def test_a_task_that_edits_chunks_is_refused_at_root_depth(
+        self, tmp_path: Path
+    ) -> None:
+        context = _context(tmp_path)
+        task = built_staged_chain((ShuffleChunks(),), context.mod_context, "task")
+        spec = _ChainSpec(base_depth=ROOT_DEPTH)
+
+        with pytest.raises(ValueError, match="'d'.*base depth 0"):
+            context.dojo_chains(spec, task)  # type: ignore[arg-type]
 
     def test_the_shared_suites_join_a_dojo_that_takes_them(
         self, tmp_path: Path
@@ -202,7 +248,13 @@ def test_fixed_bytes_count_x_the_model_its_training_state_and_the_reserve(
     x_bytes = sum(
         t.numel() * t.element_size()
         for c in tables.games.values()
-        for t in (c.table, c.card_chunks, c.chunk_key_ids, c.masked_chunk_ids)
+        for t in (
+            c.table,
+            c.card_chunks,
+            c.card_roots,
+            c.chunk_key_ids,
+            c.masked_chunk_ids,
+        )
     )
     parameter_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
     buffer_bytes = sum(b.numel() * b.element_size() for b in model.buffers())

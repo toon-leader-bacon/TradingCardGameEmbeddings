@@ -13,11 +13,21 @@ from typing import Protocol, Sequence
 
 import torch
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
+    depth_value_of,
+)
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.game_chunks import GameChunks
 from src.utils.chunk_inputs.mod_stage import ModStage
+
+# The base depths the device gathers (card_roots, card_chunks); deeper
+# ones come with the step planner, which writes every step's ids
+GATHERED_DEPTHS = (ROOT_DEPTH, FIELD_DEPTH)
 
 
 class ChunkMod(Protocol):
@@ -96,10 +106,13 @@ class CardAssembler:
         rows: torch.Tensor,
         mods: Sequence[ChunkMod],
         generator: torch.Generator,
+        *,
+        depth: FrontierDepth = FIELD_DEPTH,
     ) -> ChunkBatch:
-        """The batch of rows' cards: their chunks gathered from game's X
-        (float32, weight 1 per real chunk, 0 per pad and extra slot, key
-        ids from the registry), then each mod applied in order, then the
+        """The batch of rows' cards: their chunks at base depth gathered
+        from game's X (float32, weight 1 per real chunk, 0 per pad and
+        extra slot, key ids from the registry; FIELD_DEPTH: card_chunks,
+        ROOT_DEPTH: card_roots, one slot), then each mod applied in order, then the
         weights of every row equal to the game's Unknown row reset to 0
         (a device torch.where, no read).
 
@@ -108,13 +121,16 @@ class CardAssembler:
             device: valid rows are the caller's invariant. An out-of-range
             row is an IndexError on the CPU, but a device-side assert on
             CUDA/ROCm, which poisons the context); mods (applied in order; () for the
-            canonical cards); generator (on the tables' device).
-        Output: ChunkBatch [B, C_max + extra_slots, d] on the tables'
-            device.
+            canonical cards); generator (on the tables' device); depth
+            (FIELD_DEPTH or ROOT_DEPTH until the step planner).
+        Output: ChunkBatch [B, C + extra_slots, d] on the tables' device
+            (C = C_max at FIELD_DEPTH, 1 at ROOT_DEPTH).
         Side effects: advances generator (through the mods).
         Exceptions: ValueError if the tables lack game, rows is not int64
-            1-D on the tables' device, or generator is on another device
-            type; whatever a mod raises.
+            1-D on the tables' device, generator is on another device
+            type, depth is neither FIELD_DEPTH nor ROOT_DEPTH, or depth is
+            ROOT_DEPTH and game's chunker has no roots; whatever a mod
+            raises.
 
         Example:
             >>> batch = assembler.assemble(GameId.MTG, rows, (), generator)
@@ -126,8 +142,8 @@ class CardAssembler:
         # Validate inputs
         _require_rows_and_generator(rows, generator, chunks.device)
 
-        # Gather: chunk ids, then vectors, weights and keys
-        result = _gathered_batch(chunks, rows, self._extra_slots)
+        # Gather: chunk ids at depth, then vectors, weights and keys
+        result = _gathered_batch(chunks, rows, self._extra_slots, depth)
 
         # Each mod, in order
         for mod in mods:
@@ -160,6 +176,33 @@ def _require_rows_and_generator(
         )
 
 
+def _card_ids_at(
+    chunks: GameChunks, rows: torch.Tensor, depth: FrontierDepth
+) -> torch.Tensor:
+    """rows' chunk ids at depth, int64 [B, C].
+
+    Private helper - single consumer is _gathered_batch.
+    Inputs: chunks, rows, depth. Output: int64 [B, C_max] or [B, 1].
+    Side effects: none.
+    Exceptions: ValueError for a depth other than FIELD_DEPTH and
+        ROOT_DEPTH (deeper ones come with the step planner), or
+        ROOT_DEPTH when chunks.holds_roots is False.
+    """
+    if depth == FIELD_DEPTH:
+        return chunks.card_chunks[rows].long()
+    if depth not in GATHERED_DEPTHS:
+        raise ValueError(
+            f"base depth {depth_value_of(depth)} is read through the step "
+            f"planner; the device gathers depths 0 and 1 only"
+        )
+    if not chunks.holds_roots:
+        raise ValueError(
+            f"{chunks.game.value}'s {chunks.stamp.chunker.value} chunks have no "
+            f"root to read at base depth 0"
+        )
+    return chunks.card_roots[rows].long().unsqueeze(1)
+
+
 def _unknown_rows_zeroed(
     batch: ChunkBatch, rows: torch.Tensor, unknown_row: int
 ) -> ChunkBatch:
@@ -176,17 +219,20 @@ def _unknown_rows_zeroed(
 
 
 def _gathered_batch(
-    chunks: GameChunks, rows: torch.Tensor, extra_slots: int
+    chunks: GameChunks, rows: torch.Tensor, extra_slots: int, depth: FrontierDepth
 ) -> ChunkBatch:
-    """rows' canonical batch: card_chunks[rows] padded by extra_slots pad
-    ids, then the table, the weights (chunk id != pad_row) and the key ids
-    gathered by those ids.
+    """rows' batch at depth before any mod: card_chunks[rows]
+    (FIELD_DEPTH) or card_roots[rows] as one slot (ROOT_DEPTH), padded by
+    extra_slots pad ids, then the table, the weights (chunk id != pad_row)
+    and the key ids gathered by those ids.
 
     Private helper - single consumer is CardAssembler.assemble.
-    Inputs: chunks, rows, extra_slots. Output: ChunkBatch.
-    Side effects: none. Exceptions: none.
+    Inputs: chunks, rows, extra_slots, depth. Output: ChunkBatch.
+    Side effects: none.
+    Exceptions: ValueError for a depth the device does not gather, or
+        ROOT_DEPTH on a game with no roots.
     """
-    chunk_ids = chunks.card_chunks[rows].long()
+    chunk_ids = _card_ids_at(chunks, rows, depth)
     if extra_slots:
         pads = torch.full(
             (chunk_ids.shape[0], extra_slots),

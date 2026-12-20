@@ -3,9 +3,11 @@ under one chunker: build_chunk_snapshot writes chunks.arrow, keys.arrow
 and card_chunks.arrow (see chunk_snapshot.py), each stamped, replacing
 any files already there.
 
-Ids are assigned in first-seen order over the card snapshot's rows, then
-each key's masked chunk, so a rebuild from the same inputs writes the
-same files.
+Ids are assigned in first-seen order over the card snapshot's rows (each
+card's tree, in tree order), then each key's masked chunk, so a rebuild
+from the same inputs writes the same files. A card's chunks are its
+tree's depth-1 frontier; a field or whole-card chunker's tree is its
+chunks, so their ids are what they were before the tree columns.
 """
 
 from dataclasses import dataclass, field
@@ -16,7 +18,13 @@ import numpy as np
 import pyarrow as pa
 
 from src.data_refinement.card_binder.card_lookup import CardLookup
-from src.data_refinement.card_chunking.chunkers import CardChunk, Chunker
+from src.data_refinement.card_chunking.card_tree import (
+    ChunkNode,
+    tree_frontier_of,
+    tree_root_of,
+)
+from src.data_refinement.card_chunking.chunkers import Chunker
+from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH
 from src.data_refinement.snapshots.arrow_files import write_table_atomically
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import (
@@ -27,6 +35,7 @@ from src.data_refinement.snapshots.chunk_snapshot import (
 )
 from src.data_refinement.snapshots.columns import (
     CARD_CHUNKS_SCHEMA,
+    CHILD_IDS_COLUMN,
     CHUNK_IDS_COLUMN,
     CHUNK_KEY_ID_COLUMN,
     CHUNK_TEXT_COLUMN,
@@ -35,6 +44,8 @@ from src.data_refinement.snapshots.columns import (
     KEYS_SCHEMA,
     MASKED_CHUNK_ID_COLUMN,
     NO_LOCAL_KEY_ID,
+    NO_ROOT_CHUNK_ID,
+    ROOT_CHUNK_ID_COLUMN,
 )
 from src.data_refinement.snapshots.stamps import (
     BUILD_COMMAND,
@@ -53,32 +64,51 @@ class _ChunkCollector:
     The game's distinct chunk texts and keys, each given the next id the
     first time it is seen.
 
-    chunk_texts / chunk_key_ids: chunk id -> text / local key id.
+    chunk_texts / chunk_key_ids / child_ids: chunk id -> text / local key
+    id / its children's ids in the tree (empty for a leaf).
     key_texts: local key id -> key. masked_chunk_ids: local key id -> its
     masked chunk's id (filled by add_masked_chunks).
     """
 
     chunk_texts: list[str] = field(init=False, default_factory=list)
     chunk_key_ids: list[int] = field(init=False, default_factory=list)
+    child_ids: list[list[int]] = field(init=False, default_factory=list)
     key_texts: list[str] = field(init=False, default_factory=list)
     masked_chunk_ids: list[int] = field(init=False, default_factory=list)
     _chunk_id_of_text: dict[str, int] = field(init=False, default_factory=dict)
     _key_id_of_key: dict[str, int] = field(init=False, default_factory=dict)
+    # The chunks whose children are recorded (seen in a tree, leaves too)
+    _in_a_tree: set[int] = field(init=False, default_factory=set)
     # Set by add_masked_chunks; no card may be added after it
     _finished: bool = field(init=False, default=False)
 
-    def add_card(self, chunks: tuple[CardChunk, ...]) -> list[int]:
-        """Record one card's chunks; return their ids, in order.
+    def add_card(self, tree: tuple[ChunkNode, ...]) -> tuple[list[int], int]:
+        """Record one card's chunk tree; return the ids of its chunks (the
+        tree's depth-1 frontier), in order, and its root's id.
 
-        Inputs: chunks (one card's, from its chunker).
-        Output: list[int] chunk ids.
-        Side effects: appends unseen texts and keys.
-        Exceptions: ValueError if a text was seen before under another key,
-            or add_masked_chunks was already called.
+        Inputs: tree (one card's, from its chunker's chunk_tree_of).
+        Output: (list[int] chunk ids, root chunk id or NO_ROOT_CHUNK_ID
+            when the tree has no root).
+        Side effects: appends unseen texts and keys; records each tree
+            node's children.
+        Exceptions: ValueError if a text was seen before under another key
+            or with other children, or add_masked_chunks was already
+            called.
         """
         if self._finished:
             raise ValueError("add_card after add_masked_chunks")
-        return [self._chunk_id(chunk.text, self._key_id(chunk.key)) for chunk in chunks]
+
+        # Every node's id, in tree order, then each parent's children
+        node_ids = [self._chunk_id(node.text, self._key_id(node.key)) for node in tree]
+        self._record_children(tree, node_ids)
+
+        # The card's chunks (its depth-1 frontier; a tree's nodes are
+        # distinct) and its root
+        id_of_node = dict(zip(tree, node_ids))
+        result = [id_of_node[node] for node in tree_frontier_of(tree, FIELD_DEPTH)]
+        root_index = tree_root_of(tree)
+        root = NO_ROOT_CHUNK_ID if root_index is None else node_ids[root_index]
+        return result, root
 
     def add_masked_chunks(self, chunker: Chunker) -> None:
         """Give every key seen its masked chunk (chunker.masked_chunk_of),
@@ -95,6 +125,30 @@ class _ChunkCollector:
         for key_id, key in enumerate(list(self.key_texts)):
             masked = chunker.masked_chunk_of(key)
             self.masked_chunk_ids.append(self._chunk_id(masked.text, key_id))
+
+    def _record_children(
+        self, tree: tuple[ChunkNode, ...], node_ids: list[int]
+    ) -> None:
+        """Set each node's children (their ids, in tree order; a leaf's
+        are none); a node seen in an earlier tree must have the same
+        children, leaf or not (a node's children depend only on its text).
+
+        Inputs: tree, node_ids (tree's ids, in order). Output: none.
+        Side effects: fills child_ids of chunks first seen in a tree.
+        Exceptions: ValueError if a chunk's children differ from an
+            earlier tree's.
+        """
+        children: dict[int, list[int]] = {node_id: [] for node_id in node_ids}
+        for node, node_id in zip(tree, node_ids):
+            if node.parent is not None:
+                children[node_ids[node.parent]].append(node_id)
+        for chunk_id, ids in children.items():
+            if chunk_id not in self._in_a_tree:
+                self._in_a_tree.add(chunk_id)
+                self.child_ids[chunk_id] = ids
+            elif self.child_ids[chunk_id] != ids:
+                text = self.chunk_texts[chunk_id]
+                raise ValueError(f"chunk {text[:60]!r} has other children here")
 
     def _key_id(self, key: str | None) -> int:
         """key's local id, giving an unseen key the next one;
@@ -126,6 +180,7 @@ class _ChunkCollector:
             self._chunk_id_of_text[text] = chunk_id
             self.chunk_texts.append(text)
             self.chunk_key_ids.append(key_id)
+            self.child_ids.append([])
         elif self.chunk_key_ids[chunk_id] != key_id:
             raise ValueError(f"chunk text {text[:60]!r} appears under two keys")
         return chunk_id
@@ -140,8 +195,9 @@ def build_chunk_snapshot(
     """Write directory's three chunk snapshot files for card_snapshot's
     game under chunker, stamped; return the stamp.
 
-    Every card snapshot row gets its chunks in row order; the Unknown
-    sentinel's row has none.
+    Every card snapshot row gets its chunks and its tree's root in row
+    order, and every chunk its children; the Unknown sentinel's row has
+    no chunks and no root.
 
     Inputs:
         card_lookup: the binder holding the game (the one card_snapshot
@@ -171,14 +227,18 @@ def build_chunk_snapshot(
     result = chunk_stamp_for(card_snapshot, chunker)
     collector = _ChunkCollector()
     card_chunk_ids: list[list[int]] = []
+    root_chunk_ids: list[int] = []
 
     # Chunk every card, in card snapshot row order; the sentinel has none
     for row, card_uuid in enumerate(card_snapshot.card_uuids):
         if row == card_snapshot.unknown_index:
             card_chunk_ids.append([])
+            root_chunk_ids.append(NO_ROOT_CHUNK_ID)
             continue
         card = _card_of_row(card_lookup, row, card_uuid)
-        card_chunk_ids.append(collector.add_card(chunker.chunks_of(card)))
+        chunk_ids, root = collector.add_card(chunker.chunk_tree_of(card))
+        card_chunk_ids.append(chunk_ids)
+        root_chunk_ids.append(root)
 
     # One masked chunk per key, after every real chunk
     collector.add_masked_chunks(chunker)
@@ -192,7 +252,7 @@ def build_chunk_snapshot(
         _keys_table(collector, schema_metadata), directory / KEYS_FILE_NAME
     )
     write_table_atomically(
-        _card_chunks_table(card_chunk_ids, schema_metadata),
+        _card_chunks_table(card_chunk_ids, root_chunk_ids, schema_metadata),
         directory / CARD_CHUNKS_FILE_NAME,
     )
     return result
@@ -238,7 +298,7 @@ def _card_of_row(card_lookup: CardLookup, row: int, card_uuid: UUID) -> GenericC
 def _chunks_table(
     collector: _ChunkCollector, schema_metadata: dict[bytes, bytes]
 ) -> pa.Table:
-    """chunks.arrow's table (text, key_id), stamped.
+    """chunks.arrow's table (text, key_id, child_ids), stamped.
 
     Private helper - single consumer is build_chunk_snapshot.
     Inputs: collector, schema_metadata. Output: pa.Table.
@@ -249,6 +309,7 @@ def _chunks_table(
         {
             CHUNK_TEXT_COLUMN: collector.chunk_texts,
             CHUNK_KEY_ID_COLUMN: collector.chunk_key_ids,
+            CHILD_IDS_COLUMN: collector.child_ids,
         },
         schema=schema,
     )
@@ -274,12 +335,16 @@ def _keys_table(
 
 
 def _card_chunks_table(
-    card_chunk_ids: list[list[int]], schema_metadata: dict[bytes, bytes]
+    card_chunk_ids: list[list[int]],
+    root_chunk_ids: list[int],
+    schema_metadata: dict[bytes, bytes],
 ) -> pa.Table:
-    """card_chunks.arrow's table (chunk_ids list<int32>), stamped.
+    """card_chunks.arrow's table (chunk_ids list<int32>, root_chunk_id
+    int32), stamped.
 
     Private helper - single consumer is build_chunk_snapshot.
-    Inputs: card_chunk_ids (one list per card row), schema_metadata.
+    Inputs: card_chunk_ids and root_chunk_ids (one per card row),
+        schema_metadata.
     Output: pa.Table. Side effects: none.
     Exceptions: ValueError if the entries overflow the int32 offsets
         (_MAX_CARD_CHUNK_ENTRIES).
@@ -291,4 +356,7 @@ def _card_chunks_table(
             f"({_MAX_CARD_CHUNK_ENTRIES}); widen {CHUNK_IDS_COLUMN} to large_list"
         )
     schema = CARD_CHUNKS_SCHEMA.with_metadata(schema_metadata)
-    return pa.table({CHUNK_IDS_COLUMN: card_chunk_ids}, schema=schema)
+    return pa.table(
+        {CHUNK_IDS_COLUMN: card_chunk_ids, ROOT_CHUNK_ID_COLUMN: root_chunk_ids},
+        schema=schema,
+    )

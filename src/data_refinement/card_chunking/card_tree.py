@@ -26,6 +26,11 @@ from src.data_refinement.card_chunking.card_text import (
     field_text,
     serialize_card_to_json,
 )
+from src.data_refinement.card_chunking.frontier_depth import (
+    AllLeaves,
+    FrontierDepth,
+    Levels,
+)
 from src.schema.card import GenericCard
 
 # The characters a path spends on its own structure (the backslash, the
@@ -108,6 +113,76 @@ def card_tree_of(card: GenericCard) -> tuple[ChunkNode, ...]:
         if pending.expandable:
             queue.extend(_children_of(pending, index))
     return tuple(result)
+
+
+def tree_frontier_of(
+    tree: tuple[ChunkNode, ...], depth: FrontierDepth
+) -> tuple[ChunkNode, ...]:
+    """The card's frontier at depth: the tree's nodes depth levels below
+    the root, plus every leaf reached sooner, in tree order. A keyed top
+    node (a FieldChunker field) sits at depth 1, below a root the tree
+    does not hold.
+
+    Inputs: tree (a chunk_tree_of output), depth.
+    Output: tuple[ChunkNode, ...]; () for an empty tree.
+    Side effects: none.
+    Exceptions: ValueError for depth 0 on a tree with no root.
+
+    Example:
+        >>> [n.key for n in tree_frontier_of(tree, Levels(2))]  # {"n": 1, "atk": [{"dmg": 3}]}
+        ['n', 'atk[*]']
+    """
+    result: list[ChunkNode] = []
+
+    # Validate: depth 0 needs a root
+    has_root = tree_root_of(tree) is not None
+    if tree and depth == Levels(0) and not has_root:
+        raise ValueError("depth 0 reads a card's root; this tree has no root")
+
+    # Each node's depth (a parent comes before its children; a rootless
+    # tree's top nodes are depth 1) and whether it is a leaf
+    depths: list[int] = []
+    parents = {node.parent for node in tree}
+    for node in tree:
+        if node.parent is None:
+            depths.append(0 if has_root else 1)
+        else:
+            depths.append(depths[node.parent] + 1)
+
+    # The nodes at depth, and the leaves above it
+    for index, node in enumerate(tree):
+        if _is_on_frontier(depths[index], index not in parents, depth):
+            result.append(node)
+    return tuple(result)
+
+
+def _is_on_frontier(node_depth: int, is_leaf: bool, depth: FrontierDepth) -> bool:
+    """Whether a node at node_depth is on the frontier at depth: at that
+    depth, or a leaf above it (every leaf, for AllLeaves).
+
+    Inputs: node_depth, is_leaf, depth. Output: bool. Side effects: none.
+    Exceptions: none.
+    """
+    if isinstance(depth, AllLeaves):
+        return is_leaf
+    return node_depth == depth.count or (is_leaf and node_depth < depth.count)
+
+
+def tree_root_of(tree: tuple[ChunkNode, ...]) -> int | None:
+    """The index of the tree's root: its one top node, when that node has
+    no key (TreeChunker's root, WholeCardChunker's one chunk); None for
+    an empty tree or a rootless one (FieldChunker's fields).
+
+    Inputs: tree (a chunk_tree_of output). Output: 0 or None.
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> tree_root_of(chunker_of(ChunkerKind.FIELD).chunk_tree_of(card)) is None
+        True
+    """
+    if tree and tree[0].parent is None and tree[0].key is None:
+        return 0
+    return None
 
 
 def _is_expandable(value: Any) -> bool:

@@ -8,6 +8,7 @@ the rest by the kind's parser (the resident dojo catalog,
       - name: decks.mtg                 # unique in the run
         kind: decks.single_card         # a catalog kind
         augmentation: jittered          # optional: a chunk_mods chain
+        base_depth: 1                   # optional: 1 (fields, the default) or 0 (whole card)
         head_reset: {kind: every_rounds, every: 5}   # optional: never
         game: mtg                       # ...and the kind's own keys
 
@@ -16,6 +17,12 @@ head_reset kinds: never, every_rounds {every}, on_saturation.
 
 from typing import Callable, Mapping, NamedTuple
 
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    FrontierDepth,
+    depth_value_of,
+    frontier_depth_of,
+)
 from src.dojos.resident.dojo_building import ResidentDojoSpec
 from src.dojos.resident.head_reset_policy import (
     HeadResetPolicy,
@@ -33,15 +40,16 @@ from src.training.config_parsing.config_section import (
 class DojoEntry(NamedTuple):
     """The keys every dojo entry shares, parsed: its name, its
     augmentation chain's name (None: no augmentation), its head reset
-    policy and whether it takes the shared augmentation suites (False:
-    `shared_augmentations: off`). A kind's parser builds its spec from
-    these and its own keys.
+    policy, whether it takes the shared augmentation suites (False:
+    `shared_augmentations: off`) and its base depth. A kind's parser
+    builds its spec from these and its own keys.
     """
 
     name: str
     augmentation: str | None
     head_reset: HeadResetPolicy
     takes_shared_augmentations: bool = True
+    base_depth: FrontierDepth = FIELD_DEPTH
 
 
 # A kind's parser: its own keys (the entry's section, the shared keys
@@ -109,7 +117,8 @@ def parse_head_reset(section: ConfigSection) -> HeadResetPolicy:
 def _parse_entry(section: ConfigSection) -> DojoEntry:
     """The shared keys of one dojo entry: name, [augmentation],
     [head_reset] (NeverReset when absent), [shared_augmentations] (a bool;
-    YAML's `off` reads as false; absent: true).
+    YAML's `off` reads as false; absent: true), [base_depth] (a depth
+    int; absent: 1).
 
     Private helper - single caller is parse_dojo_specs.
     Inputs: section. Output: DojoEntry. Side effects: marks keys read.
@@ -125,7 +134,13 @@ def _parse_entry(section: ConfigSection) -> DojoEntry:
         else NeverReset()
     )
     takes_shared = section.optional("shared_augmentations", bool, True)
-    return DojoEntry(name, augmentation, head_reset, takes_shared)
+    base_depth = construct_at(
+        section.location_of("base_depth"),
+        lambda: frontier_depth_of(
+            section.optional("base_depth", int, depth_value_of(FIELD_DEPTH))
+        ),
+    )
+    return DojoEntry(name, augmentation, head_reset, takes_shared, base_depth)
 
 
 def _parser_of(

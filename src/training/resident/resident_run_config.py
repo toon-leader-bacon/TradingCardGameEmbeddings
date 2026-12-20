@@ -37,6 +37,9 @@ from typing import Mapping
 
 import torch
 
+from src.data_refinement.card_chunking.chunkers import chunker_of
+from src.data_refinement.card_chunking.frontier_depth import ROOT_DEPTH, depth_value_of
+from src.utils.chunk_inputs.card_assembler import GATHERED_DEPTHS
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.contrastive.contrastive_specs import (
     ContrastiveDojoSpec,
@@ -213,6 +216,7 @@ def parse_resident_run_config(
     # Everything around it
     run = _parse_run_settings(top.required_section("run"))
     model = parse_chunked_model(top.required_section("model"))
+    _require_gatherable_depths(dojos, model, top.location_of("dojos"))
     feature_cache = None
     if top.has("feature_cache"):
         feature_cache = parse_pooled_feature_cache(
@@ -239,6 +243,35 @@ def parse_resident_run_config(
         scoring,
         shared,
     )
+
+
+def _require_gatherable_depths(
+    dojos: tuple[ResidentDojoSpec, ...], model: ChunkedModelSpec, where: str
+) -> None:
+    """Raise unless every dojo's base depth and the model's canonical
+    depth are ones the device gathers (GATHERED_DEPTHS, until the step
+    planner), and a dojo reads at depth 0 only under a chunker whose
+    trees have a root (the model spec checks its own canonical depth).
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: dojos, model, where (the dojos list's location).
+    Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo (or the model) and its depth.
+    """
+    has_roots = chunker_of(model.chunker).has_roots
+    depths = [(f"dojo {spec.name!r}", spec.base_depth) for spec in dojos]
+    depths.append(("model.canonical_depth", model.canonical_depth))
+    for name, depth in depths:
+        if depth not in GATHERED_DEPTHS:
+            raise ValueError(
+                f"{where}: {name} reads at depth {depth_value_of(depth)}, which "
+                f"comes with the step planner; use 0 or 1"
+            )
+        if depth == ROOT_DEPTH and not has_roots:
+            raise ValueError(
+                f"{where}: {name} reads whole cards (depth 0), but the "
+                f"{model.chunker.value} chunker's cards have no root; use chunker tree"
+            )
 
 
 def _require_sweep_covers_subset(
