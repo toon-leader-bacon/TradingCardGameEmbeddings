@@ -50,6 +50,10 @@ class GameChunks:
     card_roots: int32 [n], card snapshot row -> its tree's root chunk id
         (pad_row for the Unknown row and when the chunker's trees have no
         root, holds_roots): base depth 0.
+    card_forest: int32 [n, F_max], card snapshot row -> every node of its
+        tree (its root, then each level; a rootless tree's top nodes),
+        padded with pad_row (F_max >= 1): what key statistics are fitted
+        over. A field or whole-card run's is card_chunks.
     chunk_key_ids: int32 [N + 1], chunk id -> registry id (NO_KEY for a
         whole-card chunk and the pad row).
     masked_chunk_ids: int32 [K] (K = the registry's length), registry id
@@ -64,6 +68,7 @@ class GameChunks:
     table: torch.Tensor
     card_chunks: torch.Tensor
     card_roots: torch.Tensor
+    card_forest: torch.Tensor
     chunk_key_ids: torch.Tensor
     masked_chunk_ids: torch.Tensor
     unknown_row: int
@@ -81,13 +86,18 @@ class GameChunks:
         problems: list[str] = []
         if table.dim() != 2 or table.dtype != CHUNK_VECTOR_DTYPE:
             problems.append(f"table is {table.dtype} {tuple(table.shape)}")
-        if card_chunks.dim() != 2 or card_chunks.shape[1] < 1:
-            problems.append(f"card_chunks is {tuple(card_chunks.shape)}")
-        if self.card_roots.shape != (card_chunks.shape[0],):
-            problems.append(
-                f"card_roots is {tuple(self.card_roots.shape)} for "
-                f"{card_chunks.shape[0]} card rows"
-            )
+        # The card layouts: one row per card, at least one slot each
+        cards, forest = card_chunks.shape[0], self.card_forest
+        card_shaped = {
+            "card_chunks": card_chunks.dim() == 2 and card_chunks.shape[1] >= 1,
+            "card_roots": self.card_roots.shape == (cards,),
+            "card_forest": forest.dim() == 2 and forest.shape[:1] == (cards,),
+        }
+        problems.extend(
+            f"{name} is {tuple(getattr(self, name).shape)} for {cards} card rows"
+            for name, fits in card_shaped.items()
+            if not fits
+        )
         if self.chunk_key_ids.shape != (table.shape[0],):
             problems.append(
                 f"chunk_key_ids is {tuple(self.chunk_key_ids.shape)} for "
@@ -124,12 +134,13 @@ class GameChunks:
 
         Example:
             >>> sorted(chunks.device_parts)
-            ['card_chunks', 'card_roots', 'chunk_key_ids', 'masked_chunk_ids', 'table']
+            ['card_chunks', 'card_forest', 'card_roots', 'chunk_key_ids', ...]
         """
         return {
             "table": self.table,
             "card_chunks": self.card_chunks,
             "card_roots": self.card_roots,
+            "card_forest": self.card_forest,
             "chunk_key_ids": self.chunk_key_ids,
             "masked_chunk_ids": self.masked_chunk_ids,
         }
@@ -226,6 +237,7 @@ def build_game_chunks(
     )
     roots = snapshot.card_root_ids
     card_roots = np.where(roots == NO_ROOT_CHUNK_ID, pad_row, roots).astype(np.int32)
+    card_forest = _padded_card_chunks(*_card_forest_csr(snapshot), pad_row)
     chunk_key_ids = _chunk_registry_ids(
         snapshot.chunk_key_ids, registry_ids_of_local_keys
     )
@@ -238,6 +250,7 @@ def build_game_chunks(
         table=table,
         card_chunks=torch.from_numpy(card_chunks).to(device),
         card_roots=torch.from_numpy(card_roots).to(device),
+        card_forest=torch.from_numpy(card_forest).to(device),
         chunk_key_ids=torch.from_numpy(chunk_key_ids).to(device),
         masked_chunk_ids=torch.from_numpy(masked_chunk_ids).to(device),
         unknown_row=snapshot.card_snapshot.unknown_index,
@@ -274,12 +287,13 @@ def _registry_ids_of_keys(snapshot: ChunkSnapshot, registry: KeyRegistry) -> np.
 def _padded_card_chunks(
     card_offsets: np.ndarray, card_chunk_ids: np.ndarray, pad_row: int
 ) -> np.ndarray:
-    """The CSR card rows as a padded int32 [n, C_max] array (C_max >= 1),
-    filled with pad_row past each card's chunks (vectorized, no Python
-    loop over cards).
+    """CSR card rows as a padded int32 [n, C_max] array (C_max >= 1),
+    filled with pad_row past each card's ids (vectorized, no Python loop
+    over cards).
 
-    Private helper - single consumer is build_game_chunks.
-    Inputs: card_offsets int32 [n + 1], card_chunk_ids int32, pad_row.
+    Private helper - consumer is build_game_chunks (card_chunks and
+    card_forest).
+    Inputs: card_offsets (int [n + 1]), card_chunk_ids int32, pad_row.
     Output: int32 [n, C_max]. Side effects: none. Exceptions: none.
     """
     offsets = card_offsets.astype(np.int64)
@@ -292,6 +306,45 @@ def _padded_card_chunks(
     columns = np.arange(int(offsets[-1])) - np.repeat(offsets[:-1], counts)
     result[rows, columns] = card_chunk_ids
     return result
+
+
+def _card_forest_csr(snapshot: ChunkSnapshot) -> tuple[np.ndarray, np.ndarray]:
+    """Every card row's tree nodes as CSR (offsets, ids): its root (or,
+    with no root, its chunks), then each level of children, breadth
+    first. Vectorized per level: no Python loop over cards.
+
+    Private helper - single consumer is build_game_chunks.
+    Inputs: snapshot. Output: (int64 offsets [n + 1], int32 ids).
+    Side effects: none. Exceptions: none.
+    """
+    card_count = snapshot.card_count
+    roots = snapshot.card_root_ids
+    has_root = roots != NO_ROOT_CHUNK_ID
+
+    # Level 0: each root, or a rootless card's chunks (its top nodes)
+    chunk_counts = np.diff(snapshot.card_offsets).astype(np.int64)
+    entry_cards = np.repeat(np.arange(card_count), chunk_counts)
+    rootless = ~has_root[entry_cards]
+    cards = np.concatenate([np.flatnonzero(has_root), entry_cards[rootless]])
+    ids = np.concatenate([roots[has_root], snapshot.card_chunk_ids[rootless]])
+    levels_cards, levels_ids = [cards], [ids.astype(np.int32)]
+
+    # Each next level: every node's children, kept with its card
+    offsets = snapshot.child_offsets.astype(np.int64)
+    while len(ids):
+        counts = offsets[ids + 1] - offsets[ids]
+        cards = np.repeat(cards, counts)
+        starts = np.repeat(offsets[ids] - np.cumsum(counts) + counts, counts)
+        ids = snapshot.child_ids[starts + np.arange(int(counts.sum()))]
+        levels_cards.append(cards)
+        levels_ids.append(ids.astype(np.int32))
+
+    # Group by card, each card's nodes kept in level order
+    all_cards = np.concatenate(levels_cards)
+    order = np.argsort(all_cards, kind="stable")
+    result_offsets = np.zeros(card_count + 1, dtype=np.int64)
+    np.cumsum(np.bincount(all_cards, minlength=card_count), out=result_offsets[1:])
+    return result_offsets, np.concatenate(levels_ids)[order]
 
 
 def _chunk_registry_ids(

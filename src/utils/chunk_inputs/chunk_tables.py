@@ -30,6 +30,7 @@ from src.utils.chunk_inputs.game_chunks import (
     build_game_chunks,
     key_registry_of,
 )
+from src.utils.chunk_inputs.key_tree import KeyTree, key_tree_of
 
 _TRAIN_TIER = frozenset({CardTier.TRAIN})
 
@@ -42,17 +43,20 @@ class ChunkTables:
         model's (build_for_model: none of a game it never saw).
     frozen_stages: the stages that encoded every table.
     games: game -> its GameChunks (at least one).
+    key_tree: the registry's keys as a forest (host only): each key's
+        parent, descendants and ancestors, from the snapshots' trees.
     """
 
     registry: KeyRegistry
     frozen_stages: FrozenStageFingerprint
     games: Mapping[GameId, GameChunks]
+    key_tree: KeyTree
 
     def __post_init__(self) -> None:
         """Refuse tables that disagree (metadata only): no games, a game
-        filed under another, masked_chunk_ids not the registry's length, a
-        table not frozen_stages' width, two chunkers (kind or version), or
-        two devices.
+        filed under another, masked_chunk_ids or the key tree not the
+        registry's length, a table not frozen_stages' width, two chunkers
+        (kind or version), or two devices.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming every disagreement.
@@ -60,6 +64,8 @@ class ChunkTables:
         problems: list[str] = []
         if not self.games:
             problems.append("no games")
+        if len(self.key_tree.parents) != len(self.registry):
+            problems.append("the key tree is another registry's")
         for game, chunks in self.games.items():
             if chunks.game is not game:
                 problems.append(f"{chunks.game.value}'s X is filed under {game.value}")
@@ -104,7 +110,12 @@ class ChunkTables:
             for game, snapshot in snapshots.items()
         }
         # Read-only, so the checked games cannot change after construction
-        return cls(registry, encoder.fingerprint, MappingProxyType(games))
+        return cls(
+            registry,
+            encoder.fingerprint,
+            MappingProxyType(games),
+            key_tree_of(snapshots, registry),
+        )
 
     @classmethod
     def build_for_model(
@@ -133,7 +144,12 @@ class ChunkTables:
             game: build_game_chunks(snapshot, encoder, registry, device)
             for game, snapshot in snapshots.items()
         }
-        return cls(registry, encoder.fingerprint, MappingProxyType(games))
+        return cls(
+            registry,
+            encoder.fingerprint,
+            MappingProxyType(games),
+            key_tree_of(snapshots, registry),
+        )
 
     @property
     def chunker(self) -> tuple[ChunkerKind, int]:

@@ -23,7 +23,9 @@ the config's chains) use it. It imports `data_refinement`,
   `card_roots` (int32 `[n]`, each card's root id, `pad_row` for none:
   base depth 0; `holds_roots`, from the chunker, says whether it has
   any; both card layouts are interim device copies until the step
-  planner), `chunk_key_ids`
+  planner), `card_forest` (int32 `[n, F_max]`, every node of each
+  card's tree: what key statistics are fitted over; a field or
+  whole-card run's is `card_chunks`), `chunk_key_ids`
   (int32 `[N + 1]`, registry ids; `NO_KEY` for whole-card chunks and the
   pad) and `masked_chunk_ids` (int32 `[K]`, registry id -> the game's
   masked chunk, `pad_row` where it lacks the key) and `unknown_row` (the
@@ -34,7 +36,15 @@ the config's chains) use it. It imports `data_refinement`,
   A registry holding some of a game's keys must hold all of them; one
   holding none (a trained model's, for a game it never saw) gives every
   key `NO_KEY`.
-- `chunk_tables.py`: `ChunkTables(registry, frozen_stages, games)`, a
+- `key_tree.py`: `KeyTree(parents)`, the registry's keys as a forest
+  (host only): `parents` (int32 `[K]`, `NO_KEY` for a top-level key),
+  `ancestors_of(key_id)` (nearest first) and `descendants_of(key_id)`.
+  `key_tree_of(snapshots, registry)` reads parents off the snapshots'
+  chunk trees (a child chunk's key's parent is its parent chunk's key),
+  never off key text; a field or whole-card run's keys are all
+  top-level. The tables the step planner's subtree masking reads.
+- `chunk_tables.py`: `ChunkTables(registry, frozen_stages, games,
+  key_tree)`, a
   run's X: one registry, one set of frozen stages, one chunker, one
   device, checked at construction. `ChunkTables.build(snapshots, encoder,
   device)` is the way a run makes one; `ChunkTables.build_for_model(
@@ -57,8 +67,10 @@ the config's chains) use it. It imports `data_refinement`,
 - `key_statistics_fit.py`: `fit_key_statistics(tables, card_snapshots,
   holdout, scale_floor)` and `statistics_stamp_of(tables, holdout,
   games)`. The fit covers the TRAIN-tier cards (`CardSnapshot.tier_mask`)
-  of the tables' games less the holdout's held-out games: per key, the
-  mean of its chunk vectors (a chunk counts once per card holding it), and
+  of the tables' games less the holdout's held-out games, over every
+  node of each card's tree (`card_forest`, so a deeper key has its own
+  moments): per key, the mean of its chunk vectors (a chunk counts once
+  per card holding it), and
   with a `scale_floor` the floored per-dimension deviation as its scale;
   the global mean and scale over every chunk. The stamp is derived, never
   passed in; a run checks statistics with `statistics.stamp.require_fits(

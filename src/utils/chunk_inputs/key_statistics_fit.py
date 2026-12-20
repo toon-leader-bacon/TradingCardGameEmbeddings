@@ -9,9 +9,12 @@ stages, the chunker and each game's chunk snapshot; the holdout fixes the
 games and rows. statistics_stamp_of gives a run the same stamp for its
 own games, which KeyStatisticsStamp.require_fits compares against.
 
-A chunk shared by many cards counts once per card, so a key's mean is
-its average over the cards as they are drawn. Masked chunks belong to no
-card and never count.
+Every node of each card's tree counts (GameChunks.card_forest: the root,
+the fields and every deeper node), so a deeper key has its own moments;
+a field or whole-card run's forest is its chunks. A chunk shared by many
+cards counts once per card, so a key's mean is its average over the
+cards as they are drawn. Masked chunks belong to no card and never
+count.
 """
 
 from typing import Iterable, Mapping, NamedTuple
@@ -128,7 +131,7 @@ def _key_moments(
     # counts), then every chunk's weighted moments, accumulated by key
     for game, rows in train_rows.items():
         chunks = tables.chunks_of(game)
-        held = chunks.card_chunks[rows].reshape(-1).long()
+        held = chunks.card_forest[rows].reshape(-1).long()
         uses = torch.bincount(held, minlength=chunks.pad_row + 1).double()
         uses[chunks.pad_row] = 0.0
         keys = chunks.chunk_key_ids.long()

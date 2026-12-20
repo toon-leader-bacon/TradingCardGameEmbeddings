@@ -252,6 +252,7 @@ def test_fixed_bytes_count_x_the_model_its_training_state_and_the_reserve(
             c.table,
             c.card_chunks,
             c.card_roots,
+            c.card_forest,
             c.chunk_key_ids,
             c.masked_chunk_ids,
         )

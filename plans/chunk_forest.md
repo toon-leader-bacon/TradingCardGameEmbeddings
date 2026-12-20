@@ -64,70 +64,13 @@ never "resolution".
 
 ## Part 1: the chunk forest
 
-### Shape
+### Shape and chunker (built)
 
-Each card is a tree of chunks; X for a game is the forest of its
-cards' trees, with identical subtrees shared (chunk ids are per
-distinct text, as today).
-
-- **Depth 0 (the root):** the whole card, `serialize_card_to_json(card)`,
-  key None (`NO_KEY`), as `WholeCardChunker`'s chunk today. Encoded
-  like every node: one long text per card.
-- **Depth 1:** one child of the root per top-level key, spelt
-  `field_text(key, value)`. Exactly today's field chunks (same text and
-  key, so feature cache entries and `FixedKeys` configs carry over).
-- **Deeper:** a dict value has one child per key; a list that holds any
-  dict or list has one child per element. Scalars, lists of scalars and
-  empty containers are leaves.
-
-A deeper node's text is its **concrete path** plus its value, key and
-value together: `"attacks[1]":{"name":...,"cost":[...]}`,
-`"attacks[1].cost":["Fire","Colorless"]`. Its **key** is the path with
-list indices replaced by a wildcard: `attacks[*]`, `attacks[*].cost`.
-Path segments below depth 1 escape `.`, `[` and `]` inside JSON keys,
-so two paths never spell the same key; a top-level key that holds one
-of these characters keeps today's spelling and is not expandable. The
-key registry holds the wildcard keys, so one key id selects the same
-field on every card however many list items it has.
-
-A node's children depend only on its text (the text carries the
-concrete path and the value), so child edges are stored per chunk id,
-not per card. A node's **frontier at depth k** is the set of nodes k
-levels below it, plus any leaf reached sooner (a leaf is its own
-frontier at every depth).
-
-A deeper node's text is no longer a substring of the card's text; the
-card_chunking README's invariant and `CardChunk.key`'s docstring ("the
-top-level key") change with the tree chunker.
-
-### Chunker
-
-The `Chunker` Strategy gains `chunk_tree_of`; a new tree chunker (new
-`ChunkerKind`, own `version`) builds whole trees, `FieldChunker`'s are
-its fields with no root and no children, and `WholeCardChunker`'s is
-its one chunk. `chunks_of(card)` stays as today for those two chunkers;
-for the tree chunker it is the depth-1 chunks. Readers of canonical
-cards (below) take the frontier at their base depth from the tree.
-Boundary (precise; names open):
-
-```python
-@dataclass(frozen=True)
-class ChunkNode:
-    """One node of a card's chunk tree."""
-    key: str | None      # wildcard path, e.g. "attacks[*].cost"; None at the root
-    text: str            # concrete path + value, what the encoder reads
-    parent: int | None   # index of the parent in the tree's nodes; None for a top node
-                         # (the root; each field in FieldChunker)
-
-class Chunker(ABC):
-    def chunk_tree_of(self, card: GenericCard) -> tuple[ChunkNode, ...]:
-        """card's tree, nodes in breadth-first order (top nodes first;
-        a tree chunker's depth-1 nodes follow the root, in key order);
-        () for an empty raw_content."""
-```
-
-The masked chunk of a wildcard key is spelt `"attacks[*].cost":"[MASK]"`
-(open until the tree chunker's skeleton).
+The tree, its node texts and wildcard keys, `ChunkNode`,
+`Chunker.chunk_tree_of`, `TreeChunker`, `FrontierDepth` and
+`tree_frontier_of` are built: `src/data_refinement/card_chunking/README.md`.
+A node's **frontier at depth k** is the nodes k levels below it, plus
+any leaf reached sooner.
 
 ### Base depth
 
@@ -404,13 +347,14 @@ All on the development branch; the old device path is deleted by
 `step_planner.md`'s build step 2, before the branch merges.
 
 1. **Stages.** Built (2026-12-19, branch `chunk_refactor`).
-2. Built so far (branch `chunk_refactor`): the tree chunker
-   (`card_chunking/card_tree.py`, `TreeChunker`), the snapshot's tree
-   columns (format 2), `card_roots`, base depth per dojo and the model's
-   canonical depth (0 or 1; `FrontierDepth`), all in the READMEs. Still
-   to build in this step: key statistics over the whole forest, and the
-   key descendant and ancestor tables.
-   **Tree chunker, snapshot and forest X**, per game as today (run-wide
+2. **Tree chunker, snapshot and forest X.** Built (2026-12-19, branch
+   `chunk_refactor`; READMEs: `card_chunking`, `snapshots`,
+   `chunk_inputs`, `dojos/resident`, `training/resident`): the tree
+   chunker, the snapshot's tree columns (format 2), `card_roots` and
+   `card_forest`, base depth per dojo and the model's canonical depth
+   (0 or 1, `FrontierDepth`), key statistics over the whole forest, and
+   `KeyTree` (each key's parent, descendants and ancestors). The
+   original scope, for reference: per game as today (run-wide
    chunk ids come with the planner, `step_planner.md` build step 2, so
    no device code is adapted to them only to be deleted), the depth-1
    view kept and `card_roots` added (device copies interim only); base depth per dojo and the

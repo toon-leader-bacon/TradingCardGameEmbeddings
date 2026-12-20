@@ -199,3 +199,25 @@ class TestGlobalMoments:
 
         with pytest.raises(ValueError, match="no TRAIN-tier card holds a chunk"):
             fit_key_statistics(tables, {GameId.MTG: empty.card_snapshot}, holdout, None)
+
+
+class TestForest:
+    def test_a_tree_run_fits_its_deeper_keys(self, tmp_path: Path) -> None:
+        # Every card holds a nested field, so deeper keys sit on TRAIN cards
+        cards = [{"name": f"c{i}", "faces": {"front": f"f{i % 3}"}} for i in range(12)]
+        files = {GameId.MTG: game_files(tmp_path, GameId.MTG, cards, ChunkerKind.TREE)}
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
+        )
+
+        statistics = fit_key_statistics(tables, _card_snapshots(files), _HOLDOUT, None)
+
+        # Each card's faces.front chunk, once per TRAIN card
+        snapshot = files[GameId.MTG].card_snapshot
+        chunks = tables.chunks_of(GameId.MTG)
+        key_id = tables.registry.id_of(GameId.MTG, "faces.front")
+        rows = np.flatnonzero(snapshot.tier_mask(_HOLDOUT, frozenset({CardTier.TRAIN})))
+        ids = chunks.card_forest[torch.from_numpy(rows)].reshape(-1).long()
+        ids = ids[chunks.chunk_key_ids[ids].long() == key_id]
+        expected = chunks.table[ids].double().mean(dim=0).float()
+        assert torch.allclose(statistics.means[(GameId.MTG, "faces.front")], expected)

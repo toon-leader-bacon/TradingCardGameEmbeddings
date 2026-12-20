@@ -8,9 +8,11 @@ import pytest
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
+from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_tree import key_tree_of
 from src.utils.chunk_inputs.game_chunks import (
     GameChunks,
     build_game_chunks,
@@ -173,7 +175,12 @@ class TestChunkTables:
         )
 
         with pytest.raises(ValueError, match="another registry"):
-            ChunkTables(tables.registry, tables.frozen_stages, {GameId.GUNDAM: foreign})
+            ChunkTables(
+                tables.registry,
+                tables.frozen_stages,
+                {GameId.GUNDAM: foreign},
+                tables.key_tree,
+            )
 
     def test_build_for_model_keeps_the_models_registry(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -192,7 +199,65 @@ class TestChunkTables:
 
     def test_no_games_are_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="no games"):
-            ChunkTables(KeyRegistry([]), frozen_encoder().fingerprint, {})
+            ChunkTables(
+                KeyRegistry([]),
+                frozen_encoder().fingerprint,
+                {},
+                key_tree_of({}, KeyRegistry([])),
+            )
+
+
+_NESTED_CARDS = [
+    {"name": "Pika", "attacks": [{"name": "Zap", "cost": ["L"]}]},
+    {"name": "Plain"},
+    {},
+]
+
+
+class TestCardForest:
+    def test_a_tree_cards_forest_is_every_node_of_its_tree(
+        self, tmp_path: Path
+    ) -> None:
+        files = game_files(tmp_path, GameId.POKEMON, _NESTED_CARDS, ChunkerKind.TREE)
+        snapshot = files.chunk_snapshot
+        registry = key_registry_of({GameId.POKEMON: snapshot})
+        chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
+        tree = chunker_of(ChunkerKind.TREE)
+
+        for row, uuid in enumerate(files.card_snapshot.card_uuids):
+            ids = [int(c) for c in chunks.card_forest[row] if c != chunks.pad_row]
+            texts = [snapshot.chunk_texts[c] for c in ids]
+            if row == files.card_snapshot.unknown_index:
+                assert texts == []
+                continue
+            card = files.binder.get_by_uuid(uuid)
+            assert texts == [node.text for node in tree.chunk_tree_of(card)]
+
+    @pytest.mark.parametrize("kind", [ChunkerKind.FIELD, ChunkerKind.WHOLE_CARD])
+    def test_a_field_or_whole_card_forest_is_its_chunks(
+        self, tmp_path: Path, kind: ChunkerKind
+    ) -> None:
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in two_games(tmp_path, kind).items()},
+            frozen_encoder(),
+            CPU,
+        )
+
+        for chunks in tables.games.values():
+            assert torch.equal(chunks.card_forest, chunks.card_chunks)
+
+    def test_the_tables_hold_the_key_tree(self, tmp_path: Path) -> None:
+        files = game_files(tmp_path, GameId.POKEMON, _NESTED_CARDS, ChunkerKind.TREE)
+        tables = ChunkTables.build(
+            {GameId.POKEMON: files.chunk_snapshot}, frozen_encoder(), CPU
+        )
+        registry = tables.registry
+        cost = registry.id_of(GameId.POKEMON, "attacks[*].cost")
+
+        assert tables.key_tree.ancestors_of(cost) == (
+            registry.id_of(GameId.POKEMON, "attacks[*]"),
+            registry.id_of(GameId.POKEMON, "attacks"),
+        )
 
 
 class TestGameChunksRefuses:
@@ -209,6 +274,8 @@ class TestGameChunksRefuses:
             ("chunk_key_ids", lambda t: t[:-1], "chunk_key_ids is"),
             ("masked_chunk_ids", lambda t: t.long(), "masked_chunk_ids is"),
             ("card_chunks", lambda t: t.to("meta"), "card_chunks is"),
+            ("card_roots", lambda t: t[:-1], "card_roots is"),
+            ("card_forest", lambda t: t[:-1], "card_forest is"),
         ],
     )
     def test_parts_that_disagree(
@@ -241,6 +308,7 @@ class TestChunkTablesRefuses:
                 tables.registry,
                 tables.frozen_stages,
                 {GameId.POKEMON: tables.chunks_of(GameId.MTG)},
+                tables.key_tree,
             )
 
     def test_another_width(self, tmp_path: Path) -> None:
@@ -253,7 +321,7 @@ class TestChunkTablesRefuses:
         )
 
         with pytest.raises(ValueError, match="width"):
-            ChunkTables(tables.registry, wider, tables.games)
+            ChunkTables(tables.registry, wider, tables.games, tables.key_tree)
 
     def test_two_chunkers(self, tmp_path: Path) -> None:
         field = game_files(tmp_path / "f", GameId.MTG, MTG_CARDS, ChunkerKind.FIELD)
@@ -283,4 +351,6 @@ class TestChunkTablesRefuses:
         }
 
         with pytest.raises(ValueError, match="2 devices"):
-            ChunkTables(registry, encoder.fingerprint, games)
+            ChunkTables(
+                registry, encoder.fingerprint, games, key_tree_of(snapshots, registry)
+            )
