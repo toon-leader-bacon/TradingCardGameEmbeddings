@@ -95,7 +95,8 @@ class _OpenPhase:
     dojo_names). candidates: the diet dojos neither SATURATED nor
     quarantined, phase order.
     held_out: the plan's. drawn: per diet dojo, TRAIN examples drawn this
-    phase.
+    phase. pending: a window the policy decided that is not entered yet
+    (the policy's bookkeeping already counts it as entered), or None.
     """
 
     policy: StagingPolicy
@@ -104,6 +105,7 @@ class _OpenPhase:
     candidates: tuple[str, ...]
     held_out: frozenset[str]
     drawn: dict[str, int]
+    pending: TrainingWindow | None = None
 
 
 class StageManager:
@@ -225,17 +227,20 @@ class StageManager:
 
         Inputs: dojo (a trained dojo of the current window), examples
             (>= 0, the order's CardOrder.examples).
-        Output: the new TrainingWindow, already entered, or None when the
-            window stays.
-        Side effects: the drawn count; may move units.
-        Exceptions: RuntimeError if no phase is open; ValueError if dojo
-            is not in the phase's diet or examples < 0;
-            torch.OutOfMemoryError from a move.
+        Output: the new TrainingWindow the policy decided, not yet
+            entered (the caller passes it to enter_training), or None when
+            the window stays.
+        Side effects: the drawn count; the decision waiting. No unit moves.
+        Exceptions: RuntimeError if no phase is open or a decided window
+            is not entered yet; ValueError if dojo is not in the phase's
+            diet or examples < 0.
 
         Example:
-            >>> stage.record_step("decks.mtg", 1024)
+            >>> window = stage.record_step("decks.mtg", 1024)
+            >>> if window is not None:
+            ...     stage.enter_training(window)
         """
-        state = self._open()
+        state = self._undecided()
         if dojo not in state.drawn:
             raise ValueError(f"{dojo!r} is not in the phase's diet {list(state.diet)}")
         if examples < 0:
@@ -248,20 +253,53 @@ class StageManager:
         consult the policy.
 
         Inputs: candidates (a subset of the phase's diet).
-        Output: as record_step.
-        Side effects: the candidates; may move units.
-        Exceptions: RuntimeError if no phase is open; ValueError for a
-            candidate outside the diet; torch.OutOfMemoryError.
+        Output: as record_step (decided, not entered).
+        Side effects: the candidates; the decision waiting. No unit moves.
+        Exceptions: RuntimeError if no phase is open or a decided window
+            is not entered yet; ValueError for a candidate outside the
+            diet.
 
         Example:
-            >>> stage.set_candidates(frozenset({"decks.mtg"}))
+            >>> window = stage.set_candidates(frozenset({"decks.mtg"}))
+            >>> if window is not None:
+            ...     stage.enter_training(window)
         """
-        state = self._open()
+        state = self._undecided()
         outside = sorted(candidates - set(state.diet))
         if outside:
             raise ValueError(f"candidates {outside} are not in the phase's diet")
         state.candidates = tuple(name for name in state.diet if name in candidates)
         return self._consulted(state)
+
+    def enter_training(self, window: TrainingWindow) -> None:
+        """Enter a training window record_step or set_candidates decided:
+        move its units, make it the training window in force, and stage
+        the policy's upcoming window ahead.
+
+        Deciding and entering are apart so a caller can quiesce whatever
+        reads the resident ids (the step planner's runway) in between.
+
+        Inputs: window (the decision waiting to be entered).
+        Output: none.
+        Side effects: moves units; once the move succeeded, the training
+            window in force and no decision waiting; stages ahead.
+        Exceptions: RuntimeError if no phase is open or window is not the
+            decision waiting; as enter (ValueError, torch.OutOfMemoryError):
+            the window in force and the waiting decision are then
+            unchanged, so entering it again is legal.
+
+        Example:
+            >>> stage.enter_training(window)
+        """
+        state = self._open()
+        if window != state.pending:
+            raise RuntimeError(
+                "enter_training takes the window record_step or set_candidates "
+                f"decided ({state.pending}), got {window}"
+            )
+        self.enter(window)
+        state.current, state.pending = window, None
+        self._stage_upcoming(state)
 
     def validation_subset_of(self, dojo: str) -> ExampleSlice | None:
         """dojo's fixed scoring subset, resident beside training: the first
@@ -344,9 +382,9 @@ class StageManager:
         The resident set follows each dojo's and table's move as it
         completes, so after a raise it still says where every unit is;
         since move_to is idempotent, entering any window again redoes only
-        what is left. A raise inside open_phase, record_step or
-        set_candidates leaves the phase's policy ahead of its window: the
-        trainer lets it end the run.
+        what is left. A raise inside open_phase or enter_training leaves
+        the phase's policy ahead of its window: the trainer lets it end
+        the run.
         """
         needed = self._units.units_of(window)
         loading = needed - self._resident
@@ -475,27 +513,50 @@ class StageManager:
         return self._open().current
 
     def _open(self) -> _OpenPhase:
-        """The open phase. Private helper - consumers are record_step,
-        set_candidates and training_window. Inputs: none. Output: _OpenPhase.
+        """The open phase. Private helper - consumers are _undecided,
+        enter_training and training_window. Inputs: none. Output:
+        _OpenPhase.
         Side effects: none. Exceptions: RuntimeError before open_phase."""
         if self._phase is None:
             raise RuntimeError("no phase is open: call open_phase first")
         return self._phase
 
-    def _consulted(self, state: _OpenPhase) -> TrainingWindow | None:
-        """Ask state's policy for the next window; enter a new one.
+    def _undecided(self) -> _OpenPhase:
+        """The open phase, refused while a decision waits to be entered
+        (checked before record_step or set_candidates change anything).
 
         Private helper - consumers are record_step and set_candidates.
-        Inputs: state. Output: the new window (entered) or None.
-        Side effects: may move units; state.current.
-        Exceptions: torch.OutOfMemoryError from a move.
+        Inputs: none. Output: _OpenPhase.
+        Side effects: none.
+        Exceptions: RuntimeError before open_phase or while a decided
+            window is not entered.
+        """
+        result = self._open()
+        if result.pending is not None:
+            raise RuntimeError(
+                f"window {result.pending} was decided but not entered: "
+                "call enter_training first"
+            )
+        return result
+
+    def _consulted(self, state: _OpenPhase) -> TrainingWindow | None:
+        """Ask state's policy for the next window: a new one (kept as
+        state.pending, to be entered), or None.
+
+        The policy updates its own bookkeeping as it decides (as if the
+        window were entered), so it is never asked again while a decision
+        waits.
+
+        Private helper - consumers are record_step and set_candidates.
+        Inputs: state (no decision waiting: see _undecided). Output: the
+            new window (not entered) or None.
+        Side effects: state.pending; the policy's own bookkeeping.
+        Exceptions: none.
         """
         result = state.policy.next_window(self._view_of(state))
         if result is None or result == state.current:
             return None
-        self.enter(result)
-        state.current = result
-        self._stage_upcoming(state)
+        state.pending = result
         return result
 
     def _stage_upcoming(self, state: _OpenPhase) -> None:
@@ -505,7 +566,7 @@ class StageManager:
         A guess that raises (a ValueError from the copied policy) stages
         nothing: it is logged, never the run's end.
 
-        Private helper - consumers are open_phase and _consulted.
+        Private helper - consumers are open_phase and enter_training.
         Inputs: state (its current window entered). Output: none.
         Side effects: as stage_ahead; may log. Exceptions: as stage_ahead.
         """
@@ -576,7 +637,7 @@ class StageManager:
     def _view_of(self, state: _OpenPhase) -> StagingView:
         """The view of a consultation within state's phase.
 
-        Private helper - single caller is _consulted.
+        Private helper - consumers are _consulted and _stage_upcoming.
         Inputs: state. Output: StagingView (drawn a read-only proxy of the
             live counts: a policy cannot write them).
         Side effects: none. Exceptions: none.

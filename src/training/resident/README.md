@@ -181,7 +181,13 @@ round loop.
   fresh policy and enters its first window; `record_step(dojo,
   examples)` after every step and `set_candidates(candidates)` at round
   end (the diet dojos neither SATURATED nor quarantined) consult it and
-  return a new window, already entered, or None. `training_window` is
+  return the new window it decided, not yet entered, or None;
+  `enter_training(window)` enters that decision (moves its units, makes
+  it the window in force, stages the upcoming one). Deciding and
+  entering are apart so the step planner's runway can be quiesced in
+  between; the policy is not consulted again while a decision waits
+  (its own bookkeeping already counts it entered), and only the decided
+  window may be entered. `training_window` is
   the window in force (kept only here). `validation_subset_of(dojo)`.
   `sweep_windows(ranges)` covers each dojo's ranges of its VALIDATION
   order: each range cut, in order, into the longest slices that fit

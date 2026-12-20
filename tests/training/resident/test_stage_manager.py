@@ -313,6 +313,8 @@ class TestRotatingPhase:
 
         assert stage.record_step("a", 9) is None
         window = stage.record_step("a", 1)
+        assert window is not None
+        stage.enter_training(window)
 
         assert window == _training("b")
         assert stage.training_window == window
@@ -329,6 +331,68 @@ class TestRotatingPhase:
         stage = self._rotating()
         stage.open_phase(_phase("a", "b"), frozenset())
         assert stage.set_candidates(frozenset({"b"})) == _training("b")
+
+    def test_a_decided_window_moves_nothing_until_entered(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        MOVES.clear()
+
+        window = stage.record_step("a", 10)
+
+        assert window == _training("b")
+        assert MOVES == []
+        assert stage.training_window == _training("a")
+
+    def test_the_policy_is_not_asked_again_while_a_decision_waits(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        stage.record_step("a", 10)
+
+        with pytest.raises(RuntimeError, match="not entered"):
+            stage.record_step("b", 1)
+        with pytest.raises(RuntimeError, match="not entered"):
+            stage.set_candidates(frozenset({"b"}))
+
+        # A refused call changed nothing: b still needs all 10 examples
+        stage.enter_training(_training("b"))
+        assert stage.record_step("b", 9) is None
+        assert stage.record_step("b", 1) == _training("a")
+
+    def test_a_new_phase_drops_a_waiting_decision(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        stage.record_step("a", 10)  # decides b, never entered
+
+        stage.open_phase(_phase("a", "b"), frozenset())
+
+        assert stage.record_step("a", 1) is None
+        assert stage.set_candidates(frozenset({"a", "b"})) is None
+
+    @pytest.mark.parametrize("decided", [False, True])
+    def test_only_the_decided_window_is_entered(self, decided: bool) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        if decided:
+            stage.record_step("a", 10)  # decides b
+
+        with pytest.raises(RuntimeError, match="enter_training takes"):
+            stage.enter_training(_training("a"))
+
+    def test_a_failed_enter_keeps_the_decision_for_a_retry(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        window = stage.record_step("a", 10)
+        assert window is not None
+        FAILING.add("b")
+
+        with pytest.raises(torch.OutOfMemoryError):
+            stage.enter_training(window)
+        assert stage.training_window == _training("a")
+
+        FAILING.clear()
+        stage.enter_training(window)
+        assert stage.training_window == window
+        assert stage.record_step("b", 1) is None
 
     def test_each_phase_starts_a_fresh_policy(self) -> None:
         stage = self._rotating()
@@ -366,6 +430,7 @@ class TestSlices:
         MOVES.clear()
 
         assert stage.record_step("b", 5) == self._sliced("b", 5, 10)
+        stage.enter_training(self._sliced("b", 5, 10))
 
         train = frozenset({DojoPart.TRAIN_TABLES})
         assert MOVES == [
@@ -720,6 +785,7 @@ class TestStageAhead:
         stage.open_phase(_phase("a", "b"), frozenset())
 
         assert stage.record_step("a", 10) == _training("b")
+        stage.enter_training(_training("b"))
 
         kind, size, _ = stream.batches[-1]
         assert (kind, size) == (TransferKind.BOUNDARY, 2000)

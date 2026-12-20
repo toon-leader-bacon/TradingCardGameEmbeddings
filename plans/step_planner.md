@@ -79,10 +79,10 @@ planner decides what one step holds.
   suite) and the final check compose device-row `CardSegment`s with no
   mods.
 - `StageManager.record_step(dojo, examples)` and `set_candidates(...)`
-  decide a window and enter it in the same call; `_consulted` then
-  updates the current training window (`training_window`, "the one
-  place it is kept") and stages the upcoming one; `open_phase` decides
-  and enters the phase's first window; `RoundValidation` calls
+  return the window they decide without entering it, and
+  `enter_training(window)` enters that decision (built, build step 1;
+  `src/training/resident/README.md`); `open_phase` decides and enters
+  the phase's first window; `RoundValidation` calls
   `enter(validation_window)` per sweep cut, then
   `enter(stage.training_window)` (`stage_manager.py`,
   `round_validation.py`). `enter` moves slices; `move_to` changes a
@@ -723,13 +723,11 @@ training window it enters (including the one `open_phase` enters). Validation sw
 flushed and do not count.
 
 Moving slices while the planner draws would hand it torn resident ids,
-so deciding a training window is split from entering it (a StageManager
-contract change): `record_step` and `set_candidates` return the
-`TrainingWindow` they decided without entering it; a new
-`enter_training(window)` enters it, updates the current training window
-and stages the upcoming one (what `_consulted` does after `enter`
-today). `enter` stays for validation sweeps. `open_phase` keeps
-deciding and entering in one call (the runway is idle at phase start).
+so deciding a training window is split from entering it (built: build
+step 1, `record_step` / `set_candidates` then `enter_training`; the
+policy is not consulted again while a decision waits). `enter` stays
+for validation sweeps; `open_phase` decides and enters in one call (the
+runway is idle at phase start).
 
 On a decided window the training thread:
 
@@ -968,8 +966,8 @@ Build these only if the runway's "planner starved" numbers show a need:
 
 ## Build order
 
-1. StageManager decide/enter split (`enter_training`;
-   behaviour-preserving on its own).
+1. StageManager decide/enter split. Built (2026-12-20,
+   `src/training/resident/README.md`).
 2. **The one path**, synchronous with the inline runway: run-wide
    chunk ids ("Run-wide chunk ids"; one run-wide
    table and host `ForestShapes`, built here rather than adapted into

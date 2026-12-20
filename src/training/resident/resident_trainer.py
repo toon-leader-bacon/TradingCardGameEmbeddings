@@ -433,6 +433,7 @@ class ResidentTrainer:
             # A new window ends this schedule; the caller draws the rest
             window = stage.record_step(name, examples)
             if window is not None:
+                stage.enter_training(window)
                 self._record_window(state, window)
                 break
         return taken
@@ -662,7 +663,7 @@ class ResidentTrainer:
 
     def _send_candidates(self, state: _PhaseState) -> None:
         """Give the StageManager the diet dojos neither SATURATED nor
-        quarantined; log a window it enters for them (the next round's
+        quarantined; enter and log a window it decides for them (the next round's
         _train_round records it as that round's first).
 
         Private helper - single caller is _run_phase.
@@ -675,6 +676,7 @@ class ResidentTrainer:
         )
         window = self._parts.stage.set_candidates(candidates)
         if window is not None:
+            self._parts.stage.enter_training(window)
             self._log_window(state, window)
 
     def _reset_heads(
