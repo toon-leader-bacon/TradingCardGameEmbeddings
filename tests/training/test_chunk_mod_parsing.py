@@ -23,6 +23,11 @@ from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSpec,
     ShuffleChunks,
 )
+from src.data_refinement.card_chunking.frontier_depth import AllLeaves, Levels
+from src.schema.game_id import GameId
+from src.utils.chunk_mods.chunk_selections import FixedKeysSpec
+from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec
+from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
 from src.training.config_parsing.config_section import ConfigSection
 
@@ -76,6 +81,32 @@ class TestParse:
             BorrowSpec(source=BorrowSource.ANY_GAME),
         )
 
+    def test_expand_takes_a_depth_and_a_host_selection(self) -> None:
+        chains = _parsed(
+            {
+                "c": [
+                    {"kind": "expand", "select": {"kind": "rate", "rate": 0.3}},
+                    {
+                        "kind": "expand",
+                        "depth": 2,
+                        "select": {"kind": "fixed_keys", "keys": {"mtg": ["cost"]}},
+                    },
+                    {
+                        "kind": "expand",
+                        "select": {"kind": "count", "low": 1, "high": 2},
+                    },
+                ]
+            }
+        )
+
+        assert chains["c"] == (
+            ExpandFieldsSpec(RateSelection(0.3), AllLeaves()),
+            ExpandFieldsSpec(
+                FixedKeysSpec(FixedKeys.of({GameId.MTG: ["cost"]})), Levels(2)
+            ),
+            ExpandFieldsSpec(CountSelection(1, 2), AllLeaves()),
+        )
+
     def test_an_empty_section_has_no_chains(self) -> None:
         assert _parsed({}) == {}
 
@@ -104,6 +135,19 @@ class TestRefuse:
             (
                 {"kind": "mask", "select": {"kind": "count", "low": 2, "high": 1}},
                 "low <= high",
+            ),
+            ({"kind": "expand"}, r"select is required"),
+            (
+                {"kind": "expand", "select": {"kind": "deck_key_groups"}},
+                "cannot select deck key groups",
+            ),
+            (
+                {"kind": "expand", "depth": -2, "select": {"kind": "rate", "rate": 1}},
+                "a depth is -1",
+            ),
+            (
+                {"kind": "expand", "select": {"kind": "fixed_keys", "keys": {"x": []}}},
+                "x",
             ),
         ],
     )

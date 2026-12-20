@@ -68,6 +68,7 @@ from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
 from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.expand_fields import expansions_in
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 
@@ -393,7 +394,8 @@ def _require_built_fits(
     """Refuse a built dojo that is not its spec's (another name, another
     holdout than the run's) or whose TRAIN chains can add more chunks to a
     card than context.extra_slots (DojoChains.most_added_slots), since a
-    mod would then silently do less.
+    mod would then silently do less, or that holds an ExpandFields (the
+    device path cannot run one: refused here, before any data is read).
 
     Private helper - single caller is _built_dojos.
     Inputs: spec, dojo, context. Output: none. Side effects: none.
@@ -405,6 +407,13 @@ def _require_built_fits(
         raise ValueError(
             f"dojo {spec.name!r} was built under another holdout than the run's"
         )
+    for chain in dojo.chains().train.values():
+        if expansions_in(chain):
+            raise ValueError(
+                f"dojo {spec.name!r}: ExpandFields runs only through the step "
+                "planner, which the trainer does not run yet "
+                "(plans/step_planner.md, slice 2f)"
+            )
     added = dojo.chains().most_added_slots
     if added > context.extra_slots:
         raise ValueError(

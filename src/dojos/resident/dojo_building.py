@@ -38,6 +38,8 @@ from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_mods.expand_fields import expansions_in, with_skipped_keys
+from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.shared_suites import NO_SHARED_SUITES, SharedSuites
 from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
@@ -108,20 +110,32 @@ class DojoBuildContext:
             self.holdout,
         )
 
-    def dojo_chains(self, spec: "ResidentDojoSpec", task: StagedChain) -> DojoChains:
+    def dojo_chains(
+        self,
+        spec: "ResidentDojoSpec",
+        task: StagedChain,
+        masked_keys: FixedKeys | None = None,
+    ) -> DojoChains:
         """A dojo's chains: task on every split; on TRAIN, per game it
         reads, task then its augmentation chain (if it names one), and,
         when it takes them, that game's suite and the every-card suite,
         composed stage by stage; every chain at the dojo's base depth.
-        Whether the TRAIN chains fit extra_slots is checked at assembly
-        (DojoChains.most_added_slots).
+        A TRAIN chain's ExpandFields skips the task's fixed-key masked
+        keys (masked_keys), whose subtrees collapse to one masked chunk
+        anyway. Whether the TRAIN chains fit extra_slots is checked at
+        assembly (DojoChains.most_added_slots).
 
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and
-            staged, at FIELD_DEPTH).
+            staged, at FIELD_DEPTH), masked_keys (the keys task masks by
+            fixed keys, a masked-field dojo's; None for none).
         Output: DojoChains.
         Side effects: none.
-        Exceptions: ValueError as named_chain, or for a dojo at ROOT_DEPTH
+        Exceptions: ValueError as named_chain or FixedKeys.key_ids, for a
+            task holding an ExpandFields (task chains run on every split,
+            and validation and scoring read at the base depth), for a
+            TRAIN chain whose sources hold two (naming them), or for a
+            dojo at ROOT_DEPTH
             whose task or TRAIN chains hold a stage-1 or stage-2 mod: a
             whole card is one keyless pointer, so a mod that edits
             pointers (a masked field, a deck mask, a borrow, a drop)
@@ -146,7 +160,17 @@ class DojoBuildContext:
             self.shared_suites if spec.takes_shared_augmentations else NO_SHARED_SUITES
         )
         for game in spec.games:
+            sources = (
+                ("its task", task),
+                (f"augmentation {spec.augmentation!r}", own),
+                (f"the {game.value} suite", suites.game_suite(game)),
+                ("the every-card suite", suites.every_card),
+            )
+            _require_one_expansion(spec.name, sources)
             train = task.then(own).then(suites.game_suite(game)).then(suites.every_card)
+            if masked_keys is not None and game in masked_keys.games:
+                ids = masked_keys.key_ids(self.tables, game).tolist()
+                train = with_skipped_keys(train, frozenset(ids))
             result[game] = train.at_depth(spec.base_depth)
 
         # Validate: a whole card has no pointers of its own to edit
@@ -283,6 +307,34 @@ class ResidentDojoSpec(Protocol):
             >>> dojo = spec.built(context)
         """
         ...
+
+
+def _require_one_expansion(
+    dojo: str, sources: tuple[tuple[str, StagedChain], ...]
+) -> None:
+    """Raise when the chains composed into one TRAIN chain hold more than
+    one ExpandFields between them.
+
+    Private helper - single consumer is DojoBuildContext.dojo_chains.
+    Inputs: dojo (its name, for the message), sources ((name, chain) per
+        source, in composition order, the task first). Output: none.
+        Side effects: none.
+    Exceptions: ValueError naming the dojo and the sources holding one,
+        or the task holding any.
+    """
+    task_name, task = sources[0]
+    if expansions_in(task):
+        raise ValueError(
+            f"dojo {dojo!r}: {task_name} holds an ExpandFields; it belongs in "
+            "an augmentation chain (TRAIN only)"
+        )
+    counts = [(name, len(expansions_in(chain))) for name, chain in sources]
+    if sum(count for _, count in counts) > 1:
+        holders = ", ".join(name for name, count in counts if count)
+        raise ValueError(
+            f"dojo {dojo!r}: a chain holds at most one ExpandFields, but "
+            f"{holders} hold {sum(count for _, count in counts)}"
+        )
 
 
 def _require_vector_mods_only(dojo: str, chain: StagedChain) -> None:

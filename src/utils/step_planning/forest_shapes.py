@@ -156,6 +156,20 @@ class ForestShapes:
             raise ValueError(f"base depth {depth} is not one of the run's")
         return result.rows_of(cards)
 
+    def levels_to(self, depth: FrontierDepth) -> int:
+        """How many levels a frontier walk to depth takes in this forest:
+        min(count, D_max), or D_max for AllLeaves (past it nothing
+        changes).
+
+        Inputs: depth. Output: int >= 0. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> shapes.levels_to(AllLeaves()) == shapes.max_depth
+            True
+        """
+        return _levels_of(depth, self.max_depth)
+
     def frontier_sizes_of(self, ids: np.ndarray, depth: FrontierDepth) -> np.ndarray:
         """Each id's frontier size at depth (a table lookup; any depth past
         D_max reads every leaf).
@@ -273,8 +287,8 @@ def _levels_of(depth: FrontierDepth, max_depth: int) -> int:
     """How many levels a walk to depth takes, and so the frontier_sizes
     column it reads: min(count, max_depth), or max_depth for AllLeaves.
 
-    Private helper - consumers are frontiers_of and
-    ForestShapes.frontier_sizes_of. Inputs: depth, max_depth.
+    Private helper - consumers are frontiers_of,
+    ForestShapes.frontier_sizes_of and ForestShapes.levels_to. Inputs: depth, max_depth.
     Output: int >= 0. Side effects: none. Exceptions: none.
     """
     if isinstance(depth, AllLeaves):

@@ -160,7 +160,7 @@ class StepPlanner:
         # Every mod writes; each size checked against what it decided
         expected = _sizes_after(cards, decisions, expanded)[1:]
         for mod, mod_decisions, size in zip(chain.size_mods, decisions, expected):
-            result = mod.written(result, mod_decisions, expanded)
+            result = mod.written(result, mod_decisions, expanded, self._shapes)
             _require_size(result, size, mod)
         return result, int((~expanded).sum())
 

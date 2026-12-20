@@ -27,7 +27,10 @@ from src.schema.splits import Split
 from src.training.dojo_recipes.card_shelf import CardShelf
 from src.training.resident import run_assembly
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.chunk_selections import RateSelection
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec, expansions_in
+from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.shared_suites import SharedSuites
 from src.utils.step_planning.mod_stage import ModStage
@@ -49,6 +52,7 @@ from tests.utils.chunk_inputs.chunk_input_fakes import StageMod, two_games
 # The fake model's embedding width (metric heads read it)
 EMBEDDING_DIM = 8
 _MTG = frozenset({GameId.MTG})
+_EXPAND = ExpandFieldsSpec(RateSelection(0.5))
 
 
 def _with_suites(context: DojoBuildContext) -> DojoBuildContext:
@@ -98,6 +102,7 @@ def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
             "shuffled": (ShuffleChunks(),),
             "borrowing": (BorrowSpec(1, 2),),
             "unordered": (ShuffleChunks(), BorrowSpec(1, 2)),
+            "expanding": (_EXPAND,),
         },
         DeckTables(CardShelf(tmp_path / "splits"), snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
@@ -189,6 +194,37 @@ class TestDojoChains:
         assert taking.chain_for(GameId.MTG, Split.TEST).flat == ()
         assert off.chain_for(GameId.MTG, Split.TRAIN).flat == ()
 
+    def test_an_expansion_skips_the_tasks_masked_keys(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        keys = FixedKeys.of({GameId.MTG: ["rarity"]})
+
+        chains = context.dojo_chains(
+            _ChainSpec("expanding"), EMPTY_CHAIN, keys  # type: ignore[arg-type]
+        )
+
+        (expand,) = expansions_in(chains.chain_for(GameId.MTG, Split.TRAIN))
+        rarity = context.tables.registry.id_of(GameId.MTG, "rarity")
+        assert expand.skipped == frozenset({rarity})
+
+    def test_two_expansions_are_refused_naming_their_sources(
+        self, tmp_path: Path
+    ) -> None:
+        context = _context(tmp_path)
+        every = built_staged_chain((_EXPAND,), context.mod_context, "every")
+        context = dataclasses.replace(context, shared_suites=SharedSuites(every, {}))
+
+        with pytest.raises(
+            ValueError, match="'d'.*augmentation 'expanding', the every-card suite"
+        ):
+            _chains(context, _ChainSpec("expanding"))
+
+    def test_a_task_holding_an_expansion_is_refused(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        task = built_staged_chain((_EXPAND,), context.mod_context, "task")
+
+        with pytest.raises(ValueError, match="'d'.*its task holds an ExpandFields"):
+            context.dojo_chains(_ChainSpec(), task)  # type: ignore[arg-type]
+
     def test_a_game_suite_runs_on_its_own_game_only(self, tmp_path: Path) -> None:
         context = _with_suites(_context(tmp_path))
         both = frozenset({GameId.MTG, GameId.GUNDAM})
@@ -233,6 +269,15 @@ class TestBuiltDojos:
         dojo = FakeDojo("a", 4)
         dojo.dojo_chains = _chains(context, _ChainSpec("borrowing"))
         with pytest.raises(ValueError, match="add 2 chunks.*extra_slots is 1"):
+            run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
+
+    def test_a_train_chain_with_an_expansion_is_refused_before_the_planner(
+        self, tmp_path: Path
+    ) -> None:
+        context = _context(tmp_path)
+        dojo = FakeDojo("a", 4)
+        dojo.dojo_chains = _chains(context, _ChainSpec("expanding"))
+        with pytest.raises(ValueError, match="'a'.*only through the step planner"):
             run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
 
 

@@ -389,17 +389,11 @@ cut (the padded layout prices rows only); `packed_slots.md` moves the
 decisions before the cut, since its pricing needs sizes, and `written`
 then takes the kept prefix. Each mod's decisions hold the ids it will
 add, drawn when it decides (BorrowChunks' lent ids included), so a
-later mod sees them: AbsentKeyFill counts them as present. What is
-left for ExpandFields (slice 2c'):
-
-- It decides from its input cards' ids and the ids earlier mods add
-  (all known at its turn), and reports `expansion` per card (net slots,
-  `frontier_sizes[chunk, depth] - 1` per expanded id); its `written`
-  expands only where `expanded`. Whether it may also expand chunks an
-  earlier BorrowChunks lends is now a choice (their ids exist when it
-  decides); first version: no, it expands the card's own pointers only.
-- The refund check already expects `sizes - expansion x ~expanded`;
-  the width clamp is tested with a fake expanding mod.
+later mod sees them: AbsentKeyFill counts them as present.
+ExpandFields is built too (slice 2c', `src/utils/chunk_mods/README.md`):
+it opens only a card's own pointers (not ids an earlier mod lends), and
+its host selections (rate, count, exact fixed keys) are the first
+`HostSelection`s, which 2d extends.
 
 ## Stages 2 and 3 on the host
 
@@ -425,9 +419,11 @@ class HostPointerMod(Protocol):
                    generator: np.random.Generator) -> HostCardChunks: ...
 
 class HostSelection(Protocol):
-    """Which real slots (weight > 0) an edit touches, on the host: rate,
-    count, key groups (deck key groups included), fixed keys; key
-    selections widened to subtrees ("Subtree masking")."""
+    """Built (slice 2c', step_planning/host_selections.py; rate, count and
+    exact fixed keys in chunk_mods/planned_selections.py). 2d adds: real
+    slots only (weight > 0, once HostCardChunks has weights), key groups
+    (deck key groups included), and key selections widened to subtrees
+    ("Subtree masking")."""
     draws_randomly: bool
     def chosen(self, cards: HostCardChunks, shapes: ForestShapes,
                generator: np.random.Generator) -> np.ndarray: ...  # bool [total]
@@ -851,23 +847,20 @@ Each selection (rate, count, key groups including deck key groups,
 fixed keys, and subtree widening) exists once, in numpy, on the host;
 today's torch selections and pointer mods are deleted with the old
 path, so no mod has two implementations at merge. `ExpandFields` has
-only a host form: it lives in `src/utils/chunk_mods/`, is a `SizeMod`
-(so `planned_chains_of` takes it like the others) and the old device
-path refuses a chain that holds it. `added_slots` and `CardAssembler.extra_slots` are
+only a host form (built, slice 2c'). `added_slots` and `CardAssembler.extra_slots` are
 replaced by the step's width limit (`W_max`), and then by the step-wide
 slot budget alone (`packed_slots.md` removes `W_max`).
 
-**ExpandFields in composition.** An augmentation's expansion runs
-before a task's mask (stage 1 before stage 2), and subtree masking keeps
-the mask correct at whatever depth the expansion left.
-`DojoBuildContext.dojo_chains` refuses two ExpandFields across all
-sources (a dojo's own augmentation and a shared suite included, named in
-the error), and it replaces the chain's ExpandFields with a new one that holds the composed chain's
-fixed-key masked keys (`ExpandFields.skipping(keys) -> ExpandFields`,
-a new value; mods never mutate). So `SizeMod.planned(tables)` takes
-the run's tables only: the ExpandFields in a composed chain already
-knows the keys it skips. The run's chain table holds composed chains, one per (dojo,
-segment game, split).
+**ExpandFields in composition.** Built (slice 2c',
+`src/dojos/resident/README.md`): one per composed chain, none in a
+task, skipping the task's fixed-key masked keys, which `dojo_chains`
+takes from the dojo (`masked_keys`): only a masked-field dojo's task
+holds a fixed-key mask, and once built a fixed-key and a deck-group
+selection look alike. At 2h, when `StagedChain` holds host forms,
+`PlannedKeySelection` is distinguishable and inspecting the composed
+chain may replace the parameter. What 2d adds: subtree masking keeps
+the mask correct at whatever depth the expansion left. The run's chain
+table holds composed chains, one per (dojo, segment game, split).
 
 ### Subtree masking
 
@@ -918,20 +911,10 @@ Placement: ExpandFields and compacting or removing chunks (future) are
 stage 1; a vector-level mask (future) is stage 3.
 
 
-- **ExpandFields (new).** Selects ids (rate, count or fixed keys) and
-  replaces each selected id by its frontier ids `depth` levels down
-  (`depth` a `FrontierDepth`: a number, or -1 for every leaf). It never expands inside a key the
-  composed chain's fixed-key masks select (that subtree collapses to
-  one chunk anyway, so expanding it only spends width on hidden text);
-  expanding the masked key's ancestors is allowed, which is how a deep
-  masked key gets its own slot. ExpandFields sits in augmentation
-  chains only, so TRAIN steps are expanded while validation and scoring
-  read at the dojo's base depth. Only fixed-key masks are skipped:
-  a rate- or count-selected mask is decided after stage 1 (in stage 2),
-  so the expansion cannot know its choice. Its own selection is rate, count or
-  fixed keys; deck key groups are refused (no use for expanding the
-  deck-defining field, which the game suites mask). A composed chain holds at most one
-  ExpandFields (`DojoBuildContext.dojo_chains` refuses two).
+- **ExpandFields.** Built (slice 2c'). A future stage-1 mod that
+  compacts or removes chunks breaks `ModDecisions.opened`'s premise
+  (stage-1 mods only append, so own positions hold): it must run after
+  ExpandFields or carry its own remapping.
 - **AbsentKeyFill.** A key counts as present when the key or any of its
   descendant keys is on the card, so a field expanded into children is
   not filled again. It and the key registry assume one chunk per key per
@@ -995,11 +978,11 @@ Build these only if the runway's "planner starved" numbers show a need:
      from `chunk_inputs` to `chunk_mods`, `ModStage` to `step_planning`.
      Acceptance as built: AbsentKeyFill planned equals assembled (field
      run); BorrowChunks' mean lent count matches the device form's.
-   - 2c'. ExpandFields (new): spec and config parsing (rate, count or
-     fixed keys; deck key groups refused), `skipping(keys)`,
-     `DojoBuildContext.dojo_chains` refusing two and filling in the
-     fixed-key masked keys, its host form ("Stage 1 on the host",
-     "Stage-1 mods in a tree run"); base depth -1 acceptance.
+   - 2c'. ExpandFields. Built (`src/utils/chunk_mods/README.md`). As
+     built: its walk stops at skipped keys; the device path and run
+     assembly refuse it until the trainer runs the planner (2f);
+     acceptance: every field expanded to depth k equals base depth
+     k + 1 (all leaves: base depth -1) slot for slot.
    - 2d. Stage 2 and the stage-3 selections on the host (rate, count,
      key groups, fixed keys, subtree widening; MaskEdit, DropEdit,
      ShuffleChunks), the vector mod table. `HostPointerMod` and

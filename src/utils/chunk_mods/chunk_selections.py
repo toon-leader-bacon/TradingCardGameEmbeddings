@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Mapping, Protocol
 
+import numpy as np
 import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
@@ -25,6 +26,12 @@ from src.utils.chunk_mods.chunk_mod_building import (
 )
 from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.utils.chunk_mods.fixed_keys import FixedKeys
+from src.utils.chunk_mods.planned_selections import (
+    PlannedCountSelection,
+    PlannedKeySelection,
+    PlannedRateSelection,
+)
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 # How far a game's group chances may sum from 1 (they are fractions of
 # integer weights)
@@ -86,6 +93,15 @@ class RateSelection(BuiltAsIs):
         draws = torch.rand(weights.shape, generator=generator, device=weights.device)
         return (draws < self.rate) & (weights > 0)
 
+    def planned(self, tables: ChunkTables) -> PlannedRateSelection:
+        """As PlannedSelectionSpec.planned.
+
+        Example:
+            >>> RateSelection(0.5).planned(tables)
+            PlannedRateSelection(rate=0.5)
+        """
+        return PlannedRateSelection(self.rate)
+
 
 @dataclass(frozen=True)
 class CountSelection(BuiltAsIs):
@@ -125,6 +141,15 @@ class CountSelection(BuiltAsIs):
             batch.card_count, self.low, self.high, generator, real.device
         )
         return real & (ranks < counts.unsqueeze(1))
+
+    def planned(self, tables: ChunkTables) -> PlannedCountSelection:
+        """As PlannedSelectionSpec.planned.
+
+        Example:
+            >>> CountSelection(1, 2).planned(tables)
+            PlannedCountSelection(low=1, high=2)
+        """
+        return PlannedCountSelection(self.low, self.high)
 
 
 @dataclass(frozen=True)
@@ -333,6 +358,22 @@ class FixedKeysSpec:
             cumulative = torch.ones(1, dtype=torch.float32, device=tables.device)
             result[game] = GameKeyGroups(cumulative, members)
         return KeyGroupSelection(MappingProxyType(result))
+
+    def planned(self, tables: ChunkTables) -> PlannedKeySelection:
+        """As PlannedSelectionSpec.planned: per run game it names, its
+        keys' registry ids as a mask (FixedKeys.key_ids: strict).
+
+        Exceptions: ValueError as FixedKeys.key_ids.
+
+        Example:
+            >>> FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})).planned(tables)
+        """
+        result: dict[GameId, np.ndarray] = {}
+        for game in self.keys.games & set(tables.games):
+            keys = np.zeros(len(tables.registry), dtype=bool)
+            keys[self.keys.key_ids(tables, game).cpu().numpy()] = True
+            result[game] = keys
+        return PlannedKeySelection(MappingProxyType(result))
 
 
 def _random_ranks(real: torch.Tensor, generator: torch.Generator) -> torch.Tensor:

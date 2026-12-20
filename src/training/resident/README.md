@@ -395,7 +395,9 @@ games, decks, labels, selection)`, None when absent), and so is
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec, built under another holdout, or
-  whose TRAIN chain can add more chunks than `extra_slots`, builds the
+  whose TRAIN chain can add more chunks than `extra_slots` or holds an
+  `ExpandFields` (it runs only through the step planner, which the
+  trainer does not run yet), builds the
   round scorers (with `scoring:`, each scored game's set from its main
   deck box, when it has one, and label parquets, moved to the device
   once; and the option novelty baselines whenever a metric dojo picks

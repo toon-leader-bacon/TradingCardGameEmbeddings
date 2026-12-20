@@ -210,11 +210,17 @@ class _Expanding:
         generator: np.random.Generator,
     ) -> ModDecisions:
         return ModDecisions(
-            CsrIds.empty(cards.card_count), np.array(self.widths, dtype=np.int64)
+            CsrIds.empty(cards.card_count),
+            np.array(self.widths, dtype=np.int64),
+            CsrIds.empty(cards.card_count),
         )
 
     def written(
-        self, cards: HostCardChunks, decisions: ModDecisions, expanded: np.ndarray
+        self,
+        cards: HostCardChunks,
+        decisions: ModDecisions,
+        expanded: np.ndarray,
+        shapes: ForestShapes,
     ) -> HostCardChunks:
         counts = decisions.expansion * expanded + (0 if self.honest else 1)
         firsts = cards.pointers.ids[cards.pointers.offsets[:-1]]

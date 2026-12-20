@@ -110,14 +110,19 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     gives a teacher neighbour dojo the views of a named run teacher.
     `shared_suites` are the run's game and every-card suites
     (`../../utils/chunk_mods/shared_suites.py`, built by run
-    assembly). `dojo_chains(spec, task)` builds a dojo's `DojoChains`:
+    assembly). `dojo_chains(spec, task, masked_keys=None)` builds a
+    dojo's `DojoChains`:
     per game the spec reads, the task chain then, stage by stage, its
     named augmentation chain (if any) and, when the spec
     `takes_shared_augmentations`, that game's suite and the every-card
     suite (so an augmentation's borrowing, stage 1, runs before a
     task's mask, stage 2), every chain at the spec's `base_depth`; a
     dojo at depth 0 (whole cards) may run vector mods only, since a
-    whole card has no field pointers to edit;
+    whole card has no field pointers to edit. A TRAIN chain holds at
+    most one `ExpandFields` across its sources (the error names them)
+    and a task none (task chains run on every split); its
+    `ExpandFields` skips `masked_keys`, the task's fixed-key masked
+    keys (a masked-field dojo's, passed by `MetricDojoSpec`);
     `named_chain(dojo, name)` builds one named chain (an augmentation,
     or a self-pair dojo's variants); `built_chain(dojo, specs)` builds a
     dojo's own specs (a metric dojo's masked fields). Every chain is a

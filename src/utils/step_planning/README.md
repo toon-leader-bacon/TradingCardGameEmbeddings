@@ -33,7 +33,8 @@ protocols here (`tests/utils/test_layering.py`).
   1]`: `[c, k]` the size of c's frontier at depth k, 1 for a leaf;
   `max_depth` is `D_max`), `chunk_key_ids`, `card_pointers` (each base
   depth the run uses -> every card's pointers there) and `pad_id`.
-  `pointers_at(depth, cards)`, `frontier_sizes_of(ids, depth)`,
+  `pointers_at(depth, cards)`, `levels_to(depth)` (a walk's level
+  count), `frontier_sizes_of(ids, depth)`,
   `frontiers_of(ids, depth)`. A node's frontier at depth k is the nodes
   k levels below it plus any leaf reached sooner, in slot order (left to
   right, a node's place taken by its children); `D_max` is the first depth
@@ -84,10 +85,18 @@ protocols here (`tests/utils/test_layering.py`).
   ModDecisions` draws its choices for every kept card, seeing the
   chain's earlier decisions; `written(cards, decisions, expanded)`
   applies them; `depths_read` and `max_added(game)` feed the assembly
-  check. `ModDecisions(added, expansion)`: the ids the mod will add per
-  card (known when it decides, so later mods see them) and the net
-  slots its expansions add (ExpandFields only). The forms:
-  `../chunk_mods/` (`planned_slot_mods.py`).
+  check. `ModDecisions(added, expansion, opened)`: the ids the mod will add per
+  card (known when it decides, so later mods see them), the net
+  slots its expansions add and `opened`, the positions among each
+  card's own pointers it expands (ExpandFields only; positions hold
+  because every stage-1 mod only appends; `adding(added)`,
+  `opening(opened, expansion)`). `written` also takes the shapes (an
+  expansion writes frontiers). The forms:
+  `../chunk_mods/` (`planned_slot_mods.py`, `expand_fields.py`).
+- `host_selections.py`: `HostSelection`, which slots of a segment's
+  cards a host form touches (`chosen(cards, shapes, generator)` -> bool
+  per slot; `draws_randomly`). The forms: `../chunk_mods/
+  planned_selections.py`.
 - `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
   `VECTOR` (3), ordered: every mod's stage, and part of each stage
   generator's seed.

@@ -98,7 +98,11 @@ class PlannedBorrow:
         return ModDecisions.adding(slots.kept(lent >= 0))
 
     def written(
-        self, cards: HostCardChunks, decisions: ModDecisions, expanded: np.ndarray
+        self,
+        cards: HostCardChunks,
+        decisions: ModDecisions,
+        expanded: np.ndarray,
+        shapes: ForestShapes,
     ) -> HostCardChunks:
         """As PlannedMod.written: the lent ids after each card's own."""
         return cards.with_added(decisions.added)
@@ -191,7 +195,11 @@ class PlannedAbsentKeyFill:
         return ModDecisions.adding(added)
 
     def written(
-        self, cards: HostCardChunks, decisions: ModDecisions, expanded: np.ndarray
+        self,
+        cards: HostCardChunks,
+        decisions: ModDecisions,
+        expanded: np.ndarray,
+        shapes: ForestShapes,
     ) -> HostCardChunks:
         """As PlannedMod.written: the masked chunks after each card's own."""
         return cards.with_added(decisions.added)

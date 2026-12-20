@@ -121,8 +121,32 @@ import it.
   gets its masked chunk, in key order; a key counts as present when it or
   a descendant key is among the card's ids or the ids earlier mods add).
   Distributions match the device forms, not draws.
+- `planned_selections.py`: the selections' host forms (`HostSelection`):
+  `PlannedRateSelection(rate)`, `PlannedCountSelection(low, high)`
+  (per card a count uniform in `[low, high]`, then that many of its
+  slots at random) and `PlannedKeySelection(keys)` (per game a registry
+  mask, exact keys: no subtree widening). `RateSelection`,
+  `CountSelection` and `FixedKeysSpec` build them with `planned(tables)`
+  (`PlannedSelectionSpec`); deck key groups and widening come with stage
+  2. Distributions match the device selections, not draws.
+- `expand_fields.py`: `ExpandFieldsSpec(selection, depth=AllLeaves())`
+  (config `kind: expand`; its selection one with a host form) ->
+  `ExpandFields(selection, depth, skipped)`, stage 1, host only: the
+  device assembler cannot open a pointer, so `applied_to` refuses and
+  run assembly refuses a dojo whose TRAIN chain holds one.
+  `skipping(key_ids)` adds keys it never opens; `planned(tables)` ->
+  `PlannedExpandFields`, the skipped keys widened to their subtrees.
+  Its host form chooses among each card's own pointers that can open (not
+  a leaf, key not skipped; ids earlier mods add are never opened) and
+  replaces each by its frontier at depth, a chunk of a skipped key
+  standing as a leaf, so a masked subtree stays one pointer while its
+  ancestors open around it. A one-child pointer opens too (a finer chunk
+  at no width). `expansions_in(chain)` and `with_skipped_keys(chain,
+  ids)` are what `DojoBuildContext.dojo_chains` composes with. Expanding
+  every field of a base-depth-1 card to depth k gives the card at base
+  depth k + 1 slot for slot (all leaves: base depth -1).
 - `chain_planning.py`: `SizeMod`, a device mod with `planned(tables) ->
-  PlannedMod` (`BorrowChunks`, `AbsentKeyFill`), and
+  PlannedMod` (`BorrowChunks`, `AbsentKeyFill`, `ExpandFields`), and
   `planned_chains_of(chains, tables)`, the run's chain table as the
   planner's `PlannedChain`s, indexed alike; refuses stage-2 and stage-3
   mods until their host forms land.

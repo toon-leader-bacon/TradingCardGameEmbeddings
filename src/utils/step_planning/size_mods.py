@@ -31,14 +31,25 @@ class ModDecisions:
         presence). Empty rows for absent cards.
     expansion: int64 [cards]: slots this mod's expansions add net
         (ExpandFields; 0 for every other mod), refused by the width clamp.
+    opened: CsrIds, one row per card: the positions, among the card's
+        pointers before stage 1, of the ids this mod expands (empty rows
+        for every mod but ExpandFields). Stage-1 mods only add after a
+        card's own ids, so the positions hold through earlier writes.
     """
 
     added: CsrIds
     expansion: np.ndarray
+    opened: CsrIds
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
-        Exceptions: ValueError if expansion is not int64 [added rows]."""
+        Exceptions: ValueError if expansion is not int64 [added rows] or
+            opened has another row count."""
+        if self.opened.row_count != self.added.row_count:
+            raise ValueError(
+                f"opened has {self.opened.row_count} rows for "
+                f"{self.added.row_count} cards"
+            )
         if self.expansion.dtype != np.int64 or self.expansion.shape != (
             self.added.row_count,
         ):
@@ -57,7 +68,20 @@ class ModDecisions:
         Example:
             >>> ModDecisions.adding(CsrIds.of_lengths(counts, ids))
         """
-        return cls(added, np.zeros(added.row_count, dtype=np.int64))
+        rows = added.row_count
+        return cls(added, np.zeros(rows, dtype=np.int64), CsrIds.empty(rows))
+
+    @classmethod
+    def opening(cls, opened: CsrIds, expansion: np.ndarray) -> "ModDecisions":
+        """Decisions that only expand ids (no additions).
+
+        Inputs: opened, expansion (as the fields). Output: ModDecisions.
+        Side effects: none. Exceptions: as the constructor.
+
+        Example:
+            >>> ModDecisions.opening(opened, expansion)
+        """
+        return cls(CsrIds.empty(opened.row_count), expansion, opened)
 
 
 class PlannedMod(Protocol):
@@ -100,13 +124,18 @@ class PlannedMod(Protocol):
         ...
 
     def written(
-        self, cards: HostCardChunks, decisions: ModDecisions, expanded: np.ndarray
+        self,
+        cards: HostCardChunks,
+        decisions: ModDecisions,
+        expanded: np.ndarray,
+        shapes: ForestShapes,
     ) -> HostCardChunks:
         """cards (the previous mod's written output) with decisions
         applied: added ids after each card's own, expansions only where
         expanded (bool [cards], the cards the clamp spared).
 
-        Inputs: cards, decisions (this mod's, from decided), expanded.
+        Inputs: cards, decisions (this mod's, from decided), expanded,
+            shapes (the frontiers an expansion writes).
         Output: HostCardChunks (a new value).
         Side effects: none. Exceptions: none.
         """
