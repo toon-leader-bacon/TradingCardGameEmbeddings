@@ -44,6 +44,24 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   `ValueError`). `chain_for(game, split)` (a game the dojo does not
   read is a `ValueError` naming the games it does) and
   `most_added_slots` (the widest TRAIN chain).
+- `planned_dojo.py`: the planned dojo contract, a dojo the step
+  planner (`../../utils/step_planning/`) lays out. `PlannedDojo[TaskT,
+  DraftT]` (runtime checkable): `drafter(chains, seed)` (its host half
+  over `ChainIndices`, its chain-table entry per (game, split), and the
+  run's seed), `drafter_view()` (`DrafterView`: per split the resident
+  example ids, None when not a slice), `device_task(draft)` (the host
+  task data on the device under the residency now) and
+  `task_loss(embeddings, task)` (one embedding per bay row, padding
+  included). `StepDrafter[DrawT, DraftT]`, host data only:
+  `bounds`, `min_rows_per_example` (the planner peeks `B_max //` it),
+  `max_rows_per_example`, `training_cursor(view, window)` (endless
+  passes, refused with no TRAIN example), `scoring_pass(view, split,
+  pass_examples, generator)` (one pass, window `SCORING_WINDOW`), and
+  `write_task(candidates, kept, limits)` (the kept prefix's task data,
+  laid out as the bay holds its cards). Task data is a host value copied
+  by `device_task`; fixed task buffers come with the threaded runway.
+  Only metric dojos are planned so far; a planned dojo also keeps its
+  `ResidentDojo` steps until the old path is deleted.
 - `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
   `train_order(budget, draws)`, `scoring_orders(split, budget,
   max_examples, draws)` (from the split's resident examples; draws fixed
@@ -110,15 +128,19 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
     gives a teacher neighbour dojo the views of a named run teacher.
     `shared_suites` are the run's game and every-card suites
     (`../../utils/chunk_mods/shared_suites.py`, built by run
-    assembly). `dojo_chains(spec, task, masked_keys=None)` builds a
+    assembly). `dojo_chains(spec, task, masked_keys=None, *, planned=False)` builds a
     dojo's `DojoChains`:
     per game the spec reads, the task chain then, stage by stage, its
     named augmentation chain (if any) and, when the spec
     `takes_shared_augmentations`, that game's suite and the every-card
     suite (so an augmentation's borrowing, stage 1, runs before a
-    task's mask, stage 2), every chain at the spec's `base_depth`; a
-    dojo at depth 0 (whole cards) may run vector mods only, since a
-    whole card has no field pointers to edit. A TRAIN chain holds at
+    task's mask, stage 2), every chain at the spec's `base_depth`. A
+    masked-field dojo at depth 0 (whole cards) is refused (its fields'
+    nearest held ancestor is the root: the mask would hide the card);
+    any other dojo at depth 0 may run vector mods only, since a whole
+    card has no field pointers to edit, unless it is `planned=True`
+    (`MetricDojoSpec` passes it: the planner opens pointers as the tree
+    allows). A TRAIN chain holds at
     most one `ExpandFields` across its sources (the error names them)
     and a task none (task chains run on every split); its
     `ExpandFields` skips `masked_keys`, the task's fixed-key masked

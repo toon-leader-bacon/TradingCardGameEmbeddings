@@ -62,7 +62,7 @@ def test_a_good_step_trains_the_model_and_head(tmp_path: Path) -> None:
     setup = _Setup(tmp_path)
     before = setup.weights()
 
-    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
+    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger, 0)
 
     after = setup.weights()
     assert any(not torch.equal(b, a) for b, a in zip(before, after))
@@ -75,7 +75,7 @@ def test_a_non_finite_step_changes_nothing_and_counts_a_failure(tmp_path: Path) 
     setup = _Setup(tmp_path, non_finite=True)
     before = setup.weights()
 
-    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
+    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger, 0)
 
     assert all(torch.equal(b, a) for b, a in zip(before, setup.weights()))
     assert setup.ledger.log_window().failed == {"d": 1}
@@ -94,7 +94,7 @@ def test_an_order_off_the_budget_is_refused(tmp_path: Path) -> None:
             return super().train_order(budget - 1, draws)
 
     with pytest.raises(ValueError, match="fill the budget"):
-        setup.step.take(Short("d", 4), setup.optimizers, 1.0, setup.ledger)
+        setup.step.take(Short("d", 4), setup.optimizers, 1.0, setup.ledger, 0)
 
 
 class TestWeighting:
@@ -157,13 +157,13 @@ def test_steps_never_read_the_device(tmp_path: Path) -> None:
     )
     step = TrainingStep(OrderRunner(model, composer(tables), BUDGET), None, draws)
     # A first step outside the guard: lazy optimizer state and kernels
-    step.take(good, optimizers, 1.0, ledger)
+    step.take(good, optimizers, 1.0, ledger, 0)
     torch.cuda.synchronize()
 
     torch.cuda.set_sync_debug_mode("error")
     try:
         for dojo in (good, bad, good):
-            step.take(dojo, optimizers, 1.0, ledger)
+            step.take(dojo, optimizers, 1.0, ledger, 0)
     finally:
         torch.cuda.set_sync_debug_mode("default")
 

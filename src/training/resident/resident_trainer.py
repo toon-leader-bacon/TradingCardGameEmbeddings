@@ -14,6 +14,11 @@ parts' CheckpointSelection; the latest every round); head resets (after every sa
 checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
 one of the dojo's failures; fault decisions are made at round end.
+
+Planned dojos (the parts' planning) train through the inline runway and
+are scored through the planner. The trainer numbers every training
+window it enters, run-wide (open_phase's and every decided one), and
+gives the runway the planned dojos' views of it right after entering.
 """
 
 import enum
@@ -54,21 +59,28 @@ from src.training.resident._phase_checkpoints import (
     RoundReports,
     SavedParts,
 )
+from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
+from src.training.resident.inline_runway import InlineRunway
+from src.training.resident.runway import Runway, StepRequest
 from src.training.resident.order_composition import OrderComposer, OrderRunner
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 from src.training.resident.resident_records import (
     ResidentRoundRecord,
     ResidentRunListener,
 )
-from src.training.resident.resident_step import StepOptimizers, TrainingStep
+from src.training.resident.resident_step import (
+    PlannedTraining,
+    StepOptimizers,
+    TrainingStep,
+)
 from src.training.resident.round_validation import (
     RoundValidation,
     SweepLosses,
     ValidationSettings,
 )
 from src.training.resident.round_scoring import RoundScoring
-from src.training.resident.scoring import SplitScorer
+from src.training.resident.scoring import PlannedScoring, SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
 from src.training.resident.staging_spec import SweepSpec
@@ -89,6 +101,8 @@ class TrainerParts:
     scoring: the round scorers run on swept rounds (none by default).
     selection: how a swept round becomes a phase's best (the diet loss by
         default).
+    planning: the planned dojos' planner parts (None: every dojo composes
+        orders).
     """
 
     model: ChunkedCardModel
@@ -99,6 +113,7 @@ class TrainerParts:
     head_resets: Mapping[str, HeadResetPolicy]
     scoring: RoundScoring = field(default_factory=RoundScoring)
     selection: CheckpointSelection = field(default_factory=DietLossSelection)
+    planning: PlanningParts | None = None
 
 
 class TrainerSettings(NamedTuple):
@@ -117,7 +132,8 @@ class _PhaseState:
     round_windows: the training windows in force this round, in order
     (the current one is the StageManager's). optimizers: the phase's. tracker,
     sampler: the phase's diet. faults: its device counters and quarantined
-    dojos (_phase_faults.py). step_attempts: for
+    dojos (_phase_faults.py). phase_index: its place in the plan (the
+    runway's step seeds). step_attempts: for
     the learning rate schedule. previous_statuses: the last round's (a
     head resets when its dojo turns SATURATED).
     """
@@ -127,6 +143,7 @@ class _PhaseState:
     tracker: SaturationTracker
     sampler: DietSampler
     faults: PhaseFaults
+    phase_index: int
     step_attempts: int = 0
     previous_statuses: dict[str, DojoStatus] = field(default_factory=dict)
     round_windows: list[TrainingWindow] = field(default_factory=list)
@@ -210,8 +227,24 @@ class ResidentTrainer:
         self._device = next(parts.model.parameters()).device
         self._draws = _training_draws(plan.seed, self._device)
         runner = OrderRunner(parts.model, parts.composer, settings.budget)
-        self._step = TrainingStep(runner, plan.loss_weighting, self._draws)
-        scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting))
+
+        # Planned dojos: one runway for training, scoring's own bay
+        self._runway: Runway | None = None
+        training: PlannedTraining | None = None
+        scoring: PlannedScoring | None = None
+        if parts.planning is not None:
+            planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
+            self._runway = InlineRunway(parts.planning, plan.seed)
+            training = PlannedTraining(
+                parts.planning.dojos, self._runway, planned_runner
+            )
+            scoring = PlannedScoring(parts.planning, planned_runner, plan.seed)
+        self._planned = (
+            frozenset() if parts.planning is None else frozenset(parts.planning.dojos)
+        )
+        self._window_number = -1
+        self._step = TrainingStep(runner, plan.loss_weighting, self._draws, training)
+        scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting), scoring)
         self._validation = RoundValidation(
             parts.model,
             parts.dojos,
@@ -242,8 +275,8 @@ class ResidentTrainer:
         started = time.monotonic()
 
         # Each phase in turn; a phase that saved nothing keeps the earlier best
-        for phase in self._plan.phases:
-            outcome = self._run_phase(self._opened_phase(phase), started)
+        for phase_index, phase in enumerate(self._plan.phases):
+            outcome = self._run_phase(self._opened_phase(phase, phase_index), started)
             report = outcome.report or report
             best = outcome.best or best
             if outcome.stopped_early_reason is not None:
@@ -251,18 +284,20 @@ class ResidentTrainer:
                 break
         return TrainingResult(report, best, stopped_early_reason)
 
-    def _opened_phase(self, phase: Phase) -> _PhaseState:
-        """Open the phase in the StageManager (its first window entered),
-        freeze or unfreeze the encoder, and make the phase's optimizers,
-        tracker, sampler and faults.
+    def _opened_phase(self, phase: Phase, phase_index: int) -> _PhaseState:
+        """Open the phase in the StageManager (its first window entered,
+        numbered and sent to the runway), freeze or unfreeze the encoder,
+        and make the phase's optimizers, tracker, sampler and faults.
 
         Private helper - single caller is run.
-        Inputs: phase. Output: _PhaseState.
-        Side effects: moves units; sets requires_grad; logs.
+        Inputs: phase, phase_index. Output: _PhaseState.
+        Side effects: moves units; the runway's cursors; sets
+            requires_grad; logs.
         Exceptions: none.
         """
         parts = self._parts
         window = parts.stage.open_phase(phase, self._plan.held_out_dojos)
+        self._number_window(window)
         # Each round's VRAM peak measures training, not what came before
         # (X's build, the previous phase)
         if self._device.type == "cuda":
@@ -288,6 +323,7 @@ class ResidentTrainer:
             tracker=SaturationTracker(phase.saturation, phase.dojo_names),
             sampler=diet_sampler_for(phase.diet_rule),
             faults=PhaseFaults(phase, self._plan.faults, self._device),
+            phase_index=phase_index,
         )
 
     def _run_phase(self, state: _PhaseState, started: float) -> _PhaseOutcome:
@@ -433,7 +469,7 @@ class ResidentTrainer:
             # A new window ends this schedule; the caller draws the rest
             window = stage.record_step(name, examples)
             if window is not None:
-                stage.enter_training(window)
+                self._enter_training(window)
                 self._record_window(state, window)
                 break
         return taken
@@ -524,7 +560,6 @@ class ResidentTrainer:
         """
         phase = state.phase
         multiplier = phase.lr_schedule.multiplier(state.step_attempts, phase.max_steps)
-        state.step_attempts += 1
         if state.optimizers.encoder is not None:
             for group in state.optimizers.encoder.param_groups:
                 group["lr"] = phase.encoder_lr * multiplier
@@ -533,16 +568,29 @@ class ResidentTrainer:
         failure: Exception | None = None
         examples = 0
         try:
+            # The same test as TrainingStep's (both read parts.planning.dojos):
+            # a planned step is requested here and taken there
+            if self._runway is not None and name in self._planned:
+                self._runway.request(
+                    StepRequest(
+                        state.phase_index,
+                        state.step_attempts,
+                        name,
+                        self._window_number,
+                    )
+                )
             examples = self._step.take(
                 self._parts.dojos[name],
                 state.optimizers,
                 phase.max_grad_norm,
                 state.faults.ledger,
+                state.step_attempts,
             )
         except Exception as error:
             failure = error
         # Recover outside the except block: inside it the traceback still
         # pins the failed step's tensors, so an out-of-memory would not free
+        state.step_attempts += 1
         if failure is not None:
             state.faults.record_failure(name, failure, state.optimizers)
         return examples
@@ -676,8 +724,41 @@ class ResidentTrainer:
         )
         window = self._parts.stage.set_candidates(candidates)
         if window is not None:
-            self._parts.stage.enter_training(window)
+            self._enter_training(window)
             self._log_window(state, window)
+
+    def _enter_training(self, window: TrainingWindow) -> None:
+        """Enter window in the StageManager, then number it for the runway.
+
+        Private helper - consumers are _steps_until_window_change and
+            _send_candidates.
+        Inputs: window (one the StageManager decided). Output: none.
+        Side effects: moves units; as _number_window.
+        Exceptions: torch.OutOfMemoryError from a move (the number does
+            not move).
+        """
+        self._parts.stage.enter_training(window)
+        self._number_window(window)
+
+    def _number_window(self, window: TrainingWindow) -> None:
+        """window, just entered, gets the next run-wide number; the runway
+        gets the views of the planned dojos it trains.
+
+        Private helper - consumers are _opened_phase and _enter_training.
+        Inputs: window. Output: none.
+        Side effects: the window number; the runway's cursors.
+        Exceptions: none.
+        """
+        self._window_number += 1
+        planning = self._parts.planning
+        if self._runway is None or planning is None:
+            return
+        views = {
+            name: dojo.drafter_view()
+            for name, dojo in planning.dojos.items()
+            if name in window.trained
+        }
+        self._runway.send_views(views, self._window_number)
 
     def _reset_heads(
         self, state: _PhaseState, report: RoundReport, round_index: int
@@ -842,11 +923,33 @@ def _require_consistent(
         )
     _require_plan_dojos(plan, parts.dojos)
     _require_trainable_heads(plan, parts)
+    if parts.planning is not None:
+        _require_planning_fits(parts.planning, parts.dojos, settings.budget)
     scalar = parts.selection.scalar
     if scalar is not None and scalar not in parts.scoring.scalar_names:
         raise ValueError(
             f"selection {scalar!r} is no scalar the round scorers can give (a deck "
             "AUC needs a scored game with decks; a label, that game's grouping)"
+        )
+
+
+def _require_planning_fits(
+    planning: PlanningParts, dojos: Mapping[str, ResidentDojo[Any]], budget: int
+) -> None:
+    """Raise unless planning's dojos are parts' dojos themselves and its
+    B_max is the budget (one step shape whichever path a step takes).
+
+    Private helper - single caller is _require_consistent.
+    Inputs: planning, dojos, budget. Output: none. Side effects: none.
+    Exceptions: ValueError naming the problem.
+    """
+    for name, dojo in planning.dojos.items():
+        if dojos.get(name) is not dojo:
+            raise ValueError(f"planned dojo {name!r} is not the parts' dojo")
+    if planning.limits.max_cards != budget:
+        raise ValueError(
+            f"the planner's B_max is {planning.limits.max_cards}, the budget "
+            f"{budget}: every step must have one shape"
         )
 
 

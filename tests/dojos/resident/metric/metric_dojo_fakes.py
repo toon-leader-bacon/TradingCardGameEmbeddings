@@ -19,12 +19,32 @@ from src.data_refinement.metrics.version_metadata import (
 )
 from src.dojos.resident.dojo_building import DojoBuildContext
 from src.dojos.resident.head_reset_policy import NeverReset
-from src.dojos.resident.metric.example_shapes import ExampleShape
+from src.dojos.resident.metric.example_shapes import (
+    DeckShape,
+    ExampleShape,
+    GroupPairShape,
+    LabelFlip,
+    SingleCardShape,
+)
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
-from src.dojos.tensor_tables.columns import InputColumn, LabelColumn, SplitRule
+from src.dojos.tensor_tables.columns import (
+    ByCardTier,
+    ByDeck,
+    ByRow,
+    CardColumn,
+    CardListColumn,
+    DeckColumn,
+    DropCard,
+    DropExample,
+    FloatLabel,
+    InputColumn,
+    LabelColumn,
+    Placeholder,
+    SplitRule,
+)
 from src.dojos.tensor_tables.metric_declaration import (
     MetricDeclaration,
     MetricSourceSpec,
@@ -118,3 +138,100 @@ def embeddings(rows: int, seed: int = 0) -> torch.Tensor:
     """Random float32 [rows, EMBEDDING_DIM] that require grad."""
     generator = torch.Generator().manual_seed(seed)
     return torch.randn(rows, EMBEDDING_DIM, generator=generator).requires_grad_()
+
+
+def card_dojo(
+    fixture: MetricFixture, masked: MaskedFields | None = None, **knobs: object
+) -> MetricDojo:
+    """Each MTG card labelled with its row number."""
+    frame = pd.DataFrame(
+        {
+            "uuid": [fixture.uuid(row) for row in range(13)],
+            "v": [float(r) for r in range(13)],
+        }
+    )
+    declaration = fixture.declaration(
+        "card_value",
+        frame,
+        (InputColumn("card", CardColumn("uuid"), DropExample()),),
+        FloatLabel("v"),
+        ByCardTier(),
+        "card",
+    )
+    return fixture.dojo(
+        declaration, SingleCardShape("card"), frozenset({MTG}), masked, **knobs
+    )
+
+
+def deck_dojo(fixture: MetricFixture, policy: object = Placeholder()) -> MetricDojo:
+    """Each fake deck labelled with its index."""
+    frame = pd.DataFrame(
+        {"deck": [fixture.deck(d) for d in range(5)], "v": [0.0, 1.0, 2.0, 3.0, 4.0]}
+    )
+    declaration = fixture.declaration(
+        "deck_value",
+        frame,
+        (InputColumn("deck", DeckColumn("deck", distinct=True), policy),),  # type: ignore[arg-type]
+        FloatLabel("v"),
+        ByDeck("deck"),
+        None,
+        deck_box="main",
+    )
+    return fixture.dojo(declaration, DeckShape("deck"))
+
+
+def pair_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Deck pairs labelled with a win rate, split by the first deck."""
+    pairs = [(0, 1), (1, 4), (4, 0), (3, 2), (2, 0)]
+    frame = pd.DataFrame(
+        {
+            "a": [fixture.deck(a) for a, _ in pairs],
+            "b": [fixture.deck(b) for _, b in pairs],
+            "win": [0.2, 0.6, 0.9, 0.5, 0.4],
+        }
+    )
+    declaration = fixture.declaration(
+        "pair_win",
+        frame,
+        (
+            InputColumn("first", DeckColumn("a"), Placeholder()),
+            InputColumn("second", DeckColumn("b"), Placeholder()),
+        ),
+        FloatLabel("win"),
+        ByDeck("first"),
+        None,
+        deck_box="main",
+    )
+    return fixture.dojo(
+        declaration, GroupPairShape("first", "second", LabelFlip.COMPLEMENT)
+    )
+
+
+def two_game_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Pairs of same-game cards as lists, over MTG and Gundam, split by
+    row (hidden cards dropped from each list)."""
+    gundam = fixture.context.card_snapshots[GameId.GUNDAM].card_uuids
+    rows = []
+    for index in range(60):
+        if index % 3 == 0:
+            game, cards = "gundam", [
+                str(gundam[index % 3]),
+                str(gundam[(index + 1) % 3]),
+            ]
+        else:
+            game, cards = "mtg", [
+                fixture.uuid(index % 13),
+                fixture.uuid((index + 5) % 13),
+            ]
+        rows.append({"game": game, "cards": cards, "v": float(index)})
+    declaration = MetricDeclaration(
+        "two_game_lists",
+        fixture.two_game_source("two_game_lists", pd.DataFrame(rows)),
+        (InputColumn("cards", CardListColumn("cards"), DropCard()),),
+        FloatLabel("v"),
+        ByRow(seed=3),
+        None,
+    )
+    return fixture.dojo(
+        declaration, DeckShape("cards"), frozenset({MTG, GameId.GUNDAM})
+    )

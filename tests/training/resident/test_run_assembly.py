@@ -182,6 +182,28 @@ class TestDojoChains:
         with pytest.raises(ValueError, match="'d'.*base depth 0"):
             context.dojo_chains(spec, task)  # type: ignore[arg-type]
 
+    def test_a_planned_dojo_edits_chunks_at_root_depth(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        task = built_staged_chain((ShuffleChunks(),), context.mod_context, "task")
+        spec = _ChainSpec("borrowing", base_depth=ROOT_DEPTH)
+
+        chains = context.dojo_chains(spec, task, planned=True)  # type: ignore[arg-type]
+
+        assert len(chains.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
+
+    @pytest.mark.parametrize("planned", [False, True])
+    def test_a_masked_field_dojo_is_refused_at_root_depth(
+        self, tmp_path: Path, planned: bool
+    ) -> None:
+        context = _context(tmp_path)
+        keys = FixedKeys.of({GameId.MTG: ["rarity"]})
+        spec = _ChainSpec(base_depth=ROOT_DEPTH)
+
+        with pytest.raises(ValueError, match="'d' masks fields.*base depth 0"):
+            context.dojo_chains(
+                spec, EMPTY_CHAIN, keys, planned=planned  # type: ignore[arg-type]
+            )
+
     def test_the_shared_suites_join_a_dojo_that_takes_them(
         self, tmp_path: Path
     ) -> None:

@@ -277,7 +277,7 @@ class TestRun:
         steps = phase("a", steps_per_round=3, max_rounds=2, lr_schedule=schedule)
         run = _Run(tmp_path, (steps,))
         trainer = run.trainer()
-        state = trainer._opened_phase(steps)
+        state = trainer._opened_phase(steps, 0)
 
         trainer._train_round(state)
 
@@ -296,7 +296,7 @@ class TestRun:
         dojos = {"a": FakeDojo("a", 4)}
         run = _Run(tmp_path, (phase("a"),), dojos, resets={"a": ResetOnSaturation()})
         trainer = run.trainer()
-        state = trainer._opened_phase(run.plan.phases[0])
+        state = trainer._opened_phase(run.plan.phases[0], 0)
 
         for round_index, status in enumerate(
             [DojoStatus.ACTIVE, DojoStatus.SATURATED, DojoStatus.SATURATED]

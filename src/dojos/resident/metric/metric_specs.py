@@ -89,7 +89,11 @@ class MetricDojoSpec:
         task = context.built_chain(self.name, self.recipe.task_specs())
         masked = self.recipe.masked
         chains = context.dojo_chains(
-            self, task, masked.keys if masked is not None else None
+            # A MetricDojo is a PlannedDojo: what assembly checks (until 2h)
+            self,
+            task,
+            masked.keys if masked is not None else None,
+            planned=True,
         )
         declaration = self.recipe.declaration
 

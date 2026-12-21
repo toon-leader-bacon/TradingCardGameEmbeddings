@@ -407,9 +407,16 @@ games, decks, labels, selection)`, None when absent), and so is
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec, built under another holdout, or
-  whose TRAIN chain can add more chunks than `extra_slots` or holds an
-  `ExpandFields` (it runs only through the step planner, which the
-  trainer does not run yet), builds the
+  whose TRAIN chain can add more chunks than `extra_slots` or, unless
+  it is a planned dojo, holds an `ExpandFields` (only the step planner
+  runs one), builds the planned dojos' planning parts
+  (`planning_parts_of(dojos, run_tables, limits)`: the chain table
+  `run_chains.py`, the host forms and vector mod table, the forest
+  shapes at the table's base depths, a `StepPlanner` and a
+  `PlannedAssembler`; `B_max` the step budget, `W_max` the composer's
+  chunk width so every step has one shape; a dojo whose example can
+  take more rows than `B_max` is refused; None when no dojo is
+  planned), builds the
   round scorers (with `scoring:`, each scored game's set from its main
   deck box, when it has one, and label parquets, moved to the device
   once; and the option novelty baselines whenever a metric dojo picks
@@ -424,11 +431,39 @@ games, decks, labels, selection)`, None when absent), and so is
   dojos, `DeckTables.built()` and the staging policy, and runs its
   `check_phase` on every phase. Everything that can be refused is refused
   here, before a run directory exists.
-- `resident_step.py`: `TrainingStep(runner, loss_weighting,
-  draws).take(dojo, optimizers, max_grad_norm, ledger) -> int` (the
-  order's examples, a host int), one step with no device read: the dojo's TRAIN order through the run's `OrderRunner`
-  (`order_composition.py`: refused unless it fills the budget, composed,
-  embedded, the dojo's loss on its slice; shared with scoring), the total (weight x value /
+- `run_chains.py`: `RunChains(chains, indices)` and
+  `run_chains_of(dojos)`: the run's chain table, every planned dojo's
+  `chain_for` each game and split, each distinct chain object once;
+  `base_depths`.
+- `dojo_planning.py`: `PlanningParts(dojos, chains, planner, limits,
+  max_segments, vector_mods, assembler)` (`drafters(seed)`;
+  `max_segments` the most games one planned dojo reads),
+  `PlannedStep(fill, step, draft)`, `DojoStepPlanner(parts).planned(
+  drafter, cursor, seeds)` (peek `limits.examples_to_peek(
+  min_rows_per_example)`, plan into its own pageable bay, write the kept
+  examples' task, then advance past them, so a failure leaves the cursor
+  where it was; None once a pass ended) and `PlannedRunner(model,
+  assembler).loss_of(dojo, planned, generator)` (assembled, embedded,
+  `device_task`, `task_loss`).
+- `runway.py`: the runway seam. `StepRequest(phase_index, step, dojo,
+  window)`, `RunwayStep(request, planned)` and the `Runway` protocol:
+  `request(request)`, `take(step)`, `send_views(views, window)`.
+  `inline_runway.py`: `InlineRunway(parts, seed)`, its synchronous form:
+  one request held at a time, planned when taken (another step, another
+  window than the last sent, a dojo with no cursor or an ended cursor
+  refused), each step's mod seeds `SeedSequence((run seed, phase index,
+  step))`; `send_views` gives each named dojo a new TRAIN cursor at pass
+  0 of the window (refused while a request is held) and drops the
+  others'.
+- `resident_step.py`: `TrainingStep(runner, loss_weighting, draws,
+  planned=None).take(dojo, optimizers, max_grad_norm, ledger, step) ->
+  int` (the step's examples, a host int), one step with no device read:
+  a planned dojo's step taken from the runway (`PlannedTraining(dojos,
+  runway, runner)`; a step planned for another dojo is refused) through
+  `PlannedRunner`, any other dojo's TRAIN order through the run's
+  `OrderRunner` (`order_composition.py`: refused unless it fills the
+  budget, composed, embedded, the dojo's loss on its slice; shared with
+  scoring); then the total (weight x value /
   max(baseline, floor) under loss weighting, the raw value without),
   backward, gradient clipping over the encoder and the dojo's head, and
   the fused AdamW steps with `found_inf` set from the device, so a
@@ -443,15 +478,31 @@ games, decks, labels, selection)`, None when absent), and so is
   trainer's `FaultPolicy` limits (reached at equality).
 - `scoring.py`: `scoring_draws(seed, dojo, split, device)`, the fixed
   draws of a dojo's split (a blake2b digest, so every round and process
-  scores the same inputs), and `SplitScorer(runner,
-  baseline_floor)`: `summed(dojo, split, max_examples, draws)`, a pass's
+  scores the same inputs), `scoring_seeds(seed, dojo, split, step)` (a
+  planned scoring step's mod seeds: that digest and the step's index in
+  its pass), `PlannedScoring(parts, runner, seed)` (`scores(dojo)`,
+  `step_losses(dojo, split, max_examples, draws)`: the dojo's scoring
+  pass over its residency now, planned step by step in its own bay, the
+  vector edits drawing from the scoring draws' device generator), and
+  `SplitScorer(runner, baseline_floor, planned=None)`: `summed(dojo,
+  split, max_examples, draws)` (a planned dojo through `PlannedScoring`,
+  any other through its scoring orders; equal when every scored example
+  fits one step), a pass's
   `LossSums(loss, baseline, examples)` (example-weighted sums, one read;
   `sum_of(passes)` adds passes) and `loss_of(sums)` (the means,
   baseline floored).
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
   dojos, composer, stage, heads, head_resets, scoring=RoundScoring(),
-  selection=DietLossSelection()), TrainerSettings(budget, log_every,
-  sweep), checkpointer, listeners).run()`. The constructor refuses a
+  selection=DietLossSelection(), planning=None), TrainerSettings(budget,
+  log_every, sweep), checkpointer, listeners).run()`. With planning, the
+  planned dojos train through an `InlineRunway` (each planned step
+  requested, then taken by the step) and are scored through
+  `PlannedScoring`; the trainer numbers every training window it enters,
+  run-wide from 0 (`open_phase`'s and each decided one; a sweep's
+  re-entry does not count), and sends the runway the views of the
+  planned dojos the window trains. The constructor refuses a planning
+  whose dojos are not the parts' own or whose `B_max` is not the budget,
+  a
   `head_resets` not naming exactly the dojos, a dojo built under
   another holdout, a plan name that is no dojo, a head
   reset policy on a headless dojo, a phase freezing the encoder that

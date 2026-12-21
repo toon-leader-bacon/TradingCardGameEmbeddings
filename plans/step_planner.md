@@ -189,7 +189,10 @@ layout would reopen it.
 
 ### Planned dojos
 
-Every dojo satisfies `PlannedDojo`. It replaces `ResidentDojo`'s step
+Built for metric dojos (slice 2f) in the form its build-order entry
+records: `drafter(chains, seed)`, `StepDrafter[DrawT, DraftT]` and
+`write_task` returning the host task data; the task buffers below are
+step 3's. Every dojo satisfies `PlannedDojo`. It replaces `ResidentDojo`'s step
 interface (`train_order`, `scoring_orders`), which build step 2 deletes;
 the rest of `ResidentDojo` (what the StageManager reads: footprint,
 slices, moves) stays.
@@ -840,9 +843,6 @@ chain table holds composed chains, one per (dojo, segment game, split).
 Built (slice 2d, `src/utils/chunk_mods/README.md`: `planned_selections.py`,
 `planned_pointer_mods.py`; `KeyTree.subtree_mask`). Remaining:
 
-- A masked-field dojo with base depth 0 is refused at assembly (its
-  field's nearest held ancestor is the root, which would hide the whole
-  card); it lands with the dojos on the planner (2f).
 - `MaskedFields` in a tree run masks each label's own wildcard path (not
   its top-level key, as `of_paths` collapses it today), so a dojo that
   names `attacks[*].cost` hides the costs and shows the rest of each
@@ -945,7 +945,29 @@ Build these only if the runway's "planner starved" numbers show a need:
      canonical planned batch equals the assembled one, and round-scoring
      scores equal embedding every row directly.
    - 2f. Metric drafters and cursors, the inline runway, metric dojos
-     and dojo scoring on the planner.
+     and dojo scoring on the planner. Built
+     (`src/dojos/resident/README.md`: `planned_dojo.py`;
+     `src/dojos/resident/metric/README.md`: `metric_drafting.py`;
+     `src/training/resident/README.md`: `run_chains.py`,
+     `dojo_planning.py`, `runway.py`, `inline_runway.py`). As built:
+     `StepDrafter[DrawT, DraftT]`'s `write_task` returns the host task
+     data (`DraftT`), which `device_task` copies; fixed task buffers and
+     device ping-pong sets come with step 3. `drafter(chains, seed)`
+     takes the dojo's chain-table entries and the run's seed. A metric
+     TRAIN pass is game-balanced draws with replacement by default (a
+     permutation otherwise), keyed by place as the plan's passes are.
+     `W_max` is the composer's chunk width while contrastive dojos run
+     the old path, so both give one step shape. The runway seam
+     (`Runway`: request, take, send_views) is the plan's; the inline form
+     holds one request; cancel_pending, rewind and stop come with step
+     3. Views are sent only for the dojos a window trains. A
+     masked-field dojo at base depth 0 is refused; a planned dojo may
+     run any mod at depth 0 and hold an `ExpandFields`. Acceptance: dojo
+     scoring through the planner equals the old scoring orders (card,
+     deck and pair dojos, one step), and a two-phase trainer run trains
+     a planned metric dojo window by window. Contrastive dojos keep the
+     old path until 2g (their ExpandFields and depth-0 refusals with
+     it). `MaskedFields` wildcard paths ("Subtree masking") remain open.
    - 2g. Contrastive drafters (host draws).
    - 2h. Delete the old path; specs build host forms directly ("Host mod
      forms").

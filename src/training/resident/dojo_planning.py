@@ -1,0 +1,161 @@
+"""Planned dojo steps on the training thread (plans/step_planner.md,
+"From a ready plan to the device", "Dojo scoring"): DojoStepPlanner
+plans one dojo step into its own bay (peek, plan, advance, write the
+task), PlannedRunner runs a planned step through the model and the
+dojo's loss, and PlanningParts is what run assembly builds for them.
+
+Training plans through the inline runway (inline_runway.py), scoring
+through its own DojoStepPlanner (its own bay), both over one
+StepPlanner. Every copy to the device is synchronous (PlannedAssembler),
+so a bay is refilled as soon as its step is assembled.
+"""
+
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+import numpy as np
+import torch
+
+from src.dojos.resident.orders import DojoLoss
+from src.dojos.resident.planned_dojo import ChainIndices, PlannedDojo, StepDrafter
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.utils.chunk_mods.planned_assembly import PlannedAssembler
+from src.utils.step_planning.example_cursors import ExampleCursor
+from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.step_planning.step_limits import StepLimits
+from src.utils.step_planning.step_planner import StepFill, StepPlanner
+
+
+@dataclass(frozen=True, eq=False)
+class PlanningParts:
+    """What run assembly builds for planned dojos: dojos (by name, in
+    config order), chains (each one's ChainIndices into the run's chain
+    table), planner (over the table's host forms), limits (B_max is the
+    run's budget; W_max the run's chunk width), max_segments (the most
+    games one planned dojo reads: a step's segments, one per game),
+    vector_mods (the vector mod table's entry count), assembler (over X
+    and that table)."""
+
+    dojos: Mapping[str, PlannedDojo[Any, Any]]
+    chains: Mapping[str, ChainIndices]
+    planner: StepPlanner
+    limits: StepLimits
+    max_segments: int
+    vector_mods: int
+    assembler: PlannedAssembler
+
+    def drafters(self, seed: int) -> dict[str, StepDrafter[Any, Any]]:
+        """Every planned dojo's drafter under the run's seed.
+
+        Inputs: seed (the run's). Output: name -> StepDrafter.
+        Side effects: none. Exceptions: as PlannedDojo.drafter.
+
+        Example:
+            >>> drafters = parts.drafters(plan.seed)
+        """
+        return {
+            name: dojo.drafter(self.chains[name], seed)
+            for name, dojo in self.dojos.items()
+        }
+
+
+@dataclass(frozen=True, eq=False)
+class PlannedStep:
+    """A planned dojo step, as the training thread takes it: fill (what
+    the planner kept), step (the bay, valid until its planner's next
+    step), draft (the dojo's host task data)."""
+
+    fill: StepFill
+    step: StepBuffers
+    draft: object
+
+
+class DojoStepPlanner:
+    """Plans dojo steps into one bay of its own."""
+
+    def __init__(self, parts: PlanningParts) -> None:
+        """Inputs: parts. Output: none.
+        Side effects: allocates one pageable bay. Exceptions: none.
+
+        Example:
+            >>> planner = DojoStepPlanner(parts)
+        """
+        self._planner = parts.planner
+        self._limits = parts.limits
+        self._bay = StepBuffers.allocate(
+            parts.limits,
+            parts.max_segments,
+            pinned=False,
+            vector_mods=parts.vector_mods,
+        )
+
+    def planned(
+        self,
+        drafter: StepDrafter[Any, Any],
+        cursor: ExampleCursor[Any],
+        seeds: np.random.SeedSequence,
+    ) -> PlannedStep | None:
+        """cursor's next step: peeked, planned into the bay, the cursor
+        advanced past the kept examples, their task written.
+
+        Inputs: drafter (the cursor's), cursor, seeds (the step's).
+        Output: PlannedStep, or None when cursor peeks no example (an
+            ended pass).
+        Side effects: overwrites the bay; advances cursor.
+        Exceptions: ValueError from the planner (fewer than min_examples
+            fit, a card out of its game) or the drafter.
+
+        Example:
+            >>> step = planner.planned(drafter, cursor, seeds)
+        """
+        # The next examples; none once a pass ended
+        candidates = cursor.peek(
+            self._limits.examples_to_peek(drafter.min_rows_per_example)
+        )
+        if candidates.example_count == 0:
+            return None
+
+        # Plan and write the task, then move past what was kept (a failure
+        # leaves the cursor where it was)
+        fill = self._planner.plan(candidates, seeds, self._bay)
+        draft = drafter.write_task(candidates, fill.examples_kept, self._limits)
+        cursor.advance(fill.examples_kept)
+        return PlannedStep(fill, self._bay, draft)
+
+
+class PlannedRunner:
+    """A planned step through the model and its dojo's loss: the part a
+    training step and a scoring pass share."""
+
+    def __init__(self, model: ChunkedCardModel, assembler: PlannedAssembler) -> None:
+        """Inputs: model, assembler (over the run's X and vector mod table).
+        Output: none. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> runner = PlannedRunner(model, parts.assembler)
+        """
+        self._model = model
+        self._assembler = assembler
+
+    def loss_of(
+        self,
+        dojo: PlannedDojo[Any, Any],
+        planned: PlannedStep,
+        generator: torch.Generator,
+    ) -> DojoLoss:
+        """dojo's loss on planned: assembled on the device, embedded, the
+        task copied and the loss taken. Gradients flow unless the caller
+        disables them; the model's mode is the caller's.
+
+        Inputs: dojo (planned's), planned, generator (the vector edits'
+            value draws, on X's device).
+        Output: DojoLoss. Side effects: host-to-device copies; advances
+            generator; autograd.
+        Exceptions: whatever the assembler, model or dojo raises.
+
+        Example:
+            >>> runner.loss_of(dojo, runway.take(17).planned, draws.device)
+        """
+        batch = self._assembler.assembled(planned.step, generator)
+        embeddings = self._model(batch.batch, batch.groups)
+        return dojo.task_loss(embeddings, dojo.device_task(planned.draft))

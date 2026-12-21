@@ -115,6 +115,8 @@ class DojoBuildContext:
         spec: "ResidentDojoSpec",
         task: StagedChain,
         masked_keys: FixedKeys | None = None,
+        *,
+        planned: bool = False,
     ) -> DojoChains:
         """A dojo's chains: task on every split; on TRAIN, per game it
         reads, task then its augmentation chain (if it names one), and,
@@ -128,20 +130,24 @@ class DojoBuildContext:
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and
             staged, at FIELD_DEPTH), masked_keys (the keys task masks by
-            fixed keys, a masked-field dojo's; None for none).
+            fixed keys, a masked-field dojo's; None for none), planned
+            (the step planner lays the dojo out: any mod may run at base
+            depth 0, the planner opening pointers as the tree allows).
         Output: DojoChains.
         Side effects: none.
         Exceptions: ValueError as named_chain or FixedKeys.key_ids, for a
             task holding an ExpandFields (task chains run on every split,
             and validation and scoring read at the base depth), for a
-            TRAIN chain whose sources hold two (naming them), or for a
-            dojo at ROOT_DEPTH
-            whose task or TRAIN chains hold a stage-1 or stage-2 mod: a
+            TRAIN chain whose sources hold two (naming them), for a
+            masked-field dojo at ROOT_DEPTH (its fields' nearest held
+            ancestor is the root, so the mask would hide the whole card),
+            or for any other dojo at ROOT_DEPTH that is not planned whose
+            task or TRAIN chains hold a stage-1 or stage-2 mod: a
             whole card is one keyless pointer, so a mod that edits
-            pointers (a masked field, a deck mask, a borrow, a drop)
-            would hide nothing or empty the card; vector mods are
-            allowed. A dojo at depth 0 with shared suites turns them off
-            (`shared_augmentations: off`) unless they are vector-only.
+            pointers (a deck mask, a borrow, a drop) would hide nothing
+            or empty the card; vector mods are allowed. Such a dojo with
+            shared suites turns them off (`shared_augmentations: off`)
+            unless they are vector-only.
 
         Example:
             >>> chains = context.dojo_chains(spec, EMPTY_CHAIN)  # jittered
@@ -175,8 +181,10 @@ class DojoBuildContext:
 
         # Validate: a whole card has no pointers of its own to edit
         if spec.base_depth == ROOT_DEPTH:
-            for chain in (task, *result.values()):
-                _require_vector_mods_only(spec.name, chain)
+            _require_unmasked_at_root(spec.name, masked_keys)
+            if not planned:
+                for chain in (task, *result.values()):
+                    _require_vector_mods_only(spec.name, chain)
         return DojoChains(task.at_depth(spec.base_depth), MappingProxyType(result))
 
     def built_chain(self, dojo: str, specs: tuple[ChunkModSpec, ...]) -> StagedChain:
@@ -334,6 +342,21 @@ def _require_one_expansion(
         raise ValueError(
             f"dojo {dojo!r}: a chain holds at most one ExpandFields, but "
             f"{holders} hold {sum(count for _, count in counts)}"
+        )
+
+
+def _require_unmasked_at_root(dojo: str, masked_keys: FixedKeys | None) -> None:
+    """Raise for a masked-field dojo at base depth 0.
+
+    Private helper - single consumer is DojoBuildContext.dojo_chains.
+    Inputs: dojo (its name), masked_keys. Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo.
+    """
+    if masked_keys is not None:
+        raise ValueError(
+            f"dojo {dojo!r} masks fields but reads whole cards (base depth 0), "
+            "where the mask would hide the whole card; give it base depth 1 or "
+            "deeper"
         )
 
 

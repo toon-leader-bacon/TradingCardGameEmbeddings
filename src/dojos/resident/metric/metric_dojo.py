@@ -17,6 +17,7 @@ task's label_rows. The example tables stay on the host, so a slice
 saves only label bytes.
 """
 
+import functools
 from typing import Any, Iterator, Mapping, NamedTuple
 
 import numpy as np
@@ -25,6 +26,7 @@ from torch import Tensor, nn
 
 from src.dojos.resident.metric.example_inputs import GameView, card_lists, row_bounds
 from src.dojos.resident.metric.example_shapes import ExampleLayout, OptionsShape
+from src.dojos.resident.metric.metric_drafting import MetricDraft, MetricDrafter
 from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
@@ -39,6 +41,7 @@ from src.dojos.resident.orders import (
     StepDraws,
     filled_segments,
 )
+from src.dojos.resident.planned_dojo import ChainIndices, DrafterView
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.split_tensors import SplitTensors
 from src.dojos.resident.table_slicers import RowSlicer
@@ -74,7 +77,8 @@ class GameParts(NamedTuple):
 
 
 class MetricDojo:
-    """Satisfies ResidentDojo[MetricTask]."""
+    """Satisfies ResidentDojo[MetricTask] and PlannedDojo[MetricTask,
+    MetricDraft]."""
 
     def __init__(
         self,
@@ -189,13 +193,78 @@ class MetricDojo:
             >>> dojo.loss(embeddings, order).value.shape
             torch.Size([])
         """
-        task = order.task
+        return self.task_loss(embeddings, order.task)
+
+    def task_loss(self, embeddings: Tensor, task: MetricTask) -> DojoLoss:
+        """See PlannedDojo: task's labels (flipped where swapped) through
+        the head.
+
+        Example:
+            >>> dojo.task_loss(embeddings, dojo.device_task(draft)).value.shape
+            torch.Size([])
+        """
         labels = self._labels.of(task.split)
         values = labels.values[task.label_rows]
         mask = None if labels.mask is None else labels.mask[task.label_rows]
         if task.swapped is not None and self._shape.flip is not None:
             values = self._shape.flip.flipped(values, task.swapped)
         return self._head.loss(embeddings, task, LabelTensors(values, mask))
+
+    def drafter(self, chains: ChainIndices, seed: int) -> MetricDrafter:
+        """See PlannedDojo: a MetricDrafter over the dojo's host tables,
+        row bounds and game views.
+
+        Example:
+            >>> drafter = dojo.drafter(run_chains.indices[dojo.name], plan.seed)
+        """
+        # Views from each game's Unknown row and deck tables alone: the
+        # drafter never reaches the dojo or X
+        views = {
+            game: functools.partial(
+                GameView,
+                unknown_row=parts.chunks.unknown_row,
+                deck_tables=parts.deck_tables,
+            )
+            for game, parts in self._games.items()
+        }
+        return MetricDrafter(
+            self._name,
+            self._tables,
+            self._shape,
+            self._columns,
+            views,
+            self._bounds,
+            chains,
+            game_balanced=self._game_balanced,
+            seed=seed,
+        )
+
+    def drafter_view(self) -> DrafterView:
+        """See PlannedDojo: each split's resident label ids.
+
+        Example:
+            >>> dojo.drafter_view().resident[Split.TRAIN]
+        """
+        return DrafterView({split: self._labels.resident_ids(split) for split in Split})
+
+    def device_task(self, draft: MetricDraft) -> MetricTask:
+        """See PlannedDojo: draft's arrays on the device, each example's
+        label row from the residency now.
+
+        Example:
+            >>> dojo.device_task(draft).example_count
+            512
+        """
+        swapped = draft.swapped
+        return MetricTask(
+            draft.split,
+            self._on_device(draft.example_ids),
+            self._on_device(draft.units),
+            self._on_device(draft.unit_examples),
+            self._on_device(draft.unit_roles),
+            None if swapped is None else torch.as_tensor(swapped).to(self._device),
+            self._on_device(self._labels.resident_rows(draft.split, draft.example_ids)),
+        )
 
     def head(self) -> nn.Module | None:
         """See ResidentDojo: its MetricHead."""
