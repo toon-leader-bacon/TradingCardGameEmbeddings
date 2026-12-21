@@ -24,10 +24,8 @@ from src.training.resident.order_composition import (
     DojoOrder,
     OrderComposer,
     OrderSlice,
-    embedded_segment,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.training.resident.resident_fakes import chunked_model
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 EXTRA_SLOTS = 2
@@ -168,48 +166,3 @@ class TestBatchOf:
         composer = OrderComposer(CardAssembler(tables, 0))
         with pytest.raises(ValueError, match="at least one segment"):
             composer.batch_of([], _generator())
-
-
-class TestEmbeddedSegment:
-    def test_blocks_keep_the_row_order(self, tables: ChunkTables) -> None:
-        composer = OrderComposer(CardAssembler(tables, 0))
-        model = chunked_model(tables).eval()
-        rows = torch.tensor([5, 1, 3, 2, 4])
-
-        def embedded(order: torch.Tensor, embed_rows: int) -> torch.Tensor:
-            segment = CardSegment(GameId.MTG, order, EMPTY_CHAIN, Singletons())
-            with torch.no_grad():
-                return embedded_segment(
-                    model, composer, segment, embed_rows, _generator()
-                )
-
-        # Blocks of 2 (a short last block) match one block; reversing reverses
-        whole = embedded(rows, 5)
-        assert whole.shape[0] == 5 and whole.dtype == torch.float32
-        assert torch.allclose(embedded(rows, 2), whole, atol=1e-6)
-        assert torch.allclose(embedded(rows.flip(0), 2), whole.flip(0), atol=1e-6)
-
-    @pytest.mark.parametrize(
-        ("rows", "grouping", "embed_rows", "match"),
-        [
-            ([], Singletons(), 2, "has no row"),
-            ([1, 2], Groups((2,)), 2, "must be Singletons"),
-            ([1, 2], Singletons(), 0, "embed_rows must be"),
-        ],
-    )
-    def test_unembeddable_segments_are_refused(
-        self,
-        tables: ChunkTables,
-        rows: list[int],
-        grouping: Singletons | Groups,
-        embed_rows: int,
-        match: str,
-    ) -> None:
-        composer = OrderComposer(CardAssembler(tables, 0))
-        segment = CardSegment(
-            GameId.MTG, torch.tensor(rows, dtype=torch.int64), EMPTY_CHAIN, grouping
-        )
-        with pytest.raises(ValueError, match=match):
-            embedded_segment(
-                chunked_model(tables), composer, segment, embed_rows, _generator()
-            )

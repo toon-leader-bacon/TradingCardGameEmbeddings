@@ -8,7 +8,7 @@ its mask. Built by chain_planning.planned_chains_of, its one writer.
 
 from dataclasses import dataclass
 
-from src.utils.chunk_mods.chunk_edits import ChunkEdit
+from src.utils.chunk_mods.chunk_edits import VectorEdit
 
 
 @dataclass(frozen=True, eq=False)
@@ -20,11 +20,10 @@ class VectorModTable:
     chain listing one edit twice uses a second entry, so its two
     selections never merge into one mask.
 
-    Until the device stage (slice 2e) the entries are today's ChunkEdits;
-    the device's VectorEdit form replaces them there.
+    The device stage (planned_assembly.py) applies them in this order.
     """
 
-    edits: tuple[ChunkEdit, ...] = ()
+    edits: tuple[VectorEdit, ...] = ()
 
     def __len__(self) -> int:
         """V, the entry count (StepBuffers.allocate's vector_mods).

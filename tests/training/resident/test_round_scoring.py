@@ -38,6 +38,8 @@ from src.training.resident.game_scoring import (
     label_column_of,
     scoring_set_of,
 )
+from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH
+from src.training.resident.canonical_reading import CanonicalCardReader
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
 from src.training.resident.run_assembly import _require_scoring_fits
 from src.utils.chunk_mods.card_assembler import CardAssembler
@@ -421,6 +423,13 @@ def _tables(root: Path) -> ChunkTables:
     )
 
 
+def _reader(root: Path, tables: ChunkTables) -> CanonicalCardReader:
+    """A reader over tables' games at depth 1, 5 cards per model call."""
+    files = two_games(root)
+    snapshots = {game: files[game].chunk_snapshot for game in tables.games}
+    return CanonicalCardReader(tables, snapshots, FIELD_DEPTH, 5)
+
+
 class TestGameEmbeddingScorer:
     def test_games_are_scored_and_averaged(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -429,7 +438,7 @@ class TestGameEmbeddingScorer:
             scoring_set_of(files[game].card_snapshot, ALL_TRAIN, None, (), SPEC)
             for game in (GameId.GUNDAM, GameId.MTG)
         ]
-        scorer = GameEmbeddingScorer(CardAssembler(tables, 0), sets, embed_rows=5)
+        scorer = GameEmbeddingScorer(_reader(tmp_path, tables), sets)
 
         scores = RoundScoring([scorer]).scores(chunked_model(tables))
 
@@ -444,16 +453,14 @@ class TestGameEmbeddingScorer:
 
     def test_working_bytes_are_the_largest_game_s(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
-        assembler = CardAssembler(_tables(tmp_path), 0)
+        reader = _reader(tmp_path, _tables(tmp_path))
         sets = [
             scoring_set_of(files[game].card_snapshot, ALL_TRAIN, None, (), SPEC)
             for game in (GameId.GUNDAM, GameId.MTG)
         ]
-        alone = [
-            GameEmbeddingScorer(assembler, [one]).working_bytes(16) for one in sets
-        ]
+        alone = [GameEmbeddingScorer(reader, [one]).working_bytes(16) for one in sets]
 
-        both = GameEmbeddingScorer(assembler, sets).working_bytes(16)
+        both = GameEmbeddingScorer(reader, sets).working_bytes(16)
 
         assert both == max(alone)
         for one, bytes_alone in zip(sets, alone):
@@ -473,9 +480,10 @@ class TestGameEmbeddingScorer:
         # VALIDATION skips the TEST tier; a held-out game on TEST is whole
         for scoring_set in (tiered, whole):
             seen.clear()
-            scorer = GameEmbeddingScorer(CardAssembler(tables, 0), [scoring_set], 5)
+            scorer = GameEmbeddingScorer(_reader(tmp_path, tables), [scoring_set])
             RoundScoring([scorer]).scores(model)
-            assert sum(seen) == scoring_set.scored_rows.numel()
+            # Blocks of 5 bay rows, as many as the scored rows need
+            assert seen == [5] * math.ceil(scoring_set.scored_rows.numel() / 5)
         assert tiered.scored_rows.numel() < cards.card_count - 1
         assert whole.scored_rows.numel() == cards.card_count - 1
 
@@ -491,7 +499,7 @@ class TestGameEmbeddingScorer:
         )
         scoring_set = scoring_set_of(cards, TIERED, decks, (), SPEC)
         model = chunked_model(tables).eval()
-        scorer = GameEmbeddingScorer(CardAssembler(tables, 0), [scoring_set], 5)
+        scorer = GameEmbeddingScorer(_reader(tmp_path, tables), [scoring_set])
 
         # The old path: every row, assembled directly, 5 per call
         assembler = CardAssembler(tables, 0)
@@ -524,7 +532,7 @@ class TestGameEmbeddingScorer:
             population=none,
         )
         with pytest.raises(ValueError, match="scores no row"):
-            GameEmbeddingScorer(CardAssembler(tables, 0), [empty])
+            GameEmbeddingScorer(_reader(tmp_path, tables), [empty])
 
     def test_a_game_outside_x_is_refused(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -537,7 +545,7 @@ class TestGameEmbeddingScorer:
             files[GameId.GUNDAM].card_snapshot, ALL_TRAIN, None, (), SPEC
         )
         with pytest.raises(ValueError, match="not in the run's X"):
-            GameEmbeddingScorer(CardAssembler(tables, 0), [gundam])
+            GameEmbeddingScorer(_reader(tmp_path, tables), [gundam])
 
     def test_a_set_of_another_snapshot_is_refused(self, tmp_path: Path) -> None:
         files = two_games(tmp_path)
@@ -548,4 +556,4 @@ class TestGameEmbeddingScorer:
         )
         wrong = scoring_set_of(card_snapshot(3), ALL_TRAIN, None, (), SPEC)
         with pytest.raises(ValueError, match="another card snapshot"):
-            GameEmbeddingScorer(CardAssembler(tables, 0), [wrong])
+            GameEmbeddingScorer(_reader(tmp_path, tables), [wrong])

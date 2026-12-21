@@ -68,10 +68,22 @@ round loop.
   copies default to 1, and the layout gives each order's dojo and
   `[start, stop)` rows (`OrderSlice`). `batch_of(segments, generator)`
   is the same composition for bare segments (`composed` is it plus the
-  layout). `embedded_segment(model, composer, segment, embed_rows,
-  generator)` runs one `Singletons` segment through the model in blocks
-  of `embed_rows`, in row order: how a consumer that declared a segment
-  (the round scorer) gets its embeddings without a dojo order.
+  layout). Training's path until the dojos run on the step planner
+  (`plans/step_planner.md`, slice 2f).
+- `canonical_reading.py`: `CanonicalCardReader(tables, chunk_snapshots,
+  depth, embed_rows)`, card rows read through the step planner
+  (`../../utils/step_planning/`) at one base depth (any, -1 included)
+  with no mods: forest shapes at the depth, one empty chain, one
+  pageable bay of `embed_rows` cards as wide as the widest card there.
+  `embedded(model, game, rows)` plans the rows block by block
+  (`FixedCardsCursor`), assembles each on the device
+  (`PlannedAssembler`) and embeds it, keeping each block's kept rows, in
+  row order (repeats allowed); refuses no row or `embed_rows < 1`. Each
+  model call sees the bay's `embed_rows` rows, padding rows included
+  (absent, their own groups). How round scoring and the final check read
+  their cards; equal to the assembled cards' embeddings at base depths 1
+  and 0. `BatchEmbedder`: what it runs blocks through, one float row per
+  card (the model, or a final check control).
 - `head_optimizers.py`: `HeadOptimizers`, one fused AdamW per dojo head
   by dojo name (fused, so a non-finite step can be skipped on the device
   through the optimizer's `found_inf`). `register(dojo, head | None)` at
@@ -265,13 +277,11 @@ round loop.
   `scores(model)` runs them in eval mode under `no_grad` (the mode
   restored after); a scorer that raises is logged and left out of the
   round; `working_bytes` is the largest scorer's (they run one after
-  another). `GameEmbeddingScorer(assembler, sets, embed_rows, *,
-  canonical_depth)` (the model's canonical depth, the base depth every
-  scored card is read at) declares
-  each set's `scored_rows` as one `CardSegment` (no mods, each card
-  alone) and embeds only those rows (`embedded_segment`, `embed_rows`
-  per call: the run's step budget), so a game scored on VALIDATION never
-  embeds its TEST-tier rows. They are written into a zero table over the
+  another). `GameEmbeddingScorer(reader, sets)` (a `CanonicalCardReader`
+  at the model's canonical depth, `embed_rows` the run's step budget)
+  reads each set's `scored_rows` on the host once and embeds only those
+  rows through the reader (each card alone, unmodified), so a game
+  scored on VALIDATION never embeds its TEST-tier rows. They are written into a zero table over the
   game's rows (`score_game` reads no other row) and scored with
   `score_game`, naming `<game>.<scalar>` and `mean.<scalar>` (macro
   means over the games that give it); `game_scores(model)` gives each
@@ -279,7 +289,7 @@ round loop.
   the final check writes out. Its `working_bytes` is the largest game's
   peak over embedding (two `[s, D]` for `s` scored rows), the table, and
   scoring (`score_game_work_bytes`). It accepts any `BatchEmbedder`
-  (`order_composition.py`), not only the model. It declares only what each set can
+  (`canonical_reading.py`), not only the model. It declares only what each set can
   give (`scalar_names_of`: deck AUC with decks and in the views its rows
   fill, its own groupings' labels) and refuses a set over another card
   snapshot, row count or device than its game's X, or a set with no
@@ -302,7 +312,9 @@ round loop.
   TEST-tier held-out game. The games' TEST scoring sets are built once;
   each entry scores over its checkpoint's own X
   (`ChunkTables.build_for_model`: its registry, so a game it never saw
-  has `NO_KEY` keys) through `GameEmbeddingScorer.game_scores`. Each
+  has `NO_KEY` keys) through `GameEmbeddingScorer.game_scores`, with a
+  `CanonicalCardReader` over that X and the snapshots it is built from
+  (`embed_rows` from the config; the bay as wide as the widest card). Each
   entry rebuilds its frozen stages, so two or more pending entries
   without a feature cache disk tier log a warning (each re-encodes every
   chunk text). Output `<root>/<name>/`: `settings.json` (holdout, sorted

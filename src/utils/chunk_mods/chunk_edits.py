@@ -13,7 +13,10 @@ generator and reads no device value. The pointer edits (drop, mask) have
 host forms (PointerEdit.planned_over, planned_pointer_mods.py); a
 SelectedEdit in stage 2 plans as one, in stage 3 as its selection's host
 form plus its edit, an entry of the run's vector mod table
-(chain_planning.py).
+(chain_planning.py). The vector edits (dim, blend, noise) are also
+VectorEdits: edited_where edits the selected slots of a planned batch,
+with no game (the device stage, planned_assembly.py); their ChunkEdit
+form is that over the chosen chunks.
 """
 
 from dataclasses import dataclass
@@ -84,6 +87,31 @@ class ChunkEdit(Protocol):
 
 # A config edit's parameters
 ChunkEditSpec = SpecOf[ChunkEdit]
+
+
+@runtime_checkable
+class VectorEdit(Protocol):
+    """A stage-3 edit's device form: elementwise on the selected slots of
+    a planned batch, reading only the slots' run-wide key ids (no game,
+    no tables). Never raises a weight from 0 (the planned batch's absent
+    cards stay absent by it). Compares and hashes by value
+    (VectorModTable)."""
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As ChunkEdit.draws_randomly. Inputs: none. Output: bool.
+        Side effects: none. Exceptions: none."""
+        ...
+
+    def edited_where(
+        self, batch: ChunkBatch, selected: torch.Tensor, generator: torch.Generator
+    ) -> ChunkBatch:
+        """Inputs: batch (a planned step's, any games), selected (bool, the
+            batch's slot shape, only real slots), generator (on the
+            batch's device; value draws at fixed shape).
+        Output: a new ChunkBatch; unselected slots unchanged.
+        Side effects: advances generator. Exceptions: none."""
+        ...
 
 
 @runtime_checkable
@@ -272,11 +300,21 @@ class DimEdit(BuiltAsIs):
         Example:
             >>> DimEdit().edited(batch, chosen, GameId.MTG, tables, generator).weights
         """
+        return self.edited_where(batch, chosen, generator)
+
+    def edited_where(
+        self, batch: ChunkBatch, selected: torch.Tensor, generator: torch.Generator
+    ) -> ChunkBatch:
+        """As VectorEdit.edited_where.
+
+        Example:
+            >>> DimEdit().edited_where(batch, selected, generator).weights
+        """
         weights = batch.weights
         factors = uniform_between(
             tuple(weights.shape), self.low, self.high, generator, weights.device
         )
-        dimmed = torch.where(chosen, weights * factors, weights)
+        dimmed = torch.where(selected, weights * factors, weights)
         return ChunkBatch(batch.vectors, dimmed, batch.key_ids)
 
 
@@ -425,6 +463,16 @@ class KeyMeanBlend:
         Example:
             >>> blend.edited(batch, chosen, GameId.MTG, tables, generator)
         """
+        return self.edited_where(batch, chosen, generator)
+
+    def edited_where(
+        self, batch: ChunkBatch, selected: torch.Tensor, generator: torch.Generator
+    ) -> ChunkBatch:
+        """As VectorEdit.edited_where: the centres by the slots' key ids.
+
+        Example:
+            >>> blend.edited_where(batch, selected, generator)
+        """
         vectors = batch.vectors
         amounts = uniform_between(
             (batch.card_count, vectors.shape[1], 1),
@@ -434,7 +482,7 @@ class KeyMeanBlend:
             vectors.device,
         )
         targets = self.centres[batch.key_ids.long()]
-        return _with_vectors(batch, chosen, vectors + amounts * (targets - vectors))
+        return _with_vectors(batch, selected, vectors + amounts * (targets - vectors))
 
 
 @dataclass(frozen=True)
@@ -521,10 +569,20 @@ class KeyScaledNoise:
         Example:
             >>> noise.edited(batch, chosen, GameId.MTG, tables, generator)
         """
+        return self.edited_where(batch, chosen, generator)
+
+    def edited_where(
+        self, batch: ChunkBatch, selected: torch.Tensor, generator: torch.Generator
+    ) -> ChunkBatch:
+        """As VectorEdit.edited_where: the scales by the slots' key ids.
+
+        Example:
+            >>> noise.edited_where(batch, selected, generator)
+        """
         vectors = batch.vectors
         normal = torch.randn(vectors.shape, generator=generator, device=vectors.device)
         noise = self.spec.std * self.scales[batch.key_ids.long()] * normal
-        return _with_vectors(batch, chosen, vectors + noise)
+        return _with_vectors(batch, selected, vectors + noise)
 
 
 def _with_vectors(

@@ -31,7 +31,7 @@ from src.training.resident.chunked_checkpoint import (
     load_chunked_checkpoint,
     load_untrained_chunked_model,
 )
-from src.training.resident.order_composition import BatchEmbedder
+from src.training.resident.canonical_reading import BatchEmbedder
 
 
 class FinalEncoder(NamedTuple):

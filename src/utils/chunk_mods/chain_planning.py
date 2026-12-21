@@ -13,7 +13,7 @@ from typing import Protocol, Sequence, runtime_checkable
 
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.card_assembler import ChunkMod
-from src.utils.chunk_mods.chunk_edits import ChunkEdit
+from src.utils.chunk_mods.chunk_edits import ChunkEdit, VectorEdit
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_mods.vector_mod_table import VectorModTable
 from src.utils.step_planning.host_selections import HostSelection
@@ -55,8 +55,9 @@ class VectorMod(Protocol):
 
     @property
     def edit(self) -> ChunkEdit:
-        """Its edit, the vector mod table entry. Inputs: none.
-        Output: ChunkEdit. Side effects: none. Exceptions: none."""
+        """Its edit (a VectorEdit too, checked by _vector_edit): the vector
+        mod table entry. Inputs: none. Output: ChunkEdit. Side effects:
+        none. Exceptions: none."""
         ...
 
     def planned_selection(self, tables: ChunkTables) -> HostSelection:
@@ -108,16 +109,16 @@ def _vector_mod_table_of(
     Side effects: none. Exceptions: ValueError if a vector mod is not a
         VectorMod.
     """
-    edits: list[ChunkEdit] = []
-    entry_of: dict[tuple[ChunkEdit, int], int] = {}
+    edits: list[VectorEdit] = []
+    entry_of: dict[tuple[VectorEdit, int], int] = {}
     result: list[tuple[int, ...]] = []
 
     # Each chain's vector mods: the n-th listing of an edit, its n-th entry
     for chain in chains:
-        listed: dict[ChunkEdit, int] = {}
+        listed: dict[VectorEdit, int] = {}
         chain_entries: list[int] = []
         for mod in chain.vector_mods:
-            edit = _vector_mod(mod).edit
+            edit = _vector_edit(_vector_mod(mod))
             occurrence = listed.get(edit, 0)
             listed[edit] = occurrence + 1
             if (edit, occurrence) not in entry_of:
@@ -170,6 +171,19 @@ def _pointer_form(mod: ChunkMod, tables: ChunkTables) -> HostPointerMod:
     if not isinstance(mod, PointerMod):
         raise ValueError(f"{type(mod).__name__} has no host form")
     return mod.planned(tables)
+
+
+def _vector_edit(mod: VectorMod) -> VectorEdit:
+    """mod's edit as a VectorEdit, refused when it has no device form.
+
+    Private helper - single consumer is _vector_mod_table_of.
+    Inputs: mod. Output: VectorEdit. Side effects: none.
+    Exceptions: ValueError naming the edit.
+    """
+    edit = mod.edit
+    if not isinstance(edit, VectorEdit):
+        raise ValueError(f"{type(edit).__name__} has no device vector form")
+    return edit
 
 
 def _vector_mod(mod: ChunkMod) -> VectorMod:

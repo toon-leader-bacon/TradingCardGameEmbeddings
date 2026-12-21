@@ -16,8 +16,9 @@ test_layering.py`). The planner knows only the host-form protocols
 (`PlannedMod`, `HostPointerMod`, `HostSelection`); every concrete form
 is built here, next to its mod. The device mods and the card assembler are
 the old path, deleted once the planner's device stage replaces them
-(`plans/step_planner.md`, slice 2h); that device stage, assembly rather
-than a mod, will live here too since the vector edits run inside it.
+(`plans/step_planner.md`, slice 2h); that device stage
+(`planned_assembly.py`), assembly rather than a mod, lives here too
+since the vector edits run inside it.
 Imports `data_refinement`, `encoder_model` and `schema`, which must never
 import it.
 
@@ -76,7 +77,11 @@ import it.
   entry. The pointer edits have host forms (`PointerEdit.planned_over(
   selection, tables)`): `SelectedEdit.planned(tables)` is a stage-2
   mod's (refused for a vector edit), `planned_selection(tables)` a
-  vector mod's selection.
+  vector mod's selection. `DimEdit`, `KeyMeanBlend` and `KeyScaledNoise`
+  are also `VectorEdit`s (`edited_where(batch, selected, generator)`:
+  the selected slots of a planned batch, by their run-wide key ids, no
+  game; never raising a weight from 0); their `edited` is that over the
+  chosen chunks.
 - `chunk_slot_mods.py`: `ShuffleChunks` (a random slot order per card)
   and `BorrowSpec(low=1, high=2, source=SAME_GAME)` -> `BorrowChunks`:
   per card, up to `high` free slots (weight 0, in slot order) each get a
@@ -166,7 +171,19 @@ import it.
   edits numbered once (`len` is `V`): one entry per distinct edit,
   whatever its selections; a chain listing one edit twice uses a second
   entry; entries in first appearance across the chain table. Its
-  entries are today's `ChunkEdit`s until the device stage (slice 2e).
+  entries are `VectorEdit`s (`planned_chains_of` refuses a vector mod
+  whose edit is not one).
+- `planned_assembly.py`: the planner's device stage.
+  `PlannedAssembler(tables, vector_mods).assembled(bay, generator)` ->
+  `PlannedBatch(batch, groups)`: the bay's arrays copied to the device
+  (synchronous, and always a copy: the batch never shares the bay's
+  storage, so the bay may refill at once), one gather from the run table
+  (`run_table[chunk_ids]`, key ids `run_chunk_key_ids[chunk_ids]`), then
+  each vector mod table entry's edit under its mask, in table order.
+  Every bay row is a card, padding rows included (absent, weight 0, each
+  its own group), so the batch is `[B_max, W_max]`; refuses a bay of
+  another table's entry count. At base depth 1 with no mods its batch
+  is `CardAssembler`'s canonical one slot for slot.
 - `expand_fields.py`: `ExpandFieldsSpec(selection, depth=AllLeaves())`
   (config `kind: expand`; its selection one with a host form) ->
   `ExpandFields(selection, depth, skipped)`, stage 1, host only: the

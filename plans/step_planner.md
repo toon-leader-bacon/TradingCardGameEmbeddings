@@ -421,18 +421,9 @@ edit is never selected for it. So the order of vector mods within a
 chain is not kept (consistent with "no order within a stage",
 `src/utils/chunk_mods/README.md`, "Stages").
 
-```python
-class VectorEdit(Protocol):
-    """A stage-3 edit's device form ("Host mod forms", VectorMod.device_edit):
-    elementwise on the selected slots."""
-    def edited(self, batch: ChunkBatch, selected: torch.Tensor,
-               generator: torch.Generator) -> ChunkBatch:
-        """selected: bool, the batch's slot shape. Value draws (noise,
-        dim factors) come from the caller's device generator (the
-        trainer's in training, scoring_draws' in scoring) at fixed
-        shape. Key statistics (KeyMeanBlend, KeyScaledNoise) are indexed
-        by the slots' run-wide key ids, so no game is passed."""
-```
+`VectorEdit` (`edited_where(batch, selected, generator)`) and the
+device stage (`PlannedAssembler`) are built (slice 2e,
+`src/utils/chunk_mods/README.md`).
 
 Every stage keeps the mod rules: a new value returned, draws only from
 the caller's generator, no device read.
@@ -797,8 +788,9 @@ class PointerMod(Protocol):
 
 class VectorMod(Protocol):
     """A stage-3 mod: the host chooses its slots, the device edits them.
-    Built (2d) as `edit: ChunkEdit` and `planned_selection(tables)`; at 2e
-    `edit` becomes the VectorEdit device form."""
+    Built as `edit` and `planned_selection(tables)`; `edit` is typed
+    ChunkEdit (SelectedEdit holds both kinds) and planned_chains_of
+    checks it is a VectorEdit, once per run."""
     stage: ModStage                 # VECTOR
     draws_randomly: bool
     def planned_selection(self, tables: ChunkTables) -> HostSelection: ...  # host: which slots
@@ -943,7 +935,15 @@ Build these only if the runway's "planner starved" numbers show a need:
      1, 2 and -1, and every host draw matches its device form's
      distribution.
    - 2e. The device stage (gather from planned buffers, `VectorEdit`s);
-     round scoring and the final check through the planner.
+     round scoring and the final check through the planner. Built
+     (`src/utils/chunk_mods/README.md`, `src/training/resident/README.md`:
+     `canonical_reading.py`). As built: the copy is synchronous and
+     always a copy; padding rows stay in the batch, each its own group;
+     the reader's bay is as wide as the widest card at the canonical
+     depth (no config width: no canonical card may be cut) and builds its
+     own forest shapes and planner (2f shares the run's); acceptance: the
+     canonical planned batch equals the assembled one, and round-scoring
+     scores equal embedding every row directly.
    - 2f. Metric drafters and cursors, the inline runway, metric dojos
      and dojo scoring on the planner.
    - 2g. Contrastive drafters (host draws).

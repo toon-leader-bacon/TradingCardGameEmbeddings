@@ -12,10 +12,11 @@ runs a run's scorers in order; a scorer that raises is logged and its
 scalars left out of the round, never failing the run.
 
 GameEmbeddingScorer is the built-in suite. Each scored game's set
-declares the rows its metrics read (GameScoringSet.scored_rows) as one
-CardSegment (no mods, each card alone); only those are embedded
-(order_composition.embedded_segment), written into a zero table over
-the game's rows, and scored by
+declares the rows its metrics read (GameScoringSet.scored_rows); only
+those are embedded, each card alone and unmodified, through the step
+planner at the model's canonical depth (canonical_reading.
+CanonicalCardReader), written into a zero table over the game's rows,
+and scored by
 evaluation.device_scoring (deck AUC views, label nearest centroid and
 majority, effective rank, mean cosine), named "<game>.<scalar>", with
 "mean.<scalar>" macro means over the games that have it. It declares
@@ -27,13 +28,9 @@ import logging
 from contextlib import contextmanager
 from typing import Iterator, Mapping, Protocol, Sequence
 
+import numpy as np
 import torch
 
-from src.data_refinement.card_chunking.frontier_depth import (
-    FIELD_DEPTH,
-    FrontierDepth,
-)
-from src.dojos.resident.orders import CardSegment, Singletons
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import (
     MEAN_PREFIX,
@@ -45,20 +42,17 @@ from src.evaluation.device_scoring.game_scores import (
     score_game_work_bytes,
 )
 from src.evaluation.device_scoring.scoring_sets import GameScoringSet
-from src.training.resident.order_composition import (
+from src.training.resident.canonical_reading import (
     BatchEmbedder,
-    OrderComposer,
-    embedded_segment,
+    CanonicalCardReader,
 )
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 
 logger = logging.getLogger(__name__)
 
 # Canonical rows embedded per model call (a run passes its step budget)
 DEFAULT_EMBED_ROWS = 1024
-# Bytes per element of the embeddings scoring works on (embedded_segment
+# Bytes per element of the embeddings scoring works on (the reader
 # returns float32)
 _FLOAT32_BYTES = 4
 
@@ -109,43 +103,30 @@ class GameEmbeddingScorer:
     """Satisfies RoundScorer: the device scoring suite over games."""
 
     def __init__(
-        self,
-        assembler: CardAssembler,
-        sets: Sequence[GameScoringSet],
-        embed_rows: int = DEFAULT_EMBED_ROWS,
-        *,
-        canonical_depth: FrontierDepth = FIELD_DEPTH,
+        self, reader: CanonicalCardReader, sets: Sequence[GameScoringSet]
     ) -> None:
-        """Inputs: assembler (the run's, over X); sets (at least one, on
-            X's device, no game twice, each over its game's X rows);
-            embed_rows (rows per model call, >= 1: the run's step budget,
-            so scoring's activations stay within what training uses);
-            canonical_depth (the model's: the base depth cards are read
-            at).
-        Output: none. Side effects: one host read per set with decks
-            (its names).
+        """Inputs: reader (over the run's X at the model's canonical
+            depth, embed_rows the run's step budget, so scoring's
+            activations stay within what training uses); sets (at least
+            one, on X's device, no game twice, each over its game's X
+            rows).
+        Output: none. Side effects: one host read per set (its scored
+            rows) and per set with decks (its names).
         Exceptions: ValueError for no set, a game twice, a game X lacks,
             a set over another card snapshot or row count than its
-            game's X, a set on another device, a set with no scored row,
-            or embed_rows < 1.
+            game's X, a set on another device, or a set with no scored
+            row.
 
         Example:
-            >>> GameEmbeddingScorer(assembler, [scoring_set.moved_to(device)])
+            >>> GameEmbeddingScorer(reader, [scoring_set.moved_to(device)])
         """
-        tables = assembler.tables
-        _require_scored_sets(sets, tables, embed_rows)
-        self._composer = OrderComposer(assembler)
+        _require_scored_sets(sets, reader.tables)
+        self._reader = reader
         self._sets = tuple(sets)
-        self._embed_rows = embed_rows
-        self._generator = torch.Generator(device=tables.device)
 
-        # Each set's declaration: its scored rows, each card alone,
-        # unmodified, at the canonical depth
-        canonical = EMPTY_CHAIN.at_depth(canonical_depth)
-        self._segments = tuple(
-            CardSegment(
-                scoring_set.game, scoring_set.scored_rows, canonical, Singletons()
-            )
+        # Each set's declaration: its scored rows, read on the host once
+        self._scored_rows = tuple(
+            scoring_set.scored_rows.cpu().numpy().astype(np.int64)
             for scoring_set in sets
         )
 
@@ -190,13 +171,10 @@ class GameEmbeddingScorer:
             torch.Size([1000])
         """
         result: list[GameScores] = []
-        for scoring_set, segment in zip(self._sets, self._segments):
+        for scoring_set, rows in zip(self._sets, self._scored_rows):
             # The embedded rows live only until the table holds them
             table = _scored_table(
-                embedded_segment(
-                    model, self._composer, segment, self._embed_rows, self._generator
-                ),
-                scoring_set,
+                self._reader.embedded(model, scoring_set.game, rows), scoring_set
             )
             result.append(score_game(table, scoring_set))
             del table  # freed before the next game embeds (working_bytes)
@@ -360,20 +338,16 @@ def _scored_table(embedded: torch.Tensor, scoring_set: GameScoringSet) -> torch.
     return table.index_copy_(0, scoring_set.scored_rows, embedded)
 
 
-def _require_scored_sets(
-    sets: Sequence[GameScoringSet], tables: ChunkTables, embed_rows: int
-) -> None:
+def _require_scored_sets(sets: Sequence[GameScoringSet], tables: ChunkTables) -> None:
     """Raise unless the sets fit X (GameEmbeddingScorer's exceptions).
 
     Private helper - single caller is GameEmbeddingScorer.__init__.
-    Inputs: sets, tables (X), embed_rows.
+    Inputs: sets, tables (X).
     Output: none. Side effects: none.
-    Exceptions: ValueError for embed_rows < 1, no set, a game twice, and
-        per set: a game X lacks, another device, another card snapshot or
-        row count than its X, or no scored row (a metadata read).
+    Exceptions: ValueError for no set, a game twice, and per set: a game
+        X lacks, another device, another card snapshot or row count than
+        its X, or no scored row (a metadata read).
     """
-    if embed_rows < 1:
-        raise ValueError(f"embed_rows must be >= 1, got {embed_rows}")
     if not sets:
         raise ValueError("a game embedding scorer needs a game")
     games = [scoring_set.game for scoring_set in sets]

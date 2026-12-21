@@ -11,13 +11,11 @@ whole run, as long as every order fills the step's budget (the
 trainer's check).
 
 OrderComposer.batch_of composes bare segments (composed is it plus the
-layout). embedded_segment runs one segment through a BatchEmbedder (the
-model, or a final check control) in blocks of a fixed row count: how a
-consumer that declared a segment (the round scorer) gets its cards'
-embeddings without placing a dojo order.
+layout). Round scoring and the final check read their cards through the
+step planner instead (canonical_reading.py).
 """
 
-from typing import Any, NamedTuple, Protocol, Sequence, assert_never
+from typing import Any, NamedTuple, Sequence, assert_never
 
 import numpy as np
 import torch
@@ -282,88 +280,6 @@ def _concatenated(batches: Sequence[ChunkBatch]) -> ChunkBatch:
         torch.cat([batch.vectors for batch in batches]),
         torch.cat([batch.weights for batch in batches]),
         torch.cat([batch.key_ids for batch in batches]),
-    )
-
-
-class BatchEmbedder(Protocol):
-    """What embedded_segment runs blocks through: one float embedding row
-    per card of a batch. A ChunkedCardModel is one; so are the final
-    check's controls (final_encoders.FrozenMeanEmbedder)."""
-
-    def __call__(self, batch: ChunkBatch, groups: CardGroups) -> torch.Tensor:
-        """Inputs: batch, groups (one row per card). Output: float
-        [batch.card_count, D]. Side effects: device work. Exceptions:
-        the embedder's."""
-        ...
-
-
-def embedded_segment(
-    model: BatchEmbedder,
-    composer: OrderComposer,
-    segment: CardSegment,
-    embed_rows: int,
-    generator: torch.Generator,
-) -> torch.Tensor:
-    """segment's embeddings, embed_rows cards per model call, in the
-    segment's row order: each block composed by composer.batch_of, run
-    through model, and the blocks joined. The caller sets the model's
-    mode and gradient context (scoring: eval, no_grad).
-
-    Inputs: model (a BatchEmbedder on the tables' device); composer;
-        segment (Singletons only: a group cannot be cut into blocks; at
-        least one row);
-        embed_rows (>= 1); generator (the chain's mods draw from it;
-        EMPTY_CHAIN draws nothing).
-    Output: float32 [segment.size, D] on the device.
-    Side effects: device work; advances generator for a non-empty chain.
-    Exceptions: ValueError for an empty segment, Groups, or embed_rows
-        < 1; whatever composer or model raises.
-
-    Example:
-        >>> segment = CardSegment(GameId.MTG, rows, EMPTY_CHAIN, Singletons())
-        >>> embedded_segment(model, composer, segment, 1024, generator).shape
-        torch.Size([30000, 256])
-    """
-    blocks: list[torch.Tensor] = []
-
-    # Validate inputs
-    _require_embeddable(segment, embed_rows)
-
-    # Each block of rows as one batch through the model
-    for start in range(0, segment.size, embed_rows):
-        block = _block_of(segment, start, min(start + embed_rows, segment.size))
-        batch, groups = composer.batch_of([block], generator)
-        blocks.append(model(batch, groups).float())
-    return torch.cat(blocks)
-
-
-def _require_embeddable(segment: CardSegment, embed_rows: int) -> None:
-    """Private helper - single caller is embedded_segment.
-    Inputs: segment, embed_rows. Output: none. Side effects: none.
-    Exceptions: ValueError for an empty segment, Groups, or embed_rows < 1.
-    """
-    if embed_rows < 1:
-        raise ValueError(f"embed_rows must be >= 1, got {embed_rows}")
-    if segment.size == 0:
-        raise ValueError(f"a {segment.game.value} segment to embed has no row")
-    if not isinstance(segment.grouping, Singletons):
-        raise ValueError(
-            f"a {segment.game.value} segment to embed must be Singletons: a group "
-            "cannot be cut into blocks"
-        )
-
-
-def _block_of(segment: CardSegment, start: int, stop: int) -> CardSegment:
-    """Private helper - single caller is embedded_segment.
-    segment's rows [start, stop) under its game, chain and grouping
-    (Singletons; copies sliced alike when present).
-
-    Inputs: segment, start, stop (0 <= start < stop <= size).
-    Output: CardSegment. Side effects: none. Exceptions: none.
-    """
-    copies = None if segment.copies is None else segment.copies[start:stop]
-    return CardSegment(
-        segment.game, segment.rows[start:stop], segment.chain, segment.grouping, copies
     )
 
 

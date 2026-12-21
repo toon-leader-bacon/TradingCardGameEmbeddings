@@ -53,6 +53,7 @@ from src.training.resident.checkpoint_selection import DietLossSelection
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.novelty_scoring import option_novelty_scorer_of
+from src.training.resident.canonical_reading import CanonicalCardReader
 from src.training.resident.round_scoring import (
     GameEmbeddingScorer,
     RoundScorer,
@@ -75,11 +76,12 @@ from src.utils.chunk_inputs.chunk_tables import ChunkTables
 class RunTables(NamedTuple):
     """A run's X and what it was built from.
 
-    card_snapshots: every run game's. encoder: the frozen stages.
-    tables: X on the run's device.
+    card_snapshots: every run game's. chunk_snapshots: the ones X was
+    built from. encoder: the frozen stages. tables: X on the run's device.
     """
 
     card_snapshots: Mapping[GameId, CardSnapshot]
+    chunk_snapshots: Mapping[GameId, ChunkSnapshot]
     encoder: FrozenChunkEncoder
     tables: ChunkTables
 
@@ -125,7 +127,7 @@ def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
         model.frozen, config.run.device, config.feature_cache
     )
     tables = ChunkTables.build(chunk_snapshots, encoder, config.run.device)
-    return RunTables(card_snapshots, encoder, tables)
+    return RunTables(card_snapshots, chunk_snapshots, encoder, tables)
 
 
 def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> AssembledRun:
@@ -259,13 +261,13 @@ def _game_embedding_scorer(
             cards, holdout, decks, scoring.labels, scoring.decks
         )
         sets.append(scoring_set.moved_to(device))
-    assembler = CardAssembler(run_tables.tables, 0)
-    return GameEmbeddingScorer(
-        assembler,
-        sets,
+    reader = CanonicalCardReader(
+        run_tables.tables,
+        run_tables.chunk_snapshots,
+        config.model.canonical_depth,
         config.run.step_budget,
-        canonical_depth=config.model.canonical_depth,
     )
+    return GameEmbeddingScorer(reader, sets)
 
 
 def _run_teachers(config: ResidentRunConfig, shelf: CardShelf) -> RunTeachers | None:

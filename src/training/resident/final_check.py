@@ -70,7 +70,7 @@ from src.training.resident.final_check_output import FinalCheckOutput
 from src.training.resident.final_check_scores import CheckpointScores, HostGameScores
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.round_scoring import GameEmbeddingScorer
-from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.training.resident.canonical_reading import CanonicalCardReader
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 _logger = logging.getLogger(__name__)
@@ -300,13 +300,11 @@ def score_checkpoint(
 
     # The model's own X over the games, then the scores (every kind's
     # model comes back in eval mode)
-    tables = _model_tables(encoder.model, config.games, shelf, config.device)
-    scorer = GameEmbeddingScorer(
-        CardAssembler(tables, extra_slots=0),
-        sets,
-        config.embed_rows,
-        canonical_depth=encoder.model.canonical_depth,
+    tables, snapshots = _model_tables(encoder.model, config.games, shelf, config.device)
+    reader = CanonicalCardReader(
+        tables, snapshots, encoder.model.canonical_depth, config.embed_rows
     )
+    scorer = GameEmbeddingScorer(reader, sets)
     with torch.no_grad():
         game_scores = scorer.game_scores(encoder.embedder)
     result = CheckpointScores(
@@ -317,7 +315,7 @@ def score_checkpoint(
     )
 
     # Free the model and X before the next entry loads
-    del scorer, tables, encoder, game_scores
+    del scorer, reader, tables, snapshots, encoder, game_scores
     if config.device.type == "cuda":
         torch.cuda.empty_cache()
     return result
@@ -348,13 +346,15 @@ def _model_tables(
     games: tuple[GameId, ...],
     shelf: CardShelf,
     device: torch.device,
-) -> ChunkTables:
-    """The model's X over games: each game's chunk snapshot under the
-    model's chunker, built over the model's registry and frozen stages;
-    a game the model never saw is logged (its keys are NO_KEY).
+) -> tuple[ChunkTables, dict[GameId, ChunkSnapshot]]:
+    """The model's X over games and the chunk snapshots it is built from:
+    each game's chunk snapshot under the model's chunker, built over the
+    model's registry and frozen stages; a game the model never saw is
+    logged (its keys are NO_KEY).
 
     Private helper - single caller is score_checkpoint.
-    Inputs: model, games, shelf, device. Output: ChunkTables on device.
+    Inputs: model, games, shelf, device. Output: (ChunkTables on device,
+        the snapshots by game).
     Side effects: maps chunk snapshots; encodes texts the cache lacks;
         logs.
     Exceptions: StaleSnapshotError; as ChunkTables.build_for_model.
@@ -375,7 +375,10 @@ def _model_tables(
     ]
     if unseen:
         _logger.info("the model never saw %s: their keys are NO_KEY", unseen)
-    return ChunkTables.build_for_model(snapshots, model.encoder, model.registry, device)
+    tables = ChunkTables.build_for_model(
+        snapshots, model.encoder, model.registry, device
+    )
+    return tables, snapshots
 
 
 def _game_decks(
