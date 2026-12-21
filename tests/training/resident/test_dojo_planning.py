@@ -8,7 +8,14 @@ from typing import Any
 import pytest
 import torch
 
+from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
+from src.dojos.resident.contrastive.contrastive_specs import (
+    ContrastiveDojoSpec,
+    ContrastiveStyleKind,
+    DeckPositivesSpec,
+)
 from src.dojos.resident.head_reset_policy import NeverReset
+from src.schema.game_id import GameId
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.splits import Split
@@ -85,8 +92,37 @@ class _Run:
         self.planned_runner = PlannedRunner(self.model, parts.assembler)
 
 
-def _named(dojo: MetricDojo) -> dict[str, Any]:
+def _named(dojo: Any) -> dict[str, Any]:
     return {dojo.name: dojo}
+
+
+def _decks_dojo(
+    fixture: MetricFixture, style: ContrastiveStyleKind, per_group: int = 2
+) -> ContrastiveDojo[Any]:
+    """A planned contrastive dojo over the fixture's MTG decks."""
+    spec = ContrastiveDojoSpec(
+        name=f"decks.{style.value}",
+        game=GameId.MTG,
+        augmentation=None,
+        head_reset=NeverReset(),
+        positives=DeckPositivesSpec(),
+        per_group=per_group,
+        style=style,
+    )
+    dojo = spec.built(fixture.context)
+    assert isinstance(dojo, ContrastiveDojo)
+    return dojo
+
+
+# Every contrastive style, with a k it accepts
+CONTRASTIVE_STYLES = [
+    (ContrastiveStyleKind.SINGLE_CARD, 2),
+    (ContrastiveStyleKind.MISSING_CARD, 3),
+    (ContrastiveStyleKind.ODD_ONE_OUT, 2),
+    (ContrastiveStyleKind.CROSS_SLICE, 2),
+    (ContrastiveStyleKind.SLICE_MATCH, 2),
+    (ContrastiveStyleKind.CARD_IN_CONTEXTS, 3),
+]
 
 
 class TestRunChains:
@@ -209,6 +245,33 @@ class TestPlannedTraining:
             for old, new in zip(before, head.parameters())
         )
 
+    @pytest.mark.parametrize("style, per_group", CONTRASTIVE_STYLES)
+    def test_a_planned_contrastive_step_trains(
+        self, fixture: MetricFixture, style: ContrastiveStyleKind, per_group: int
+    ) -> None:
+        dojo = _decks_dojo(fixture, style, per_group)
+        run = _Run(fixture, _named(dojo))
+        runway = InlineRunway(run.parts, 0)
+        runway.send_views({dojo.name: dojo.drafter_view()}, 0)
+        planned = PlannedTraining(run.parts.dojos, runway, run.planned_runner)
+        step = TrainingStep(run.runner, None, draws(), planned)
+        model_before = [p.detach().clone() for p in run.model.parameters()]
+        optimizer = torch.optim.AdamW(run.model.parameters(), lr=1e-2, fused=True)
+        heads = HeadOptimizers()
+        heads.register(dojo.name, dojo.head())
+        ledger = StepLedger((dojo.name,), FaultPolicy(), CPU)
+
+        runway.request(StepRequest(0, 0, dojo.name, 0))
+        examples = step.take(dojo, StepOptimizers(optimizer, heads), 1.0, ledger, 0)
+
+        rows = dojo.drafter(run.parts.chains[dojo.name], 0)
+        assert examples == BUDGET // rows.max_rows_per_example
+        assert ledger.log_window().failed == {dojo.name: 0}
+        assert any(
+            not torch.equal(old, new.detach())
+            for old, new in zip(model_before, run.model.parameters())
+        )
+
     def test_a_step_planned_for_another_dojo_is_refused(
         self, fixture: MetricFixture
     ) -> None:
@@ -254,6 +317,27 @@ class TestPlannedScoring:
         assert after.examples == before.examples
         assert after.loss == pytest.approx(before.loss, rel=1e-5, abs=1e-6)
         assert after.baseline == pytest.approx(before.baseline, rel=1e-5, abs=1e-6)
+
+    @pytest.mark.parametrize("style, per_group", CONTRASTIVE_STYLES)
+    @pytest.mark.parametrize("split", [Split.VALIDATION, Split.TEST])
+    def test_contrastive_scores_count_each_example_once(
+        self,
+        fixture: MetricFixture,
+        style: ContrastiveStyleKind,
+        per_group: int,
+        split: Split,
+    ) -> None:
+        dojo = _decks_dojo(fixture, style, per_group)
+        run = _Run(fixture, _named(dojo))
+        planned = SplitScorer(
+            run.runner, 1e-6, PlannedScoring(run.parts, run.planned_runner, 0)
+        )
+
+        score = planned.summed(dojo, split, 100, draws(3))
+
+        assert score is not None
+        assert score.examples == dojo.example_count(split)
+        assert torch.isfinite(torch.tensor(score.loss))
 
     def test_a_pass_spans_steps_and_counts_each_example_once(
         self, fixture: MetricFixture

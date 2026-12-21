@@ -1,11 +1,15 @@
 """The pooled group styles' layouts (UnitLayout Strategies for
 PooledUnitsStyle). Each takes a [G, k] draw of distinct entries per
-block row (a deck's), shuffles every block row (the draw's slot order
-is not a uniform permutation), and lays it out as groups that attend
-together. The examples below use decks A and B.
+block row (a deck's); the style shuffles every block row (the draw's
+slot order is not a uniform permutation), and the layout arranges each
+shuffled row as its example's groups, consecutive (example_columns,
+example_groups), and builds the units over those example-major rows
+(units_of). The order path and the step planner share both, so a
+planned step and an order of the same arranged rows score alike. The
+examples below use decks A and B.
 
 - MissingCardLayout (k >= 2): per deck, one card out and the other
-  k - 1 as a slice: [a2 a3 a4] -> context_A, [a1] -> card_A alone.
+  k - 1 as a slice: [a2 a3 a4] -> context_A, then [a1] -> card_A alone.
   Units are the G slice means and the G lone cards; a context's positive
   is the card missing from it (and any deck missing the same card), both
   directions; contexts are never compared with contexts, nor cards with
@@ -27,12 +31,12 @@ group of its own) leaks nothing: encoders are permutation-equivariant
 within a group.
 """
 
+import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.distinct_draws import row_shuffles
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
-from src.dojos.resident.contrastive.pooled_units_style import LaidOutGroups, UnitTask
+from src.dojos.resident.contrastive.pooled_units_style import UnitTask
 
 
 class MissingCardLayout:
@@ -56,26 +60,35 @@ class MissingCardLayout:
         if per_group < 2:
             raise ValueError(f"missing card needs per_group >= 2, got {per_group}")
 
-    def laid_out(self, rows: Tensor, generator: torch.Generator) -> LaidOutGroups:
-        """See UnitLayout: G slices of k - 1, then G lone cards.
+    def example_columns(self, per_group: int) -> np.ndarray:
+        """See UnitLayout: the slice (columns 1 to k - 1), then the
+        missing card (column 0).
 
         Example:
-            >>> MissingCardLayout().laid_out(rows, generator).sizes
-            (2, 2, 1, 1)
+            >>> MissingCardLayout().example_columns(3).tolist()
+            [1, 2, 0]
         """
-        groups, per_group = rows.shape
-        slice_size = per_group - 1
-        shuffled = shuffled_block_rows(rows, generator)
-        missing, slices = shuffled[:, 0], shuffled[:, 1:]
+        return np.concatenate([np.arange(1, per_group), [0]]).astype(np.int64)
 
-        # The slices, then the missing cards, each its own group
-        order_rows = torch.cat([slices.reshape(-1), missing])
-        sizes = (slice_size,) * groups + (1,) * groups
+    def example_groups(self, per_group: int) -> tuple[int, ...]:
+        """See UnitLayout: the slice, then the lone card.
 
-        # Units: each slice's mean, then each lone card
-        members, weights = _missing_card_units(groups, slice_size, rows.device)
-        masks = _missing_card_masks(missing)
-        return LaidOutGroups(order_rows, sizes, UnitTask(members, weights, masks))
+        Example:
+            >>> MissingCardLayout().example_groups(3)
+            (2, 1)
+        """
+        return (per_group - 1, 1)
+
+    def units_of(self, arranged: Tensor) -> UnitTask:
+        """See UnitLayout: the G slice means, then the G lone cards.
+
+        Example:
+            >>> MissingCardLayout().units_of(arranged).masks.positives.shape
+            torch.Size([4, 4])
+        """
+        groups, per_group = arranged.shape
+        members, weights = _missing_card_units(groups, per_group, arranged.device)
+        return UnitTask(members, weights, _missing_card_masks(arranged[:, -1]))
 
 
 class CrossSliceCardLayout:
@@ -98,19 +111,37 @@ class CrossSliceCardLayout:
         """
         _require_even(per_group, "cross-slice card match")
 
-    def laid_out(self, rows: Tensor, generator: torch.Generator) -> LaidOutGroups:
-        """See UnitLayout: 2G slices of k / 2; every card a unit.
+    def example_columns(self, per_group: int) -> np.ndarray:
+        """See UnitLayout: as shuffled (the first half one slice).
 
         Example:
-            >>> CrossSliceCardLayout().laid_out(rows, generator).sizes
-            (4, 4, 4, 4)
+            >>> CrossSliceCardLayout().example_columns(4).tolist()
+            [0, 1, 2, 3]
         """
-        order_rows, sizes = two_slices(rows, generator)
-        count = int(order_rows.shape[0])
+        return np.arange(per_group, dtype=np.int64)
+
+    def example_groups(self, per_group: int) -> tuple[int, ...]:
+        """See UnitLayout: two slices of k / 2.
+
+        Example:
+            >>> CrossSliceCardLayout().example_groups(4)
+            (2, 2)
+        """
+        return (per_group // 2, per_group // 2)
+
+    def units_of(self, arranged: Tensor) -> UnitTask:
+        """See UnitLayout: every card a unit.
+
+        Example:
+            >>> CrossSliceCardLayout().units_of(arranged).members.shape
+            torch.Size([8, 1])
+        """
+        rows = arranged.reshape(-1)
+        count = int(rows.shape[0])
         members = torch.arange(count, device=rows.device).unsqueeze(1)
         weights = torch.ones((count, 1), device=rows.device)
-        masks = _cross_slice_masks(order_rows, rows.shape[1])
-        return LaidOutGroups(order_rows, sizes, UnitTask(members, weights, masks))
+        masks = _cross_slice_masks(rows, int(arranged.shape[1]))
+        return UnitTask(members, weights, masks)
 
 
 class SliceMatchLayout:
@@ -133,21 +164,38 @@ class SliceMatchLayout:
         """
         _require_even(per_group, "slice match")
 
-    def laid_out(self, rows: Tensor, generator: torch.Generator) -> LaidOutGroups:
-        """See UnitLayout: 2G slices of k / 2; every slice's mean a unit.
+    def example_columns(self, per_group: int) -> np.ndarray:
+        """See UnitLayout: as shuffled.
 
         Example:
-            >>> SliceMatchLayout().laid_out(rows, generator).task.members.shape
-            torch.Size([4, 4])
+            >>> SliceMatchLayout().example_columns(4).tolist()
+            [0, 1, 2, 3]
         """
-        order_rows, sizes = two_slices(rows, generator)
-        slice_size = rows.shape[1] // 2
-        slices = order_rows.reshape(-1, slice_size)
-        members = torch.arange(int(order_rows.shape[0]), device=rows.device)
+        return np.arange(per_group, dtype=np.int64)
+
+    def example_groups(self, per_group: int) -> tuple[int, ...]:
+        """See UnitLayout: two slices of k / 2.
+
+        Example:
+            >>> SliceMatchLayout().example_groups(4)
+            (2, 2)
+        """
+        return (per_group // 2, per_group // 2)
+
+    def units_of(self, arranged: Tensor) -> UnitTask:
+        """See UnitLayout: every slice's mean a unit.
+
+        Example:
+            >>> SliceMatchLayout().units_of(arranged).members.shape
+            torch.Size([4, 2])
+        """
+        slice_size = int(arranged.shape[1]) // 2
+        slices = arranged.reshape(-1, slice_size)
+        members = torch.arange(int(arranged.numel()), device=arranged.device)
         members = members.reshape(-1, slice_size)
-        weights = torch.full(members.shape, 1.0 / slice_size, device=rows.device)
+        weights = torch.full(members.shape, 1.0 / slice_size, device=arranged.device)
         masks = _paired_unit_masks(_same_multisets(slices))
-        return LaidOutGroups(order_rows, sizes, UnitTask(members, weights, masks))
+        return UnitTask(members, weights, masks)
 
 
 class CardInContextsLayout:
@@ -173,67 +221,44 @@ class CardInContextsLayout:
                 f"card in contexts needs an odd per_group >= 3, got {per_group}"
             )
 
-    def laid_out(self, rows: Tensor, generator: torch.Generator) -> LaidOutGroups:
-        """See UnitLayout: 2G slices of (k + 1) / 2, each fronted by its
-        deck's anchor; the anchors' outputs are the units.
+    def example_columns(self, per_group: int) -> np.ndarray:
+        """See UnitLayout: [anchor, first others], [anchor, second others]
+        (the anchor, column 0, twice).
 
         Example:
-            >>> CardInContextsLayout().laid_out(rows, generator).sizes
-            (2, 2, 2, 2)
+            >>> CardInContextsLayout().example_columns(5).tolist()
+            [0, 1, 2, 0, 3, 4]
         """
-        groups, per_group = rows.shape
         slice_size = (per_group + 1) // 2
-        shuffled = shuffled_block_rows(rows, generator)
-        anchors = shuffled[:, :1]
+        first = np.arange(slice_size)
+        second = np.concatenate([[0], np.arange(slice_size, per_group)])
+        return np.concatenate([first, second]).astype(np.int64)
 
-        # Per deck: [anchor, first others], [anchor, second others]
-        first = torch.cat([anchors, shuffled[:, 1:slice_size]], dim=1)
-        second = torch.cat([anchors, shuffled[:, slice_size:]], dim=1)
-        order_rows = torch.stack([first, second], dim=1).reshape(-1)
-        sizes = (slice_size,) * (2 * groups)
+    def example_groups(self, per_group: int) -> tuple[int, ...]:
+        """See UnitLayout: two slices of (k + 1) / 2.
 
-        # Units: each slice's first position (its anchor)
-        starts = torch.arange(2 * groups, device=rows.device) * slice_size
+        Example:
+            >>> CardInContextsLayout().example_groups(5)
+            (3, 3)
+        """
+        slice_size = (per_group + 1) // 2
+        return (slice_size, slice_size)
+
+    def units_of(self, arranged: Tensor) -> UnitTask:
+        """See UnitLayout: each slice's first position (its anchor).
+
+        Example:
+            >>> CardInContextsLayout().units_of(arranged).members.shape
+            torch.Size([4, 1])
+        """
+        groups, width = arranged.shape
+        slice_size = width // 2
+        starts = torch.arange(2 * groups, device=arranged.device) * slice_size
         members = starts.unsqueeze(1)
-        weights = torch.ones((2 * groups, 1), device=rows.device)
-        anchor_rows = anchors.squeeze(1).repeat_interleave(2)
+        weights = torch.ones((2 * groups, 1), device=arranged.device)
+        anchor_rows = arranged[:, 0].repeat_interleave(2)
         masks = _paired_unit_masks(anchor_rows.unsqueeze(1) == anchor_rows.unsqueeze(0))
-        return LaidOutGroups(order_rows, sizes, UnitTask(members, weights, masks))
-
-
-def shuffled_block_rows(rows: Tensor, generator: torch.Generator) -> Tensor:
-    """Each block row in a uniformly random order of its own.
-
-    Inputs: rows ([G, k]), generator (on rows' device).
-    Output: [G, k] (a new tensor). Side effects: advances generator (one
-        [G, k] uniform draw). Exceptions: none.
-
-    Example:
-        >>> sorted(shuffled_block_rows(torch.tensor([[1, 2, 3]]), generator)[0].tolist())
-        [1, 2, 3]
-    """
-    groups, width = rows.shape
-    return rows.gather(1, row_shuffles(groups, width, generator, rows.device))
-
-
-def two_slices(
-    rows: Tensor, generator: torch.Generator
-) -> tuple[Tensor, tuple[int, ...]]:
-    """Each block row shuffled and cut into two slices of k / 2: the
-    order rows (deck after deck, its first slice then its second) and
-    the 2G group sizes.
-
-    Inputs: rows (int64 [G, k], k even), generator.
-    Output: (int64 [G * k], sizes). Side effects: advances generator.
-    Exceptions: none.
-
-    Example:
-        >>> two_slices(torch.tensor([[1, 2, 3, 4]]), generator)[1]
-        (2, 2)
-    """
-    groups, per_group = rows.shape
-    shuffled = shuffled_block_rows(rows, generator)
-    return shuffled.reshape(-1), (per_group // 2,) * (2 * groups)
+        return UnitTask(members, weights, masks)
 
 
 def _require_even(per_group: int, style: str) -> None:
@@ -248,20 +273,23 @@ def _require_even(per_group: int, style: str) -> None:
 
 
 def _missing_card_units(
-    groups: int, slice_size: int, device: torch.device
+    groups: int, per_group: int, device: torch.device
 ) -> tuple[Tensor, Tensor]:
-    """Members and weights of missing card's units: G slice means (the
-    slices fill the first G * slice_size positions), then G lone cards
-    (one position each, the rest of the row zero-weight filler).
+    """Members and weights of missing card's units over example-major
+    rows (deck g's slice at g k .. g k + k - 2, its lone card at g k + k - 1):
+    G slice means, then G lone cards (one position each, the rest of the
+    row zero-weight filler).
 
-    Private helper - single caller is MissingCardLayout.laid_out.
-    Inputs: groups (G), slice_size (k - 1 >= 1), device.
-    Output: (int64 [2G, slice_size], float32 [2G, slice_size]).
+    Private helper - single caller is MissingCardLayout.units_of.
+    Inputs: groups (G), per_group (k >= 2), device.
+    Output: (int64 [2G, k - 1], float32 [2G, k - 1]).
     Side effects: allocates on device. Exceptions: none.
     """
-    slices = torch.arange(groups * slice_size, device=device).reshape(groups, -1)
+    slice_size = per_group - 1
+    starts = torch.arange(groups, device=device) * per_group
+    slices = starts.unsqueeze(1) + torch.arange(slice_size, device=device)
     cards = torch.zeros((groups, slice_size), dtype=torch.int64, device=device)
-    cards[:, 0] = groups * slice_size + torch.arange(groups, device=device)
+    cards[:, 0] = starts + slice_size
     slice_weights = torch.full((groups, slice_size), 1.0 / slice_size, device=device)
     card_weights = torch.zeros((groups, slice_size), device=device)
     card_weights[:, 0] = 1.0
@@ -273,7 +301,7 @@ def _missing_card_masks(missing: Tensor) -> PairMasks:
     positive when their decks miss the same card (i's own card always);
     every context-context and card-card pair is ignored.
 
-    Private helper - single caller is MissingCardLayout.laid_out.
+    Private helper - single caller is MissingCardLayout.units_of.
     Inputs: missing (int64 [G]). Output: PairMasks [2G, 2G].
     Side effects: device work. Exceptions: none.
     """
@@ -290,7 +318,7 @@ def _cross_slice_masks(order_rows: Tensor, per_group: int) -> PairMasks:
     pairs of one deck in different slices; ignored are pairs of one
     slice (the diagonal included) and the same card in another deck.
 
-    Private helper - single caller is CrossSliceCardLayout.laid_out.
+    Private helper - single caller is CrossSliceCardLayout.units_of.
     Inputs: order_rows (int64 [G * k]), per_group (k).
     Output: PairMasks [G k, G k]. Side effects: device work.
     Exceptions: none.
@@ -312,7 +340,7 @@ def _paired_unit_masks(same_identity: Tensor) -> PairMasks:
     diagonal and other pairs of the same identity.
 
     Private helper - callers are SliceMatchLayout and
-    CardInContextsLayout.laid_out.
+    CardInContextsLayout.units_of.
     Inputs: same_identity (bool [2G, 2G]). Output: PairMasks.
     Side effects: device work. Exceptions: none.
     """
@@ -328,7 +356,7 @@ def _paired_unit_masks(same_identity: Tensor) -> PairMasks:
 def _same_multisets(slices: Tensor) -> Tensor:
     """Whether two slices hold the same cards, in any order.
 
-    Private helper - single caller is SliceMatchLayout.laid_out.
+    Private helper - single caller is SliceMatchLayout.units_of.
     Inputs: slices (int64 [m, s]). Output: bool [m, m].
     Side effects: device work ([m, m, s] temporary). Exceptions: none.
     """

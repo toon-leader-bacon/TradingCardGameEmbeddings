@@ -63,17 +63,16 @@ built (never cached).
   whose game views hold only each game's Unknown row and deck tables),
   `drafter_view()`, `device_task(draft)` (label rows from the residency
   now) and `task_loss(embeddings, task)`, which `loss` delegates to.
-- `metric_drafting.py`: `MetricDrafter`, the metric dojo's host half,
-  and `MetricCursor`. A TRAIN pass is drawn from a generator keyed by
-  (run seed, dojo name, window, pass): game-balanced (the default), as
+- `metric_drafting.py`: `MetricDrafter`, the metric dojo's host half;
+  its cursors are `PassCursor`s (`../pass_cursor.py`, alias
+  `MetricCursor`) over `PassOrder` passes, one block per pass. A TRAIN
+  pass is drawn from `place_generator(run seed, dojo name, window, pass)`: game-balanced (the default), as
   many draws with replacement as resident ids, a game uniformly then
   one of its examples; otherwise a permutation; a swapping pair shape
   draws each example's swap with it. A scoring pass is the caller's
   generator's permutation of the resident ids cut at `pass_examples`,
-  as `scoring_orders` chose them, never swapped. Peeks cross passes;
-  `advance` moves past the used examples of the last peek (dropping
-  passes behind it; the next advance needs a new peek); `rewind` refuses another window's state, and a
-  rewound cursor peeks the same examples. A peek lays its examples out
+  as `scoring_orders` chose them, never swapped. Peeks cross passes
+  (the cursor's rules). A peek lays its examples out
   by the shape, one candidate segment per game holding some of them, in
   table order (example i owns rows only in its game's segment; the
   Unknown row absent; a deck or pair unit one group); `write_task`

@@ -17,19 +17,35 @@ when G = 1. The intruder takes a random position in its group. A
 scoring order of one block row (a pass's tail) therefore scores 0
 against a baseline of 0 yet counts as one example: it dilutes that
 pass's means by about 1 / max_examples.
+
+On the step planner the intruder is drawn on the host when the example
+is laid out (OddOneOutHostLayout), before the step is planned, so its
+card is in the bay: the candidates are random entries of other examples
+of the same draw block (a cursor's block of a pass, not the step), and
+the source's HostMembership checks them. A block of one example has no
+candidate: its example stays out of the loss, as a lone block row does.
 """
 
 import math
+from dataclasses import dataclass
 from typing import NamedTuple
 
+import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.contrastive_style import groups_within
+from src.dojos.resident.contrastive import host_draws
+from src.dojos.resident.contrastive.contrastive_style import (
+    ContrastiveOrder,
+    IntruderPlaces,
+    groups_within,
+)
 from src.dojos.resident.contrastive.distinct_draws import row_shuffles
 from src.dojos.resident.contrastive.positive_source import (
     BlockDraw,
     ExampleMembership,
+    HostBlock,
+    HostMembership,
 )
 from src.dojos.resident.orders import (
     CardOrder,
@@ -92,8 +108,7 @@ class OddOneOutStyle:
             >>> style.groups_for(1024, 7)
             128
         """
-        if per_group < 2:
-            raise ValueError(f"odd one out needs per_group >= 2, got {per_group}")
+        _require_per_group(per_group)
         return groups_within(budget, per_group + 1)
 
     def order_of(
@@ -132,18 +147,48 @@ class OddOneOutStyle:
         task = OddOneOutTask(places, valid, per_group + 1)
         return CardOrder(segments, draw.examples, task)
 
-    def loss(
-        self, embeddings: Tensor, order: CardOrder[OddOneOutTask], temperature: float
+    def host_layout(self, per_group: int) -> "OddOneOutHostLayout":
+        """See ContrastiveStyle: intruders checked by the source's host
+        membership (k >= 2).
+
+        Example:
+            >>> style.host_layout(7).group_sizes
+            (8,)
+        """
+        _require_per_group(per_group)
+        return OddOneOutHostLayout(self._membership.host_membership(), per_group)
+
+    def device_task(
+        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+    ) -> OddOneOutTask:
+        """See ContrastiveStyle: the intruders' places and validity (the
+        groups fill the bay's first n (k + 1) rows; targets unused).
+        Raises ValueError for an order without intruders.
+
+        Example:
+            >>> style.device_task(draft.order, 1024, None).width
+            8
+        """
+        if order.intruders is None:
+            raise ValueError("odd one out needs an order with intruders")
+        device = self._chunks.device
+        return OddOneOutTask(
+            torch.from_numpy(order.intruders.places).to(device),
+            torch.from_numpy(order.intruders.valid.astype(np.float32)).to(device),
+            int(order.rows.shape[1]),
+        )
+
+    def task_loss(
+        self, embeddings: Tensor, task: OddOneOutTask, temperature: float
     ) -> DojoLoss:
         """See ContrastiveStyle: cross-entropy of the intruder fitting
         worst, averaged over valid groups; baseline ln(k + 1) (0 with no
         valid group).
 
         Example:
-            >>> style.loss(embeddings, order, 0.07).baseline
+            >>> style.task_loss(embeddings, task, 0.07).baseline
             tensor(2.0794)
         """
-        task = order.task
         groups, width = int(task.intruders.shape[0]), task.width
         logits = _fit_logits(embeddings[: groups * width].reshape(groups, width, -1))
         losses = torch.nn.functional.cross_entropy(
@@ -153,6 +198,17 @@ class OddOneOutStyle:
         value = (losses * task.valid).sum() / valid_count.clamp(min=1.0)
         baseline = (valid_count > 0).to(value.dtype) * math.log(width)
         return DojoLoss(value, baseline.detach())
+
+    def loss(
+        self, embeddings: Tensor, order: CardOrder[OddOneOutTask], temperature: float
+    ) -> DojoLoss:
+        """See ContrastiveStyle: task_loss over the order's task.
+
+        Example:
+            >>> style.loss(embeddings, order, 0.07).baseline
+            tensor(2.0794)
+        """
+        return self.task_loss(embeddings, order.task, temperature)
 
     def _intruders(
         self, rows: Tensor, example_ids: Tensor, generator: torch.Generator
@@ -183,6 +239,104 @@ class OddOneOutStyle:
         first = clean.to(torch.int8).argmax(dim=1, keepdim=True)
         intruders = candidates.gather(1, first).squeeze(1)
         return intruders, clean.any(dim=1).to(torch.float32)
+
+
+@dataclass(frozen=True, eq=False)
+class OddOneOutHostLayout:
+    """Satisfies HostLayout: k entries and an intruder per example, one
+    group of k + 1, shuffled. membership: the source's host half;
+    per_group: k."""
+
+    membership: HostMembership
+    per_group: int
+
+    @property
+    def rows_per_example(self) -> int:
+        """See HostLayout: k + 1.
+
+        Example:
+            >>> host.rows_per_example
+            8
+        """
+        return self.per_group + 1
+
+    @property
+    def group_sizes(self) -> tuple[int, ...]:
+        """See HostLayout: one group.
+
+        Example:
+            >>> host.group_sizes
+            (8,)
+        """
+        return (self.per_group + 1,)
+
+    def laid_out(
+        self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> ContrastiveOrder:
+        """See HostLayout: each example's intruder (the first of
+        INTRUDER_CANDIDATES random entries of other examples of the block
+        its deck does not hold), shuffled into its group. Raises
+        ValueError for a block without membership_ids.
+
+        Example:
+            >>> host.laid_out(block, ids, np.random.default_rng(0)).intruders.shape
+            (128,)
+        """
+        if block.membership_ids is None:
+            raise ValueError("odd one out needs a block with membership_ids")
+        intruders, valid = _host_intruders(
+            block.rows, block.membership_ids, self.membership, generator
+        )
+
+        # The group: k entries and the intruder, shuffled together
+        members = np.concatenate([block.rows, intruders[:, None]], axis=1)
+        shuffled, order = host_draws.shuffled_rows(members, generator)
+        places = np.argmax(order == self.per_group, axis=1).astype(np.int64)
+        return ContrastiveOrder(
+            example_ids, shuffled, intruders=IntruderPlaces(places, valid)
+        )
+
+
+def _require_per_group(per_group: int) -> None:
+    """Raise unless k >= 2 (a group of three or more, so "the rest" is
+    never one card).
+
+    Private helper - consumers are OddOneOutStyle.groups_for and
+    host_layout. Inputs: per_group. Output: none. Side effects: none.
+    Exceptions: ValueError.
+    """
+    if per_group < 2:
+        raise ValueError(f"odd one out needs per_group >= 2, got {per_group}")
+
+
+def _host_intruders(
+    rows: np.ndarray,
+    membership_ids: np.ndarray,
+    membership: HostMembership,
+    generator: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each example's intruder and whether it is clean: candidates at
+    random nonzero offsets within the block, a random entry of each.
+
+    Private helper - single caller is OddOneOutHostLayout.laid_out.
+    Inputs: rows (int64 [n, k]), membership_ids (int64 [n]), membership,
+    generator. Output: (intruders int64 [n], valid bool [n]).
+    Side effects: advances generator. Exceptions: none.
+    """
+    count, per_group = rows.shape
+    shape = (count, INTRUDER_CANDIDATES)
+
+    # Candidates: another example (a nonzero offset), a random entry
+    offsets = generator.integers(1, max(count, 2), shape)
+    sources = (np.arange(count)[:, None] + offsets) % max(count, 1)
+    columns = generator.integers(0, per_group, shape)
+    candidates = rows[sources, columns]
+
+    # The first candidate the example's deck does not hold
+    clean = ~membership.holds(membership_ids, candidates)
+    first = clean.argmax(axis=1)
+    intruders = candidates[np.arange(count), first].astype(np.int64)
+    return intruders, clean.any(axis=1)
 
 
 def _shuffled_with_place(

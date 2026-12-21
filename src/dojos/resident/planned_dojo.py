@@ -53,6 +53,23 @@ class DrafterView:
 
     resident: Mapping[Split, np.ndarray | None]
 
+    def ids_of(self, split: Split, count: int) -> np.ndarray:
+        """split's resident example ids: the slice's, or every id of the
+        split's count when it is not a slice.
+
+        Inputs: split, count (the split's examples, whole).
+        Output: int64 [n], ascending. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> DrafterView({Split.TRAIN: None}).ids_of(Split.TRAIN, 3)
+            array([0, 1, 2])
+        """
+        resident = self.resident.get(split)
+        if resident is None:
+            return np.arange(count, dtype=np.int64)
+        return resident.astype(np.int64)
+
 
 class StepDrafter(Protocol[DrawT, DraftT_co]):
     """A planned dojo's host half: host data only (numpy; never a device

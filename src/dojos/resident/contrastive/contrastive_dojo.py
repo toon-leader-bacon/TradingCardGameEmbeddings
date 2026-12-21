@@ -7,6 +7,12 @@ pairs). Training draws G = style.groups_for(budget, k) block rows per
 step. Scoring follows the prototype's rule: the same sampling as
 training (with replacement) from the trainer's fixed draws, full orders
 until max_examples examples, the last one shorter (absent rows pad it).
+
+It is also a PlannedDojo (../planned_dojo.py): its drafter composes the
+source's host half with the style's (contrastive_drafting.py), and its
+device task is the style's expansion of the kept examples. A planned
+scoring pass draws a permutation of the resident examples, not draws
+with replacement. The order path stays until slice 2h.
 """
 
 from typing import Generic, Iterator, Mapping
@@ -15,10 +21,15 @@ import numpy as np
 from torch import Tensor, nn
 
 from src.dojos.loss.info_nce import require_temperature
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveStyle
+from src.dojos.resident.contrastive.contrastive_drafting import ContrastiveDrafter
+from src.dojos.resident.contrastive.contrastive_style import (
+    ContrastiveDraft,
+    ContrastiveStyle,
+)
 from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
+from src.dojos.resident.planned_dojo import ChainIndices, DrafterView
 from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -34,7 +45,8 @@ from src.schema.splits import Split
 
 
 class ContrastiveDojo(Generic[TaskT]):
-    """Satisfies ResidentDojo[TaskT]: source x style."""
+    """Satisfies ResidentDojo[TaskT] and PlannedDojo[TaskT,
+    ContrastiveDraft]: source x style."""
 
     def __init__(
         self,
@@ -131,6 +143,52 @@ class ContrastiveDojo(Generic[TaskT]):
             torch.Size([])
         """
         return self._style.loss(embeddings, order, self._temperature)
+
+    def drafter(self, chains: ChainIndices, seed: int) -> ContrastiveDrafter:
+        """See PlannedDojo: the source's host half and the style's, under
+        its game's chain entries.
+
+        Example:
+            >>> dojo.drafter(chains, 0).min_rows_per_example
+            2
+        """
+        # Its game's entries; the drafter refuses a missing split
+        game = self._source.game
+        return ContrastiveDrafter(
+            self._name,
+            self._source.host_positives(),
+            self._style.host_layout(self._source.per_group),
+            {split: index for (g, split), index in chains.items() if g is game},
+            seed,
+        )
+
+    def drafter_view(self) -> DrafterView:
+        """See PlannedDojo: the source's resident ids per split.
+
+        Example:
+            >>> dojo.drafter_view().resident[Split.TRAIN] is None
+            True
+        """
+        return DrafterView({split: self._source.resident_ids(split) for split in Split})
+
+    def device_task(self, draft: ContrastiveDraft) -> TaskT:
+        """See PlannedDojo: the style's expansion, with the source's
+        teacher vectors on draft's split.
+
+        Example:
+            >>> dojo.device_task(draft)
+        """
+        targets = self._source.device_targets(draft.split)
+        return self._style.device_task(draft.order, draft.max_cards, targets)
+
+    def task_loss(self, embeddings: Tensor, task: TaskT) -> DojoLoss:
+        """See PlannedDojo: the style's loss at the dojo's temperature.
+
+        Example:
+            >>> dojo.task_loss(embeddings, task).value.shape
+            torch.Size([])
+        """
+        return self._style.task_loss(embeddings, task, self._temperature)
 
     def head(self) -> nn.Module | None:
         """See ResidentDojo: None (headless).

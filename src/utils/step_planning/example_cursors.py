@@ -41,7 +41,9 @@ class ExampleCursor(Protocol[DrawT]):
 
         Inputs: max_examples (>= 1). Output: Candidates (fewer examples at
             an ending cursor's end, none once it ended).
-        Side effects: none. Exceptions: ValueError below 1.
+        Side effects: none on the position; a cursor may record the
+            peek's count (advance's bound) and cache what it drew.
+        Exceptions: ValueError below 1.
         """
         ...
 

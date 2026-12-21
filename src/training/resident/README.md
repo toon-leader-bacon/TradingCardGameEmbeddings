@@ -68,8 +68,8 @@ round loop.
   copies default to 1, and the layout gives each order's dojo and
   `[start, stop)` rows (`OrderSlice`). `batch_of(segments, generator)`
   is the same composition for bare segments (`composed` is it plus the
-  layout). Training's path until the dojos run on the step planner
-  (`plans/step_planner.md`, slice 2f).
+  layout). The old order path, kept until it is deleted
+  (`plans/step_planner.md`, slice 2h).
 - `canonical_reading.py`: `CanonicalCardReader(tables, chunk_snapshots,
   depth, embed_rows)`, card rows read through the step planner
   (`../../utils/step_planning/`) at one base depth (any, -1 included)

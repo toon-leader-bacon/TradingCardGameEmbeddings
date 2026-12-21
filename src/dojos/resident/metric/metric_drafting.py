@@ -17,18 +17,19 @@ the planner keeps a prefix in cursor order; write_task numbers the kept
 examples segment by segment, as the bay holds their cards (as
 MetricDojo._order_of numbers its segments; the two stay apart until 2h,
 so the old path can check the new). A scoring cursor's window is
-SCORING_WINDOW.
+SCORING_WINDOW. Its cursors are PassCursors (../pass_cursor.py), each
+pass one block (a permutation needs the whole pass).
 """
 
 import functools
-import zlib
 from dataclasses import dataclass
-from typing import Callable, Mapping, NamedTuple
+from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 
 from src.dojos.resident.metric.example_inputs import GameView, card_lists
 from src.dojos.resident.metric.example_shapes import ExampleLayout, ExampleShape
+from src.dojos.resident.pass_cursor import PassCursor, PassPlan, place_generator
 from src.dojos.resident.planned_dojo import SCORING_WINDOW, ChainIndices, DrafterView
 from src.dojos.resident.resident_dojo import require_scoring_request
 from src.dojos.tensor_tables.columns import InputColumn
@@ -40,7 +41,6 @@ from src.utils.step_planning.candidates import (
     Candidates,
     ExampleBounds,
 )
-from src.utils.step_planning.example_cursors import CursorState
 from src.utils.step_planning.step_limits import StepLimits
 
 # Metric dojos take as many examples as fit
@@ -51,11 +51,52 @@ _EMPTY.flags.writeable = False
 
 
 class PassOrder(NamedTuple):
-    """One pass's examples in use order: ids (int64 [n]) and swapped (bool
-    [n], or None when the shape never swaps or the pass is scored)."""
+    """One pass's examples in use order (satisfies PassPart): ids (int64
+    [n]) and swapped (bool [n], or None when the shape never swaps or the
+    pass is scored)."""
 
     ids: np.ndarray
     swapped: np.ndarray | None
+
+    @property
+    def example_count(self) -> int:
+        """See PassPart: n.
+
+        Example:
+            >>> PassOrder(np.arange(3), None).example_count
+            3
+        """
+        return len(self.ids)
+
+    def sliced(self, start: int, stop: int) -> "PassOrder":
+        """See PassPart.
+
+        Example:
+            >>> PassOrder(np.arange(3), None).sliced(1, 3).ids
+            array([1, 2])
+        """
+        swapped = None if self.swapped is None else self.swapped[start:stop]
+        return PassOrder(self.ids[start:stop], swapped)
+
+    @classmethod
+    def joined(cls, parts: Sequence["PassOrder"]) -> "PassOrder":
+        """parts' examples in order (swaps kept when every part has them;
+        a cursor's parts all have them or none do).
+        Inputs: parts. Output: PassOrder. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> PassOrder.joined([order.sliced(0, 1), order.sliced(1, 3)])
+        """
+        ids = _joined([part.ids for part in parts])
+        swapped = None
+        if parts and all(part.swapped is not None for part in parts):
+            swaps = [part.swapped for part in parts if part.swapped is not None]
+            swapped = np.concatenate(swaps).astype(bool)
+        return PassOrder(ids, swapped)
+
+
+MetricCursor = PassCursor[PassOrder, "MetricDraw"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -138,7 +179,6 @@ class MetricDrafter:
         self._chains = dict(chains)
         self._game_balanced = game_balanced
         self._seed = seed
-        self._name_key = zlib.crc32(name.encode("utf-8"))
         bounds = [b for b in row_bounds.values() if len(b)]
         self._min_rows = max(1, min((int(b.min()) for b in bounds), default=1))
         self._max_rows = max((int(b.max()) for b in bounds), default=0)
@@ -166,15 +206,12 @@ class MetricDrafter:
         Example:
             >>> cursor = drafter.training_cursor(dojo.drafter_view(), 0)
         """
-        if len(self._resident_ids(view, Split.TRAIN)) == 0:
+        count = len(self._resident_ids(view, Split.TRAIN))
+        if count == 0:
             raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
-        return MetricCursor(
-            self,
-            Split.TRAIN,
-            window,
-            functools.partial(self._pass_order, view, window),
-            ends=False,
-        )
+        plan = PassPlan(count, count, functools.partial(self._pass_order, view))
+        candidates_of = functools.partial(self.candidates_of, Split.TRAIN)
+        return PassCursor(plan, window, candidates_of, ends=False)
 
     def scoring_pass(
         self,
@@ -193,10 +230,9 @@ class MetricDrafter:
         ids = self._resident_ids(view, split)
         if len(ids):
             ids = ids[generator.permutation(len(ids))[:pass_examples]]
-        chosen = PassOrder(ids, None)
-        return MetricCursor(
-            self, split, SCORING_WINDOW, lambda _pass: chosen, ends=True
-        )
+        plan = PassPlan.whole(PassOrder(ids, None))
+        candidates_of = functools.partial(self.candidates_of, split)
+        return PassCursor(plan, SCORING_WINDOW, candidates_of, ends=True)
 
     def write_task(
         self, candidates: Candidates[MetricDraw], kept: int, limits: StepLimits
@@ -244,19 +280,21 @@ class MetricDrafter:
             None if draw.swapped is None else np.concatenate(swaps).astype(bool),
         )
 
-    def candidates_of(self, split: Split, order: PassOrder) -> Candidates[MetricDraw]:
-        """order's examples laid out as candidate segments, one per table
-        game holding some of them (at least one segment: the first game's,
-        empty, when order is).
+    def candidates_of(
+        self, split: Split, parts: Sequence[PassOrder]
+    ) -> Candidates[MetricDraw]:
+        """parts' examples, in order, laid out as candidate segments, one
+        per table game holding some of them (at least one segment: the
+        first game's, empty, when there is no example).
 
-        Single consumer is MetricCursor.peek.
+        Consumers are the cursors (bound to split).
         Duplicates MetricDojo._game_layout's lists and layout until 2h.
-        Inputs: split (the examples' split; its chain entry), order.
-        Output: Candidates[MetricDraw]. Side effects: none.
-        Exceptions: none.
+        Inputs: split (the examples' split; its chain entry), parts (a
+            peek's slices). Output: Candidates[MetricDraw].
+        Side effects: none. Exceptions: none.
         """
         table = self._tables.splits[split]
-        ids, swapped = order
+        ids, swapped = PassOrder.joined(parts)
         count = len(ids)
         segments: list[CandidateSegment] = []
         layouts: list[ExampleLayout] = []
@@ -298,15 +336,17 @@ class MetricDrafter:
         draw = MetricDraw(split, ids, swapped, tuple(layouts), tuple(positions))
         return Candidates(tuple(segments), METRIC_BOUNDS, draw)
 
-    def _pass_order(self, view: DrafterView, window: int, pass_index: int) -> PassOrder:
-        """TRAIN pass pass_index of window over view's resident ids.
+    def _pass_order(
+        self, view: DrafterView, window: int, pass_index: int, block_index: int
+    ) -> PassOrder:
+        """TRAIN pass pass_index of window over view's resident ids (its
+        one block).
 
-        Module-private helper - single consumer is training_cursor's
-            passes (MetricCursor).
-        Inputs: view, window, pass_index. Output: PassOrder.
-        Side effects: none. Exceptions: none.
+        Private helper - single consumer is training_cursor's PassPlan.
+        Inputs: view, window, pass_index, block_index (always 0).
+        Output: PassOrder. Side effects: none. Exceptions: none.
         """
-        rng = np.random.default_rng((self._seed, self._name_key, window, pass_index))
+        rng = place_generator(self._seed, self._name, window, pass_index)
         resident = self._resident_ids(view, Split.TRAIN)
         if self._game_balanced:
             ranges = self._tables.splits[Split.TRAIN].game_ranges.values()
@@ -326,10 +366,7 @@ class MetricDrafter:
         Inputs: view, split. Output: int64 [n], sorted. Side effects: none.
         Exceptions: none.
         """
-        resident = view.resident.get(split)
-        if resident is None:
-            return np.arange(self._tables.splits[split].count, dtype=np.int64)
-        return resident.astype(np.int64)
+        return view.ids_of(split, self._tables.splits[split].count)
 
 
 class KeptPart(NamedTuple):
@@ -339,130 +376,6 @@ class KeptPart(NamedTuple):
     examples: int
     cards: int
     units: int
-
-
-class MetricCursor:
-    """Satisfies ExampleCursor[MetricDraw]: passes of example ids, laid
-    out on each peek (module docstring)."""
-
-    def __init__(
-        self,
-        drafter: MetricDrafter,
-        split: Split,
-        window: int,
-        passes: Callable[[int], PassOrder],
-        ends: bool,
-    ) -> None:
-        """Inputs: drafter (lays the peeks out), split, window, passes (pass
-            index -> its order; a pure function), ends (True: one pass,
-            then nothing; False: pass after pass).
-        Output: none. Side effects: none. Exceptions: none.
-
-        Example:
-            >>> MetricCursor(drafter, Split.TRAIN, 3, passes, ends=False)
-        """
-        self._drafter = drafter
-        self._split = split
-        self._window = window
-        self._passes = passes
-        self._ends = ends
-        self._pass_index = 0
-        self._position = 0
-        self._peeked = 0
-        self._cache: dict[int, PassOrder] = {}
-
-    def peek(self, max_examples: int) -> Candidates[MetricDraw]:
-        """See ExampleCursor: the next max_examples examples, crossing
-        into later passes unless the cursor ends.
-
-        Example:
-            >>> cursor.peek(1024).example_count
-            1024
-        """
-        # Validate inputs
-        if max_examples < 1:
-            raise ValueError(f"a peek asks for >= 1 example, got {max_examples}")
-
-        # The examples from the position on, pass after pass
-        order = self._order_from(max_examples)
-        return self._drafter.candidates_of(self._split, order)
-
-    def advance(self, used: int) -> None:
-        """See ExampleCursor: past used examples, into later passes; the
-        next advance needs a new peek.
-
-        Example:
-            >>> cursor.advance(fill.examples_kept)
-        """
-        if not 0 <= used <= self._peeked:
-            raise ValueError(f"{used} examples used, {self._peeked} were peeked")
-        self._position += used
-        while not self._ends and self._position >= len(
-            self._pass(self._pass_index).ids
-        ):
-            self._position -= len(self._pass(self._pass_index).ids)
-            self._pass_index += 1
-        self._cache = {p: o for p, o in self._cache.items() if p >= self._pass_index}
-        self._peeked = 0
-
-    def position(self) -> CursorState:
-        """See ExampleCursor. Example: >>> saved = cursor.position()"""
-        return CursorState(self._window, self._pass_index, self._position)
-
-    def rewind(self, state: CursorState) -> None:
-        """See ExampleCursor: refuses another window's state.
-
-        Example:
-            >>> cursor.rewind(saved)
-        """
-        if state.window != self._window:
-            raise ValueError(f"{state} is not of this cursor's window {self._window}")
-        self._pass_index = state.pass_index
-        self._position = state.position
-        self._peeked = 0
-
-    def _order_from(self, count: int) -> PassOrder:
-        """The next count examples (fewer at an ending cursor's end), from
-        the current pass and the ones after it.
-
-        Private helper - single consumer is peek. Inputs: count (>= 1).
-        Output: PassOrder. Side effects: caches the current pass and those
-            after it that it read (passes behind the position are
-            dropped). Exceptions: none.
-        """
-        ids: list[np.ndarray] = []
-        swaps: list[np.ndarray] = []
-        pass_index, position, remaining = self._pass_index, self._position, count
-
-        # The rest of each pass in turn, until count or the end
-        while remaining > 0:
-            order = self._pass(pass_index)
-            taken = slice(position, position + remaining)
-            ids.append(order.ids[taken])
-            if order.swapped is not None:
-                swaps.append(order.swapped[taken])
-            remaining -= len(ids[-1])
-            if self._ends or len(order.ids) == 0:
-                break
-            pass_index, position = pass_index + 1, 0
-        self._peeked = count - remaining
-        return PassOrder(
-            _joined(ids), np.concatenate(swaps).astype(bool) if swaps else None
-        )
-
-    def _pass(self, pass_index: int) -> PassOrder:
-        """Pass pass_index's order, drawn once and cached (a pass dropped from
-        the cache is drawn again alike: passes are pure).
-
-            Private helper - consumers are _order_from and advance.
-            Inputs: pass_index. Output: PassOrder. Side effects: the cache.
-            Exceptions: none.
-        """
-        result = self._cache.get(pass_index)
-        if result is None:
-            result = self._passes(pass_index)
-            self._cache[pass_index] = result
-        return result
 
 
 def _metric_draw_of(candidates: Candidates[MetricDraw]) -> MetricDraw:
@@ -532,7 +445,7 @@ def _segment_of(
     """layout as game's candidate segment among count peeked examples: its
     examples at places, every other example empty.
 
-    Private helper - single consumer is MetricDrafter._candidates_of.
+    Private helper - single consumer is MetricDrafter.candidates_of.
     Inputs: game, layout (game's examples, in peek order), places (their
         places in the peek), count (m), view (its Unknown row: absent
         cards), chain_index. Output: CandidateSegment.

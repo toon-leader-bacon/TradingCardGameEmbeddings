@@ -422,8 +422,7 @@ def _require_built_fits(
         if expansions_in(chain) and not isinstance(dojo, PlannedDojo):
             raise ValueError(
                 f"dojo {spec.name!r}: ExpandFields runs only through the step "
-                "planner, which plans metric dojos only so far "
-                "(plans/step_planner.md, slice 2g)"
+                "planner, and this dojo is not a planned one"
             )
     added = dojo.chains().most_added_slots
     if added > context.extra_slots:

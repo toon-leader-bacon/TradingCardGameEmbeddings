@@ -30,6 +30,13 @@ from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_selections import RateSelection
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
 from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec, expansions_in
+from src.dojos.resident.contrastive.contrastive_specs import (
+    ContrastiveDojoSpec,
+    DeckPositivesSpec,
+)
+from tests.dojos.resident.contrastive.contrastive_fakes import (
+    build_context as contrastive_context,
+)
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.shared_suites import SharedSuites
@@ -301,6 +308,25 @@ class TestBuiltDojos:
         dojo.dojo_chains = _chains(context, _ChainSpec("expanding"))
         with pytest.raises(ValueError, match="'a'.*only through the step planner"):
             run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
+
+
+def test_a_planned_contrastive_dojo_may_expand_fields(tmp_path: Path) -> None:
+    context = dataclasses.replace(
+        contrastive_context(tmp_path),
+        chains={"expanding": (_EXPAND,)},
+    )
+    spec = ContrastiveDojoSpec(
+        name="decks.single_card",
+        game=GameId.MTG,
+        augmentation="expanding",
+        head_reset=NeverReset(),
+        positives=DeckPositivesSpec(),
+    )
+
+    built = run_assembly._built_dojos((spec,), context)
+
+    chain = built[spec.name].chains().chain_for(GameId.MTG, Split.TRAIN)
+    assert expansions_in(chain)
 
 
 def test_fixed_bytes_count_x_the_model_its_training_state_and_the_reserve(

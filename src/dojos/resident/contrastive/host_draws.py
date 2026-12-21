@@ -9,7 +9,8 @@ never equals its torch form draw for draw; tests compare distributions.
   weight matrix, without replacement in proportion to the weights
   (exponential keys, the k largest by argpartition, so a row's columns
   come in no particular order).
-- row_shuffles: a uniformly random permutation of every row's columns.
+- row_shuffles: a uniformly random permutation of every row's columns;
+  shuffled_rows applies one to every row.
 - padded_spans: CSR spans padded to a host width (host_spans.py holds
   the flattened forms).
 
@@ -61,6 +62,24 @@ def row_shuffles(rows: int, width: int, generator: np.random.Generator) -> np.nd
     """
     keys = generator.random((rows, width))
     return keys.argsort(axis=1).astype(np.int64)
+
+
+def shuffled_rows(
+    rows: np.ndarray, generator: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray]:
+    """Each row of rows in a uniformly random order of its own, and the
+    permutation used (column order[g, c] of row g went to place c).
+
+    Inputs: rows ([n, w]), generator.
+    Output: (shuffled [n, w], order int64 [n, w]).
+    Side effects: advances generator (row_shuffles). Exceptions: none.
+
+    Example:
+        >>> sorted(shuffled_rows(np.array([[1, 2, 3]]), np.random.default_rng(0))[0][0])
+        [1, 2, 3]
+    """
+    order = row_shuffles(rows.shape[0], rows.shape[1], generator)
+    return np.take_along_axis(rows, order, axis=1), order
 
 
 def padded_spans(

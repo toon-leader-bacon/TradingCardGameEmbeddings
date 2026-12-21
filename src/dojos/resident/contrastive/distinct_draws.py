@@ -7,8 +7,9 @@ the positive sources.
   weight matrix without replacement, in proportion to the weights, by
   exponential keys: the k largest weight / E, E ~ Exp(1), padding below
   every real key (teacher neighbours; staple-thinned deck entries).
-- row_shuffles: a uniformly random permutation of every row's columns
-  (group styles shuffle slots with it).
+- row_shuffles: a uniformly random permutation of every row's columns;
+  shuffled_block_rows applies one to every block row (group styles
+  shuffle slots with it).
 - padded_spans: CSR spans padded to a host width, the [G, L] layout
   weighted_distinct_columns draws from (host_spans.py is the host-side
   counterpart).
@@ -116,3 +117,18 @@ def weighted_distinct_columns(
     )
     keys = torch.where(real, weights / exponential, torch.full_like(weights, -1.0))
     return keys.topk(k, dim=1).indices
+
+
+def shuffled_block_rows(rows: torch.Tensor, generator: torch.Generator) -> torch.Tensor:
+    """Each block row in a uniformly random order of its own.
+
+    Inputs: rows ([G, k]), generator (on rows' device).
+    Output: [G, k] (a new tensor). Side effects: advances generator (one
+        [G, k] uniform draw). Exceptions: none.
+
+    Example:
+        >>> sorted(shuffled_block_rows(torch.tensor([[1, 2, 3]]), generator)[0].tolist())
+        [1, 2, 3]
+    """
+    groups, width = rows.shape
+    return rows.gather(1, row_shuffles(groups, width, generator, rows.device))

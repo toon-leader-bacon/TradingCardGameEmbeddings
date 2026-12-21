@@ -270,6 +270,16 @@ class TeacherNeighbourPositives:
         """
         return self._host
 
+    def device_targets(self, split: Split) -> torch.Tensor | None:
+        """See PositiveSource: the split's target table (teacher-KL), on
+        its part's tier.
+
+        Example:
+            >>> source.device_targets(Split.TRAIN).shape
+            torch.Size([13, 4])
+        """
+        return self._tensors.of(split).targets
+
     def resident_ids(self, split: Split) -> np.ndarray | None:
         """See PositiveSource.
 
@@ -377,6 +387,15 @@ class HostTeacherNeighbours:
             <PositiveLayout.STAR: 'star'>
         """
         return PositiveLayout.STAR
+
+    def example_count(self, split: Split) -> int:
+        """See HostPositives.
+
+        Example:
+            >>> host.example_count(Split.TEST)
+            1
+        """
+        return len(self.lists[split].anchors)
 
     def block_of(
         self, split: Split, example_ids: np.ndarray, generator: np.random.Generator

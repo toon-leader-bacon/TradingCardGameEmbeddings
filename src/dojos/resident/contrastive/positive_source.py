@@ -142,6 +142,17 @@ class HostPositives(Protocol):
         """
         ...
 
+    def example_count(self, split: Split) -> int:
+        """split's examples, whole (as PositiveSource.example_count).
+        Inputs: split. Output: int >= 0. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> host.example_count(Split.TRAIN)
+            48213
+        """
+        ...
+
     def block_of(
         self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
     ) -> HostBlock:
@@ -242,6 +253,18 @@ class PositiveSource(Protocol):
         Example:
             >>> source.host_positives().per_group
             2
+        """
+        ...
+
+    def device_targets(self, split: Split) -> Tensor | None:
+        """split's teacher vectors per card row on their current tier
+        (teacher-KL tables), or None for a source without them.
+        Inputs: split. Output: float32 [card rows, D] or None.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> source.device_targets(Split.TRAIN) is None
+            True
         """
         ...
 

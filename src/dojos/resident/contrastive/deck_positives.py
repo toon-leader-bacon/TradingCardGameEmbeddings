@@ -237,6 +237,15 @@ class DeckPositives:
             )
         return self._membership
 
+    def device_targets(self, split: Split) -> torch.Tensor | None:
+        """See PositiveSource: None (no teacher).
+
+        Example:
+            >>> source.device_targets(Split.TRAIN) is None
+            True
+        """
+        return None
+
     def resident_ids(self, split: Split) -> np.ndarray | None:
         """See PositiveSource.
 
@@ -374,6 +383,15 @@ class HostDeckPositives:
             <PositiveLayout.CLIQUE: 'clique'>
         """
         return PositiveLayout.CLIQUE
+
+    def example_count(self, split: Split) -> int:
+        """See HostPositives.
+
+        Example:
+            >>> host.example_count(Split.TEST)
+            1
+        """
+        return len(self.usable[split])
 
     def block_of(
         self, split: Split, example_ids: np.ndarray, generator: np.random.Generator

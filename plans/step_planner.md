@@ -977,12 +977,27 @@ Build these only if the runway's "planner starved" numbers show a need:
        sorted card rows, not the padded compare); teacher targets stay off
        the host block. Acceptance: every host draw matches its device
        form's distribution; padded spans and membership equal.
-     - 2g2. The contrastive drafter and cursor (passes drawn in blocks
-       keyed by place), host layouts for every style laid out example by
-       example, compact task data expanded on the device (`device_task`),
-       `ContrastiveDojo` a `PlannedDojo`; the ExpandFields and depth-0
-       refusals lifted for every dojo. Odd one out's spec requires a
-       membership source once at build.
+     - 2g2. Contrastive drafters. Built (`src/dojos/resident/README.md`:
+       `pass_cursor.py`; `src/dojos/resident/contrastive/README.md`:
+       `contrastive_drafting.py`, host layouts). As built: one shared
+       `PassCursor` over `PassPlan`s (blocks keyed by (window, pass,
+       block), cached, pruned behind the position; a peek always has a
+       part, a zero-length slice when ended or empty); the metric
+       drafter moved onto it. Contrastive TRAIN passes are blocks of 4096
+       draws with replacement, rounded up to whole blocks. Deviations:
+       bounds are (1, None), so the planner keeps `B_max // R` examples,
+       the plan's fixed G while a step's cost is its rows (a configured
+       or packed G comes with `packed_slots.md`); a scoring pass is a
+       permutation cut (each example once), not draws with replacement;
+       every group layout is example-major (missing card's order changed);
+       odd one out's intruders come from the same draw block. Every
+       catalog dojo is now planned, so the ExpandFields refusal only
+       guards a non-planned `ResidentDojo`. Acceptance: given the same
+       rows, every style's planned task scores as its order; every style
+       trains a planned step and scores VALIDATION and TEST through the
+       planner. Left for 2h: the drafters' near-identical `scoring_pass`
+       bodies. For `packed_slots.md`: the single card shape cache is
+       keyed by kept groups (bounded by `B_max // R` entries).
    - 2h. Delete the old path; specs build host forms directly ("Host mod
      forms").
 3. Threaded runway, `StepCopyStream`, window number, cancelling and

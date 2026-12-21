@@ -52,7 +52,8 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   example ids, None when not a slice), `device_task(draft)` (the host
   task data on the device under the residency now) and
   `task_loss(embeddings, task)` (one embedding per bay row, padding
-  included). `StepDrafter[DrawT, DraftT]`, host data only:
+  included). `DrafterView.ids_of(split, count)` gives a split's resident
+  ids (every id of the count when not a slice). `StepDrafter[DrawT, DraftT]`, host data only:
   `bounds`, `min_rows_per_example` (the planner peeks `B_max //` it),
   `max_rows_per_example`, `training_cursor(view, window)` (endless
   passes, refused with no TRAIN example), `scoring_pass(view, split,
@@ -60,8 +61,24 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   `write_task(candidates, kept, limits)` (the kept prefix's task data,
   laid out as the bay holds its cards). Task data is a host value copied
   by `device_task`; fixed task buffers come with the threaded runway.
-  Only metric dojos are planned so far; a planned dojo also keeps its
-  `ResidentDojo` steps until the old path is deleted.
+  Metric and contrastive dojos are planned (every catalog kind); a
+  planned dojo also keeps its `ResidentDojo` steps until the old path
+  is deleted.
+- `pass_cursor.py`: the drafters' shared `ExampleCursor`.
+  `PassPlan(length, block_size, block_of)`: every pass's examples, drawn
+  in blocks, block `(window, pass, block)` a pure function of its place;
+  `PassPlan.whole(order)` is one pass of one given block (a scoring
+  pass). `PassCursor(plan, window, candidates_of, *, ends)` walks it:
+  endless passes (TRAIN) or one (`ends`, scoring). A peek hands
+  `candidates_of` the next examples as block slices (the `PassPart`
+  protocol: `example_count`, `sliced`), always at least one: a
+  zero-length slice once ended or for an empty pass, so a part keeps
+  its layout's shape. Blocks are drawn once and cached by (pass, block);
+  `advance(used)` moves past used examples of the last peek and drops
+  blocks behind the position; `rewind` refuses another window's state,
+  and a rewound cursor peeks the same examples (a dropped block is drawn
+  again, alike). `place_generator(seed, name, *place)` is the numpy
+  generator of a place.
 - `resident_dojo.py`: `ResidentDojo[TaskT]`, the Protocol:
   `train_order(budget, draws)`, `scoring_orders(split, budget,
   max_examples, draws)` (from the split's resident examples; draws fixed

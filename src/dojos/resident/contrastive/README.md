@@ -71,7 +71,8 @@ toward evaluation: attention that ignores context wins it outright.
   staple-thinned decks use the latter two.
 - `host_draws.py`: the device draws in numpy, the same distributions
   from a numpy Generator (never draw for draw alike): `distinct_positions`
-  (Floyd, vectorized), `row_shuffles`, `padded_spans` and
+  (Floyd, vectorized), `row_shuffles` (`shuffled_rows` applies one),
+  `padded_spans` and
   `weighted_distinct_columns` (exponential keys, the k largest by
   `argpartition`, so a row's columns come in no particular order).
 - `host_spans.py`: the host-side counterparts over CSR spans:
@@ -142,7 +143,16 @@ toward evaluation: attention that ignores context wins it outright.
   (budget, k)`, `order_of(draw, budget, chain, generator)` (the step's
   device generator: group styles shuffle slots and draw intruders with
   it) and `loss(embeddings, order, temperature)`, one object so a
-  style's loss reads exactly what its layout built.
+  style's loss reads exactly what its layout built. Its planned half:
+  `host_layout(k)` gives a `HostLayout` (numpy, picklable:
+  `rows_per_example` R, per example `group_sizes`, and
+  `laid_out(block, example_ids, generator)` -> `ContrastiveOrder`), and
+  `device_task(order, max_cards, targets)` / `task_loss(embeddings, task,
+  temperature)` score it on the device. `ContrastiveOrder(example_ids,
+  rows [n, R], weights, intruders)` is the host task data, example after
+  example as the bay holds it; `intruders` is odd one out's
+  `IntruderPlaces(places, valid)`. Given the same rows, a planned task
+  scores as `loss` on the order `order_of` builds.
 - `single_card_style.py`: `SingleCardStyle(chunks, layout, objective)`,
   every card its own unit. For rows i != j: a positive pair of one block
   row under the layout is positive, weighted by the product of the two
@@ -151,6 +161,8 @@ toward evaluation: attention that ignores context wins it outright.
   are negative. The diagonal and every pair with a padding row are
   ignored. A deck drawn twice gives negative cross pairs except
   same-card ones; a self-pair block row's copies are positives.
+  `PlainHostLayout(k)` keeps the block rows as drawn (R = k, each card
+  its own group); `device_task` gathers teacher targets by card row.
 - `pooled_units_style.py`: `PooledUnitsStyle(chunks, layout)`, the
   four pooled group styles. A `UnitLayout` (Strategy) turns a `[G, k]`
   draw into the order's rows group after group (`Groups` sizes, host
@@ -158,11 +170,17 @@ toward evaluation: attention that ignores context wins it outright.
   unit a weighted sum of some rows' contextual embeddings
   (`pooled_units`), with `PairMasks` over the units. The loss is the
   InfoNCE core over the units, and its baseline is the constant-logit
-  loss of the same masks. Padding rows are in no unit.
+  loss of the same masks. Padding rows are in no unit. A layout gives
+  `example_columns(k)` (which shuffled column fills each of an
+  example's R places; the anchor's twice), `example_groups(k)` and
+  `units_of(arranged)` over the `[G, R]` arranged rows; `order_of` and
+  the host layout (`PooledHostLayout`) both shuffle, then arrange.
 - `group_layouts.py`: the layouts. Every one shuffles each block row
   first (the draw's slot order is not a uniform permutation).
-  `MissingCardLayout`: per deck, one card out and the other k - 1 as a
-  slice. Units are the G slice means and the G lone cards; a context's
+  Every layout is example-major: an example's groups, then the next
+  example's. `MissingCardLayout`: per deck, one card out and the other
+  k - 1 as a slice, then the lone card. Units are the G slice means and
+  the G lone cards; a context's
   positives are the cards its deck misses (any deck missing the same
   card included). Context-context and card-card pairs are ignored.
   `CrossSliceCardLayout`: two disjoint slices of k / 2, every card a
@@ -184,6 +202,8 @@ toward evaluation: attention that ignores context wins it outright.
   offset) that the host deck does not hold in any entry (the source's
   `ExampleMembership`). A block row without a clean candidate stays in
   the order with zero loss weight, as does a lone block row.
+  `OddOneOutHostLayout` draws the same way on the host, candidates from
+  the other examples of its draw block, through `host_membership()`.
 - `pair_objectives.py`: `PairObjective` (Strategy), what the style
   scores a laid-out order with. `InfoNceObjective`: task data
   `PairMasks(positives, ignored)`, the InfoNCE core
@@ -199,7 +219,24 @@ toward evaluation: attention that ignores context wins it outright.
   replacement) from the trainer's fixed draws: full orders until
   `max_examples` examples, the last one shorter; every argument is
   checked before the first order. The style must lay out the source's
-  game.
+  game. It is also a `PlannedDojo`: `drafter(chains, seed)` (a
+  `ContrastiveDrafter` over the source's `host_positives()` and the
+  style's `host_layout(k)`), `drafter_view()`, `device_task(draft)` (the
+  source's `device_targets(split)`, teacher targets or None) and
+  `task_loss`.
+- `contrastive_drafting.py`: `ContrastiveDrafter`, the host half. An
+  example is one block row laid out as R card rows, so its bounds are
+  (1, None) and the planner keeps `B_max // R` examples (as
+  `groups_for`). A TRAIN pass is about as many draws, uniformly with
+  replacement, as resident examples, rounded up to whole blocks of
+  `TRAINING_BLOCK_EXAMPLES` (4096); block b of pass p in window w draws
+  its ids, block rows and layout from `place_generator(seed, dojo, w, p,
+  b)`. A scoring pass is the caller's generator's permutation of the
+  resident examples cut at `pass_examples` (each scored once), drawn
+  whole when the cursor is built. A peek is one candidate segment of
+  the game, example after example in the layout's groups, no row absent;
+  `write_task` keeps the prefix as a `ContrastiveDraft(split, order,
+  max_cards)`.
 - `contrastive_specs.py`: `ContrastiveDojoSpec(name, game, augmentation,
   head_reset, positives, temperature=0.07, per_group=2,
   style=single_card)`, built against `DojoBuildContext`; it is derived

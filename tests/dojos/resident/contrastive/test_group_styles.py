@@ -5,7 +5,7 @@ the decks.<style> specs and kinds."""
 
 import math
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import pytest
 import torch
@@ -22,11 +22,12 @@ from src.dojos.resident.contrastive.group_layouts import (
     CrossSliceCardLayout,
     MissingCardLayout,
     SliceMatchLayout,
-    shuffled_block_rows,
 )
+from src.dojos.resident.contrastive.distinct_draws import shuffled_block_rows
 from src.dojos.resident.contrastive.odd_one_out_style import OddOneOutStyle
 from src.dojos.resident.contrastive.pooled_units_style import (
     PooledUnitsStyle,
+    UnitTask,
     pooled_units,
 )
 from src.dojos.resident.contrastive.positive_source import BlockDraw
@@ -68,6 +69,24 @@ def _spec(
     return ContrastiveDojoSpec(**fields)
 
 
+class _Laid(NamedTuple):
+    """A layout's order as the order path builds it."""
+
+    rows: torch.Tensor
+    sizes: tuple[int, ...]
+    task: UnitTask
+
+
+def _laid(layout: Any, rows: torch.Tensor, generator: torch.Generator) -> _Laid:
+    """rows shuffled, arranged by layout and its units (PooledUnitsStyle's
+    order_of without the chunks)."""
+    groups, per_group = rows.shape
+    shuffled = shuffled_block_rows(rows, generator)
+    arranged = shuffled[:, torch.from_numpy(layout.example_columns(per_group))]
+    sizes = layout.example_groups(per_group) * groups
+    return _Laid(arranged.reshape(-1), sizes, layout.units_of(arranged))
+
+
 def test_shuffling_keeps_each_block_row_cards() -> None:
     rows = torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]])
     shuffled = shuffled_block_rows(rows, _generator())
@@ -75,27 +94,24 @@ def test_shuffling_keeps_each_block_row_cards() -> None:
 
 
 class TestMissingCardLayout:
-    def test_slices_then_lone_cards(self) -> None:
+    def test_each_deck_is_its_slice_then_its_lone_card(self) -> None:
         rows = torch.tensor([[1, 2, 3], [4, 5, 6]])
-        laid = MissingCardLayout().laid_out(rows, _generator())
-        assert laid.sizes == (2, 2, 1, 1)
+        laid = _laid(MissingCardLayout(), rows, _generator())
+        assert laid.sizes == (2, 1, 2, 1)
         order = laid.rows.tolist()
         for deck in range(2):
-            slice_cards = order[2 * deck : 2 * deck + 2]
-            assert sorted(slice_cards + [order[4 + deck]]) == rows[deck].tolist()
+            assert sorted(order[3 * deck : 3 * deck + 3]) == rows[deck].tolist()
 
     def test_units_are_slice_means_and_lone_cards(self) -> None:
-        laid = MissingCardLayout().laid_out(
-            torch.tensor([[1, 2, 3], [4, 5, 6]]), _generator()
+        laid = _laid(
+            MissingCardLayout(), torch.tensor([[1, 2, 3], [4, 5, 6]]), _generator()
         )
         task = laid.task
-        assert task.members.tolist() == [[0, 1], [2, 3], [4, 0], [5, 0]]
+        assert task.members.tolist() == [[0, 1], [3, 4], [2, 0], [5, 0]]
         assert task.weights.tolist() == [[0.5, 0.5], [0.5, 0.5], [1.0, 0.0], [1.0, 0.0]]
 
     def test_contexts_match_cards_across_only(self) -> None:
-        laid = MissingCardLayout().laid_out(
-            torch.tensor([[1, 2], [3, 4]]), _generator()
-        )
+        laid = _laid(MissingCardLayout(), torch.tensor([[1, 2], [3, 4]]), _generator())
         masks = laid.task.masks
         assert masks.positives.tolist() == [
             [0, 0, 1, 0],
@@ -114,8 +130,8 @@ class TestMissingCardLayout:
         # k = 2 with the same pair twice: some seed misses the same card in both
         rows = torch.tensor([[1, 2], [1, 2]])
         for seed in range(20):
-            laid = MissingCardLayout().laid_out(rows, _generator(seed))
-            missing = laid.rows[2:].tolist()
+            laid = _laid(MissingCardLayout(), rows, _generator(seed))
+            missing = laid.rows[[1, 3]].tolist()
             if missing[0] == missing[1]:
                 assert laid.task.masks.positives[0, 3] == 1
                 return
@@ -128,9 +144,7 @@ class TestMissingCardLayout:
 
 class TestSliceLayouts:
     def test_cross_slice_cards_match_the_other_slice(self) -> None:
-        laid = CrossSliceCardLayout().laid_out(
-            torch.tensor([[1, 2, 3, 4]]), _generator()
-        )
+        laid = _laid(CrossSliceCardLayout(), torch.tensor([[1, 2, 3, 4]]), _generator())
         masks = laid.task.masks
         assert laid.sizes == (2, 2)
         assert masks.positives.tolist() == [
@@ -142,8 +156,8 @@ class TestSliceLayouts:
         assert masks.ignored[0, 1] and masks.ignored[0, 0] and not masks.ignored[0, 2]
 
     def test_cross_slice_ignores_the_same_card_in_another_deck(self) -> None:
-        laid = CrossSliceCardLayout().laid_out(
-            torch.tensor([[1, 2], [1, 3]]), _generator()
+        laid = _laid(
+            CrossSliceCardLayout(), torch.tensor([[1, 2], [1, 3]]), _generator()
         )
         rows = laid.rows.tolist()
         first, second = rows.index(1), 2 + rows[2:].index(1)
@@ -151,8 +165,8 @@ class TestSliceLayouts:
         assert laid.task.masks.positives[first, second] == 0
 
     def test_slice_match_pairs_a_deck_slices(self) -> None:
-        laid = SliceMatchLayout().laid_out(
-            torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]]), _generator()
+        laid = _laid(
+            SliceMatchLayout(), torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]]), _generator()
         )
         masks = laid.task.masks
         assert laid.task.members.shape == (4, 2)
@@ -167,7 +181,7 @@ class TestSliceLayouts:
     def test_slice_match_ignores_the_same_cards_in_any_order(self) -> None:
         # Two decks of the same two cards: slices of one card each
         rows = torch.tensor([[1, 2], [2, 1]])
-        laid = SliceMatchLayout().laid_out(rows, _generator())
+        laid = _laid(SliceMatchLayout(), rows, _generator())
         # Slices are single cards: deck 0's {1} and deck 1's {1} match
         slices = laid.rows.tolist()
         first, second = slices.index(1), 2 + slices[2:].index(1)
@@ -182,7 +196,7 @@ class TestSliceLayouts:
 class TestCardInContextsLayout:
     def test_the_anchor_fronts_two_disjoint_slices(self) -> None:
         rows = torch.tensor([[1, 2, 3, 4, 5]])
-        laid = CardInContextsLayout().laid_out(rows, _generator())
+        laid = _laid(CardInContextsLayout(), rows, _generator())
         first, second = laid.rows[:3].tolist(), laid.rows[3:].tolist()
         assert laid.sizes == (3, 3)
         assert first[0] == second[0]
@@ -191,8 +205,8 @@ class TestCardInContextsLayout:
         assert laid.task.masks.positives.tolist() == [[0, 1], [1, 0]]
 
     def test_the_same_anchor_card_elsewhere_is_ignored(self) -> None:
-        laid = CardInContextsLayout().laid_out(
-            torch.tensor([[7, 7, 7], [7, 7, 7]]), _generator()
+        laid = _laid(
+            CardInContextsLayout(), torch.tensor([[7, 7, 7], [7, 7, 7]]), _generator()
         )
         assert laid.task.masks.ignored[0, 2] and laid.task.masks.ignored[1, 3]
 
@@ -203,6 +217,22 @@ class TestCardInContextsLayout:
 
     def test_rows_per_block_count_the_anchor_twice(self) -> None:
         assert CardInContextsLayout().rows_per_block(15) == 16
+
+
+@pytest.mark.parametrize(
+    "layout, per_group",
+    [
+        (MissingCardLayout(), 5),
+        (CrossSliceCardLayout(), 4),
+        (SliceMatchLayout(), 6),
+        (CardInContextsLayout(), 7),
+    ],
+)
+def test_the_three_row_counts_agree(layout: Any, per_group: int) -> None:
+    columns = layout.example_columns(per_group)
+    assert len(columns) == sum(layout.example_groups(per_group))
+    assert len(columns) == layout.rows_per_block(per_group)
+    assert set(columns.tolist()) == set(range(per_group))
 
 
 class TestPooledUnitsStyle:

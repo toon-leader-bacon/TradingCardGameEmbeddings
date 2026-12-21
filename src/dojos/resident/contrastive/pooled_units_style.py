@@ -1,25 +1,35 @@
 """PooledUnitsStyle: a group style scored by InfoNCE over pooled units.
 
-A UnitLayout (Strategy, group_layouts.py) turns a [G, k] draw into the
-order's rows, laid out group after group (Groups sizes, host ints fixed
-by G and k), and into units: each unit a weighted sum of some rows'
-contextual embeddings (a slice's mean, one card, an anchor's output),
-with PairMasks over the units. The style pads the order with absent
-rows (never in a unit), pools, and scores the units with the shared
+The style shuffles every block row of a [G, k] draw; a UnitLayout
+(Strategy, group_layouts.py) arranges each shuffled row as its
+example's groups (example_columns, example_groups: host ints fixed by
+k) and builds the units over the example-major rows (units_of): each
+unit a weighted sum of some rows' contextual embeddings (a slice's mean,
+one card, an anchor's output), with PairMasks over the units. On the
+step planner PooledHostLayout does the shuffle and arrangement on the
+host and device_task builds the same units from the kept rows. The
+style pads the order with absent rows (never in a unit), pools, and scores the units with the shared
 InfoNCE core; its baseline is the constant-logit loss of the same masks.
 With NoContext a slice's mean is a mean of single-card embeddings; with
 GroupAttention it is the contextual task the layout was designed as.
 """
 
+from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
+import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.contrastive_style import groups_within
+from src.dojos.resident.contrastive import host_draws
+from src.dojos.resident.contrastive.contrastive_style import (
+    ContrastiveOrder,
+    groups_within,
+)
+from src.dojos.resident.contrastive.distinct_draws import shuffled_block_rows
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
-from src.dojos.resident.contrastive.positive_source import BlockDraw
+from src.dojos.resident.contrastive.positive_source import BlockDraw, HostBlock
 from src.dojos.resident.orders import (
     CardOrder,
     CardSegment,
@@ -44,19 +54,6 @@ class UnitTask(NamedTuple):
     members: Tensor
     weights: Tensor
     masks: PairMasks
-
-
-class LaidOutGroups(NamedTuple):
-    """A layout's answer for one draw.
-
-    rows: int64 [r], the order's real rows, group after group.
-    sizes: the groups' sizes (host ints, summing to r).
-    task: the units over those rows (positions index rows).
-    """
-
-    rows: Tensor
-    sizes: tuple[int, ...]
-    task: UnitTask
 
 
 class UnitLayout(Protocol):
@@ -86,17 +83,41 @@ class UnitLayout(Protocol):
         """
         ...
 
-    def laid_out(self, rows: Tensor, generator: torch.Generator) -> LaidOutGroups:
-        """The draw's rows as groups and units.
+    def example_columns(self, per_group: int) -> np.ndarray:
+        """Which shuffled column fills each of an example's R rows.
 
-        Inputs: rows (int64 [G, k], distinct within a block row),
-            generator (the step's device generator).
-        Output: LaidOutGroups. Side effects: device work; may advance
-            generator. Exceptions: none.
+        Inputs: per_group (k, valid). Output: int64 [R], entries in
+            [0, k). Side effects: none. Exceptions: none.
 
         Example:
-            >>> MissingCardLayout().laid_out(draw.rows, generator).sizes[:2]
-            (8, 8)
+            >>> MissingCardLayout().example_columns(3).tolist()
+            [1, 2, 0]
+        """
+        ...
+
+    def example_groups(self, per_group: int) -> tuple[int, ...]:
+        """One example's groups, in order, summing to R.
+
+        Inputs: per_group (k, valid). Output: tuple. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> MissingCardLayout().example_groups(3)
+            (2, 1)
+        """
+        ...
+
+    def units_of(self, arranged: Tensor) -> UnitTask:
+        """The units over example-major rows: example g's R rows at
+        positions g R .. g R + R - 1.
+
+        Inputs: arranged (int64 [G, R] card rows, on the device).
+        Output: UnitTask (positions index the G R rows).
+        Side effects: device work. Exceptions: none.
+
+        Example:
+            >>> MissingCardLayout().units_of(arranged).members.shape
+            torch.Size([4, 2])
         """
         ...
 
@@ -150,12 +171,58 @@ class PooledUnitsStyle:
             >>> style.order_of(draw, 1024, (), draws.device).examples
             128
         """
-        laid = self._layout.laid_out(draw.rows, generator)
+        groups, per_group = draw.rows.shape
+        shuffled = shuffled_block_rows(draw.rows, generator)
+        columns = torch.from_numpy(self._layout.example_columns(per_group))
+        arranged = shuffled[:, columns.to(shuffled.device)]
 
         # The grouped rows, then the padding (never in a unit)
-        grouped = CardSegment(self._chunks.game, laid.rows, chain, Groups(laid.sizes))
+        sizes = self._layout.example_groups(per_group) * groups
+        grouped = CardSegment(
+            self._chunks.game, arranged.reshape(-1), chain, Groups(sizes)
+        )
         segments = padded_segments(self._chunks, grouped, budget)
-        return CardOrder(segments, draw.examples, laid.task)
+        return CardOrder(segments, draw.examples, self._layout.units_of(arranged))
+
+    def host_layout(self, per_group: int) -> "PooledHostLayout":
+        """See ContrastiveStyle: the layout's arrangement on the host.
+
+        Example:
+            >>> PooledUnitsStyle(chunks, MissingCardLayout()).host_layout(3).group_sizes
+            (2, 1)
+        """
+        self._layout.require_per_group(per_group)
+        return PooledHostLayout(
+            self._layout.example_columns(per_group),
+            self._layout.example_groups(per_group),
+        )
+
+    def device_task(
+        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+    ) -> UnitTask:
+        """See ContrastiveStyle: the layout's units over the kept rows
+        (padding rows are in no unit; targets unused).
+
+        Example:
+            >>> style.device_task(draft.order, 1024, None).members.shape
+            torch.Size([256, 8])
+        """
+        arranged = torch.from_numpy(order.rows).to(self._chunks.device)
+        return self._layout.units_of(arranged)
+
+    def task_loss(
+        self, embeddings: Tensor, task: UnitTask, temperature: float
+    ) -> DojoLoss:
+        """See ContrastiveStyle: InfoNCE over the pooled units.
+
+        Example:
+            >>> style.task_loss(embeddings, task, 0.07).value.shape
+            torch.Size([])
+        """
+        units = pooled_units(embeddings, task.members, task.weights)
+        value = info_nce(units, task.masks.positives, task.masks.ignored, temperature)
+        baseline = constant_logit_baseline(task.masks.positives, task.masks.ignored)
+        return DojoLoss(value, baseline)
 
     def loss(
         self, embeddings: Tensor, order: CardOrder[UnitTask], temperature: float
@@ -166,11 +233,7 @@ class PooledUnitsStyle:
             >>> style.loss(embeddings, order, 0.07).value.shape
             torch.Size([])
         """
-        task = order.task
-        units = pooled_units(embeddings, task.members, task.weights)
-        value = info_nce(units, task.masks.positives, task.masks.ignored, temperature)
-        baseline = constant_logit_baseline(task.masks.positives, task.masks.ignored)
-        return DojoLoss(value, baseline)
+        return self.task_loss(embeddings, order.task, temperature)
 
 
 def pooled_units(embeddings: Tensor, members: Tensor, weights: Tensor) -> Tensor:
@@ -187,3 +250,57 @@ def pooled_units(embeddings: Tensor, members: Tensor, weights: Tensor) -> Tensor
     """
     gathered = embeddings[members]
     return (gathered * weights.unsqueeze(-1).to(gathered.dtype)).sum(dim=1)
+
+
+@dataclass(frozen=True, eq=False)
+class PooledHostLayout:
+    """Satisfies HostLayout: each block row shuffled, then arranged by a
+    UnitLayout's columns. columns: int64 [R] (example_columns);
+    groups: one example's groups (example_groups)."""
+
+    columns: np.ndarray
+    groups: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        """Refuse groups that do not cover the columns' R rows (one R).
+
+        Inputs: the fields. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
+        if sum(self.groups) != len(self.columns):
+            raise ValueError(
+                f"groups {self.groups} do not cover {len(self.columns)} rows"
+            )
+
+    @property
+    def rows_per_example(self) -> int:
+        """See HostLayout: R.
+
+        Example:
+            >>> host.rows_per_example
+            3
+        """
+        return len(self.columns)
+
+    @property
+    def group_sizes(self) -> tuple[int, ...]:
+        """See HostLayout.
+
+        Example:
+            >>> host.group_sizes
+            (2, 1)
+        """
+        return self.groups
+
+    def laid_out(
+        self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> ContrastiveOrder:
+        """See HostLayout: a uniform shuffle of every block row, then the
+        arrangement (a deck source's block carries no weights).
+
+        Example:
+            >>> host.laid_out(block, ids, np.random.default_rng(0)).rows.shape
+            (128, 3)
+        """
+        shuffled, _ = host_draws.shuffled_rows(block.rows, generator)
+        return ContrastiveOrder(example_ids, shuffled[:, self.columns])
