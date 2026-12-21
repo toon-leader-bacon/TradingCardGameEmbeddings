@@ -1,7 +1,6 @@
 """The host forms of the device's chunk slot mods that change a card's
-size: PlannedBorrow (BorrowChunks) and PlannedAbsentKeyFill
-(AbsentKeyFill). Each draws on numpy from the caller's generator; its
-distribution matches the device form's, not its draws.
+size: PlannedBorrow (BorrowSpec) and PlannedAbsentKeyFill
+(AbsentKeysSpec). Each draws on numpy from the caller's generator.
 """
 
 from dataclasses import dataclass
@@ -19,13 +18,13 @@ from src.utils.step_planning.size_mods import ModDecisions
 
 @dataclass(frozen=True, eq=False)
 class PlannedBorrow:
-    """BorrowChunks' host form: per present card, a count uniform in
+    """Borrowing (BorrowSpec's form): per present card, a count uniform in
     [low, high]; per borrowed slot, a lending game (of its lenders,
     uniformly), a card of its lending rows and
     one of that card's depth-1 chunks, uniformly; a card with no chunk
     lends nothing.
 
-    low, high: the device mod's BorrowSpec counts. lenders: game -> the
+    low, high: BorrowSpec's counts. lenders: game -> the
         games its cards borrow from (BorrowSpec.lenders_of, non-empty);
         a game missing lends nothing. lending_rows: game -> its lending
         card snapshot rows (int64; ChunkModContext.lending_rows).
@@ -48,6 +47,11 @@ class PlannedBorrow:
             missing = [g.value for g in found if g not in self.lending_rows]
             if missing:
                 raise ValueError(f"{game.value}'s lenders {missing} have no rows")
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As PlannedMod: always (the lent chunks are drawn)."""
+        return True
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
@@ -140,17 +144,21 @@ class FillKeys:
 
 @dataclass(frozen=True, eq=False)
 class PlannedAbsentKeyFill:
-    """AbsentKeyFill's host form: per present card, each fixed key of its
+    """The absent key fill (AbsentKeysSpec's form): per present card, each fixed key of its
     game that it lacks gets the key's masked chunk, in key order. A key
     counts as present when the key or one of its descendant keys is on
     the card, among its own pointers and the ids earlier mods add (so a
-    field expanded into its children is not filled again; in a field run
-    this is the device form's rule).
+    field expanded into its children is not filled again).
 
     keys: game -> its FillKeys; a game not here is left as it is.
     """
 
     keys: Mapping[GameId, FillKeys]
+
+    @property
+    def draws_randomly(self) -> bool:
+        """As PlannedMod: never (a fixed fill)."""
+        return False
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:

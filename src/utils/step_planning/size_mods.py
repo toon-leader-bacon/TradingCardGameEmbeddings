@@ -88,6 +88,13 @@ class PlannedMod(Protocol):
     """A size-changing mod's host form."""
 
     @property
+    def draws_randomly(self) -> bool:
+        """False when decided gives the same decisions for any generator
+        (a self-pair dojo refuses a variants chain of none that do).
+        Inputs: none. Output: bool. Side effects: none. Exceptions: none."""
+        ...
+
+    @property
     def depths_read(self) -> frozenset[FrontierDepth]:
         """The base depths whose card pointers it reads from the shapes
         (checked at assembly). Inputs: none. Output: frozenset.

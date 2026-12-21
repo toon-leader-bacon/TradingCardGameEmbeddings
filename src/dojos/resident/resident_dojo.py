@@ -116,7 +116,7 @@ class ResidentDojo(PlannedDojo[TaskT, DraftT], Protocol):
         Side effects: none. Exceptions: none.
 
         Example:
-            >>> dojo.chains().chain_for(GameId.MTG, Split.TRAIN).flat
+            >>> dojo.chains().chain_for(GameId.MTG, Split.TRAIN).pointer_mods
             (mask, dropout)
         """
         ...

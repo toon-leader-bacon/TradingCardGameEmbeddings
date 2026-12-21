@@ -3,12 +3,12 @@
 (MaskEdit under a rate, count or chance selection), PlannedSubtreeMask
 (MaskEdit under a key-group selection: "Subtree masking",
 plans/step_planner.md) and PlannedShuffle (ShuffleChunks). Each returns
-new cards with every card's slots kept, draws only from the caller's
-generator, and matches its device mod's distribution, not its draws.
+new cards with every card's slots kept and draws only from the caller's
+generator.
 
 Masking reads the segment's own game's masked chunks, as run-wide ids,
 so a chunk borrowed from another game (whose key is another game's
-registry id) stays unmasked, as on the device.
+registry id) stays unmasked.
 """
 
 from dataclasses import dataclass

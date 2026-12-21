@@ -406,7 +406,7 @@ chunk by chance, key groups widened to subtrees), the planner's stage 2
 and stage-3 selections, the vector mod table and its masks in the step
 buffers. As built: the table matches edits by equality (the key
 statistics edits by spec); the old path keeps the torch selections and
-pointer mods until 2h2. What remains is the device half:
+pointer mods until 2h2, which deleted them. The device half:
 
 ```
 device:          copy -> gather X[chunk_ids] -> vector edits on the selected slots -> model
@@ -476,8 +476,8 @@ as fixed bytes (as round scorers declare theirs).
 Every dojo, metric and contrastive, is a `PlannedDojo`; so are round
 scoring and the final check. Build step 2 deletes the old path in the
 development branch, so the merge carries one path. The dojo half is
-deleted (slice 2h1). What remains (2h2): `CardAssembler`'s mod loop,
-the torch selections and the device pointer mods.
+deleted (slice 2h1), and the mod half (slice 2h2): `CardAssembler`,
+the device mods and the torch selections.
 
 - **Round scoring and the final check** plan through the planner
   without a dojo or a loss. Each scored game's card list becomes a
@@ -767,72 +767,30 @@ ids, so a chunk borrowed from another game stays unmasked, as today).
 
 ### Host mod forms
 
-`ModStage` is built (`src/utils/step_planning/mod_stage.py`). The
-protocols below live in `src/utils/chunk_mods/` (built, in
-`chain_planning.py`; as built, `VectorMod` is `edit` plus
-`planned_selection(tables)` until 2e names its device form); each
-concrete host form sits there beside its mod, and `planned_chains_of`
-is their one caller.
-
-```python
-class SizeMod(Protocol):
-    """A stage-1 mod."""
-    stage: ModStage                 # SIZE_CHANGING
-    draws_randomly: bool
-    def planned(self, tables: ChunkTables) -> PlannedMod: ...      # host form ("The planner")
-
-class PointerMod(Protocol):
-    """A stage-2 mod."""
-    stage: ModStage                 # POINTER
-    draws_randomly: bool
-    def planned(self, tables: ChunkTables) -> HostPointerMod: ...  # host form ("The planner")
-
-class VectorMod(Protocol):
-    """A stage-3 mod: the host chooses its slots, the device edits them.
-    Built as `edit` and `planned_selection(tables)`; `edit` is typed
-    ChunkEdit (SelectedEdit holds both kinds) and planned_chains_of
-    checks it is a VectorEdit, once per run."""
-    stage: ModStage                 # VECTOR
-    draws_randomly: bool
-    def planned_selection(self, tables: ChunkTables) -> HostSelection: ...  # host: which slots
-    edit: VectorEdit                                                       # device: the edit on those slots
-
-```
-
-As built, the protocols hold only the host-form members (`planned`,
-`planned_selection`, `edit`): `stage` and `draws_randomly` are
-`ChunkMod`'s, and a mod's stage is the `StagedChain` field it sits in.
-
-`planned(tables)` reads back to the host what the device form holds
-(`BorrowChunks.planned` copies its lending rows), once per run. This is
-the form until 2h2. **At 2h2** the device mods go and these objects would
-only hold `planned`, so the step disappears: each spec's
-`built(context)` (`ChunkModContext`, which then holds host arrays)
-returns the host form directly, `StagedChain` holds host forms and
-`VectorMod`s, and `planned_chains_of` only splits them and numbers the
-vector mod table. 2d's pointer forms are written so that move is a
-change of caller, not of the form: each form is built from its spec's
-values and host arrays, never from a device mod's tensors.
-
-`StagedChain` (built, `staged_chain.py`) changes its field types from
-`tuple[ChunkMod, ...]` to these three protocols at 2h2.
-
-Each selection (rate, count, key groups including deck key groups,
-fixed keys, and subtree widening) has its host form (built, slice 2d);
-today's torch selections and pointer mods are deleted with the old
-path, so no mod has two implementations at merge. `ExpandFields` has
-only a host form (built, slice 2c'). `added_slots` and `CardAssembler.extra_slots` are
-replaced by the step's width limit (`W_max`), and then by the step-wide
-slot budget alone (`packed_slots.md` removes `W_max`).
+Built (slices 2d and 2h2, `src/utils/chunk_mods/README.md`): every mod
+exists only as its host form. A spec's `staged(context) -> StagedChain`
+(`ChunkModContext` holds host arrays) places its forms in their stage
+fields: `PlannedMod` (stage 1), `HostPointerMod` (stage 2) and
+`VectorMod(selection, edit)` (stage 3, a `HostSelection` and its device
+`VectorEdit`). A selected edit dispatches twice: `SelectedEditSpec`
+builds the selection, then the edit's `staged_over(selection, context)`
+picks its form (a mask under a key-group selection is a subtree mask).
+`built_staged_chain` refuses specs out of stage order;
+`planned_chains_of(chains)` only splits the chains and numbers the
+vector mod table. `added_slots` and `CardAssembler.extra_slots` are
+replaced by the step's width limit (`W_max`, checked by the planner and
+naming `run.extra_slots`), and then by the step-wide slot budget alone
+(`packed_slots.md` removes `W_max`).
 
 **ExpandFields in composition.** Built (slice 2c',
 `src/dojos/resident/README.md`): one per composed chain, none in a
 task, skipping the task's fixed-key masked keys, which `dojo_chains`
 takes from the dojo (`masked_keys`): only a masked-field dojo's task
 holds a fixed-key mask, and once built a fixed-key and a deck-group
-selection look alike. At 2h2, when `StagedChain` holds host forms,
-`PlannedKeySelection` is distinguishable and inspecting the composed
-chain may replace the parameter. Subtree masking (built, slice 2d)
+selection look alike. Now that `StagedChain` holds host forms, the
+fixed-key mask is a `PlannedSubtreeMask` over a selection built from
+`FixedKeysSpec`, so inspecting the composed chain may replace the
+parameter (follow-up). Subtree masking (built, slice 2d)
 keeps the mask correct at whatever depth the expansion left. The run's
 chain table holds composed chains, one per (dojo, segment game, split).
 
@@ -1024,10 +982,27 @@ Build these only if the runway's "planner starved" numbers show a need:
      reads (first: `DeckPositives`' per-split keep weights, which count
      against the VRAM budget); rename `ContrastiveOrder` and `PassOrder`
      (pre-planner names).
-   - 2h2. The chunk mods become host forms only: specs build host forms
-     directly ("Host mod forms"), `StagedChain` holds them, and the
-     device mods, the torch selections and `CardAssembler`'s mod loop
-     go.
+   - 2h2 (built). The chunk mods are host forms only ("Host mod
+     forms"): specs build them directly, `StagedChain` holds them, and
+     the device mods, the torch selections and `CardAssembler` are
+     deleted. Gone with them: `DojoBuildContext.extra_slots`,
+     `DojoChains.most_added_slots` and run assembly's room check (the
+     planner's width check names `run.extra_slots`). As built: the
+     resident-matches-live tests run through the planner and
+     `PlannedAssembler`; host draw tests check exact distributions; the
+     test reference for canonical cards is `canonical_batch` (gathered
+     straight from `card_chunks`/`card_roots`). Follow-ups: replace
+     `dojo_chains`' `masked_keys` by inspecting the composed chain; drop
+     the "Planned" prefix now that each form is the only one;
+     `card_chunks`, `card_roots` and `card_forest` leave the device (only
+     the host reads them); lift the base depth 0/1 guard
+     (`_require_served_depths`) once deeper depths are tested end to end;
+     `MaskEdit.staged_over` still picks subtree versus slot mask by an
+     `isinstance` on the selection (fold into the `masked_keys` item);
+     `ChunkModContext.of` reads `train_rows_of`'s device rows back to the
+     host once (a host-returning variant would skip the round trip);
+     plus 2h1's (`DeckPositives`' keep weights, rename `ContrastiveOrder`
+     and `PassOrder`).
 3. Threaded runway, `StepCopyStream`, window number, cancelling and
    cursor rewind.
 

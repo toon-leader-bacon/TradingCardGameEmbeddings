@@ -7,12 +7,11 @@ import pytest
 from src.dojos.resident.dojo_chains import DojoChains
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.step_planning.mod_stage import ModStage
-from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, staged_chain_of
-from tests.utils.chunk_inputs.chunk_input_fakes import StageMod
+from src.utils.chunk_mods.staged_chain import StagedChain
+from tests.utils.chunk_inputs.chunk_input_fakes import FakeSizeMod, fake_vector_mod
 
-_TASK = staged_chain_of((StageMod(ModStage.VECTOR, "task"),))
-_WIDE = staged_chain_of((StageMod(ModStage.SIZE_CHANGING, "every", added_slots=3),))
+_TASK = StagedChain(vector_mods=(fake_vector_mod("task"),))
+_WIDE = StagedChain(size_mods=(FakeSizeMod("every", added=3),))
 _CHAINS = DojoChains(
     _TASK, MappingProxyType({GameId.MTG: _WIDE.then(_TASK), GameId.GUNDAM: _TASK})
 )
@@ -26,12 +25,6 @@ class TestDojoChains:
     @pytest.mark.parametrize("split", [Split.VALIDATION, Split.TEST])
     def test_scoring_splits_run_the_task_alone(self, split: Split) -> None:
         assert _CHAINS.chain_for(GameId.MTG, split) == _TASK
-
-    def test_most_added_slots_is_the_widest_train_chain(self) -> None:
-        plain = DojoChains(EMPTY_CHAIN, {GameId.MTG: EMPTY_CHAIN})
-
-        assert _CHAINS.most_added_slots == 3
-        assert plain.most_added_slots == 0
 
     def test_a_game_the_dojo_does_not_read_is_refused(self) -> None:
         chains = DojoChains(_TASK, {GameId.MTG: _TASK})

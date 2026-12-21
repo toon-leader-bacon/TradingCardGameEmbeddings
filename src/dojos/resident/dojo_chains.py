@@ -45,9 +45,9 @@ class DojoChains:
         Exceptions: ValueError naming a game the dojo does not read.
 
         Example:
-            >>> dojo_chains.chain_for(GameId.MTG, Split.TRAIN).flat
-            (borrow, mask)
-            >>> dojo_chains.chain_for(GameId.MTG, Split.TEST).flat
+            >>> dojo_chains.chain_for(GameId.MTG, Split.TRAIN).size_mods
+            (borrow,)
+            >>> dojo_chains.chain_for(GameId.MTG, Split.TEST).pointer_mods
             (mask,)
         """
         result = self.train.get(game)
@@ -57,13 +57,3 @@ class DojoChains:
         if split is not Split.TRAIN:
             result = self.task
         return result
-
-    @property
-    def most_added_slots(self) -> int:
-        """The most chunks any game's TRAIN chain can add to one card (run
-        assembly refuses more than run.extra_slots).
-
-        Inputs: none. Output: int >= 0. Side effects: none.
-        Exceptions: none.
-        """
-        return max(chain.added_slots for chain in self.train.values())

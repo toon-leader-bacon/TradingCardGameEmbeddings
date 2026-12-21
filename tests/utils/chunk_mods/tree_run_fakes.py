@@ -17,8 +17,10 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.expand_fields import ExpandFields, PlannedExpandFields
+from src.utils.chunk_mods.chain_planning import planned_chains_of
+from src.utils.chunk_mods.expand_fields import PlannedExpandFields
 from src.utils.chunk_mods.planned_selections import PlannedRateSelection
+from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.step_planning.host_card_chunks import HostCardChunks
@@ -81,7 +83,8 @@ class TreeRun:
         selection: HostSelection = EVERY_SLOT,
         skipped: frozenset[int] = frozenset(),
     ) -> PlannedExpandFields:
-        return ExpandFields(selection, depth, skipped).planned(self.tables)
+        mask = self.tables.key_tree.subtree_mask(skipped)
+        return PlannedExpandFields(selection, depth, mask)
 
     def planned(
         self,
@@ -100,6 +103,15 @@ class TreeRun:
         cursor = FixedCardsCursor(game, rows, chain_index)
         fill = planner.plan(cursor.peek(len(rows)), np.random.SeedSequence(seed), bay)
         return bay, fill.cards_clamped
+
+    def planned_staged(
+        self, game: GameId, chain: StagedChain, seed: int = 0
+    ) -> StepBuffers:
+        """game's cards planned under chain alone (its forms through
+        planned_chains_of, its vector mods numbered): the bay."""
+        chains, table = planned_chains_of((chain,))
+        bay, _ = self.planned(game, chains, seed=seed, vector_mods=len(table))
+        return bay
 
     def row_with(self, game: GameId, key: str) -> int:
         """The card row whose base-depth-1 pointers hold key."""

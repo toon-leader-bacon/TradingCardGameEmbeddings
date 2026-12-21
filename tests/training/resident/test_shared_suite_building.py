@@ -15,9 +15,9 @@ from src.training.config_parsing.shared_augmentation_parsing import (
 )
 from src.training.resident.shared_suite_building import shared_suites_of
 from src.utils.chunk_mods import chunk_selections
-from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, ChunkModSpec
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
-from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games_context
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
@@ -51,7 +51,8 @@ class TestSharedSuitesOf:
 
         suites = shared_suites_of(config, _CHAINS, _context(tmp_path))
 
-        assert suites.every_card.added_slots == 2
+        (borrow,) = suites.every_card.size_mods
+        assert borrow.max_added(GameId.MTG) == 2
         assert len(suites.game_suite(GameId.MTG).pointer_mods) == 1
         assert suites.game_suite(GameId.GUNDAM) == EMPTY_CHAIN
 

@@ -156,7 +156,8 @@ class TestSpecs:
         dojo = spec.built(build_context(tmp_path))
 
         chain = dojo.chains().chain_for(GameId.MTG, Split.VALIDATION)
-        assert len(chain.flat) == 1
+        assert len(chain.pointer_mods) == 1  # the jitter shuffle
+        assert not chain.size_mods and not chain.vector_mods
         assert dojo.deck_sources() == frozenset()
 
     def test_variants_that_draw_nothing_are_refused(self, tmp_path: Path) -> None:

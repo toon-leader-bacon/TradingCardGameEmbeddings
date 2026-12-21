@@ -1,22 +1,7 @@
-"""The random draws the chunk mods share, all from the caller's generator
+"""The value draws the vector edits share, all from the caller's generator
 on the caller's device (never a device read)."""
 
 import torch
-
-
-def counts_per_card(
-    cards: int, low: int, high: int, generator: torch.Generator, device: torch.device
-) -> torch.Tensor:
-    """A count per card, uniform over the integers [low, high].
-
-    Inputs: cards, low <= high, generator (on device's type), device.
-    Output: int64 [cards] on device.
-    Side effects: advances generator. Exceptions: none.
-
-    Example:
-        >>> counts_per_card(1024, 1, 2, generator, torch.device("cuda"))
-    """
-    return torch.randint(low, high + 1, (cards,), generator=generator, device=device)
 
 
 def uniform_between(

@@ -74,7 +74,7 @@ class CanonicalCardReader:
         shapes = forest_shapes_of(chunk_snapshots, tables, (depth,))
 
         # One empty chain at depth, a bay as wide as its widest card
-        chains, vector_mods = planned_chains_of((EMPTY_CHAIN.at_depth(depth),), tables)
+        chains, vector_mods = planned_chains_of((EMPTY_CHAIN.at_depth(depth),))
         limits = StepLimits.padded(embed_rows, _widest_card(shapes, depth))
         self._tables = tables
         self._limits = limits

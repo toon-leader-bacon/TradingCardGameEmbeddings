@@ -36,13 +36,14 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.teacher.teacher_cache import Teacher
-from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.expand_fields import expansions_in, with_skipped_keys
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.shared_suites import NO_SHARED_SUITES, SharedSuites
 from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
+    ChunkModSpec,
     StagedChain,
     built_staged_chain,
 )
@@ -53,9 +54,6 @@ class DojoBuildContext:
     """What every resident dojo spec is built against.
 
     tables: the run's X. card_snapshots: every run game's.
-    extra_slots: the assembler's free chunk slots per card; assembly
-        refuses a dojo whose TRAIN chains can add more
-        (DojoChains.most_added_slots of its chains()).
     regression_loss: the run's regression loss (metric dojos).
     holdout: the run's. mod_context: what chunk mod specs build against.
     chains: the config's named chunk_mods chains, as specs.
@@ -77,7 +75,6 @@ class DojoBuildContext:
 
     tables: ChunkTables
     card_snapshots: Mapping[GameId, CardSnapshot]
-    extra_slots: int
     regression_loss: RegressionLossKind
     holdout: HoldoutSpec
     mod_context: ChunkModContext
@@ -120,10 +117,10 @@ class DojoBuildContext:
         reads, task then its augmentation chain (if it names one), and,
         when it takes them, that game's suite and the every-card suite,
         composed stage by stage; every chain at the dojo's base depth.
-        A TRAIN chain's ExpandFields skips the task's fixed-key masked
+        A TRAIN chain's expansion skips the task's fixed-key masked
         keys (masked_keys), whose subtrees collapse to one masked chunk
-        anyway. Whether the TRAIN chains fit extra_slots is checked at
-        assembly (DojoChains.most_added_slots).
+        anyway. Whether the chains fit W_max is checked when the run's
+        planner is built (StepPlanner).
 
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and
@@ -134,7 +131,7 @@ class DojoBuildContext:
         Output: DojoChains.
         Side effects: none.
         Exceptions: ValueError as named_chain or FixedKeys.key_ids, for a
-            task holding an ExpandFields (task chains run on every split,
+            task holding an expansion (task chains run on every split,
             and validation and scoring read at the base depth), for a
             TRAIN chain whose sources hold two (naming them), for a
             masked-field dojo at ROOT_DEPTH (its fields' nearest held
@@ -142,8 +139,8 @@ class DojoBuildContext:
 
         Example:
             >>> chains = context.dojo_chains(spec, EMPTY_CHAIN)  # jittered
-            >>> chains.chain_for(GameId.MTG, Split.TRAIN).flat
-            (borrow, shuffle, deck mask, extra mask, dim, blend, noise)
+            >>> chains.chain_for(GameId.MTG, Split.TRAIN).pointer_mods
+            (shuffle, deck mask, extra mask)
         """
         result: dict[GameId, StagedChain] = {}
 
@@ -167,7 +164,7 @@ class DojoBuildContext:
             train = task.then(own).then(suites.game_suite(game)).then(suites.every_card)
             if masked_keys is not None and game in masked_keys.games:
                 ids = masked_keys.key_ids(self.tables, game).tolist()
-                train = with_skipped_keys(train, frozenset(ids))
+                train = with_skipped_keys(train, frozenset(ids), self.tables.key_tree)
             result[game] = train.at_depth(spec.base_depth)
 
         # Validate: a mask at the root would hide the whole card
@@ -204,8 +201,8 @@ class DojoBuildContext:
             a chain out of stage order.
 
         Example:
-            >>> context.named_chain("self_pairs.mtg", "jittered").flat
-            (borrow, shuffle, dim, blend, noise)
+            >>> context.named_chain("self_pairs.mtg", "jittered").vector_mods
+            (dim, blend, noise)
         """
         specs = self.chains.get(name)
         if specs is None:
@@ -309,7 +306,7 @@ def _require_one_expansion(
     dojo: str, sources: tuple[tuple[str, StagedChain], ...]
 ) -> None:
     """Raise when the chains composed into one TRAIN chain hold more than
-    one ExpandFields between them.
+    one expansion (config kind: expand) between them.
 
     Private helper - single consumer is DojoBuildContext.dojo_chains.
     Inputs: dojo (its name, for the message), sources ((name, chain) per
@@ -321,14 +318,14 @@ def _require_one_expansion(
     task_name, task = sources[0]
     if expansions_in(task):
         raise ValueError(
-            f"dojo {dojo!r}: {task_name} holds an ExpandFields; it belongs in "
+            f"dojo {dojo!r}: {task_name} holds an expansion (kind: expand); it belongs in "
             "an augmentation chain (TRAIN only)"
         )
     counts = [(name, len(expansions_in(chain))) for name, chain in sources]
     if sum(count for _, count in counts) > 1:
         holders = ", ".join(name for name, count in counts if count)
         raise ValueError(
-            f"dojo {dojo!r}: a chain holds at most one ExpandFields, but "
+            f"dojo {dojo!r}: a chain holds at most one expansion (kind: expand), but "
             f"{holders} hold {sum(count for _, count in counts)}"
         )
 

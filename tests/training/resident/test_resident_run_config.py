@@ -251,8 +251,14 @@ class TestRefuses:
             ),
             (_with(["dojos", 1, "base_depth"], 0), "'decks.gundam'.*no root"),
             (_with(["model", "canonical_depth"], 0), "canonical_depth.*no root"),
-            (_with(["dojos", 1, "base_depth"], 2), "'decks.gundam'.*step planner"),
-            (_with(["dojos", 1, "base_depth"], -1), "'decks.gundam'.*step planner"),
+            (
+                _with(["dojos", 1, "base_depth"], 2),
+                "'decks.gundam'.*not tested end to end",
+            ),
+            (
+                _with(["dojos", 1, "base_depth"], -1),
+                "'decks.gundam'.*not tested end to end",
+            ),
             (_with(["dojos", 1, "base_depth"], -3), "base_depth"),
         ],
     )

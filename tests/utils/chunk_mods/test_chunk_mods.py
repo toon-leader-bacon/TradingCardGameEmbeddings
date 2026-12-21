@@ -1,36 +1,43 @@
-"""Tests for the chunk mods: ChunkModContext and chain_of, the
-selections, the edits and the slot mods (shuffle, borrow)."""
+"""Tests for the chunk mod specs: ChunkModContext, the selection specs
+and the key groups they build, the edit specs (the pointer edits' forms,
+the vector edits' device edits), the slot mod specs' refusals and
+randomness, and FixedKeys. The host forms' behaviour is in
+test_stage_one.py and test_stage_two.py."""
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
-from src.utils.chunk_mods.deck_masks import deck_key_groups_for
+from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
 from src.schema.holdout import CardTier, HoldoutSpec
-from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
+from src.utils.chunk_inputs.key_tree import KeyTree
 from src.utils.chunk_mods.chunk_edits import (
     DimEdit,
     DropEdit,
+    KeyMeanBlend,
     KeyMeanBlendSpec,
+    KeyScaledNoise,
     KeyScaledNoiseSpec,
     MaskEdit,
-    SelectedEdit,
     SelectedEditSpec,
 )
-from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, chain_of
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_selections import (
     CountSelection,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
-    KeyGroupSelection,
     RateSelection,
+    key_group_selection_of,
 )
 from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
@@ -38,18 +45,30 @@ from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSpec,
     ShuffleChunks,
 )
-from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.utils.chunk_mods.fixed_keys import FixedKeys, top_level_keys
-from src.utils.chunk_inputs.key_statistics_fit import fit_key_statistics
+from src.utils.chunk_mods.planned_pointer_mods import PlannedDrop, PlannedMask
+from src.utils.chunk_mods.planned_selections import (
+    PlannedCountSelection,
+    PlannedRateSelection,
+)
+from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.staged_chain import StagedChain
+from src.utils.chunk_mods.vector_mods import VectorMod
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.utils.chunk_inputs.chunk_input_fakes import GameFiles, two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import (
+    GameFiles,
+    canonical_batch,
+    two_games,
+)
 
 # Gundam held out; MTG's twelve cards split over the three tiers
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
+_EVERY = PlannedRateSelection(1.0)
 
 
 class _Run:
-    """Two games' X, a context with fitted statistics, and an assembler."""
+    """Two games' X and a context with fitted statistics."""
 
     def __init__(self, root: Path, kind: ChunkerKind = ChunkerKind.FIELD) -> None:
         self.files: dict[GameId, GameFiles] = two_games(root, kind)
@@ -64,11 +83,13 @@ class _Run:
             self.tables, self.card_snapshots, _HOLDOUT, self.statistics
         )
 
-    def batch(self, game: GameId = GameId.MTG, extra_slots: int = 0) -> ChunkBatch:
+    def bare(self) -> ChunkModContext:
+        """The context without statistics."""
+        return ChunkModContext.of(self.tables, self.card_snapshots, _HOLDOUT, None)
+
+    def batch(self, game: GameId = GameId.MTG) -> ChunkBatch:
         rows = torch.arange(self.tables.chunks_of(game).card_count)
-        return CardAssembler(self.tables, extra_slots).assemble(
-            game, rows, (), _generator()
-        )
+        return canonical_batch(self.tables, game, rows, FIELD_DEPTH)
 
     def key_id(self, key: str, game: GameId = GameId.MTG) -> int:
         return self.tables.registry.id_of(game, key)
@@ -78,22 +99,24 @@ def _generator(seed: int = 0) -> torch.Generator:
     return torch.Generator(device="cpu").manual_seed(seed)
 
 
-def _all(batch: ChunkBatch) -> torch.Tensor:
-    return batch.weights > 0
+def _vector_mod(chain: StagedChain) -> VectorMod:
+    """chain's one vector mod."""
+    assert chain.size_mods == chain.pointer_mods == () and len(chain.vector_mods) == 1
+    return chain.vector_mods[0]
 
 
 class TestContext:
-    def test_lending_rows_are_train_tier_rows_of_training_games(
+    def test_lending_rows_are_train_tier_host_rows_of_training_games(
         self, tmp_path: Path
     ) -> None:
         run = _Run(tmp_path)
 
         snapshot = run.card_snapshots[GameId.MTG]
         train = snapshot.tier_mask(_HOLDOUT, frozenset({CardTier.TRAIN}))
+        rows = run.context.lending_rows[GameId.MTG]
         assert set(run.context.lending_rows) == {GameId.MTG}
-        assert run.context.lending_rows[GameId.MTG].tolist() == [
-            row for row, is_train in enumerate(train) if is_train
-        ]
+        assert isinstance(rows, np.ndarray) and rows.dtype == np.int64
+        assert rows.tolist() == [row for row, is_train in enumerate(train) if is_train]
 
     def test_statistics_of_another_holdout_are_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
@@ -103,148 +126,103 @@ class TestContext:
             ChunkModContext.of(run.tables, run.card_snapshots, other, run.statistics)
 
     def test_no_statistics_is_allowed(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-
-        context = ChunkModContext.of(run.tables, run.card_snapshots, _HOLDOUT, None)
-
-        assert context.statistics is None
+        assert _Run(tmp_path).bare().statistics is None
 
 
-class TestChainOf:
-    def test_builds_each_spec_in_order(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        specs = (SelectedEditSpec(RateSelection(0.5), DropEdit()), ShuffleChunks())
+class TestSelectionSpecs:
+    def test_rate_and_count_build_their_host_forms(self, tmp_path: Path) -> None:
+        context = _Run(tmp_path).context
 
-        mods = chain_of(specs, run.context)
-
-        assert isinstance(mods[0], SelectedEdit)
-        assert mods[1] is specs[1]
-        assert chain_of((), run.context) == ()
-
-    def test_a_failing_spec_is_named_by_index(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        bare = ChunkModContext.of(run.tables, run.card_snapshots, _HOLDOUT, None)
-        specs = (
-            ShuffleChunks(),
-            SelectedEditSpec(RateSelection(1), KeyMeanBlendSpec()),
-        )
-
-        with pytest.raises(ValueError, match="chunk mod 1: blend needs"):
-            chain_of(specs, bare)
-
-
-class TestRateSelection:
-    @pytest.mark.parametrize("rate", [0.0, 1.0])
-    def test_bounds_choose_none_or_every_real_chunk(
-        self, tmp_path: Path, rate: float
-    ) -> None:
-        batch = _Run(tmp_path).batch(GameId.GUNDAM, extra_slots=2)
-
-        chosen = RateSelection(rate).chosen(batch, GameId.GUNDAM, _generator())
-
-        expected = _all(batch) if rate else torch.zeros_like(_all(batch))
-        assert torch.equal(chosen, expected)
+        assert RateSelection(0.5).built(context) == PlannedRateSelection(0.5)
+        assert CountSelection(1, 2).built(context) == PlannedCountSelection(1, 2)
 
     def test_a_rate_outside_0_1_is_refused(self) -> None:
         with pytest.raises(ValueError, match="rate"):
             RateSelection(1.5)
 
-
-class TestCountSelection:
-    def test_each_card_gets_its_count_of_real_chunks(self, tmp_path: Path) -> None:
-        batch = _Run(tmp_path).batch(GameId.GUNDAM, extra_slots=2)
-
-        chosen = CountSelection(2, 2).chosen(batch, GameId.GUNDAM, _generator())
-
-        real = _all(batch)
-        assert not (chosen & ~real).any()
-        # Two per card, or all of a card's real chunks when it has fewer
-        assert torch.equal(chosen.sum(dim=1), real.sum(dim=1).clamp_max(2))
-
-    def test_draws_vary_with_the_generator(self, tmp_path: Path) -> None:
-        batch = _Run(tmp_path).batch()
-        draws = {
-            tuple(
-                CountSelection(1, 1)
-                .chosen(batch, GameId.MTG, _generator(seed))
-                .flatten()
-                .tolist()
-            )
-            for seed in range(5)
-        }
-        assert len(draws) > 1
-
     def test_low_above_high_is_refused(self) -> None:
         with pytest.raises(ValueError, match="low <= high"):
             CountSelection(3, 2)
 
+    @pytest.mark.parametrize(
+        "selection, expected",
+        [
+            (RateSelection(0.0), False),
+            (RateSelection(1.0), False),
+            (RateSelection(0.5), True),
+            (CountSelection(0, 0), False),
+            (CountSelection(1, 1), True),
+        ],
+    )
+    def test_randomness(
+        self,
+        tmp_path: Path,
+        selection: RateSelection | CountSelection,
+        expected: bool,
+    ) -> None:
+        assert selection.built(_Run(tmp_path).context).draws_randomly is expected
 
-class TestKeyGroupSelection:
-    def test_a_certain_group_chooses_its_keys(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = run.batch()
-        selection = KeyGroupSelection.of(
-            run.tables.registry, {GameId.MTG: {frozenset({"rarity", "cost"}): 1.0}}, CPU
-        )
 
-        chosen = selection.chosen(batch, GameId.MTG, _generator())
-
-        keys = batch.key_ids.long()
-        in_group = (keys == run.key_id("rarity")) | (keys == run.key_id("cost"))
-        assert torch.equal(chosen, in_group & _all(batch))
-
-    def test_the_empty_group_and_unknown_games_choose_nothing(
+class TestKeyGroups:
+    def test_groups_are_ordered_by_name_with_cumulative_chances(
         self, tmp_path: Path
     ) -> None:
         run = _Run(tmp_path)
-        batch = run.batch()
-        selection = KeyGroupSelection.of(
-            run.tables.registry, {GameId.MTG: {frozenset(): 1.0}}, CPU
+        groups = {frozenset({"rarity"}): 0.75, frozenset({"cost"}): 0.25}
+
+        selection = key_group_selection_of(
+            run.tables.registry, run.tables.key_tree, {GameId.MTG: groups}
         )
 
-        assert not selection.chosen(batch, GameId.MTG, _generator()).any()
-        gundam = run.batch(GameId.GUNDAM)
-        assert not selection.chosen(gundam, GameId.GUNDAM, _generator()).any()
+        mtg = selection.groups[GameId.MTG]
+        # cost sorts before rarity
+        assert mtg.cumulative.tolist() == [0.25, 1.0]
+        assert mtg.targets[0, run.key_id("cost")] == run.key_id("cost")
+        assert mtg.targets[1, run.key_id("rarity")] == run.key_id("rarity")
+        assert mtg.targets[0, run.key_id("rarity")] == KeyRegistry.NO_KEY
 
-    def test_groups_are_drawn_by_their_chances(self, tmp_path: Path) -> None:
+    def test_the_empty_group_chooses_nothing_and_no_groups_no_game(
+        self, tmp_path: Path
+    ) -> None:
         run = _Run(tmp_path)
-        rows = torch.zeros(4000, dtype=torch.int64)  # card 0 has every key
-        batch = CardAssembler(run.tables, 0).assemble(
-            GameId.MTG, rows, (), _generator()
-        )
-        selection = KeyGroupSelection.of(
+
+        selection = key_group_selection_of(
             run.tables.registry,
-            {GameId.MTG: {frozenset({"name"}): 0.25, frozenset(): 0.75}},
-            CPU,
+            run.tables.key_tree,
+            {GameId.MTG: {frozenset(): 1.0}, GameId.GUNDAM: {}},
         )
 
-        chosen = selection.chosen(batch, GameId.MTG, _generator())
-
-        share = chosen.any(dim=1).float().mean().item()
-        assert share == pytest.approx(0.25, abs=0.03)
+        assert set(selection.groups) == {GameId.MTG}
+        assert (selection.groups[GameId.MTG].targets == KeyRegistry.NO_KEY).all()
 
     def test_a_group_naming_some_keys_keeps_those(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        selection = KeyGroupSelection.of(
-            run.tables.registry, {GameId.MTG: {frozenset({"name", "gone"}): 1.0}}, CPU
+
+        selection = key_group_selection_of(
+            run.tables.registry,
+            run.tables.key_tree,
+            {GameId.MTG: {frozenset({"name", "gone"}): 1.0}},
         )
 
-        chosen = selection.chosen(run.batch(), GameId.MTG, _generator())
-
-        assert chosen.sum().item() == 12  # every card's name
+        targets = selection.groups[GameId.MTG].targets[0]
+        assert np.flatnonzero(targets).tolist() == [run.key_id("name")]
 
     def test_a_group_naming_no_key_is_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         with pytest.raises(ValueError, match="names no key"):
-            KeyGroupSelection.of(
-                run.tables.registry, {GameId.MTG: {frozenset({"gone"}): 1.0}}, CPU
+            key_group_selection_of(
+                run.tables.registry,
+                run.tables.key_tree,
+                {GameId.MTG: {frozenset({"gone"}): 1.0}},
             )
 
     def test_chances_not_summing_to_1_are_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         with pytest.raises(ValueError, match="sum to 1"):
-            KeyGroupSelection.of(
-                run.tables.registry, {GameId.MTG: {frozenset({"name"}): 0.5}}, CPU
+            key_group_selection_of(
+                run.tables.registry,
+                run.tables.key_tree,
+                {GameId.MTG: {frozenset({"name"}): 0.5}},
             )
 
     def test_deck_groups_for_a_whole_card_run_are_refused(self, tmp_path: Path) -> None:
@@ -252,86 +230,110 @@ class TestKeyGroupSelection:
         with pytest.raises(ValueError, match="names no key"):
             DeckKeyGroupsSpec().built(run.context)
 
+    def test_key_groups_are_random_only_with_a_choice(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        registry, tree = run.tables.registry, run.tables.key_tree
+        certain = key_group_selection_of(
+            registry, tree, {GameId.MTG: {frozenset({"cost"}): 1.0}}
+        )
+        choice = key_group_selection_of(
+            registry, tree, {GameId.MTG: {frozenset({"cost"}): 0.5, frozenset(): 0.5}}
+        )
+
+        assert not certain.draws_randomly
+        assert choice.draws_randomly
+
 
 class TestDeckKeyGroups:
     def test_the_deck_tables_build_over_a_registry_of_their_keys(self) -> None:
         names = [(GameId.MTG, key) for key in ("colors", "legalities", "name", "set")]
         names += [(GameId.GUNDAM, key) for key in ("color", "name", "traits")]
         registry = KeyRegistry(names)
+        # Every key top-level
+        tree = KeyTree(np.zeros(len(registry), dtype=np.int32))
 
-        selection = KeyGroupSelection.of(
+        selection = key_group_selection_of(
             registry,
+            tree,
             {
                 GameId.MTG: deck_key_groups_for(GameId.MTG),
                 GameId.GUNDAM: deck_key_groups_for(GameId.GUNDAM),
             },
-            CPU,
         )
 
         assert set(selection.groups) == {GameId.MTG, GameId.GUNDAM}
-        assert selection.groups[GameId.MTG].members.shape == (5, len(registry))
+        assert selection.groups[GameId.MTG].targets.shape == (5, len(registry))
 
 
-class TestEdits:
-    def test_drop_zeroes_only_chosen_weights(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = run.batch()
-        chosen = batch.key_ids.long() == run.key_id("name")
+class TestPointerEdits:
+    def test_drop_is_a_drop_over_its_selection(self, tmp_path: Path) -> None:
+        context = _Run(tmp_path).context
 
-        dropped = DropEdit().edited(batch, chosen, GameId.MTG, run.tables, _generator())
+        chain = DropEdit().staged_over(_EVERY, context)
 
-        assert torch.equal(dropped.weights, batch.weights.masked_fill(chosen, 0.0))
-        assert dropped.vectors is batch.vectors
+        assert chain.vector_mods == chain.size_mods == ()
+        (mod,) = chain.pointer_mods
+        assert isinstance(mod, PlannedDrop) and mod.selection == _EVERY
 
-    def test_dim_scales_chosen_weights_within_bounds(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = run.batch()
-        chosen = _all(batch)
+    def test_mask_under_a_slot_selection_is_a_slot_mask(self, tmp_path: Path) -> None:
+        context = _Run(tmp_path).context
 
-        dimmed = DimEdit(0.25, 0.75).edited(
-            batch, chosen, GameId.MTG, run.tables, _generator()
-        )
+        (mod,) = MaskEdit().staged_over(_EVERY, context).pointer_mods
 
-        kept = dimmed.weights[chosen]
+        assert isinstance(mod, PlannedMask) and mod.selection == _EVERY
+
+    @pytest.mark.parametrize(
+        "selection, expected",
+        [
+            (RateSelection(1.0), False),
+            (RateSelection(0.5), True),
+            (CountSelection(0, 0), False),
+        ],
+    )
+    def test_a_pointer_edit_is_random_as_its_selection(
+        self,
+        tmp_path: Path,
+        selection: RateSelection | CountSelection,
+        expected: bool,
+    ) -> None:
+        context = _Run(tmp_path).context
+        for edit in (DropEdit(), MaskEdit()):
+            chain = SelectedEditSpec(selection, edit).staged(context)
+            assert chain.draws_randomly is expected
+
+
+class TestVectorEdits:
+    def test_dim_scales_selected_weights_within_bounds(self, tmp_path: Path) -> None:
+        batch = _Run(tmp_path).batch()
+        selected = batch.weights > 0
+
+        dimmed = DimEdit(0.25, 0.75).edited_where(batch, selected, _generator())
+
+        kept = dimmed.weights[selected]
         assert bool(((kept >= 0.25) & (kept <= 0.75)).all())
-        assert torch.equal(batch.weights, chosen.float())  # input untouched
+        assert torch.equal(dimmed.weights[~selected], batch.weights[~selected])
+        assert torch.equal(batch.weights, selected.float())  # input untouched
 
     @pytest.mark.parametrize("low, high", [(0.0, 0.5), (0.5, 1.0), (0.6, 0.4)])
     def test_dim_bounds_outside_0_1_are_refused(self, low: float, high: float) -> None:
         with pytest.raises(ValueError, match="dim needs"):
             DimEdit(low, high)
 
-    def test_mask_swaps_in_the_keys_masked_chunk(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = run.batch()
-        chunks = run.tables.chunks_of(GameId.MTG)
-        cost = run.key_id("cost")
-        chosen = batch.key_ids.long() == cost
+    def test_dim_is_its_own_vector_edit(self, tmp_path: Path) -> None:
+        context = _Run(tmp_path).context
+        dim = DimEdit()
 
-        masked = MaskEdit().edited(batch, chosen, GameId.MTG, run.tables, _generator())
+        mod = _vector_mod(SelectedEditSpec(RateSelection(0.5), dim).staged(context))
 
-        mask_vector = chunks.table[int(chunks.masked_chunk_ids[cost])].float()
-        assert torch.equal(masked.vectors[chosen], mask_vector.expand(12, -1))
-        assert torch.equal(masked.vectors[~chosen], batch.vectors[~chosen])
-        assert torch.equal(masked.key_ids, batch.key_ids)
-
-    def test_mask_leaves_keys_the_game_cannot_mask(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path, ChunkerKind.WHOLE_CARD)
-        batch = run.batch()
-
-        masked = MaskEdit().edited(
-            batch, _all(batch), GameId.MTG, run.tables, _generator()
-        )
-
-        assert torch.equal(masked.vectors, batch.vectors)
+        assert mod.edit is dim
+        assert mod.selection == PlannedRateSelection(0.5)
 
     def test_blend_at_1_is_the_key_mean(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         batch = run.batch()
-        chosen = _all(batch)
-        blend = KeyMeanBlendSpec(1.0, 1.0).built(run.context)
+        blend = _vector_mod(KeyMeanBlendSpec(1.0, 1.0).staged_over(_EVERY, run.context))
 
-        blended = blend.edited(batch, chosen, GameId.MTG, run.tables, _generator())
+        blended = blend.edit.edited_where(batch, batch.weights > 0, _generator())
 
         rarity = batch.key_ids.long() == run.key_id("rarity")
         expected = run.statistics.means[(GameId.MTG, "rarity")]
@@ -340,224 +342,156 @@ class TestEdits:
     def test_blend_centres_are_the_normalizations(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
 
-        blend = KeyMeanBlendSpec().built(run.context)
+        edit = _vector_mod(KeyMeanBlendSpec().staged_over(_EVERY, run.context)).edit
 
         normalization = KeyNormalization.from_statistics(
             run.statistics, run.tables.registry, UnseenKeyPolicy.GLOBAL_FALLBACK
         )
-        assert torch.equal(blend.centres, normalization.centres)
+        assert isinstance(edit, KeyMeanBlend)
+        assert torch.equal(edit.centres, normalization.centres)
 
     def test_blend_without_statistics_is_refused(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        bare = ChunkModContext.of(run.tables, run.card_snapshots, _HOLDOUT, None)
         with pytest.raises(ValueError, match="blend needs"):
-            KeyMeanBlendSpec().built(bare)
+            KeyMeanBlendSpec().staged_over(_EVERY, _Run(tmp_path).bare())
 
-    def test_noise_moves_only_chosen_chunks_by_the_key_scale(
+    def test_noise_moves_only_selected_slots_by_the_key_scale(
         self, tmp_path: Path
     ) -> None:
         run = _Run(tmp_path)
         batch = run.batch()
-        chosen = batch.key_ids.long() == run.key_id("name")
-        noise = KeyScaledNoiseSpec(0.5).built(run.context)
+        selected = batch.key_ids.long() == run.key_id("name")
+        edit = _vector_mod(
+            KeyScaledNoiseSpec(0.5).staged_over(_EVERY, run.context)
+        ).edit
 
-        noisy = noise.edited(batch, chosen, GameId.MTG, run.tables, _generator())
+        noisy = edit.edited_where(batch, selected, _generator())
 
-        assert torch.equal(noisy.vectors[~chosen], batch.vectors[~chosen])
-        moved = (noisy.vectors[chosen] - batch.vectors[chosen]).abs()
+        assert torch.equal(noisy.vectors[~selected], batch.vectors[~selected])
+        moved = (noisy.vectors[selected] - batch.vectors[selected]).abs()
         assert bool((moved > 0).any())
         scale = run.statistics.scales.per_key[(GameId.MTG, "name")]  # type: ignore[union-attr]
-        assert torch.equal(noise.scales[run.key_id("name")], scale)
+        assert isinstance(edit, KeyScaledNoise)
+        assert torch.equal(edit.scales[run.key_id("name")], scale)
 
     def test_noise_without_statistics_is_absolute(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        bare = ChunkModContext.of(run.tables, run.card_snapshots, _HOLDOUT, None)
+        bare = _Run(tmp_path).bare()
 
-        noise = KeyScaledNoiseSpec().built(bare)
+        edit = _vector_mod(KeyScaledNoiseSpec().staged_over(_EVERY, bare)).edit
 
-        assert torch.equal(noise.scales, torch.ones_like(noise.scales))
+        assert isinstance(edit, KeyScaledNoise)
+        assert torch.equal(edit.scales, torch.ones_like(edit.scales))
 
     def test_a_non_positive_noise_std_is_refused(self) -> None:
         with pytest.raises(ValueError, match="std"):
             KeyScaledNoiseSpec(0.0)
 
-    def test_selected_edit_is_reproducible_per_seed(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = run.batch()
-        mod = SelectedEditSpec(RateSelection(0.5), DimEdit()).built(run.context)
+    def test_equal_specs_build_equal_edits(self, tmp_path: Path) -> None:
+        context = _Run(tmp_path).context
+        first = _vector_mod(KeyMeanBlendSpec().staged_over(_EVERY, context)).edit
+        second = _vector_mod(KeyMeanBlendSpec().staged_over(_EVERY, context)).edit
 
-        first = mod.applied_to(batch, GameId.MTG, run.tables, _generator(3))
-        second = mod.applied_to(batch, GameId.MTG, run.tables, _generator(3))
+        assert first == second and hash(first) == hash(second)
+        assert (
+            first
+            != _vector_mod(KeyMeanBlendSpec(0.5, 0.5).staged_over(_EVERY, context)).edit
+        )
+
+    def test_an_edit_is_reproducible_per_seed(self, tmp_path: Path) -> None:
+        batch = _Run(tmp_path).batch()
+        selected = batch.weights > 0
+
+        first = DimEdit().edited_where(batch, selected, _generator(3))
+        second = DimEdit().edited_where(batch, selected, _generator(3))
 
         assert torch.equal(first.weights, second.weights)
 
+    @pytest.mark.parametrize(
+        "selection, edit, expected",
+        [
+            (RateSelection(0.0), DimEdit(), True),
+            (RateSelection(1.0), DimEdit(0.5, 0.5), False),
+            (RateSelection(1.0), KeyMeanBlendSpec(1.0, 1.0), False),
+            (RateSelection(1.0), KeyMeanBlendSpec(0.0, 1.0), True),
+            (RateSelection(1.0), KeyScaledNoiseSpec(0.1), True),
+        ],
+    )
+    def test_a_vector_mod_is_random_if_either_part_is(
+        self,
+        tmp_path: Path,
+        selection: RateSelection,
+        edit: DimEdit | KeyMeanBlendSpec | KeyScaledNoiseSpec,
+        expected: bool,
+    ) -> None:
+        context = _Run(tmp_path).context
+        chain = SelectedEditSpec(selection, edit).staged(context)
+        assert chain.draws_randomly is expected
 
-class TestShuffle:
-    def test_each_card_keeps_its_chunks_in_another_order(self, tmp_path: Path) -> None:
+
+class TestSlotModSpecs:
+    def test_shuffle_draws_randomly(self, tmp_path: Path) -> None:
+        assert ShuffleChunks().staged(_Run(tmp_path).context).draws_randomly
+
+    def test_borrow_builds_its_host_form(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        batch = run.batch(extra_slots=2)
 
-        shuffled = ShuffleChunks().applied_to(
-            batch, GameId.MTG, run.tables, _generator()
+        (borrow,) = BorrowSpec(1, 3).staged(run.context).size_mods
+
+        assert isinstance(borrow, PlannedBorrow)
+        assert (borrow.low, borrow.high) == (1, 3)
+        assert borrow.max_added(GameId.MTG) == 3
+        assert borrow.draws_randomly
+        # Gundam is held out, so only MTG lends, to itself alone
+        assert dict(borrow.lenders) == {GameId.MTG: (GameId.MTG,)}
+
+    def test_any_game_borrowing_lends_to_every_game(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+
+        (borrow,) = (
+            BorrowSpec(1, 1, BorrowSource.ANY_GAME).staged(run.context).size_mods
         )
 
-        for card in range(batch.card_count):
-            before = sorted(batch.vectors[card].sum(dim=1).tolist())
-            after = sorted(shuffled.vectors[card].sum(dim=1).tolist())
-            assert before == after
-        assert torch.equal(shuffled.weights.sum(1), batch.weights.sum(1))
-        assert not torch.equal(shuffled.weights, batch.weights)
+        assert isinstance(borrow, PlannedBorrow)
+        assert dict(borrow.lenders) == {
+            GameId.MTG: (GameId.MTG,),
+            GameId.GUNDAM: (GameId.MTG,),
+        }
 
-
-class TestBorrow:
-    def test_fills_free_slots_with_lent_chunks(self, tmp_path: Path) -> None:
+    def test_borrow_without_a_lending_game_is_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        batch = _full_cards(run, extra_slots=2)
-        mod = BorrowSpec(2, 2).built(run.context)
+        context = ChunkModContext(run.tables, None, {})
 
-        borrowed = mod.applied_to(batch, GameId.MTG, run.tables, _generator())
-
-        # The full cards have 3 chunks; both extra slots now hold one
-        assert torch.equal(borrowed.weights, torch.ones(12, 5))
-        assert torch.equal(borrowed.vectors[:, :3], batch.vectors[:, :3])
-        lent = _lent_vectors(run, GameId.MTG)
-        for vector in borrowed.vectors[:, 3:].reshape(-1, borrowed.width):
-            assert any(torch.equal(vector, row) for row in lent)
-
-    def test_lends_only_train_tier_chunks(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        rows = torch.zeros(500, dtype=torch.int64)
-        batch = CardAssembler(run.tables, 1).assemble(
-            GameId.MTG, rows, (), _generator()
-        )
-        mod = BorrowSpec(1, 1, BorrowSource.ANY_GAME).built(run.context)
-
-        borrowed = mod.applied_to(batch, GameId.MTG, run.tables, _generator())
-
-        # Gundam is held out, so every chunk comes from MTG's TRAIN tier
-        lent = _lent_vectors(run, GameId.MTG)
-        names = {tuple(v.tolist()) for v in lent}
-        assert {tuple(v.tolist()) for v in borrowed.vectors[:, 3]} <= names
-
-    def test_no_free_slot_changes_nothing(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        batch = _full_cards(run, extra_slots=0)
-
-        borrowed = (
-            BorrowSpec()
-            .built(run.context)
-            .applied_to(batch, GameId.MTG, run.tables, _generator())
-        )
-
-        assert torch.equal(borrowed.vectors, batch.vectors)
-        assert torch.equal(borrowed.weights, batch.weights)
-
-    def test_a_held_out_game_lends_nothing(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        mod = BorrowSpec().built(run.context)
-
-        with pytest.raises(ValueError, match="gundam lends no chunks"):
-            mod.applied_to(
-                run.batch(GameId.GUNDAM, 2), GameId.GUNDAM, run.tables, _generator()
-            )
-
-    def test_a_card_with_no_chunk_lends_nothing(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        chunks = run.tables.chunks_of(GameId.GUNDAM)
-        empty = (chunks.card_chunks == chunks.pad_row).all(dim=1)
-        empty_card = torch.nonzero(empty).flatten()
-        assert empty_card.numel() >= 1
-        context = ChunkModContext(run.tables, None, {GameId.GUNDAM: empty_card})
-        batch = run.batch(GameId.GUNDAM, extra_slots=2)
-
-        borrowed = (
-            BorrowSpec(2, 2)
-            .built(context)
-            .applied_to(batch, GameId.GUNDAM, run.tables, _generator())
-        )
-
-        assert torch.equal(borrowed.weights, batch.weights)
+        with pytest.raises(ValueError, match="borrow needs a game with TRAIN-tier"):
+            BorrowSpec().staged(context)
 
     @pytest.mark.parametrize("low, high", [(2, 1), (0, 0), (-1, 1)])
     def test_bad_counts_are_refused(self, low: int, high: int) -> None:
         with pytest.raises(ValueError, match="borrow needs"):
             BorrowSpec(low, high)
 
-
-def _full_cards(run: _Run, extra_slots: int) -> ChunkBatch:
-    """The batch of MTG's twelve cards with every field (its snapshot
-    also holds an empty row)."""
-    chunks = run.tables.chunks_of(GameId.MTG)
-    full = (chunks.card_chunks != chunks.pad_row).all(dim=1)
-    rows = torch.nonzero(full).flatten()
-    assert rows.numel() == 12
-    return CardAssembler(run.tables, extra_slots).assemble(
-        GameId.MTG, rows, (), _generator()
-    )
-
-
-def _lent_vectors(run: _Run, game: GameId) -> torch.Tensor:
-    """Every chunk vector of game's lending cards."""
-    chunks = run.tables.chunks_of(game)
-    rows = run.context.lending_rows[game]
-    ids = chunks.card_chunks[rows].reshape(-1).long()
-    ids = ids[ids != chunks.pad_row]
-    return chunks.table[ids].float()
-
-
-class TestDrawsRandomlyAndAddedSlots:
-    @pytest.mark.parametrize(
-        "selection, edit, expected",
-        [
-            (RateSelection(1.0), DropEdit(), False),
-            (RateSelection(1.0), MaskEdit(), False),
-            (RateSelection(0.0), DimEdit(), True),
-            (RateSelection(1.0), DimEdit(0.5, 0.5), False),
-            (RateSelection(0.5), DropEdit(), True),
-            (CountSelection(0, 0), MaskEdit(), False),
-            (CountSelection(1, 1), MaskEdit(), True),
-        ],
-    )
-    def test_a_selected_edit_is_random_if_either_part_is(
-        self, selection: RateSelection | CountSelection, edit: object, expected: bool
-    ) -> None:
-        mod = SelectedEdit(selection, edit)  # type: ignore[arg-type]
-        assert mod.draws_randomly is expected
-        assert mod.added_slots == 0
-
-    def test_key_groups_are_random_only_with_a_choice(self, tmp_path: Path) -> None:
+    def test_absent_key_fill_is_fixed_and_counts_its_keys(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        registry = run.tables.registry
-        certain = KeyGroupSelection.of(
-            registry, {GameId.MTG: {frozenset({"cost"}): 1.0}}, CPU
-        )
-        choice = KeyGroupSelection.of(
-            registry,
-            {GameId.MTG: {frozenset({"cost"}): 0.5, frozenset(): 0.5}},
-            CPU,
-        )
-        assert not certain.draws_randomly
-        assert choice.draws_randomly
 
-    def test_blend_and_noise(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        assert not KeyMeanBlendSpec(1.0, 1.0).built(run.context).draws_randomly
-        assert KeyMeanBlendSpec(0.0, 1.0).built(run.context).draws_randomly
-        assert KeyScaledNoiseSpec(0.1).built(run.context).draws_randomly
+        (fill,) = AbsentKeysSpec(_AP).staged(run.context).size_mods
 
-    def test_slot_mods(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        borrow = BorrowSpec(1, 3).built(run.context)
-        assert ShuffleChunks().draws_randomly
-        assert ShuffleChunks().added_slots == 0
-        assert borrow.draws_randomly
-        assert borrow.added_slots == 3
+        assert not fill.draws_randomly
+        assert fill.max_added(GameId.GUNDAM) == 1
+        assert fill.max_added(GameId.MTG) == 0
 
 
 _AP = FixedKeys.of({GameId.GUNDAM: ["ap"]})
 
 
 class TestFixedKeys:
+    def test_run_games_are_the_named_games_the_run_holds_in_order(
+        self, tmp_path: Path
+    ) -> None:
+        run = _Run(tmp_path)
+        keys = FixedKeys.of(
+            {GameId.POKEMON: ["hp"], GameId.MTG: ["rarity"], GameId.GUNDAM: ["ap"]}
+        )
+
+        assert keys.run_games(run.tables) == (GameId.GUNDAM, GameId.MTG)
+
     def test_keys_are_sorted_hashable_and_strict(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         keys = FixedKeys.of({GameId.MTG: ["rarity", "cost"], GameId.GUNDAM: ["ap"]})
@@ -565,9 +499,9 @@ class TestFixedKeys:
         assert hash(keys) == hash(
             FixedKeys.of({GameId.GUNDAM: {"ap"}, GameId.MTG: {"cost", "rarity"}})
         )
-        assert keys.key_ids(run.tables, GameId.MTG).tolist() == sorted(
-            [run.key_id("cost"), run.key_id("rarity")]
-        )
+        ids = keys.key_ids(run.tables, GameId.MTG)
+        assert isinstance(ids, np.ndarray)
+        assert ids.tolist() == sorted([run.key_id("cost"), run.key_id("rarity")])
         with pytest.raises(ValueError, match=r"no maskable key \['colour'\]"):
             FixedKeys.of({GameId.MTG: ["cost", "colour"]}).key_ids(
                 run.tables, GameId.MTG
@@ -592,90 +526,18 @@ class TestFixedKeys:
         with pytest.raises(ValueError, match="no maskable key"):
             FixedKeysSpec(_AP).built(run.context)
         with pytest.raises(ValueError, match="no maskable key"):
-            AbsentKeysSpec(_AP).built(run.context)
+            AbsentKeysSpec(_AP).staged(run.context)
 
-    def test_fixed_keys_choose_their_real_chunks(self, tmp_path: Path) -> None:
+    def test_fixed_keys_are_one_certain_group_of_their_keys(
+        self, tmp_path: Path
+    ) -> None:
         run = _Run(tmp_path)
-        batch = run.batch(GameId.GUNDAM)
 
-        chosen = (
-            FixedKeysSpec(_AP)
-            .built(run.context)
-            .chosen(batch, GameId.GUNDAM, _generator())
-        )
+        selection = FixedKeysSpec(_AP).built(run.context)
 
-        # One Gundam card has ap ({"name": "Zaku", "cost": 2, "ap": 3})
         ap = run.key_id("ap", GameId.GUNDAM)
-        assert torch.equal(chosen, (batch.key_ids.long() == ap) & (batch.weights > 0))
-        assert int(chosen.sum()) == 1
-        assert not FixedKeysSpec(_AP).built(run.context).draws_randomly
-
-
-class TestAbsentKeyFill:
-    def test_every_card_shows_each_key_masked_once(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        chain = chain_of(
-            (SelectedEditSpec(FixedKeysSpec(_AP), MaskEdit()), AbsentKeysSpec(_AP)),
-            run.context,
-        )
-        batch = run.batch(GameId.GUNDAM, extra_slots=chain[1].added_slots)
-        chunks = run.tables.chunks_of(GameId.GUNDAM)
-        ap = run.key_id("ap", GameId.GUNDAM)
-        mask_vector = chunks.table[int(chunks.masked_chunk_ids[ap])].float()
-
-        for mod in chain:
-            batch = mod.applied_to(batch, GameId.GUNDAM, run.tables, _generator())
-
-        is_ap = (batch.key_ids.long() == ap) & (batch.weights > 0)
-        cards = batch.card_count
-        assert is_ap.sum(dim=1).tolist() == [1] * cards
-        assert torch.equal(batch.vectors[is_ap], mask_vector.expand(cards, -1))
-        assert torch.equal(batch.weights[is_ap], torch.ones(cards))
-
-    def test_a_card_without_free_slots_is_left(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        fill = AbsentKeysSpec(_AP).built(run.context)
-        batch = run.batch(GameId.GUNDAM)
-        ap = run.key_id("ap", GameId.GUNDAM)
-        lacking = (
-            ~((batch.key_ids.long() == ap) & (batch.weights > 0)).any(1)
-        ).nonzero()
-        crowded_row, open_row = int(lacking[0]), int(lacking[1])
-        weights = batch.weights.clone()
-        weights[crowded_row] = 1.0
-        crowded = ChunkBatch(batch.vectors, weights, batch.key_ids)
-
-        filled = fill.applied_to(crowded, GameId.GUNDAM, run.tables, _generator())
-
-        assert torch.equal(filled.vectors[crowded_row], crowded.vectors[crowded_row])
-        assert torch.equal(filled.key_ids[crowded_row], crowded.key_ids[crowded_row])
-        assert int((filled.key_ids[open_row] == ap).sum()) == 1
-
-    def test_missing_keys_pack_into_the_first_free_slots(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        keys = FixedKeys.of({GameId.GUNDAM: ["ap", "cost"]})
-        fill = AbsentKeysSpec(keys).built(run.context)
-        batch = run.batch(GameId.GUNDAM, extra_slots=0)
-        ap, cost = run.key_id("ap", GameId.GUNDAM), run.key_id("cost", GameId.GUNDAM)
-        assert ap < cost
-
-        # The full card (Zaku) with its cost chunk dropped: it has ap (the
-        # first key), lacks cost (the second) and has one free slot
-        real = batch.weights > 0
-        row = int(torch.nonzero(((batch.key_ids.long() == ap) & real).any(1))[0])
-        weights = batch.weights.clone()
-        weights[row][batch.key_ids[row].long() == cost] = 0.0
-        dropped = ChunkBatch(batch.vectors, weights, batch.key_ids)
-
-        filled = fill.applied_to(dropped, GameId.GUNDAM, run.tables, _generator())
-
-        shown = filled.key_ids[row][filled.weights[row] > 0].tolist()
-        assert shown.count(cost) == 1 and shown.count(ap) == 1
-
-    def test_other_games_are_untouched_and_slots_counted(self, tmp_path: Path) -> None:
-        run = _Run(tmp_path)
-        fill = AbsentKeysSpec(_AP).built(run.context)
-        batch = run.batch(GameId.MTG, extra_slots=1)
-
-        assert fill.applied_to(batch, GameId.MTG, run.tables, _generator()) is batch
-        assert fill.added_slots == 1 and not fill.draws_randomly
+        gundam = selection.groups[GameId.GUNDAM]
+        assert set(selection.groups) == {GameId.GUNDAM}
+        assert gundam.cumulative.tolist() == [1.0]
+        assert np.flatnonzero(gundam.targets[0]).tolist() == [ap]
+        assert not selection.draws_randomly

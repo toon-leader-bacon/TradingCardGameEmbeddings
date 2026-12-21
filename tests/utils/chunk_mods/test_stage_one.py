@@ -1,6 +1,6 @@
 """Tests for stage 1 on the host: planned_chains_of, the size mods' host
-forms (PlannedBorrow, PlannedAbsentKeyFill), the width clamp and the
-refund check."""
+forms (PlannedBorrow, PlannedAbsentKeyFill) against their exact rules and
+distributions, the width clamp and the refund check."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +12,6 @@ import torch
 from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH, FrontierDepth
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_slot_mods import (
@@ -21,7 +20,8 @@ from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSpec,
 )
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.planned_pointer_mods import run_wide_masked_ids
+from src.utils.chunk_mods.planned_slot_mods import PlannedAbsentKeyFill, PlannedBorrow
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.example_cursors import FixedCardsCursor
@@ -30,7 +30,11 @@ from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.size_mods import ModDecisions, PlannedMod
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
-from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
+from src.utils.step_planning.step_planner import (
+    ChainTooWideError,
+    PlannedChain,
+    StepPlanner,
+)
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games, two_games_context
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
@@ -61,37 +65,51 @@ class _Run:
         return bay
 
 
+def _size_form(
+    spec: BorrowSpec | AbsentKeysSpec, context: ChunkModContext
+) -> PlannedMod:
+    """spec's one stage-1 form."""
+    (result,) = spec.staged(context).size_mods
+    return result
+
+
 def planner_limits(planner: StepPlanner) -> StepLimits:
     return planner._limits  # noqa: SLF001 - the test's own planner
 
 
 class TestAbsentKeyFill:
-    def test_planned_cards_are_the_assembled_cards(self, tmp_path: Path) -> None:
+    def test_each_missing_key_follows_the_cards_own_chunks_masked(
+        self, tmp_path: Path
+    ) -> None:
         run = _Run(tmp_path)
-        fill = AbsentKeysSpec(_AP).built(run.context)
-        planner = run.planner(fill.planned(run.tables))
         rows = np.arange(run.tables.chunks_of(GameId.GUNDAM).card_count)
+        keys = _AP.key_ids(run.tables, GameId.GUNDAM).tolist()
+        masked = run_wide_masked_ids(run.tables)[GameId.GUNDAM]
 
-        bay = run.plan(planner, GameId.GUNDAM, rows)
-        batch = CardAssembler(run.tables, fill.added_slots).assemble(
-            GameId.GUNDAM, torch.from_numpy(rows), (fill,), torch.Generator()
+        base = run.plan(run.planner(), GameId.GUNDAM, rows)
+        bay = run.plan(
+            run.planner(_size_form(AbsentKeysSpec(_AP), run.context)),
+            GameId.GUNDAM,
+            rows,
         )
 
-        n, width = batch.weights.shape
-        ids = bay.chunk_ids[:n].long()
-        real = batch.weights > 0
-        assert torch.equal(bay.weights[:n, :width], batch.weights)
-        assert torch.equal(
-            run.tables.run_table[ids][:, :width].float()[real], batch.vectors[real]
-        )
-        assert torch.equal(
-            run.tables.run_chunk_key_ids[ids][:, :width][real], batch.key_ids[real]
-        )
-        assert not bay.weights[:n, width:].any()
+        # Each present card: its own ids first, then each fixed key it
+        # lacks as the key's masked chunk, in key order, all at weight 1
+        for row in range(len(rows)):
+            own = base.chunk_ids[row][base.weights[row] > 0].tolist()
+            if bay.absent[row]:
+                assert not (bay.weights[row] > 0).any()
+                continue
+            held = set(run.tables.run_chunk_key_ids[own].tolist())
+            added = [int(masked[k]) for k in keys if k not in held]
+            real = bay.weights[row] > 0
+            assert bay.chunk_ids[row][real].tolist() == own + added
+            assert torch.equal(bay.weights[row][real], torch.ones(int(real.sum())))
 
     def test_an_earlier_mods_added_key_counts_as_present(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        fill = AbsentKeysSpec(_AP).built(run.context).planned(run.tables)
+        fill = _size_form(AbsentKeysSpec(_AP), run.context)
+        assert isinstance(fill, PlannedAbsentKeyFill)
         masked = fill.keys[GameId.GUNDAM].masked_ids
         cards = HostCardChunks.unit_weighted(
             GameId.GUNDAM, CsrIds.empty(1), np.zeros(1, dtype=bool)
@@ -106,7 +124,7 @@ class TestAbsentKeyFill:
 
     def test_a_game_without_keys_is_left(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        fill = AbsentKeysSpec(_AP).built(run.context).planned(run.tables)
+        fill = _size_form(AbsentKeysSpec(_AP), run.context)
         rows = np.arange(run.tables.chunks_of(GameId.MTG).card_count)
 
         plain = run.plan(run.planner(), GameId.MTG, rows)
@@ -125,58 +143,49 @@ class TestBorrow:
 
     def test_counts_and_lenders_follow_the_spec(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        borrow = BorrowSpec(1, 3, BorrowSource.ANY_GAME).built(run.context)
+        borrow = _size_form(BorrowSpec(1, 3, BorrowSource.ANY_GAME), run.context)
         rows = np.arange(run.tables.chunks_of(GameId.GUNDAM).card_count)
         unknown = run.tables.chunks_of(GameId.GUNDAM).unknown_row
 
         base = run.plan(run.planner(), GameId.GUNDAM, rows)
-        bay = run.plan(run.planner(borrow.planned(run.tables)), GameId.GUNDAM, rows)
+        bay = run.plan(run.planner(borrow), GameId.GUNDAM, rows)
 
         gained = (bay.weights > 0).sum(dim=1) - (base.weights > 0).sum(dim=1)
         assert ((gained >= 0) & (gained <= 3)).all()
         assert gained[unknown] == 0 and bay.absent[unknown]
-        lending = run.context.lending_rows[GameId.MTG].numpy()
+        lending = run.context.lending_rows[GameId.MTG]
         mtg_cards = run.shapes.cards_of(GameId.MTG, lending)
         lendable = run.shapes.pointers_at(FIELD_DEPTH, mtg_cards).ids
         assert np.isin(self._lent(run, bay, base).numpy(), lendable).all()
 
-    def test_the_lent_count_matches_the_device_form(self, tmp_path: Path) -> None:
+    def test_the_lent_count_is_uniform_over_the_range(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        borrow = BorrowSpec(0, 4).built(run.context)
+        borrow = _size_form(BorrowSpec(0, 4), run.context)
         cards = run.tables.chunks_of(GameId.MTG).card_count
-        rows = np.tile(np.arange(cards), 200)  # the Unknown row lends nothing
+        rows = np.tile(np.arange(cards), 200)  # the Unknown row borrows nothing
         limits = StepLimits.padded(len(rows), 16)
 
-        bay = run.plan(
-            run.planner(borrow.planned(run.tables), limits=limits), GameId.MTG, rows
-        )
+        bay = run.plan(run.planner(borrow, limits=limits), GameId.MTG, rows)
         base = run.plan(run.planner(limits=limits), GameId.MTG, rows)
-        batch = CardAssembler(run.tables, 4).assemble(
-            GameId.MTG,
-            torch.from_numpy(rows),
-            (borrow,),
-            torch.Generator().manual_seed(0),
-        )
-        canonical = CardAssembler(run.tables, 4).assemble(
-            GameId.MTG, torch.from_numpy(rows), (), torch.Generator()
-        )
 
-        host = ((bay.weights > 0).sum() - (base.weights > 0).sum()) / len(rows)
-        device = ((batch.weights > 0).sum() - (canonical.weights > 0).sum()) / len(rows)
-        assert abs(float(host) - float(device)) < 0.1
+        # Every lending card has a chunk, so each count in [0, 4] lends fully
+        present = ~bay.absent[: len(rows)].numpy()
+        gained = ((bay.weights > 0).sum(dim=1) - (base.weights > 0).sum(dim=1)).numpy()
+        shares = np.bincount(gained[: len(rows)][present], minlength=5) / present.sum()
+        assert np.allclose(shares, 0.2, atol=0.03)
 
     def test_same_game_from_a_game_that_lends_nothing_is_refused(
         self, tmp_path: Path
     ) -> None:
         run = _Run(tmp_path)
-        borrow = BorrowSpec(1, 2).built(run.context).planned(run.tables)
+        borrow = _size_form(BorrowSpec(1, 2), run.context)
 
         with pytest.raises(ValueError, match="lends no chunks"):
             run.plan(run.planner(borrow), GameId.GUNDAM, np.array([1]))
 
     def test_the_same_seeds_plan_the_same_step(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        planner = run.planner(BorrowSpec(1, 3).built(run.context).planned(run.tables))
+        planner = run.planner(_size_form(BorrowSpec(1, 3), run.context))
         rows = np.arange(1, 12)
 
         first = run.plan(planner, GameId.MTG, rows, seed=1)
@@ -195,6 +204,7 @@ class _Expanding:
 
     widths: tuple[int, ...]
     honest: bool = True
+    draws_randomly: bool = False
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
@@ -257,16 +267,16 @@ class TestClampAndRefund:
 class TestAssembly:
     def test_a_chain_adding_past_w_max_is_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        borrow = BorrowSpec(1, 16).built(run.context).planned(run.tables)
+        borrow = _size_form(BorrowSpec(1, 16), run.context)
 
-        with pytest.raises(ValueError, match="mods add up to 16"):
+        with pytest.raises(ChainTooWideError, match="mods add up to 16, past W_max"):
             run.planner(borrow)
 
     def test_planned_chains_of_builds_host_forms(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
-        borrow = BorrowSpec().built(run.context)
+        borrow = _size_form(BorrowSpec(), run.context)
 
-        (chain,), _ = planned_chains_of((StagedChain(size_mods=(borrow,)),), run.tables)
+        (chain,), _ = planned_chains_of((StagedChain(size_mods=(borrow,)),))
 
         assert len(chain.size_mods) == 1 and chain.base_depth == FIELD_DEPTH
 

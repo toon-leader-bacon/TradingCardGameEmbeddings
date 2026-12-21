@@ -8,7 +8,7 @@ from src.dojos.resident.metric.example_shapes import ExampleShape
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.tensor_tables.metric_declaration import MetricDeclaration
-from src.utils.chunk_mods.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_mods.staged_chain import ChunkModSpec
 
 # The task MLP's hidden width when the config sets none
 DEFAULT_HIDDEN = 256

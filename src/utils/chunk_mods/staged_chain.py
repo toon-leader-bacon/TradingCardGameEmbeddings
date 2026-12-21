@@ -1,34 +1,34 @@
-"""StagedChain: a chunk-mod chain split by stage, and staged_chain_of,
-the one way a flat chain becomes one (chunk_inputs README, "Stages").
+"""StagedChain: a chain of host mod forms split by stage; ChunkModSpec,
+a config's mod entry, which places its built forms in a chain; and
+built_staged_chain, the one way specs become a chain (README,
+"Stages").
 
-Every chain a run builds goes through staged_chain_of: config chains
+Every chain a run builds goes through built_staged_chain: config chains
 (a dojo's augmentation, the shared suites) and code-built task chains
 alike. Two chains combine with StagedChain.then, stage by stage, which
-is how a dojo's TRAIN chains are composed (dojo_chains.py). Until the
-step planner lands, every field holds today's device ChunkMods.
+is how a dojo's TRAIN chains are composed (dojo_building.py). The
+planner takes the chains' forms through planned_chains_of.
 """
 
 from dataclasses import dataclass, replace
-from typing import Sequence
+from typing import Protocol, Sequence
 
 from src.data_refinement.card_chunking.frontier_depth import (
     FIELD_DEPTH,
     FrontierDepth,
     depth_value_of,
 )
-from src.utils.chunk_mods.card_assembler import ChunkMod
-from src.utils.chunk_mods.chunk_mod_building import (
-    ChunkModContext,
-    ChunkModSpec,
-    chain_of,
-)
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.vector_mods import VectorMod
 from src.utils.step_planning.mod_stage import ModStage
+from src.utils.step_planning.pointer_mods import HostPointerMod
+from src.utils.step_planning.size_mods import PlannedMod
 
 
 @dataclass(frozen=True)
 class StagedChain:
-    """A chain split by stage; each field holds only its stage's mods,
-    in chain order.
+    """A chain split by stage; each field holds only its stage's forms,
+    in chain order (the field types are the stage check).
 
     size_mods: stage 1 (ModStage.SIZE_CHANGING).
     pointer_mods: stage 2 (ModStage.POINTER).
@@ -39,62 +39,51 @@ class StagedChain:
         canonical readers use the model's canonical depth.
     """
 
-    size_mods: tuple[ChunkMod, ...] = ()
-    pointer_mods: tuple[ChunkMod, ...] = ()
-    vector_mods: tuple[ChunkMod, ...] = ()
+    size_mods: tuple[PlannedMod, ...] = ()
+    pointer_mods: tuple[HostPointerMod, ...] = ()
+    vector_mods: tuple[VectorMod, ...] = ()
     base_depth: FrontierDepth = FIELD_DEPTH
-
-    def __post_init__(self) -> None:
-        """Refuse a mod in another stage's field.
-
-        Inputs: none. Output: none. Side effects: none.
-        Exceptions: ValueError naming the field and the misplaced mod.
-        """
-        fields = (
-            ("size_mods", self.size_mods, ModStage.SIZE_CHANGING),
-            ("pointer_mods", self.pointer_mods, ModStage.POINTER),
-            ("vector_mods", self.vector_mods, ModStage.VECTOR),
-        )
-        for name, mods, stage in fields:
-            for mod in mods:
-                if mod.stage is not stage:
-                    raise ValueError(
-                        f"{name} holds {type(mod).__name__}, a {mod.stage.name} "
-                        f"mod; it takes {stage.name} mods only"
-                    )
-
-    @property
-    def flat(self) -> tuple[ChunkMod, ...]:
-        """Every mod in run order (stage 1, then 2, then 3): what
-        CardAssembler.assemble applies.
-
-        Inputs: none. Output: tuple of ChunkMod. Side effects: none.
-        Exceptions: none.
-
-        Example:
-            >>> StagedChain((borrow,), (drop,), (dim,)).flat
-            (borrow, drop, dim)
-        """
-        return self.size_mods + self.pointer_mods + self.vector_mods
-
-    @property
-    def added_slots(self) -> int:
-        """The most chunks the chain can add to one card: the sum of its
-        mods' added_slots (only stage-1 mods add any).
-
-        Inputs: none. Output: int >= 0. Side effects: none.
-        Exceptions: none.
-        """
-        return sum(mod.added_slots for mod in self.flat)
 
     @property
     def draws_randomly(self) -> bool:
-        """True when any mod draws randomly (a self-pair dojo refuses a
+        """True when any form draws randomly (a self-pair dojo refuses a
         variants chain that does not).
 
         Inputs: none. Output: bool. Side effects: none. Exceptions: none.
         """
-        return any(mod.draws_randomly for mod in self.flat)
+        return (
+            any(mod.draws_randomly for mod in self.size_mods)
+            or any(mod.draws_randomly for mod in self.pointer_mods)
+            or any(mod.draws_randomly for mod in self.vector_mods)
+        )
+
+    @property
+    def first_stage(self) -> ModStage | None:
+        """The lowest stage holding a mod, None for no mods.
+
+        Inputs: none. Output: ModStage or None. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> StagedChain(pointer_mods=(drop,), vector_mods=(dim,)).first_stage
+            <ModStage.POINTER: 2>
+        """
+        held = self._held_stages()
+        return held[0] if held else None
+
+    @property
+    def last_stage(self) -> ModStage | None:
+        """The highest stage holding a mod, None for no mods.
+
+        Inputs: none. Output: ModStage or None. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> StagedChain(pointer_mods=(drop,), vector_mods=(dim,)).last_stage
+            <ModStage.VECTOR: 3>
+        """
+        held = self._held_stages()
+        return held[-1] if held else None
 
     def then(self, other: "StagedChain") -> "StagedChain":
         """This chain composed with other, stage by stage: this chain's
@@ -107,8 +96,8 @@ class StagedChain:
 
         Example:
             >>> task = StagedChain(pointer_mods=(mask,))
-            >>> task.then(StagedChain(size_mods=(borrow,))).flat
-            (borrow, mask)
+            >>> task.then(StagedChain(size_mods=(borrow,))).size_mods
+            (borrow,)
         """
         if other.base_depth != self.base_depth:
             raise ValueError(
@@ -135,68 +124,78 @@ class StagedChain:
         """
         return replace(self, base_depth=depth)
 
+    def _held_stages(self) -> tuple[ModStage, ...]:
+        """The stages holding at least one mod, in stage order.
+
+        Private helper - consumers are first_stage and last_stage.
+        Inputs: none. Output: tuple of ModStage. Side effects: none.
+        Exceptions: none.
+        """
+        fields = (
+            (ModStage.SIZE_CHANGING, self.size_mods),
+            (ModStage.POINTER, self.pointer_mods),
+            (ModStage.VECTOR, self.vector_mods),
+        )
+        return tuple(stage for stage, mods in fields if mods)
+
 
 # The chain of no mods: the canonical cards
 EMPTY_CHAIN = StagedChain()
 
 
-def staged_chain_of(mods: Sequence[ChunkMod]) -> StagedChain:
-    """A flat chain split by stage. Refuses a chain out of stage order
-    (a mod after one of a later stage), rather than reordering it: the
-    order a config lists is the order it means.
+class ChunkModSpec(Protocol):
+    """Factory Method: a config's mod entry (what chunk_mod_parsing
+    builds), parameters only until a run builds it."""
 
-    Inputs: mods (one chain, in run order).
-    Output: StagedChain (EMPTY_CHAIN for no mods).
-    Side effects: none.
-    Exceptions: ValueError naming the first out-of-order mod, its stage
-        and the later stage before it.
+    def staged(self, context: ChunkModContext) -> StagedChain:
+        """Its host forms built for one run, as a chain at FIELD_DEPTH,
+        each in its stage's field (composition sets the depth).
 
-    Example:
-        >>> staged_chain_of((borrow, shuffle, dim)).pointer_mods
-        (shuffle,)
-        >>> staged_chain_of((dim, borrow))
-        ValueError: chunk mod 1 (BorrowChunks, stage SIZE_CHANGING) follows a VECTOR mod ...
-    """
-    result: dict[ModStage, list[ChunkMod]] = {stage: [] for stage in ModStage}
-    latest = ModStage.SIZE_CHANGING
-
-    # Each mod into its stage's list; a lower stage after a higher one is refused
-    for index, mod in enumerate(mods):
-        if mod.stage < latest:
-            raise ValueError(
-                f"chunk mod {index} ({type(mod).__name__}, stage {mod.stage.name}) "
-                f"follows a {latest.name} mod: list a chain's mods in stage order "
-                "(SIZE_CHANGING, then POINTER, then VECTOR)"
-            )
-        latest = mod.stage
-        result[mod.stage].append(mod)
-
-    # The chain, one field per stage
-    return StagedChain(
-        tuple(result[ModStage.SIZE_CHANGING]),
-        tuple(result[ModStage.POINTER]),
-        tuple(result[ModStage.VECTOR]),
-    )
+        Inputs: context. Output: StagedChain.
+        Side effects: none (host reads of the tables it needs).
+        Exceptions: ValueError if it cannot fit the context.
+        """
+        ...
 
 
 def built_staged_chain(
     specs: Sequence[ChunkModSpec], context: ChunkModContext, where: str
 ) -> StagedChain:
     """A config's or a dojo's specs built for one run and staged: the one
-    way a run turns specs into a chain, so every chain is in stage order.
+    way a run turns specs into a chain. Refuses a chain out of stage
+    order (a mod after one of a later stage) rather than reordering it:
+    the order a config lists is the order it means.
 
     Inputs: specs (one chain, in order), context, where (the chain's
         owner for errors, e.g. "dojo 'rarity.mtg'").
     Output: StagedChain (EMPTY_CHAIN for no specs).
-    Side effects: none (copies the tensors a mod needs to the device).
-    Exceptions: ValueError prefixed "<where>: ", as chain_of (a spec that
-        cannot be built) or staged_chain_of (out of stage order).
+    Side effects: none beyond each spec's host reads.
+    Exceptions: ValueError prefixed "<where>: chunk mod <index>", for a
+        spec that cannot be built or one out of stage order (naming its
+        stage and the later stage before it).
 
     Example:
         >>> built_staged_chain(chains["jittered"], context, "suite").size_mods
-        (BorrowChunks(...),)
+        (PlannedBorrow(...),)
     """
-    try:
-        return staged_chain_of(chain_of(specs, context))
-    except ValueError as error:
-        raise ValueError(f"{where}: {error}") from error
+    result = EMPTY_CHAIN
+    latest = ModStage.SIZE_CHANGING
+
+    # Each spec's forms, in order; a lower stage after a higher one is refused
+    for index, spec in enumerate(specs):
+        try:
+            built = spec.staged(context)
+        except ValueError as error:
+            raise ValueError(f"{where}: chunk mod {index}: {error}") from error
+        first, last = built.first_stage, built.last_stage
+        if first is None or last is None:
+            continue
+        if first < latest:
+            raise ValueError(
+                f"{where}: chunk mod {index} ({type(spec).__name__}, stage "
+                f"{first.name}) follows a {latest.name} mod: list a chain's mods "
+                "in stage order (SIZE_CHANGING, then POINTER, then VECTOR)"
+            )
+        latest = last
+        result = result.then(built)
+    return result

@@ -1,5 +1,5 @@
 """A run config's `chunk_mods:` section -> named chunk-mod chains (specs
-for src/utils/chunk_mods/, built per run by chain_of).
+for src/utils/chunk_mods/, built per run by built_staged_chain).
 
     chunk_mods:
       deck_masked:
@@ -42,9 +42,9 @@ from src.data_refinement.card_chunking.frontier_depth import (
     AllLeaves,
     frontier_depth_of,
 )
-from src.utils.chunk_mods.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_selections import (
-    ChunkSelectionSpec,
+    SelectionSpec,
     CountSelection,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
@@ -180,7 +180,7 @@ def _refuse_deck_groups(section: ConfigSection) -> ExpansionSelectionSpec:
 
 
 # Each selection kind's parser, by its config name (flat dataclasses)
-_SELECTION_PARSERS: dict[str, Callable[[ConfigSection], ChunkSelectionSpec]] = {
+_SELECTION_PARSERS: dict[str, Callable[[ConfigSection], SelectionSpec]] = {
     "rate": partial(build_flat_dataclass, RateSelection),
     "count": partial(build_flat_dataclass, CountSelection),
     "deck_key_groups": partial(build_flat_dataclass, DeckKeyGroupsSpec),

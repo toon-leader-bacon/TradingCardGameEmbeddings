@@ -8,8 +8,7 @@ in table order, each edit over the whole batch under its entry's mask.
 Every bay row is a card of the batch, padding rows included (absent,
 every weight 0), so the shape is the bay's [B_max, W_max] whatever the
 step kept; each padding row is its own group. No vector edit raises a
-weight from 0 (VectorEdit), so absent cards stay absent without the
-guard CardAssembler applies.
+weight from 0 (VectorEdit), so absent cards stay absent with no guard.
 
 The copy is synchronous and always a copy: assembled returns once the
 bay's arrays are on the device, and the batch never shares the bay's
@@ -27,7 +26,7 @@ import torch
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_mods.vector_mod_table import VectorModTable
+from src.utils.chunk_mods.vector_mods import VectorModTable
 from src.utils.step_planning.step_buffers import StepBuffers
 
 

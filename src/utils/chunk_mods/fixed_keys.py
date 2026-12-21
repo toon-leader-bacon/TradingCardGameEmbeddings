@@ -13,7 +13,7 @@ give a label away.
 from dataclasses import dataclass
 from typing import Collection, Mapping
 
-import torch
+import numpy as np
 
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.card_factory import FieldPath
@@ -72,6 +72,19 @@ class FixedKeys:
         Side effects: none. Exceptions: none."""
         return frozenset(game for game, _ in self.pairs)
 
+    def run_games(self, tables: ChunkTables) -> tuple[GameId, ...]:
+        """The games it names that tables hold, in game order: the one
+        walk every fixed-key form builds over.
+
+        Inputs: tables. Output: tuple of GameId. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> FixedKeys.of({GameId.MTG: ["rarity"]}).run_games(tables)
+            (GameId.MTG,)
+        """
+        return tuple(game for game, _ in self.pairs if game in tables.games)
+
     def keys_of(self, game: GameId) -> frozenset[str]:
         """game's keys (empty for a game it does not name).
 
@@ -83,8 +96,8 @@ class FixedKeys:
                 return keys
         return frozenset()
 
-    def key_ids(self, tables: ChunkTables, game: GameId) -> torch.Tensor:
-        """game's keys as registry ids, sorted, on the tables' device;
+    def key_ids(self, tables: ChunkTables, game: GameId) -> np.ndarray:
+        """game's keys as registry ids, sorted, on the host;
         every one a key of the run with a masked chunk in game's X.
 
         Inputs: tables, game (named here and in tables).
@@ -95,7 +108,7 @@ class FixedKeys:
 
         Example:
             >>> FixedKeys.of({GameId.MTG: ["rarity"]}).key_ids(tables, GameId.MTG)
-            tensor([3])
+            array([3])
         """
         chunks = tables.chunks_of(game)
         masked = chunks.masked_chunk_ids.tolist()
@@ -114,7 +127,7 @@ class FixedKeys:
                 f"{game.value} has no maskable key {missing} (renamed in the "
                 f"binder, or a whole-card run)"
             )
-        return torch.tensor(sorted(ids), dtype=torch.int64, device=tables.device)
+        return np.asarray(sorted(ids), dtype=np.int64)
 
 
 def top_level_keys(paths: Collection[FieldPath]) -> frozenset[str]:

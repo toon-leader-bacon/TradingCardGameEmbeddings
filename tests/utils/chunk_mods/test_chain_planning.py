@@ -15,7 +15,7 @@ from src.utils.chunk_mods.chunk_edits import (
     DimEdit,
     DropEdit,
     KeyScaledNoiseSpec,
-    SelectedEdit,
+    SelectedEditSpec,
 )
 from src.utils.chunk_mods.chunk_selections import CountSelection, RateSelection
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
@@ -25,14 +25,15 @@ from src.utils.chunk_mods.planned_selections import (
     PlannedRateSelection,
 )
 from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
-from src.utils.chunk_mods.staged_chain import StagedChain
+from src.utils.chunk_mods.staged_chain import StagedChain, built_staged_chain
+from src.utils.chunk_mods.vector_mods import VectorMod
 from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.utils.chunk_mods.tree_run_fakes import TREE_LIMITS, TreeRun
 
-_DIM = SelectedEdit(RateSelection(0.5), DimEdit())
+_DIM = VectorMod(PlannedRateSelection(0.5), DimEdit())
 
 
 @pytest.fixture
@@ -42,16 +43,15 @@ def run(tmp_path: Path) -> TreeRun:
 
 class TestHostForms:
     def test_each_stage_gets_its_host_forms(self, run: TreeRun) -> None:
-        chain = StagedChain(
-            size_mods=(BorrowSpec().built(run.context),),
-            pointer_mods=(
-                ShuffleChunks(),
-                SelectedEdit(RateSelection(0.1), DropEdit()),
-            ),
-            vector_mods=(SelectedEdit(CountSelection(1, 1), DimEdit()),),
+        specs = (
+            BorrowSpec(),
+            ShuffleChunks(),
+            SelectedEditSpec(RateSelection(0.1), DropEdit()),
+            SelectedEditSpec(CountSelection(1, 1), DimEdit()),
         )
+        chain = built_staged_chain(specs, run.context, "test")
 
-        (planned,), table = planned_chains_of((chain,), run.tables)
+        (planned,), table = planned_chains_of((chain,))
 
         assert isinstance(planned.size_mods[0], PlannedBorrow)
         assert isinstance(planned.pointer_mods[0], PlannedShuffle)
@@ -59,19 +59,22 @@ class TestHostForms:
         assert planned.vector_selections == ((PlannedCountSelection(1, 1), 0),)
         assert table.edits == (DimEdit(),)
 
-    def test_a_vector_edit_has_no_stage_two_form(self, run: TreeRun) -> None:
-        with pytest.raises(ValueError, match="vector edit"):
-            _DIM.planned(run.tables)
+    def test_the_chain_keeps_its_base_depth(self, run: TreeRun) -> None:
+        (planned,), _ = planned_chains_of((StagedChain().at_depth(FIELD_DEPTH),))
+
+        assert planned == PlannedChain(FIELD_DEPTH)
 
 
 class TestVectorModTable:
     def test_equal_edits_across_chains_share_an_entry(self, run: TreeRun) -> None:
         chains = (
             StagedChain(vector_mods=(_DIM,)),
-            StagedChain(vector_mods=(SelectedEdit(CountSelection(1, 1), DimEdit()),)),
+            StagedChain(
+                vector_mods=(VectorMod(PlannedCountSelection(1, 1), DimEdit()),)
+            ),
         )
 
-        planned, table = planned_chains_of(chains, run.tables)
+        planned, table = planned_chains_of(chains)
 
         assert len(table) == 1
         assert [c.vector_selections[0][1] for c in planned] == [0, 0]
@@ -84,7 +87,7 @@ class TestVectorModTable:
             StagedChain(vector_mods=(_DIM,)),
         )
 
-        planned, table = planned_chains_of(chains, run.tables)
+        planned, table = planned_chains_of(chains)
 
         assert len(table) == 2
         assert [e for _, e in planned[0].vector_selections] == [0, 1]
@@ -94,29 +97,23 @@ class TestVectorModTable:
         self, run: TreeRun
     ) -> None:
         # Each dojo builds its augmentation chain anew: equal specs, one entry
-        spec = KeyScaledNoiseSpec(0.2)
-        chains = tuple(
-            StagedChain(
-                vector_mods=(SelectedEdit(RateSelection(0.5), spec.built(run.context)),)
-            )
-            for _ in range(2)
-        )
+        spec = SelectedEditSpec(RateSelection(0.5), KeyScaledNoiseSpec(0.2))
+        chains = tuple(spec.staged(run.context) for _ in range(2))
 
-        _, table = planned_chains_of(chains, run.tables)
+        _, table = planned_chains_of(chains)
 
         assert len(table) == 1
 
     def test_different_edits_take_entries_in_first_appearance_order(
         self, run: TreeRun
     ) -> None:
-        noise = SelectedEdit(
-            RateSelection(0.5), KeyScaledNoiseSpec().built(run.context)
-        )
-        chains = (StagedChain(vector_mods=(noise,)), StagedChain(vector_mods=(_DIM,)))
+        noise = SelectedEditSpec(RateSelection(0.5), KeyScaledNoiseSpec())
+        noise_chain = noise.staged(run.context)
+        chains = (noise_chain, StagedChain(vector_mods=(_DIM,)))
 
-        _, table = planned_chains_of(chains, run.tables)
+        _, table = planned_chains_of(chains)
 
-        assert table.edits == (noise.edit, DimEdit())
+        assert table.edits == (noise_chain.vector_mods[0].edit, DimEdit())
 
 
 class _DropFirstSlot:
@@ -139,7 +136,11 @@ class TestPlannerStages:
     def test_stage_two_weights_and_stage_three_masks_reach_the_bay(
         self, run: TreeRun
     ) -> None:
-        drop = SelectedEdit(RateSelection(1.0), DropEdit()).planned(run.tables)
+        (drop,) = (
+            SelectedEditSpec(RateSelection(1.0), DropEdit())
+            .staged(run.context)
+            .pointer_mods
+        )
         keep_all = PlannedRateSelection(1.0)
         chains = (
             PlannedChain(FIELD_DEPTH, vector_selections=((keep_all, 1),)),

@@ -162,8 +162,8 @@ class ContrastiveDojo(Generic[TaskT]):
         """See ResidentDojo: its game's chains.
 
         Example:
-            >>> dojo.chains().chain_for(GameId.MTG, Split.VALIDATION).flat
-            ()
+            >>> dojo.chains().chain_for(GameId.MTG, Split.VALIDATION)
+            StagedChain()
         """
         return self._chains
 

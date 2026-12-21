@@ -1,28 +1,25 @@
 """ExpandFields: a stage-1 mod that replaces chosen pointers by their
 frontier depth levels down (or every leaf below them), so a dojo trained
-at a coarse base depth sees some fields finely. Host only: it runs
-through the step planner, and the device path refuses it.
+at a coarse base depth sees some fields finely. It runs through the step
+planner.
 
-ExpandFieldsSpec (config `kind: expand`) -> ExpandFields (built once per
-run, holding its host selection) -> PlannedExpandFields (its host form,
-planned_chains_of). A composed chain holds at most one, which never
-expands inside a key the chain's fixed-key masks select (with_skipped_keys,
-filled in by DojoBuildContext.dojo_chains).
+ExpandFieldsSpec (config `kind: expand`) -> PlannedExpandFields (built
+once per run, holding its host selection). A composed chain holds at most
+one, which never expands inside a key the chain's fixed-key masks select
+(with_skipped_keys, filled in by DojoBuildContext.dojo_chains).
 """
 
 from dataclasses import dataclass, replace
 
 import numpy as np
-import torch
 
 from src.data_refinement.card_chunking.frontier_depth import (
     AllLeaves,
     FrontierDepth,
     Levels,
 )
-from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_inputs.key_tree import KeyTree
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.planned_selections import ExpansionSelectionSpec
 from src.utils.chunk_mods.staged_chain import StagedChain
@@ -30,7 +27,6 @@ from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.host_selections import HostSelection
-from src.utils.step_planning.mod_stage import ModStage
 from src.utils.step_planning.size_mods import ModDecisions
 
 
@@ -42,43 +38,11 @@ class ExpandFieldsSpec:
 
     selection: a selection spec with an unwidened host form.
     depth: the frontier each chosen pointer is replaced by (AllLeaves:
-        every leaf below it).
+        every leaf below it; never 0, which would open nothing).
     """
 
     selection: ExpansionSelectionSpec
     depth: FrontierDepth = AllLeaves()
-
-    def built(self, context: ChunkModContext) -> "ExpandFields":
-        """The mod over the run's tables, expanding everywhere (no keys
-        skipped until a composed chain fills them in).
-
-        Inputs: context. Output: ExpandFields. Side effects: none.
-        Exceptions: ValueError as the selection's expansion_selection (a
-            fixed key the run cannot mask).
-
-        Example:
-            >>> ExpandFieldsSpec(RateSelection(0.5)).built(context)
-        """
-        return ExpandFields(
-            self.selection.expansion_selection(context.tables),
-            self.depth,
-            frozenset(),
-        )
-
-
-@dataclass(frozen=True, eq=False)
-class ExpandFields:
-    """A ChunkMod in stage 1 for the chains, a SizeMod for the planner.
-
-    selection: its host selection, over the pointers it may expand.
-    depth: as ExpandFieldsSpec.
-    skipped: registry ids of the composed chain's fixed-key masked keys;
-        it never expands a pointer whose key is one of them or below one.
-    """
-
-    selection: HostSelection
-    depth: FrontierDepth
-    skipped: frozenset[int]
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
@@ -87,67 +51,30 @@ class ExpandFields:
         if self.depth == Levels(0):
             raise ValueError("an expansion needs depth -1 (every leaf) or >= 1")
 
-    @property
-    def draws_randomly(self) -> bool:
-        """As ChunkMod: its selection's."""
-        return self.selection.draws_randomly
+    def staged(self, context: ChunkModContext) -> StagedChain:
+        """As ChunkModSpec.staged: PlannedExpandFields over the run's
+        tables, expanding everywhere (no keys skipped until a composed
+        chain fills them in).
 
-    @property
-    def stage(self) -> ModStage:
-        """As ChunkMod: SIZE_CHANGING."""
-        return ModStage.SIZE_CHANGING
-
-    @property
-    def added_slots(self) -> int:
-        """As ChunkMod: 0; it adds no ids, and the planner's width clamp
-        bounds its expansions."""
-        return 0
-
-    def applied_to(
-        self,
-        batch: ChunkBatch,
-        game: GameId,
-        tables: ChunkTables,
-        generator: torch.Generator,
-    ) -> ChunkBatch:
-        """The device path cannot open a pointer, so it refuses.
-
-        Inputs: as ChunkMod. Output: never.
-        Side effects: none.
-        Exceptions: ValueError, always.
-        """
-        raise ValueError(
-            "ExpandFields runs only through the step planner "
-            "(plans/step_planner.md); the device assembler cannot expand"
-        )
-
-    def skipping(self, key_ids: frozenset[int]) -> "ExpandFields":
-        """This mod, also skipping key_ids and everything below them (a
-        new value).
-
-        Inputs: key_ids (registry ids). Output: ExpandFields.
-        Side effects: none. Exceptions: none.
+        Exceptions: ValueError as the selection's expansion_selection (a
+            fixed key the run cannot mask).
 
         Example:
-            >>> expand.skipping(frozenset({attacks_id})).skipped
+            >>> ExpandFieldsSpec(RateSelection(0.5)).staged(context).size_mods
+            (PlannedExpandFields(...),)
         """
-        return replace(self, skipped=self.skipped | key_ids)
-
-    def planned(self, tables: ChunkTables) -> "PlannedExpandFields":
-        """As SizeMod.planned: the skipped keys widened to their subtrees
-        (KeyTree), as a registry mask.
-
-        Example:
-            >>> expand.planned(tables).skipped.shape
-        """
-        return PlannedExpandFields(
-            self.selection, self.depth, tables.key_tree.subtree_mask(self.skipped)
+        tables = context.tables
+        expand = PlannedExpandFields(
+            self.selection.expansion_selection(tables),
+            self.depth,
+            np.zeros(len(tables.registry), dtype=bool),
         )
+        return StagedChain(size_mods=(expand,))
 
 
 @dataclass(frozen=True, eq=False)
 class PlannedExpandFields:
-    """ExpandFields' host form. Among each card's own pointers that can
+    """ExpandFields, the stage-1 form. Among each card's own pointers that can
     open (not a leaf, key not skipped), the selection chooses; each chosen
     pointer is replaced by its frontier at depth, in slot order, where a
     chunk of a skipped key counts as a leaf (the walk stops there, so a
@@ -155,7 +82,8 @@ class PlannedExpandFields:
     A pointer with one child opens too: a finer chunk at no width. Ids
     earlier mods add are never expanded.
 
-    selection, depth: ExpandFields'. skipped: bool [K], keys it never
+    selection: its host selection, over the pointers it may expand.
+    depth: as ExpandFieldsSpec. skipped: bool [K], keys it never
         opens (the masked keys and their descendants).
     """
 
@@ -164,9 +92,25 @@ class PlannedExpandFields:
     skipped: np.ndarray
 
     @property
+    def draws_randomly(self) -> bool:
+        """As PlannedMod: its selection's."""
+        return self.selection.draws_randomly
+
+    @property
     def depths_read(self) -> frozenset[FrontierDepth]:
         """As PlannedMod: none (it reads each chunk's next level)."""
         return frozenset()
+
+    def skipping(self, skipped: np.ndarray) -> "PlannedExpandFields":
+        """This form, also skipping the keys of skipped (a new value).
+
+        Inputs: skipped (bool [K], already widened to subtrees).
+        Output: PlannedExpandFields. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> expand.skipping(tables.key_tree.subtree_mask({attacks_id})).skipped
+        """
+        return replace(self, skipped=self.skipped | skipped)
 
     def max_added(self, game: GameId) -> int:
         """As PlannedMod: 0 (expansions are clamped, not counted)."""
@@ -234,8 +178,8 @@ class PlannedExpandFields:
         )
 
 
-def expansions_in(chain: StagedChain) -> tuple[ExpandFields, ...]:
-    """chain's ExpandFields, in chain order.
+def expansions_in(chain: StagedChain) -> tuple[PlannedExpandFields, ...]:
+    """chain's expansions, in chain order.
 
     Inputs: chain. Output: tuple. Side effects: none. Exceptions: none.
 
@@ -243,21 +187,25 @@ def expansions_in(chain: StagedChain) -> tuple[ExpandFields, ...]:
         >>> len(expansions_in(train))
         1
     """
-    return tuple(mod for mod in chain.size_mods if isinstance(mod, ExpandFields))
+    return tuple(mod for mod in chain.size_mods if isinstance(mod, PlannedExpandFields))
 
 
-def with_skipped_keys(chain: StagedChain, key_ids: frozenset[int]) -> StagedChain:
-    """chain with its ExpandFields skipping key_ids too (a new chain; the
-    same chain when it holds none).
+def with_skipped_keys(
+    chain: StagedChain, key_ids: frozenset[int], tree: KeyTree
+) -> StagedChain:
+    """chain with its expansions skipping key_ids and their subtrees too (a
+    new chain; an equal chain when it holds none).
 
-    Inputs: chain, key_ids (registry ids of the chain's fixed-key masks).
+    Inputs: chain, key_ids (registry ids of the chain's fixed-key masks),
+        tree (the run's KeyTree, which widens them once).
     Output: StagedChain. Side effects: none. Exceptions: none.
 
     Example:
-        >>> with_skipped_keys(train, frozenset(masked_ids))
+        >>> with_skipped_keys(train, frozenset(masked_ids), tables.key_tree)
     """
+    skipped = tree.subtree_mask(key_ids)
     size_mods = tuple(
-        mod.skipping(key_ids) if isinstance(mod, ExpandFields) else mod
+        mod.skipping(skipped) if isinstance(mod, PlannedExpandFields) else mod
         for mod in chain.size_mods
     )
     return replace(chain, size_mods=size_mods)

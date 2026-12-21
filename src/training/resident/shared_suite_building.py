@@ -3,7 +3,7 @@ suite and the every-card suite are (SharedAugmentations), built in the
 run's mod context and staged (src/utils/chunk_mods/shared_suites.py).
 
 A whole-card run gets no shared suites: its key selections name no key
-(KeyGroupSelection refuses a whole-card run), so the suites are skipped
+(key_group_selection_of refuses a whole-card run), so the suites are skipped
 for every dojo, as if each said `shared_augmentations: off`, and the
 skip is logged. A game the section lists that the run does not read is
 logged and ignored.
@@ -18,7 +18,7 @@ from src.schema.game_id import GameId
 from src.training.config_parsing.shared_augmentation_parsing import (
     SharedAugmentations,
 )
-from src.utils.chunk_mods.chunk_mod_building import ChunkModContext, ChunkModSpec
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.shared_suites import (
     NO_SHARED_SUITES,
     SharedSuites,
@@ -26,6 +26,7 @@ from src.utils.chunk_mods.shared_suites import (
 )
 from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
+    ChunkModSpec,
     StagedChain,
     built_staged_chain,
 )
@@ -52,7 +53,7 @@ def shared_suites_of(
 
     Example:
         >>> suites = shared_suites_of(config.shared_augmentations, config.chunk_mods, context)
-        >>> suites.game_suite(GameId.MTG).flat
+        >>> suites.game_suite(GameId.MTG).pointer_mods
         (deck mask, extra mask)
     """
     games: dict[GameId, StagedChain] = {}

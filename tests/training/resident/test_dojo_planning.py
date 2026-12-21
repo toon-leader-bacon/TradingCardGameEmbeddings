@@ -17,6 +17,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
 )
 from src.dojos.resident.head_reset_policy import NeverReset
 from src.schema.game_id import GameId
+from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.splits import Split
@@ -160,6 +161,21 @@ class TestRunChains:
 
         with pytest.raises(ValueError, match="card rows, more than run.step_budget"):
             planning_parts_of(_named(dojo), run_tables, limits)
+
+    def test_a_chain_wider_than_the_extra_slots_is_refused(
+        self, fixture: MetricFixture
+    ) -> None:
+        # Filling a missing rarity adds a chunk; extra_slots 0 leaves no room
+        masked = MaskedFields.of_paths({MTG: [("rarity",)]})
+        dojo = card_dojo(fixture, masked)
+        tables = fixture.context.tables
+        snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
+        run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
+
+        with pytest.raises(ValueError, match="dojo .card_value.mtg.*run.extra_slots"):
+            planning_parts_of(
+                _named(dojo), run_tables, StepLimits.of_tables(BUDGET, tables, 0)
+            )
 
 
 class TestInlineRunway:

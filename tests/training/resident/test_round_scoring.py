@@ -42,14 +42,13 @@ from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH
 from src.training.resident.canonical_reading import CanonicalCardReader
 from src.training.resident.round_scoring import GameEmbeddingScorer, RoundScoring
 from src.training.resident.run_assembly import _require_scoring_fits
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from tests.evaluation.device_scoring.scoring_fixtures import (
     card_snapshot,
     deck_snapshot_of,
 )
 from tests.training.resident.resident_fakes import chunked_model, frozen_encoder
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
 
 ALL_TRAIN = HoldoutSpec(0, (1, 0, 0), frozenset(), (1, 0, 0))
 TIERED = HoldoutSpec(0, (1, 1, 1), frozenset(), (1, 0, 0))
@@ -501,13 +500,11 @@ class TestGameEmbeddingScorer:
         model = chunked_model(tables).eval()
         scorer = GameEmbeddingScorer(_reader(tmp_path, tables), [scoring_set])
 
-        # The old path: every row, assembled directly, 5 per call
-        assembler = CardAssembler(tables, 0)
-        generator = torch.Generator()
+        # Every row gathered straight from X, 5 per call
         with torch.no_grad():
             blocks = [
                 model(
-                    assembler.assemble(GameId.MTG, rows, (), generator),
+                    canonical_batch(tables, GameId.MTG, rows, FIELD_DEPTH),
                     CardGroups.singletons(len(rows), torch.device("cpu")),
                 ).float()
                 for rows in torch.arange(cards.card_count).split(5)

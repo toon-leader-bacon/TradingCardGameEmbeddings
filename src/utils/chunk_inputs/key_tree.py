@@ -98,7 +98,7 @@ class KeyTree:
     def subtree_mask(self, key_ids: Iterable[int]) -> np.ndarray:
         """key_ids and every descendant of theirs, as a registry mask (the
         one widening of a key set to its subtrees: ExpandFields' skipped
-        keys, AbsentKeyFill's present keys, the key-group selections).
+        keys, the absent key fill's present keys, the key-group selections).
 
         Inputs: key_ids (registry ids; NO_KEY, not a key, selects
             nothing). Output: bool [K].

@@ -21,7 +21,7 @@ from typing import Collection, Mapping
 from src.schema.card_factory import FieldPath
 from src.schema.game_id import GameId
 from src.utils.chunk_mods.chunk_edits import MaskEdit, SelectedEditSpec
-from src.utils.chunk_mods.chunk_mod_building import ChunkModSpec
+from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_selections import FixedKeysSpec
 from src.utils.chunk_mods.chunk_slot_mods import AbsentKeysSpec
 from src.utils.chunk_mods.fixed_keys import FixedKeys, top_level_keys

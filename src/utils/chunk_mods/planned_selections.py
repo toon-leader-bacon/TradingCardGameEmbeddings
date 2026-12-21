@@ -4,10 +4,8 @@ PlannedCountSelection, PlannedOneChunkByChance, PlannedKeyGroupSelection
 (key groups, deck groups and fixed keys alike, widened to subtrees) and
 PlannedKeySelection (fixed keys exactly, the form ExpandFields takes:
 ExpansionSelectionSpec). Each chooses among real slots (weight > 0) and
-draws on numpy from the caller's generator. Its distribution matches the
-device selection's (chunk_selections.py), not its draws; for the widened
-key groups only where no key is deeper than a card's pointers (a field
-run), since the device form does not widen.
+draws on numpy from the caller's generator. The specs that build them
+are in chunk_selections.py.
 
 Subtree widening (plans/step_planner.md, "Subtree masking"): a selected
 key selects its whole subtree, and an ancestor of a selected key is
@@ -154,7 +152,7 @@ class HostKeyGroups:
     """One game's key groups, widened.
 
     cumulative: float64 [G], the groups' cumulative chances (last 1.0),
-        in the device form's order (groups sorted by key names).
+        groups sorted by key names (key_group_selection_of).
     targets: int32 [G, K]: for group g and a slot's key k, the key the
         slot is chosen under (subtree widening), NO_KEY when not chosen.
     """
@@ -187,8 +185,8 @@ class HostKeyGroups:
 @dataclass(frozen=True, eq=False)
 class PlannedKeyGroupSelection:
     """Per card, one key group drawn from its game's groups; the chosen
-    slots are its real slots with a target in the group (KeyGroupSelection's
-    form, widened to subtrees). A game without groups has nothing chosen.
+    slots are its real slots with a target in the group (widened to
+    subtrees). A game without groups has nothing chosen.
 
     groups: game -> its HostKeyGroups.
     """

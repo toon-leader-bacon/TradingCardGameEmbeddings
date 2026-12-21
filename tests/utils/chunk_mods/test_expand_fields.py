@@ -1,11 +1,13 @@
-"""Tests for ExpandFields (spec, mod, host form) and the host selections
-it chooses with."""
+"""Tests for ExpandFields (spec and host form), the chain helpers and
+the host selections it chooses with."""
 
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
+
+from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.frontier_depth import (
@@ -21,7 +23,14 @@ from src.utils.chunk_mods.chunk_selections import (
     FixedKeysSpec,
     RateSelection,
 )
-from src.utils.chunk_mods.expand_fields import ExpandFields
+from src.utils.chunk_mods.expand_fields import (
+    ExpandFieldsSpec,
+    PlannedExpandFields,
+    expansions_in,
+    with_skipped_keys,
+)
+from src.utils.chunk_mods.staged_chain import StagedChain
+from src.utils.step_planning.size_mods import PlannedMod
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.planned_selections import (
     PlannedCountSelection,
@@ -31,7 +40,16 @@ from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain
-from tests.utils.chunk_mods.tree_run_fakes import EVERY_SLOT, TreeRun, base_cards
+from tests.utils.chunk_inputs.chunk_input_fakes import FakeSizeMod
+from tests.utils.chunk_mods.tree_run_fakes import TreeRun, base_cards
+
+
+def _size_form(
+    spec: AbsentKeysSpec | BorrowSpec, context: ChunkModContext
+) -> PlannedMod:
+    """spec's one stage-1 form."""
+    (result,) = spec.staged(context).size_mods
+    return result
 
 
 class TestAcceptance:
@@ -155,7 +173,7 @@ class TestWithAnAddingMod:
     ) -> None:
         run = TreeRun(tmp_path)
         keys = FixedKeys.of({GameId.POKEMON: ["hp"]})
-        fill = AbsentKeysSpec(keys).built(run.context).planned(run.tables)
+        fill = _size_form(AbsentKeysSpec(keys), run.context)
         mods = (run.expand(), fill) if expand_first else (fill, run.expand())
         chains = (PlannedChain(FIELD_DEPTH, mods), PlannedChain(AllLeaves()))
 
@@ -165,7 +183,7 @@ class TestWithAnAddingMod:
         # Plain lacks hp: its leaves, then hp's masked chunk, unopened
         plain = run.row_with(GameId.POKEMON, "faces")
         own = int((leaves.weights[plain] > 0).sum())
-        masked = int(fill.keys[GameId.POKEMON].masked_ids[0])
+        masked = int(fill.keys[GameId.POKEMON].masked_ids[0])  # type: ignore[attr-defined]
         assert clamped == 0
         assert torch.equal(
             composed.chunk_ids[plain, :own], leaves.chunk_ids[plain, :own]
@@ -179,7 +197,7 @@ class TestWithAnAddingMod:
 
     def test_a_borrowed_chunk_is_never_opened(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
-        borrow = BorrowSpec(1, 1).built(run.context).planned(run.tables)
+        borrow = _size_form(BorrowSpec(1, 1), run.context)
         chains = (
             PlannedChain(FIELD_DEPTH, (borrow, run.expand())),
             PlannedChain(AllLeaves()),
@@ -205,26 +223,63 @@ class TestWithAnAddingMod:
 class TestMod:
     def test_depth_zero_is_refused(self) -> None:
         with pytest.raises(ValueError, match="depth -1"):
-            ExpandFields(EVERY_SLOT, Levels(0), frozenset())
+            ExpandFieldsSpec(RateSelection(1.0), Levels(0))
 
-    def test_the_device_path_refuses_it(self, tmp_path: Path) -> None:
-        mod = ExpandFields(EVERY_SLOT, AllLeaves(), frozenset())
+    def test_the_spec_builds_its_form_skipping_nothing(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path)
 
-        with pytest.raises(ValueError, match="only through the step planner"):
-            mod.applied_to(None, GameId.MTG, None, torch.Generator())  # type: ignore[arg-type]
+        (mod,) = (
+            ExpandFieldsSpec(RateSelection(0.5), Levels(2))
+            .staged(run.context)
+            .size_mods
+        )
 
-    def test_skipping_returns_a_new_mod_with_both_sets(self) -> None:
-        mod = ExpandFields(EVERY_SLOT, AllLeaves(), frozenset({1}))
+        assert isinstance(mod, PlannedExpandFields)
+        assert mod.selection == PlannedRateSelection(0.5)
+        assert mod.depth == Levels(2)
+        assert not mod.skipped.any()
 
-        skipping = mod.skipping(frozenset({2}))
+    def test_skipping_returns_a_new_form_with_both_sets(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path)
+        mod = run.expand(skipped=frozenset({1}))
+        more = run.tables.key_tree.subtree_mask({2})
 
-        assert skipping.skipped == frozenset({1, 2}) and mod.skipped == frozenset({1})
+        skipping = mod.skipping(more)
 
-    def test_it_draws_as_its_selection(self) -> None:
-        assert ExpandFields(
-            PlannedRateSelection(0.5), FIELD_DEPTH, frozenset()
-        ).draws_randomly
-        assert not ExpandFields(EVERY_SLOT, FIELD_DEPTH, frozenset()).draws_randomly
+        assert (skipping.skipped == (mod.skipped | more)).all()
+        assert mod.skipped.tolist() == run.tables.key_tree.subtree_mask({1}).tolist()
+
+    def test_it_draws_as_its_selection(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path)
+
+        assert run.expand(selection=PlannedRateSelection(0.5)).draws_randomly
+        assert not run.expand().draws_randomly
+
+
+class TestChainHelpers:
+    def test_expansions_in_finds_the_expansions_alone(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path)
+        expand = run.expand()
+        chain = StagedChain(size_mods=(FakeSizeMod("other"), expand))
+
+        assert expansions_in(chain) == (expand,)
+        assert expansions_in(StagedChain()) == ()
+
+    def test_with_skipped_keys_widens_them_to_their_subtrees(
+        self, tmp_path: Path
+    ) -> None:
+        run = TreeRun(tmp_path)
+        other = FakeSizeMod("other")
+        attacks = run.key_id(GameId.POKEMON, "attacks")
+        chain = StagedChain(size_mods=(other, run.expand()))
+
+        skipped = with_skipped_keys(chain, frozenset({attacks}), run.tables.key_tree)
+
+        assert skipped.size_mods[0] is other
+        (expand,) = expansions_in(skipped)
+        expected = run.tables.key_tree.subtree_mask({attacks})
+        assert expand.skipped.tolist() == expected.tolist()
+        assert expected.sum() > 1  # attacks and what is below it
 
 
 class TestSelections:
@@ -239,7 +294,7 @@ class TestSelections:
 
         chosen = (
             RateSelection(0.3)
-            .planned(run.tables)
+            .built(run.context)
             .chosen(cards, run.shapes, np.random.default_rng(0))
         )
 
@@ -251,7 +306,7 @@ class TestSelections:
 
         chosen = (
             CountSelection(2, 3)
-            .planned(run.tables)
+            .built(run.context)
             .chosen(cards, run.shapes, np.random.default_rng(0))
         )
 

@@ -22,8 +22,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   each game the dojo reads to its TRAIN chain (composed by
   `DojoBuildContext.dojo_chains`; a dojo reading no game is a
   `ValueError`). `chain_for(game, split)` (a game the dojo does not
-  read is a `ValueError` naming the games it does) and
-  `most_added_slots` (the widest TRAIN chain).
+  read is a `ValueError` naming the games it does).
 - `planned_dojo.py`: the planned dojo contract, a dojo the step
   planner (`../../utils/step_planning/`) lays out. `PlannedDojo[TaskT,
   DraftT]`: `drafter(chains, seed)` (its host half
@@ -73,9 +72,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   in `slices` moves as an `ExampleSlice` of its examples; that split's
   cursors, built over the next `drafter_view()`, then draw from the
   slice alone), `slice_bytes(part,
-  example_slice)`, `chains()` (its `DojoChains`; assembly refuses a
-  TRAIN chain that can add more chunks to a card than the run's
-  `extra_slots`), `example_count(split)` (whole,
+  example_slice)`, `chains()` (its `DojoChains`; the step planner
+  refuses a chain that can widen a card past `W_max`, the widest card
+  plus `run.extra_slots`), `example_count(split)` (whole,
   whatever slice is resident) and
   `card_rows_used(split)` (per game, the rows its task data covers; what
   derived dojos leave out). Metric and contrastive dojos implement it
@@ -105,12 +104,11 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   fields (checked against the tables at construction) and keeps per-card
   ones whole. Teacher neighbour lists bring `NeighbourSlicer`.
 - `dojo_building.py`: what a dojo is built from.
-  - `DojoBuildContext(tables, card_snapshots, extra_slots,
+  - `DojoBuildContext(tables, card_snapshots,
     regression_loss, holdout, mod_context, chains, deck_tables,
     table_store, embedding_dim, covered_rows=None, teachers=None,
     shared_suites=NO_SHARED_SUITES)`: the
-    run's X and card snapshots, the
-    assembler's free slots, the run's regression loss and holdout, what
+    run's X and card snapshots, the run's regression loss and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
     the run's `DeckTables` (a dojo asks it for every deck source it
     reads while it is built, and reports them in `deck_sources()`), and

@@ -1,5 +1,6 @@
-"""Tests for the device stage: PlannedAssembler over planned bays, and the
-vector edits' device forms (VectorEdit.edited_where)."""
+"""Tests for the device stage: PlannedAssembler over planned bays (the
+canonical cards as gathered from X, each entry under its mask), and the
+planned canonical cards embedding as the chunked model's live path."""
 
 from pathlib import Path
 
@@ -8,24 +9,36 @@ import pytest
 import torch
 
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
-from src.encoder_model.chunked.chunk_batch import ChunkBatch
-from src.schema.game_id import GameId
-from src.utils.chunk_mods.card_assembler import CardAssembler
-from src.utils.chunk_mods.chain_planning import planned_chains_of
-from src.utils.chunk_mods.chunk_edits import (
-    DimEdit,
-    KeyScaledNoise,
-    KeyScaledNoiseSpec,
-    SelectedEdit,
+from src.data_refinement.card_chunking.chunkers import chunker_of
+from src.data_refinement.card_chunking.frontier_depth import (
+    FIELD_DEPTH,
+    ROOT_DEPTH,
+    FrontierDepth,
 )
-from src.utils.chunk_mods.chunk_selections import RateSelection
-from src.utils.chunk_mods.planned_assembly import PlannedAssembler, _padded_group_ids
+from src.encoder_model.chunked.chunk_readers import QueryChunkReader
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.encoder_model.chunked.context_stages import NoContext
+from src.encoder_model.embedding_head import LinearEmbeddingHead
+from src.schema.game_id import GameId
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_mods.chain_planning import planned_chains_of
+from src.utils.chunk_mods.chunk_edits import DimEdit
+from src.utils.chunk_mods.planned_assembly import (
+    PlannedAssembler,
+    PlannedBatch,
+    _padded_group_ids,
+)
+from src.utils.chunk_mods.planned_selections import PlannedRateSelection
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, StagedChain
-from src.utils.chunk_mods.vector_mod_table import VectorModTable
+from src.utils.chunk_mods.vector_mods import VectorMod, VectorModTable
 from src.utils.step_planning.example_cursors import FixedCardsCursor
+from src.utils.step_planning.forest_shapes import forest_shapes_of
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
-from src.utils.step_planning.step_planner import StepPlanner
+from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
+from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
+from tests.encoder_model.fakes import HIDDEN
+from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun
 
 _LIMITS = StepLimits.padded(8, 8)
@@ -40,7 +53,7 @@ def _planned_bay(
     run: TreeRun, chain: StagedChain, game: GameId = GameId.MTG
 ) -> tuple[StepBuffers, VectorModTable, int]:
     """game's cards planned under chain: the bay, the table, the cards."""
-    chains, table = planned_chains_of((chain,), run.tables)
+    chains, table = planned_chains_of((chain,))
     planner = StepPlanner(run.shapes, chains, _LIMITS)
     bay = StepBuffers.allocate(_LIMITS, 1, pinned=False, vector_mods=len(table))
     rows = np.arange(run.tables.chunks_of(game).card_count)
@@ -50,14 +63,12 @@ def _planned_bay(
 
 
 class TestPlannedAssembler:
-    def test_the_canonical_batch_is_the_assembled_one(self, run: TreeRun) -> None:
+    def test_the_canonical_batch_is_gathered_from_x(self, run: TreeRun) -> None:
         bay, table, cards = _planned_bay(run, EMPTY_CHAIN)
         rows = torch.arange(cards)
 
         planned = PlannedAssembler(run.tables, table).assembled(bay, torch.Generator())
-        batch = CardAssembler(run.tables, 0).assemble(
-            GameId.MTG, rows, (), torch.Generator()
-        )
+        batch = canonical_batch(run.tables, GameId.MTG, rows, FIELD_DEPTH)
 
         width = batch.weights.shape[1]
         assert planned.batch.vectors.shape == (8, 8, batch.vectors.shape[2])
@@ -80,7 +91,7 @@ class TestPlannedAssembler:
         assert groups.copies.tolist() == [1.0] * 8
 
     def test_each_entry_is_edited_under_its_mask(self, run: TreeRun) -> None:
-        dim = SelectedEdit(RateSelection(0.5), DimEdit(0.5, 0.5))
+        dim = VectorMod(PlannedRateSelection(0.5), DimEdit(0.5, 0.5))
         bay, table, _ = _planned_bay(run, StagedChain(vector_mods=(dim,)))
         plain_bay, plain_table, _ = _planned_bay(run, EMPTY_CHAIN)
 
@@ -120,34 +131,62 @@ class TestPlannedAssembler:
         assert _padded_group_ids(np.full(2, -1, np.int32)).tolist() == [0, 1]
 
 
-class TestVectorEdits:
-    @pytest.mark.parametrize("kind", ["dim", "noise"])
-    def test_the_device_form_is_the_chunk_edit(self, run: TreeRun, kind: str) -> None:
-        edit: DimEdit | KeyScaledNoise = (
-            DimEdit() if kind == "dim" else KeyScaledNoiseSpec().built(run.context)
+def _planned_cards(
+    tables: ChunkTables,
+    files: dict,
+    game: GameId,
+    rows: list[int],
+    depth: FrontierDepth,
+) -> PlannedBatch:
+    """rows' canonical cards at base depth, planned and assembled: the
+    planner's path for a reader."""
+    snapshots = {g: f.chunk_snapshot for g, f in files.items()}
+    shapes = forest_shapes_of(snapshots, tables, {depth})
+    limits = StepLimits.of_tables(len(rows), tables, 0)
+    planner = StepPlanner(shapes, (PlannedChain(depth),), limits)
+    bay = StepBuffers.allocate(limits, 1, pinned=False)
+    cursor = FixedCardsCursor(game, np.array(rows), 0)
+    planner.plan(cursor.peek(len(rows)), np.random.SeedSequence(0), bay)
+    return PlannedAssembler(tables, VectorModTable()).assembled(bay, torch.Generator())
+
+
+def _model(
+    kind: ChunkerKind, tables: ChunkTables, depth: FrontierDepth
+) -> ChunkedCardModel:
+    torch.manual_seed(0)
+    return ChunkedCardModel(
+        chunker_of(kind),
+        frozen_encoder(),
+        tables.registry,
+        None,
+        QueryChunkReader(HIDDEN, 2),
+        LinearEmbeddingHead(2 * HIDDEN, 4),
+        NoContext(4),
+        canonical_depth=depth,
+    )
+
+
+class TestResidentMatchesLive:
+    @pytest.mark.parametrize(
+        "kind, depth",
+        [(kind, FIELD_DEPTH) for kind in ChunkerKind]
+        + [(ChunkerKind.TREE, ROOT_DEPTH), (ChunkerKind.WHOLE_CARD, ROOT_DEPTH)],
+    )
+    def test_planned_cards_embed_as_the_live_path_does(
+        self, tmp_path: Path, kind: ChunkerKind, depth: FrontierDepth
+    ) -> None:
+        files = two_games(tmp_path, kind)
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
         )
-        batch = CardAssembler(run.tables, 0).assemble(
-            GameId.MTG, torch.arange(3), (), torch.Generator()
-        )
-        chosen = batch.weights > 0
+        model = _model(kind, tables, depth)
+        game_files = files[GameId.GUNDAM]
+        snapshot = game_files.card_snapshot
+        rows = [r for r in range(snapshot.card_count) if r != snapshot.unknown_index]
+        cards = [game_files.binder.get_by_uuid(snapshot.card_uuids[r]) for r in rows]
 
-        where = edit.edited_where(batch, chosen, torch.Generator().manual_seed(1))
-        old = edit.edited(
-            batch, chosen, GameId.MTG, run.tables, torch.Generator().manual_seed(1)
-        )
+        planned = _planned_cards(tables, files, GameId.GUNDAM, rows, depth)
 
-        assert torch.equal(where.vectors, old.vectors)
-        assert torch.equal(where.weights, old.weights)
-
-    def test_a_vector_mod_without_a_device_form_is_refused(self, run: TreeRun) -> None:
-        class _HostOnly:
-            stage = DimEdit().stage
-            draws_randomly = False
-
-            def edited(self, *args: object) -> ChunkBatch:
-                raise AssertionError
-
-        mod = SelectedEdit(RateSelection(0.5), _HostOnly())  # type: ignore[arg-type]
-
-        with pytest.raises(ValueError, match="no device vector form"):
-            planned_chains_of((StagedChain(vector_mods=(mod,)),), run.tables)
+        live = model.embed(cards)  # type: ignore[arg-type]
+        embedded = model(planned.batch, planned.groups)[: len(rows)]
+        assert torch.allclose(embedded, live, atol=1e-5)

@@ -1,5 +1,5 @@
 """Tests for CanonicalCardReader: card rows read through the planner and
-embedded equal the assembled rows' embeddings (base depths 1 and 0, a
+embedded equal the canonical rows' embeddings (base depths 1 and 0, a
 part-filled last block, repeated rows), and its refusals."""
 
 from pathlib import Path
@@ -18,11 +18,10 @@ from src.encoder_model.chunked.card_groups import CardGroups
 from src.schema.game_id import GameId
 from src.training.resident.canonical_reading import CanonicalCardReader
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.step_planning.forest_shapes import forest_shapes_of
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.resident_fakes import chunked_model
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
 
 
 def _reader(
@@ -39,7 +38,7 @@ class TestEmbedded:
         [(ChunkerKind.FIELD, FIELD_DEPTH), (ChunkerKind.TREE, ROOT_DEPTH)],
     )
     @pytest.mark.parametrize("game", [GameId.MTG, GameId.GUNDAM])
-    def test_rows_embed_as_their_assembled_cards(
+    def test_rows_embed_as_their_canonical_cards(
         self, tmp_path: Path, kind: ChunkerKind, depth: FrontierDepth, game: GameId
     ) -> None:
         reader = _reader(tmp_path, kind, depth)
@@ -50,9 +49,7 @@ class TestEmbedded:
 
         with torch.no_grad():
             embedded = reader.embedded(model, game, rows)
-            batch = CardAssembler(reader.tables, 0).assemble(
-                game, torch.from_numpy(rows), (), torch.Generator(), depth=depth
-            )
+            batch = canonical_batch(reader.tables, game, torch.from_numpy(rows), depth)
             expected = model(batch, CardGroups.singletons(len(rows), CPU)).float()
 
         assert embedded.shape == expected.shape

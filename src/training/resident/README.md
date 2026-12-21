@@ -393,16 +393,17 @@ games, decks, labels, selection)`, None when absent), and so is
   first, then the derived ones with the rows the others cover) against
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
-  a built dojo not named as its spec, built under another holdout, or
-  whose TRAIN chain can add more chunks than `extra_slots`, builds the
+  a built dojo not named as its spec or built under another holdout, builds the
   dojos' planning parts (`planning_parts_of(dojos, run_tables, limits)`:
   the chain table `run_chains.py`, the host forms and vector mod table,
   the forest shapes at the table's base depths, a `StepPlanner` and a
   `PlannedAssembler`; `limits` is `StepLimits.of_tables(step_budget,
   tables, extra_slots)`: `B_max` the step budget, `W_max` the widest
   game's chunk width plus `extra_slots`, so every step has one shape; a
-  run with no dojo, and a dojo whose example can take more rows than
-  `B_max`, are refused), builds the
+  run with no dojo, a dojo whose example can take more rows than
+  `B_max`, and a chain that can widen a card past `W_max` (the
+  planner's `ChainTooWideError`, reraised naming the dojos, games and
+  splits that run the chain and `run.extra_slots`) are refused), builds the
   round scorers (with `scoring:`, each scored game's set from its main
   deck box, when it has one, and label parquets, moved to the device
   once; and the option novelty baselines whenever a metric dojo picks

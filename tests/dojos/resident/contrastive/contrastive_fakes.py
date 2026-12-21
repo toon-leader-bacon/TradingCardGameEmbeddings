@@ -60,7 +60,6 @@ def build_context(tmp_path: Path) -> DojoBuildContext:
     return DojoBuildContext(
         tables,
         snapshots,
-        1,
         RegressionLossKind.MSE,
         HOLDOUT,
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),

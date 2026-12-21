@@ -1,8 +1,8 @@
 """Tests for stage 2 and the stage-3 selections on the host: the host
-selections and pointer mods against their device forms (distributions),
-subtree masking in a tree run, and the fixed-key mask planned equal to
-the assembled one in a field run."""
+selections and pointer mods against their exact distributions, subtree
+masking in a tree run, and the fixed-key mask in a field run."""
 
+from math import comb
 from pathlib import Path
 
 import numpy as np
@@ -16,17 +16,15 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
     Levels,
 )
-from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
-from src.utils.chunk_mods.card_assembler import CardAssembler
-from src.utils.chunk_mods.chunk_edits import DropEdit, MaskEdit, SelectedEdit
+from src.utils.chunk_mods.chunk_edits import DropEdit, MaskEdit, SelectedEditSpec
 from src.utils.chunk_mods.chunk_selections import (
-    ChunkSelection,
     CountSelection,
     FixedKeysSpec,
-    KeyGroupSelection,
     OneChunkByChance,
     RateSelection,
+    SelectionSpec,
+    key_group_selection_of,
 )
 from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunks
 from src.utils.chunk_mods.fixed_keys import FixedKeys
@@ -43,8 +41,10 @@ from src.utils.chunk_mods.planned_selections import (
     PlannedRateSelection,
     host_key_groups_of,
 )
+from src.utils.chunk_mods.staged_chain import ChunkModSpec, StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.host_card_chunks import HostCardChunks
+from src.utils.step_planning.pointer_mods import HostPointerMod
 from src.utils.step_planning.step_planner import PlannedChain
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun
 
@@ -55,9 +55,9 @@ _LENGTHS = np.tile(np.array([1, 2, 3, 4, 5]), _CARDS // 5)
 _TOLERANCE = 0.02
 
 
-def _paired(run: TreeRun, game: GameId) -> tuple[HostCardChunks, ChunkBatch]:
-    """The same synthetic cards as host cards and as a device batch: ids
-    drawn from game's chunks, weight 0 on every fourth slot."""
+def _cards(run: TreeRun, game: GameId) -> HostCardChunks:
+    """Synthetic host cards: ids drawn from game's chunks, weight 0 on
+    every fourth slot."""
     generator = np.random.default_rng(1)
     start = run.tables.chunk_starts[game]
     count = run.tables.chunks_of(game).pad_row  # its chunk count
@@ -65,36 +65,56 @@ def _paired(run: TreeRun, game: GameId) -> tuple[HostCardChunks, ChunkBatch]:
         _LENGTHS, start + generator.integers(0, count, int(_LENGTHS.sum()))
     )
     weights = np.where(np.arange(len(pointers.ids)) % 4 == 3, 0.0, 1.0)
-    cards = HostCardChunks(
+    return HostCardChunks(
         game, pointers, weights.astype(np.float32), np.zeros(_CARDS, dtype=bool)
     )
 
-    # The batch: left-aligned slots, zero vectors (selections read none)
-    owners = pointers.owners()
-    columns = np.arange(len(owners)) - pointers.offsets[owners]
-    width = int(_LENGTHS.max())
-    batch_weights = torch.zeros((_CARDS, width))
-    key_ids = torch.zeros((_CARDS, width), dtype=torch.int32)
-    batch_weights[owners, columns] = torch.from_numpy(cards.weights)
-    key_ids[owners, columns] = torch.from_numpy(
-        run.shapes.chunk_key_ids[pointers.ids].astype(np.int32)
-    )
-    vectors = torch.zeros((_CARDS, width, 1))
-    return cards, ChunkBatch(vectors, batch_weights, key_ids)
+
+def _per_card(cards: HostCardChunks, slots: np.ndarray) -> np.ndarray:
+    """Each card's count of the True slots."""
+    return np.bincount(cards.pointers.owners()[slots], minlength=cards.card_count)
 
 
-def _device_counts(chosen: torch.Tensor) -> np.ndarray:
-    """Each card's chosen count on the device."""
-    return chosen.sum(dim=1).numpy()
-
-
-def _host_counts(cards: HostCardChunks, chosen: np.ndarray) -> np.ndarray:
-    """Each card's chosen count on the host."""
-    return np.bincount(cards.pointers.owners()[chosen], minlength=cards.card_count)
-
-
-def _count_histogram(counts: np.ndarray) -> np.ndarray:
+def _histogram(counts: np.ndarray) -> np.ndarray:
     return np.bincount(counts, minlength=6)[:6] / len(counts)
+
+
+def _expected_histogram(real: np.ndarray, chances: "_CountChances") -> np.ndarray:
+    """The mean over cards of each count's chance, given each card's real
+    slot count."""
+    result = np.zeros(6)
+    for card_real in real:
+        result += [chances(int(card_real), chosen) for chosen in range(6)]
+    return result / len(real)
+
+
+class _CountChances:
+    """A selection's chance of choosing `chosen` of a card's `real` slots."""
+
+    def __init__(self, selection: SelectionSpec) -> None:
+        self.selection = selection
+
+    def __call__(self, real: int, chosen: int) -> float:
+        selection = self.selection
+        if isinstance(selection, RateSelection):
+            rate = selection.rate
+            if chosen > real:
+                return 0.0
+            return comb(real, chosen) * rate**chosen * (1 - rate) ** (real - chosen)
+        if isinstance(selection, CountSelection):
+            counts = range(selection.low, selection.high + 1)
+            hits = sum(1 for count in counts if min(count, real) == chosen)
+            return hits / len(counts)
+        assert isinstance(selection, OneChunkByChance)
+        if real == 0:
+            return float(chosen == 0)
+        return {0: 1 - selection.chance, 1: selection.chance}.get(chosen, 0.0)
+
+
+def _pointer_form(spec: ChunkModSpec, run: TreeRun) -> HostPointerMod:
+    """spec's one stage-2 form."""
+    (result,) = spec.staged(run.context).pointer_mods
+    return result
 
 
 @pytest.fixture
@@ -108,61 +128,52 @@ def tree_run(tmp_path: Path) -> TreeRun:
 
 
 class TestSelectionDistributions:
-    """Each host selection chooses like its device form (same per-card
-    count histogram), and only real slots."""
+    """Each host selection's per-card count histogram is its exact
+    distribution, and it chooses only real slots."""
 
     @pytest.mark.parametrize(
         "selection",
         [RateSelection(0.3), CountSelection(1, 2), OneChunkByChance(0.4)],
         ids=["rate", "count", "one_by_chance"],
     )
-    def test_host_counts_match_the_device(
-        self, field_run: TreeRun, selection: ChunkSelection
+    def test_counts_follow_the_selection(
+        self, field_run: TreeRun, selection: SelectionSpec
     ) -> None:
-        cards, batch = _paired(field_run, GameId.MTG)
+        cards = _cards(field_run, GameId.MTG)
 
-        host = selection.planned(field_run.tables).chosen(
+        chosen = selection.built(field_run.context).chosen(
             cards, field_run.shapes, np.random.default_rng(0)
         )
-        device = selection.chosen(batch, GameId.MTG, torch.Generator().manual_seed(0))
 
-        assert not host[~cards.real].any()
+        assert not chosen[~cards.real].any()
         np.testing.assert_allclose(
-            _count_histogram(_host_counts(cards, host)),
-            _count_histogram(_device_counts(device)),
+            _histogram(_per_card(cards, chosen)),
+            _expected_histogram(_per_card(cards, cards.real), _CountChances(selection)),
             atol=_TOLERANCE,
         )
 
-    def test_key_groups_choose_each_key_like_the_device(
+    def test_key_groups_choose_each_key_by_its_groups_chances(
         self, field_run: TreeRun
     ) -> None:
         groups = {
             GameId.GUNDAM: {frozenset({"cost"}): 0.25, frozenset({"ap", "name"}): 0.75}
         }
-        selection = KeyGroupSelection.of(
-            field_run.tables.registry, groups, torch.device("cpu")
+        selection = key_group_selection_of(
+            field_run.tables.registry, field_run.tables.key_tree, groups
         )
-        cards, batch = _paired(field_run, GameId.GUNDAM)
+        cards = _cards(field_run, GameId.GUNDAM)
 
-        host = selection.planned(field_run.tables).chosen(
-            cards, field_run.shapes, np.random.default_rng(0)
-        )
-        device = selection.chosen(
-            batch, GameId.GUNDAM, torch.Generator().manual_seed(0)
-        )
+        chosen = selection.chosen(cards, field_run.shapes, np.random.default_rng(0))
 
-        host_keys = field_run.shapes.chunk_key_ids[cards.pointers.ids]
-        for key in ("ap", "cost", "name"):
-            key_id = field_run.key_id(GameId.GUNDAM, key)
-            on_host = host[host_keys == key_id].mean()
-            on_device = device[batch.key_ids == key_id].float().mean().item()
-            real_share = cards.real[host_keys == key_id].mean()
-            assert on_host == pytest.approx(on_device, abs=_TOLERANCE)
-            assert on_host <= real_share
+        keys = field_run.shapes.chunk_key_ids[cards.pointers.ids]
+        assert not chosen[~cards.real].any()
+        for key, chance in (("ap", 0.75), ("cost", 0.25), ("name", 0.75)):
+            real_of_key = cards.real & (keys == field_run.key_id(GameId.GUNDAM, key))
+            assert chosen[real_of_key].mean() == pytest.approx(chance, abs=_TOLERANCE)
 
     def test_a_game_without_groups_chooses_nothing(self, field_run: TreeRun) -> None:
         selection = PlannedKeyGroupSelection({})
-        cards, _ = _paired(field_run, GameId.MTG)
+        cards = _cards(field_run, GameId.MTG)
 
         chosen = selection.chosen(cards, field_run.shapes, np.random.default_rng(0))
 
@@ -171,60 +182,47 @@ class TestSelectionDistributions:
 
 class TestPointerModDistributions:
     def test_drop_zeroes_its_selections_slots(self, field_run: TreeRun) -> None:
-        cards, batch = _paired(field_run, GameId.MTG)
-        mod = SelectedEdit(RateSelection(0.5), DropEdit())
+        cards = _cards(field_run, GameId.MTG)
+        mod = _pointer_form(SelectedEditSpec(RateSelection(0.5), DropEdit()), field_run)
 
-        host = mod.planned(field_run.tables).applied_to(
-            cards, field_run.shapes, np.random.default_rng(0)
-        )
-        device = mod.applied_to(
-            batch, GameId.MTG, field_run.tables, torch.Generator().manual_seed(0)
-        )
+        dropped = mod.applied_to(cards, field_run.shapes, np.random.default_rng(0))
 
-        assert (host.pointers.ids == cards.pointers.ids).all()
-        assert host.real.mean() == pytest.approx(
-            (device.weights > 0).sum().item() / len(cards.real), abs=_TOLERANCE
-        )
+        assert (dropped.pointers.ids == cards.pointers.ids).all()
+        assert not dropped.real[~cards.real].any()
+        kept = dropped.real[cards.real].mean()
+        assert kept == pytest.approx(0.5, abs=_TOLERANCE)
 
-    def test_shuffle_permutes_each_card_like_the_device(
-        self, field_run: TreeRun
-    ) -> None:
-        cards, batch = _paired(field_run, GameId.MTG)
-        host = (
-            ShuffleChunks()
-            .planned(field_run.tables)
-            .applied_to(cards, field_run.shapes, np.random.default_rng(0))
-        )
-        device = ShuffleChunks().applied_to(
-            batch, GameId.MTG, field_run.tables, torch.Generator().manual_seed(0)
-        )
+    def test_shuffle_permutes_each_card_uniformly(self, field_run: TreeRun) -> None:
+        cards = _cards(field_run, GameId.MTG)
+        shuffle = _pointer_form(ShuffleChunks(), field_run)
+
+        shuffled = shuffle.applied_to(cards, field_run.shapes, np.random.default_rng(0))
 
         # Each card keeps its (id, weight) pairs
         owners = cards.pointers.owners()
         before = np.lexsort((cards.weights, cards.pointers.ids, owners))
-        after = np.lexsort((host.weights, host.pointers.ids, owners))
-        assert (cards.pointers.ids[before] == host.pointers.ids[after]).all()
-        assert (cards.weights[before] == host.weights[after]).all()
+        after = np.lexsort((shuffled.weights, shuffled.pointers.ids, owners))
+        assert (cards.pointers.ids[before] == shuffled.pointers.ids[after]).all()
+        assert (cards.weights[before] == shuffled.weights[after]).all()
 
-        # Five-slot cards keep their first slot's key first as often on both
+        # A five-slot card's first slot is each of its slots with chance 1/5
         fives = np.flatnonzero(_LENGTHS == 5)
-        first = cards.pointers.offsets[fives]
-        keys = field_run.shapes.chunk_key_ids
-        on_host = keys[host.pointers.ids[first]] == keys[cards.pointers.ids[first]]
-        on_device = device.key_ids[fives, 0] == batch.key_ids[fives, 0]
-        assert on_host.mean() == pytest.approx(
-            on_device.float().mean().item(), abs=0.04
-        )
+        ids = cards.pointers.ids.reshape(-1)
+        starts = cards.pointers.offsets[fives]
+        slots = ids[starts[:, None] + np.arange(5)]
+        same_as_first = (slots == slots[:, :1]).sum(axis=1) / 5
+        stays = shuffled.pointers.ids[starts] == ids[starts]
+        assert stays.mean() == pytest.approx(same_as_first.mean(), abs=0.03)
 
     def test_shuffle_is_its_own_form(self, field_run: TreeRun) -> None:
-        assert ShuffleChunks().planned(field_run.tables) == PlannedShuffle()
+        assert _pointer_form(ShuffleChunks(), field_run) == PlannedShuffle()
 
 
 class TestMask:
     def test_mask_under_a_slot_selection_is_a_slot_mask(
         self, field_run: TreeRun
     ) -> None:
-        mod = SelectedEdit(RateSelection(1.0), MaskEdit()).planned(field_run.tables)
+        mod = _pointer_form(SelectedEditSpec(RateSelection(1.0), MaskEdit()), field_run)
 
         assert isinstance(mod, PlannedMask)
 
@@ -246,30 +244,27 @@ class TestMask:
         for masked in run_wide_masked_ids(field_run.tables).values():
             assert masked[0] == NO_MASKED_CHUNK
 
-    def test_fixed_key_mask_planned_is_the_assembled_mask(
+    def test_a_fixed_key_mask_swaps_each_keys_chunk_for_its_masked_one(
         self, field_run: TreeRun
     ) -> None:
         keys = FixedKeys.of({GameId.GUNDAM: ["ap", "cost"]})
-        mod = SelectedEdit(FixedKeysSpec(keys).built(field_run.context), MaskEdit())
-        planned = mod.planned(field_run.tables)
-        assert isinstance(planned, PlannedSubtreeMask)
-        chain = PlannedChain(FIELD_DEPTH, pointer_mods=(planned,))
-        rows = np.arange(field_run.tables.chunks_of(GameId.GUNDAM).card_count)
+        mask = SelectedEditSpec(FixedKeysSpec(keys), MaskEdit())
+        assert isinstance(_pointer_form(mask, field_run), PlannedSubtreeMask)
+        masked = run_wide_masked_ids(field_run.tables)[GameId.GUNDAM]
+        key_ids = field_run.tables.run_chunk_key_ids
 
-        bay, _ = field_run.planned(GameId.GUNDAM, (chain,))
-        batch = CardAssembler(field_run.tables, 0).assemble(
-            GameId.GUNDAM, torch.from_numpy(rows), (mod,), torch.Generator()
-        )
+        base = field_run.planned_staged(GameId.GUNDAM, StagedChain())
+        bay = field_run.planned_staged(GameId.GUNDAM, mask.staged(field_run.context))
 
-        n, width = batch.weights.shape
-        ids = bay.chunk_ids[:n].long()
-        real = batch.weights > 0
-        assert torch.equal(bay.weights[:n, :width], batch.weights)
-        assert torch.equal(
-            field_run.tables.run_table[ids][:, :width].float()[real],
-            batch.vectors[real],
-        )
-        assert not bay.weights[:n, width:].any()
+        # At base depth 1 each key is one chunk: the mask swaps it in place
+        targets = {field_run.key_id(GameId.GUNDAM, key) for key in ("ap", "cost")}
+        expected = base.chunk_ids.clone()
+        for row, slot in zip(*torch.nonzero(base.weights > 0, as_tuple=True)):
+            key = int(key_ids[int(base.chunk_ids[row, slot])])
+            if key in targets:
+                expected[row, slot] = int(masked[key])
+        assert torch.equal(bay.chunk_ids, expected)
+        assert torch.equal(bay.weights, base.weights)
 
 
 class TestSubtreeMask:
@@ -280,7 +275,7 @@ class TestSubtreeMask:
     ) -> tuple[list[int], list[int]]:
         """Pika's real slots' keys and ids under the keys' mask at depth."""
         spec = FixedKeysSpec(FixedKeys.of({GameId.POKEMON: keys}))
-        mod = SelectedEdit(spec.built(run.context), MaskEdit()).planned(run.tables)
+        mod = _pointer_form(SelectedEditSpec(spec, MaskEdit()), run)
         bay, _ = run.planned(
             GameId.POKEMON, (PlannedChain(depth, pointer_mods=(mod,)),)
         )

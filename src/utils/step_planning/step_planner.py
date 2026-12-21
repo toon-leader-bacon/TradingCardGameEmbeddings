@@ -28,6 +28,18 @@ from src.utils.step_planning.step_buffers import PlannedSegment, StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
 
+class ChainTooWideError(ValueError):
+    """A chain under which a game's widest card plus its mods' added ids
+    passes W_max. chain_index: the chain's index in the planner's chains,
+    so a caller can name the chain's owner."""
+
+    def __init__(self, message: str, chain_index: int) -> None:
+        """Inputs: message, chain_index. Output: none. Side effects: none.
+        Exceptions: none."""
+        super().__init__(message)
+        self.chain_index = chain_index
+
+
 @dataclass(frozen=True)
 class PlannedChain:
     """One chain-table entry's host form (built by
@@ -77,12 +89,12 @@ class StepPlanner:
             and every depth its mods read among its card pointers), chains
             (indexed like the run's chain table), limits.
         Output: none. Side effects: none.
-        Exceptions: ValueError if a chain's base depth or a depth its
-            mods read is not one of shapes', a card of some game at a
-            chain's base depth plus the chain's most added ids for that
-            game passes W_max (the assembly width check; expansions are
-            clamped instead), or a chain names a vector mod entry below 0
-            or twice.
+        Exceptions: ChainTooWideError (a ValueError carrying chain_index)
+            if a card of some game at a chain's base depth plus the
+            chain's most added ids for that game passes W_max (expansions
+            are clamped instead); ValueError if a chain's base depth or a
+            depth its mods read is not one of shapes', or a chain names a
+            vector mod entry below 0 or twice.
         """
         for index, chain in enumerate(chains):
             _require_chain_fits(shapes, chain, limits, index)
@@ -314,7 +326,9 @@ def _require_chain_fits(
 
     Private helper - single consumer is StepPlanner.__init__.
     Inputs: shapes, chain, limits, index (for the message).
-    Output: none. Side effects: none. Exceptions: ValueError.
+    Output: none. Side effects: none.
+    Exceptions: ChainTooWideError (a ValueError) for a chain too wide;
+        ValueError otherwise.
     """
     if chain.base_depth not in shapes.card_pointers:
         raise ValueError(
@@ -333,10 +347,11 @@ def _require_chain_fits(
         widest = int(game_widths.max()) if len(game_widths) else 0
         added = sum(mod.max_added(game) for mod in chain.size_mods)
         if widest + added > limits.max_width:
-            raise ValueError(
+            raise ChainTooWideError(
                 f"a {game.value} card holds {widest} pointers at chain {index}'s "
                 f"base depth and its mods add up to {added}, past W_max "
-                f"{limits.max_width}"
+                f"{limits.max_width}",
+                index,
             )
 
 

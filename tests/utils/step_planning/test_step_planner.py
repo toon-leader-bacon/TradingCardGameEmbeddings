@@ -15,7 +15,6 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
 )
 from src.schema.game_id import GameId, game_at
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.candidates import (
     CandidateSegment,
@@ -29,7 +28,7 @@ from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
 
 _LIMITS = StepLimits.padded(32, 8)
 _SEEDS = np.random.SeedSequence(0)
@@ -61,8 +60,8 @@ def _segment(
 
 
 class TestAcceptance:
-    """The planned pointers, gathered from the run table, are today's
-    assembled canonical cards slot for slot."""
+    """The planned pointers, gathered from the run table, are the
+    canonical cards gathered straight from X, slot for slot."""
 
     @pytest.mark.parametrize(
         "kind, depth",
@@ -73,20 +72,16 @@ class TestAcceptance:
             (ChunkerKind.WHOLE_CARD, ROOT_DEPTH),
         ],
     )
-    def test_planned_cards_are_the_assembled_cards(
+    def test_planned_cards_are_the_canonical_cards(
         self, tmp_path: Path, kind: ChunkerKind, depth: FrontierDepth
     ) -> None:
         tables, _, planner = _run(tmp_path, kind, (depth,))
-        assembler = CardAssembler(tables, extra_slots=0)
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
-        generator = torch.Generator().manual_seed(0)
 
         for game, chunks in tables.games.items():
             rows = np.arange(chunks.card_count)
             fill = planner.plan(FixedCardsCursor(game, rows, 0).peek(32), _SEEDS, bay)
-            batch = assembler.assemble(
-                game, torch.from_numpy(rows), (), generator, depth=depth
-            )
+            batch = canonical_batch(tables, game, torch.from_numpy(rows), depth)
 
             n, width = batch.weights.shape
             ids = bay.chunk_ids[:n].long()

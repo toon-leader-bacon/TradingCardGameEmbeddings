@@ -40,7 +40,6 @@ from tests.dojos.resident.contrastive.contrastive_fakes import (
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.shared_suites import SharedSuites
-from src.utils.step_planning.mod_stage import ModStage
 from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
     StagedChain,
@@ -54,7 +53,7 @@ from tests.training.resident.resident_fakes import (
     chunked_model,
     run_tables,
 )
-from tests.utils.chunk_inputs.chunk_input_fakes import StageMod, two_games
+from tests.utils.chunk_inputs.chunk_input_fakes import fake_vector_mod, two_games
 
 # The fake model's embedding width (metric heads read it)
 EMBEDDING_DIM = 8
@@ -92,7 +91,12 @@ def _chains(context: DojoBuildContext, spec: _ChainSpec) -> DojoChains:
     return context.dojo_chains(spec, EMPTY_CHAIN)  # type: ignore[arg-type]
 
 
-def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
+def _mod_count(chain: StagedChain) -> int:
+    """chain's mods over its three stages."""
+    return len(chain.size_mods) + len(chain.pointer_mods) + len(chain.vector_mods)
+
+
+def _context(tmp_path: Path) -> DojoBuildContext:
     files = two_games(tmp_path)
     tables = ChunkTables.build(
         {game: f.chunk_snapshot for game, f in files.items()}, frozen_encoder(), CPU
@@ -101,7 +105,6 @@ def _context(tmp_path: Path, extra_slots: int = 1) -> DojoBuildContext:
     return DojoBuildContext(
         tables,
         snapshots,
-        extra_slots,
         RegressionLossKind.MSE,
         HOLDOUT,
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
@@ -138,14 +141,15 @@ class TestDojoChains:
     def test_no_augmentation_is_the_task_alone(self, tmp_path: Path) -> None:
         chains = _chains(_context(tmp_path), _ChainSpec())
 
-        assert chains.chain_for(GameId.MTG, Split.TRAIN).flat == ()
+        assert chains.chain_for(GameId.MTG, Split.TRAIN) == EMPTY_CHAIN
 
     def test_the_named_chain_runs_on_train_only(self, tmp_path: Path) -> None:
         chains = _chains(_context(tmp_path), _ChainSpec("borrowing"))
 
         train = chains.chain_for(GameId.MTG, Split.TRAIN)
-        assert [mod.added_slots for mod in train.flat] == [2]
-        assert chains.chain_for(GameId.MTG, Split.VALIDATION).flat == ()
+        (borrow,) = train.size_mods
+        assert borrow.max_added(GameId.MTG) == 2 and _mod_count(train) == 1
+        assert chains.chain_for(GameId.MTG, Split.VALIDATION) == EMPTY_CHAIN
 
     def test_an_unknown_chain_is_refused(self, tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="'d'.*'missing'"):
@@ -165,7 +169,7 @@ class TestDojoChains:
 
     def test_vector_mods_run_at_root_depth(self, tmp_path: Path) -> None:
         context = _context(tmp_path)
-        task = StagedChain(vector_mods=(StageMod(ModStage.VECTOR),))
+        task = StagedChain(vector_mods=(fake_vector_mod("dim"),))
 
         chains = context.dojo_chains(
             _ChainSpec(base_depth=ROOT_DEPTH), task  # type: ignore[arg-type]
@@ -180,7 +184,7 @@ class TestDojoChains:
 
         chains = context.dojo_chains(spec, task)  # type: ignore[arg-type]
 
-        assert len(chains.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
+        assert _mod_count(chains.chain_for(GameId.MTG, Split.TRAIN)) == 2
 
     def test_a_masked_field_dojo_is_refused_at_root_depth(self, tmp_path: Path) -> None:
         context = _context(tmp_path)
@@ -198,9 +202,9 @@ class TestDojoChains:
         taking = _chains(context, _ChainSpec())
         off = _chains(context, _ChainSpec(takes_shared_augmentations=False))
 
-        assert len(taking.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
-        assert taking.chain_for(GameId.MTG, Split.TEST).flat == ()
-        assert off.chain_for(GameId.MTG, Split.TRAIN).flat == ()
+        assert _mod_count(taking.chain_for(GameId.MTG, Split.TRAIN)) == 2
+        assert taking.chain_for(GameId.MTG, Split.TEST) == EMPTY_CHAIN
+        assert off.chain_for(GameId.MTG, Split.TRAIN) == EMPTY_CHAIN
 
     def test_an_expansion_skips_the_tasks_masked_keys(self, tmp_path: Path) -> None:
         context = _context(tmp_path)
@@ -212,7 +216,8 @@ class TestDojoChains:
 
         (expand,) = expansions_in(chains.chain_for(GameId.MTG, Split.TRAIN))
         rarity = context.tables.registry.id_of(GameId.MTG, "rarity")
-        assert expand.skipped == frozenset({rarity})
+        expected = context.tables.key_tree.subtree_mask({rarity})
+        assert expand.skipped.tolist() == expected.tolist()
 
     def test_two_expansions_are_refused_naming_their_sources(
         self, tmp_path: Path
@@ -230,7 +235,7 @@ class TestDojoChains:
         context = _context(tmp_path)
         task = built_staged_chain((_EXPAND,), context.mod_context, "task")
 
-        with pytest.raises(ValueError, match="'d'.*its task holds an ExpandFields"):
+        with pytest.raises(ValueError, match="'d'.*its task holds an expansion"):
             context.dojo_chains(_ChainSpec(), task)  # type: ignore[arg-type]
 
     def test_a_game_suite_runs_on_its_own_game_only(self, tmp_path: Path) -> None:
@@ -240,8 +245,8 @@ class TestDojoChains:
         chains = _chains(context, _ChainSpec(games=both))
 
         # mtg: its game suite (shuffle) and the every-card suite (borrow)
-        assert len(chains.chain_for(GameId.MTG, Split.TRAIN).flat) == 2
-        assert len(chains.chain_for(GameId.GUNDAM, Split.TRAIN).flat) == 1
+        assert _mod_count(chains.chain_for(GameId.MTG, Split.TRAIN)) == 2
+        assert _mod_count(chains.chain_for(GameId.GUNDAM, Split.TRAIN)) == 1
 
 
 class TestBuiltDojos:
@@ -269,15 +274,6 @@ class TestBuiltDojos:
         spec = _Spec(FakeDojo("a", 4, holdout=other))
         with pytest.raises(ValueError, match="holdout"):
             run_assembly._built_dojos((spec,), _context(tmp_path))  # type: ignore[arg-type]
-
-    def test_a_train_chain_beyond_the_extra_slots_is_refused(
-        self, tmp_path: Path
-    ) -> None:
-        context = _context(tmp_path, extra_slots=1)
-        dojo = FakeDojo("a", 4)
-        dojo.dojo_chains = _chains(context, _ChainSpec("borrowing"))
-        with pytest.raises(ValueError, match="add 2 chunks.*extra_slots is 1"):
-            run_assembly._built_dojos((_Spec(dojo),), context)  # type: ignore[arg-type]
 
 
 def test_a_planned_contrastive_dojo_may_expand_fields(tmp_path: Path) -> None:

@@ -128,8 +128,10 @@ protocols here (`tests/utils/test_layering.py`).
   cards_clamped)` (`slots`: real slots after stage 2) and
   `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth
   or read depths the shapes lack, under which a game's widest card at
-  the base depth plus the chain's most added ids passes `W_max`, or
-  that names a vector mod entry below 0 or twice).
+  the base depth plus the chain's most added ids passes `W_max`
+  (`ChainTooWideError`, a `ValueError` carrying the chain's index, so a
+  caller can name its owner), or that names a vector mod entry below 0
+  or twice).
   `plan(candidates, seeds, into)` keeps the longest example prefix whose cards
   fit `B_max` (at most `max_examples`; refused below `min_examples` when
   the peek held that many), takes each kept card's pointers at its
@@ -146,6 +148,7 @@ protocols here (`tests/utils/test_layering.py`).
   generator derives from `seeds`' entropy and spawn key plus (segment,
   stage), without spawning, so the same seeds plan the same step. The
   caller advances the cursor by `examples_kept`. At base depth 1 or 0, the planned pointers gathered
-  from the run table are `CardAssembler.assemble(game, rows, ())` slot
-  for slot (tested for the field, tree and whole-card chunkers).
+  from the run table are the card's `card_chunks` (or `card_roots`)
+  gathered from X slot for slot (tested for the field, tree and
+  whole-card chunkers).
 

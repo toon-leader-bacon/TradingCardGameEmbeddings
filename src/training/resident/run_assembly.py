@@ -9,8 +9,7 @@ on the host.
 3. Build the dojos against a DojoBuildContext holding the run's (empty)
    DeckTables: those not derived first, then the derived ones, with the
    rows the others cover. Each dojo's deck tables are built on its first
-   request. Refuse a dojo whose TRAIN chains need more chunk slots than
-   extra_slots.
+   request.
 4. Build the round scorers: the game embedding suite over the scored
    games (config scoring:), their sets moved to the device once, and
    the option novelty baselines of the option-pick metric dojos.
@@ -63,7 +62,7 @@ from src.training.resident.round_scoring import (
 from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
-from src.training.resident.run_chains import run_chains_of
+from src.training.resident.run_chains import RunChains, run_chains_of
 from src.training.resident.shared_suite_building import shared_suites_of
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
@@ -71,9 +70,13 @@ from src.training.whitening_check import require_whitening_fits
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
-from src.utils.step_planning.forest_shapes import forest_shapes_of
+from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.step_planning.step_limits import StepLimits
-from src.utils.step_planning.step_planner import StepPlanner
+from src.utils.step_planning.step_planner import (
+    ChainTooWideError,
+    PlannedChain,
+    StepPlanner,
+)
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 
@@ -147,8 +150,8 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         the device; reads each option-pick metric dojo's VALIDATION
         table (its novelty baseline).
     Exceptions: as open_run_tables; ValueError for key statistics that do
-        not fit the run, a built dojo another than its spec's or with a
-        TRAIN chain needing more than extra_slots, a fixed part or a
+        not fit the run, a built dojo another than its spec's, a chain
+        wider than W_max (the planner's check), a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
         not fit X; whatever a dojo's build, a label parquet or
         option_novelty_of raises.
@@ -178,7 +181,6 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     context = DojoBuildContext(
         tables=tables,
         card_snapshots=run_tables.card_snapshots,
-        extra_slots=config.run.extra_slots,
         regression_loss=config.regression_loss,
         holdout=config.plan.holdout,
         mod_context=mod_context,
@@ -398,9 +400,8 @@ def _require_built_fits(
     spec: ResidentDojoSpec, dojo: ResidentDojo[Any, Any], context: DojoBuildContext
 ) -> None:
     """Refuse a built dojo that is not its spec's (another name, another
-    holdout than the run's) or whose TRAIN chains can add more chunks to a
-    card than context.extra_slots (DojoChains.most_added_slots), since a
-    mod would then silently do less.
+    holdout than the run's). Whether its chains fit W_max is the
+    planner's check (StepPlanner, through planning_parts_of).
 
     Private helper - single caller is _built_dojos.
     Inputs: spec, dojo, context. Output: none. Side effects: none.
@@ -411,13 +412,6 @@ def _require_built_fits(
     if dojo.holdout != context.holdout:
         raise ValueError(
             f"dojo {spec.name!r} was built under another holdout than the run's"
-        )
-    added = dojo.chains().most_added_slots
-    if added > context.extra_slots:
-        raise ValueError(
-            f"dojo {spec.name!r}: its TRAIN chain can add {added} chunks to a "
-            f"card, but run.extra_slots is {context.extra_slots}; raise "
-            "extra_slots or shorten the chain"
         )
 
 
@@ -532,7 +526,7 @@ def planning_parts_of(
     Side effects: builds the forest shapes (host) and the host forms.
     Exceptions: ValueError for no dojo, a dojo whose examples can take
         more rows than B_max, or as StepPlanner (a chain too wide for
-        W_max) and planned_chains_of.
+        W_max).
 
     Example:
         >>> parts = planning_parts_of(dojos, run_tables, StepLimits.padded(1024, 40))
@@ -542,13 +536,13 @@ def planning_parts_of(
 
     # The table, its host forms, the forest at its depths
     run_chains = run_chains_of(dojos)
-    chains, vector_mods = planned_chains_of(run_chains.chains, run_tables.tables)
+    chains, vector_mods = planned_chains_of(run_chains.chains)
     shapes = forest_shapes_of(
         run_tables.chunk_snapshots, run_tables.tables, run_chains.base_depths
     )
     result = PlanningParts(
         chains=run_chains.indices,
-        planner=StepPlanner(shapes, chains, limits),
+        planner=_planner_of(shapes, chains, limits, run_chains),
         limits=limits,
         max_segments=max(len(dojo.chains().train) for dojo in dojos.values()),
         vector_mods=len(vector_mods),
@@ -556,6 +550,36 @@ def planning_parts_of(
     )
     _require_examples_fit(result, dojos)
     return result
+
+
+def _planner_of(
+    shapes: ForestShapes,
+    chains: tuple[PlannedChain, ...],
+    limits: StepLimits,
+    run_chains: RunChains,
+) -> StepPlanner:
+    """The run's StepPlanner, a chain too wide refused naming the dojos
+    and (game, split)s that run it and run.extra_slots.
+
+    Private helper - single caller is planning_parts_of.
+    Inputs: shapes, chains (run_chains' host forms, indexed alike),
+        limits, run_chains. Output: StepPlanner. Side effects: none.
+    Exceptions: ValueError as StepPlanner; a too-wide chain's names its
+        users.
+    """
+    try:
+        return StepPlanner(shapes, chains, limits)
+    except ChainTooWideError as error:
+        users = [
+            f"dojo '{name}' ({game.value} {split.value})"
+            for name, indices in run_chains.indices.items()
+            for (game, split), index in indices.items()
+            if index == error.chain_index
+        ]
+        raise ValueError(
+            f"{', '.join(users)}: {error} (W_max is the widest card plus "
+            "run.extra_slots): raise run.extra_slots or shorten the chain"
+        ) from error
 
 
 def _require_examples_fit(
