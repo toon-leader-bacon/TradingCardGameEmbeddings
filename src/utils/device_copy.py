@@ -4,7 +4,10 @@ torch.tensor(values, device=cuda) and tensor.to(cuda) are blocking
 copies: the host waits for every kernel already queued before it can
 queue the next one. In a training step that is bound by kernel launches,
 each one costs a full pipeline drain. Building on the CPU and copying with
-non_blocking=True stages pageable memory without that wait.
+non_blocking=True stages pageable memory without that wait: the copy
+reads the source into a staging buffer before to_device returns, so the
+source may be freed or written at once. Not so for pinned memory: a
+pinned source must stay unwritten until the copy has run.
 """
 
 from typing import Sequence

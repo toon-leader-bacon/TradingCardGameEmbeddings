@@ -42,6 +42,7 @@ from src.utils.step_planning.step_limits import StepLimits
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from src.utils.device_copy import to_device
 
 HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset())
 
@@ -251,7 +252,9 @@ class FakeDojo:
     def device_task(self, draft: FakeDraft) -> FakeTask:
         if self._raising and draft.split is Split.TRAIN:
             raise RuntimeError("a broken dojo")
-        return FakeTask(draft.split, torch.from_numpy(draft.rows).to(self._device))
+        return FakeTask(
+            draft.split, to_device(torch.from_numpy(draft.rows), self._device)
+        )
 
     def task_loss(self, embeddings: torch.Tensor, task: FakeTask) -> DojoLoss:
         kept = embeddings[: len(task.rows)]

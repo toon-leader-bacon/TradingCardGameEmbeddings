@@ -63,8 +63,8 @@ round loop.
   with no mods: forest shapes at the depth, one empty chain, one
   pageable bay of `embed_rows` cards as wide as the widest card there.
   `embedded(model, game, rows)` plans the rows block by block
-  (`FixedCardsCursor`), assembles each on the device
-  (`PlannedAssembler`) and embeds it, keeping each block's kept rows, in
+  (`FixedCardsCursor`), copies each into a `DeviceStep` allocated for the
+  call and assembles it on the device (`PlannedAssembler`) and embeds it, keeping each block's kept rows, in
   row order (repeats allowed); refuses no row or `embed_rows < 1`. Each
   model call sees the bay's `embed_rows` rows, padding rows included
   (absent, their own groups). How round scoring and the final check read
@@ -411,7 +411,9 @@ games, decks, labels, selection)`, None when absent), and so is
   every head,
   sizes the fixed part (`fixed_bytes_of`: X, the model with a gradient
   and two AdamW states per parameter, the frozen stages when on the
-  device, the scorers' device bytes, the activation reserve; round
+  device, the scorers' device bytes, `DEVICE_STEP_SETS` device step
+  sets (the step copies' `SIDE_COPY_SETS` and scoring's one), the
+  activation reserve; round
   scoring's `working_bytes` must fit the reserve, since scoring runs after
   a round's activations are freed: the larger of the two, never their
   sum), builds the StageManager over the
@@ -426,19 +428,25 @@ games, decks, labels, selection)`, None when absent), and so is
   max_segments, vector_mods, assembler)` (`drafters(dojos, seed)`, each
   dojo's drafter over its chain-table entries, a dojo with none refused;
   `max_segments` the most games one dojo reads),
-  `PlannedStep(fill, step, draft)`, `DojoStepPlanner(parts).planned(
-  drafter, cursor, seeds)` (peek `limits.examples_to_peek(
-  min_rows_per_example)`, plan into its own pageable bay, write the kept
-  examples' task, then advance past them, so a failure leaves the cursor
-  where it was; None once a pass ended) and `PlannedRunner(model,
-  assembler).loss_of(dojo, planned, generator)` (assembled, embedded,
-  `device_task`, `task_loss`).
+  `device_step_bytes`), `PlannedStep(fill, step, draft)`,
+  `DojoStepPlanner(parts, pinned=False).planned(drafter, cursor, seeds)`
+  (peek `limits.examples_to_peek(min_rows_per_example)`, plan into its
+  own bay, pinned when asked, write the kept examples' task, then advance
+  past them, so a failure leaves the cursor where it was; None once a
+  pass ended) and `PlannedRunner(model, assembler).loss_of(dojo, step,
+  draft, generator)` (a bay already on the device, a `DeviceStep`:
+  assembled, embedded, `device_task`, `task_loss`). Scoring
+  (`PlannedScoring`) keeps one `DeviceStep` and copies each bay into it
+  with a blocking copy on the compute stream.
 - `runway.py`: the runway seam. `StepRequest(phase_index, step, dojo,
   window)` (`place` = (phase index, step), the order requests are
   planned in), `RunwayStep(request, planned)`, `RunwayCounts(taken,
   starved, ready_plans)` (`mean_ready`), `RunwayFault` (the runway
   itself failed: stopped, its planner thread died, or asked out of
-  order) and the `Runway` protocol: `request(request)`, `take(step)`,
+  order) and the `Runway` protocol: `request(request)`, `take(step)`
+  (refused while the last taken step is unreleased), `release(step,
+  landed)` (the taken bay is the caller's until then; it is refilled
+  only once `landed`, its copy's event, is done; None: at once),
   `cancel_pending()` (drop the queue, rewind each dojo's cursor to its
   earliest dropped plan's start; returns once the planner is idle),
   `send_views(views, window)` (refused while a request is queued),
@@ -452,14 +460,18 @@ games, decks, labels, selection)`, None when absent), and so is
   index, step))` (another window than the last sent, a dojo with no
   cursor or an ended cursor refused); `position_of(request)` and
   `rewind(dojo, state)`.
-- `inline_runway.py`: `InlineRunway(parts, dojos, seed)`, the
-  synchronous runway: one request held at a time, planned on the
-  training thread when taken; every take counts as starved.
-- `threaded_runway.py`: `ThreadedRunway(parts, dojos, seed, depth)`: a
-  planner thread (a daemon, started at the first request) plans the
-  queued requests strictly in order into `depth + 1` bays (free ->
-  filling -> ready -> taken -> free; a taken bay is valid until the next
-  take, since the copy to the device is synchronous). Each outcome (the
+- `inline_runway.py`: `InlineRunway(parts, dojos, seed, pinned=False)`,
+  the synchronous runway: one request held at a time, planned on the
+  training thread when taken, after waiting out the last released copy
+  (its one bay); every take counts as starved.
+- `threaded_runway.py`: `ThreadedRunway(parts, dojos, seed, depth,
+  pinned=False)`: a planner thread (a daemon, started at the first
+  request) plans the queued requests strictly in order into `depth + 1`
+  bays (free -> filling -> ready -> taken -> in flight -> free: `release`
+  puts a bay in flight with its copy event; the planner frees it once
+  the event is done, queried without blocking, and when every bay is
+  busy waits on one in-flight event outside the lock; `cancel_pending`
+  leaves bays in flight alone; `stop` waits out their copies). Each outcome (the
   plan or its exception) is published with its bay's state under one
   lock, so its plans equal the inline runway's whatever the depth or
   timing. While its thread runs the interpreter's switch interval is
@@ -470,17 +482,38 @@ games, decks, labels, selection)`, None when absent), and so is
 - `resident_step.py`: `TrainingStep(loss_weighting, generator,
   planned).take(dojo, optimizers, max_grad_norm, ledger, step) -> int`
   (the step's kept examples, a host int), one step: the step taken from
-  the runway (`PlannedTraining(runway, runner)`; a step planned for
-  another dojo is refused) through `PlannedRunner`; then the total
+  the runway (`PlannedTraining(runway, copies, runner)`; a step planned
+  for another dojo is refused), copied by the step copies and released
+  to the runway with the copy's event (with None when no copy was made),
+  through `PlannedRunner`; then the total
   (weight x value /
   max(baseline, floor) under loss weighting, the raw value without),
   backward, gradient clipping over the encoder and the dojo's head, and
   the fused AdamW steps with `found_inf` set from the device, so a
-  non-finite step leaves every weight and optimizer state as it was. The
-  step reads no device value, but the bay is copied to the device
-  synchronously; the no-sync test is a strict expected failure until
-  pinned bays and the copy stream (`plans/step_planner.md`, step 3b).
-  `StepOptimizers(encoder | None, heads)`.
+  non-finite step leaves every weight and optimizer state as it was;
+  then (also when the step raised) the copies' `finished`. On a GPU the
+  whole step, the bay's copy and the task's included, runs with no host
+  sync (tested under `set_sync_debug_mode("error")`), and planned ahead
+  with side-stream copies it trains bitwise like the inline runway with
+  blocking copies. `StepOptimizers(encoder | None, heads)`.
+- `step_copies.py`: how a training step's bay reaches the device
+  (Strategy `StepCopies`: `copied(bay) -> CopiedStep(step, landed)`,
+  then `finished(copied)` after the step's last kernel).
+  `InlineStepCopies` (a CPU run): one `DeviceStep`, a blocking copy on
+  the compute stream, `COPY_DONE`. `SideStepCopies` (a GPU run):
+  `SIDE_COPY_SETS` (2) sets used in turn, each copy on a side stream,
+  non-blocking from a pinned bay (a pageable one refused), behind the
+  set's released event (recorded by `finished` on the compute stream),
+  recording a landed event the compute stream waits for; a set copied
+  into again before its step finished is refused, and a failure drains
+  the side stream before it is raised, so no copy outlives it. The host
+  never waits. On this machine's ROCm Windows build a side stream does
+  not run beside the compute stream (measured: a 1 GiB pinned copy adds
+  its full time to concurrent matmuls), so copies do not overlap compute
+  here; the ordering test skips where that is so. `step_copies_for(
+  limits, vector_mods, device)` and `bays_pinned_for(device)` make one
+  decision (side copies and pinned bays on a CUDA device). `CopyEvent`
+  (`done`, `wait`; safe from any thread).
 - `step_ledger.py`: `StepLedger`, a phase's per-dojo counters on the
   device: the log window's loss sums (good steps only), and the failure
   runs (per dojo and run-wide, with their round peaks) and per-dojo

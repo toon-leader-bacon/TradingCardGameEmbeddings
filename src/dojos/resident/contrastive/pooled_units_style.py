@@ -28,6 +28,7 @@ from src.dojos.resident.contrastive.positive_source import HostBlock
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.device_copy import to_device
 
 
 class UnitTask(NamedTuple):
@@ -145,7 +146,7 @@ class PooledUnitsStyle:
             >>> style.device_task(draft.order, 1024, None).members.shape
             torch.Size([256, 8])
         """
-        arranged = torch.from_numpy(order.rows).to(self._chunks.device)
+        arranged = to_device(torch.from_numpy(order.rows), self._chunks.device)
         return self._layout.units_of(arranged)
 
     def task_loss(

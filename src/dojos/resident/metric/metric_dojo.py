@@ -47,7 +47,7 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.device_copy import pinned_host_tensor
+from src.utils.device_copy import pinned_host_tensor, to_device
 
 # Rows (by bound) per block when card_rows_used expands a split's inputs
 _COVERAGE_BLOCK_ROWS = 1 << 22
@@ -187,7 +187,11 @@ class MetricDojo:
             self._on_device(draft.units),
             self._on_device(draft.unit_examples),
             self._on_device(draft.unit_roles),
-            None if swapped is None else torch.as_tensor(swapped).to(self._device),
+            (
+                None
+                if swapped is None
+                else to_device(torch.as_tensor(swapped), self._device)
+            ),
             self._on_device(self._labels.resident_rows(draft.split, draft.example_ids)),
         )
 
@@ -333,7 +337,9 @@ class MetricDojo:
         Inputs: values. Output: int64 Tensor. Side effects: one copy.
         Exceptions: none.
         """
-        return torch.as_tensor(np.asarray(values, dtype=np.int64)).to(self._device)
+        return to_device(
+            torch.as_tensor(np.asarray(values, dtype=np.int64)), self._device
+        )
 
 
 def _require_parts(

@@ -40,6 +40,7 @@ from src.dojos.resident.contrastive.positive_source import (
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.device_copy import to_device
 
 # Intruder candidates tried per block row
 INTRUDER_CANDIDATES = 4
@@ -109,8 +110,10 @@ class OddOneOutStyle:
             raise ValueError("odd one out needs an order with intruders")
         device = self._chunks.device
         return OddOneOutTask(
-            torch.from_numpy(order.intruders.places).to(device),
-            torch.from_numpy(order.intruders.valid.astype(np.float32)).to(device),
+            to_device(torch.from_numpy(order.intruders.places), device),
+            to_device(
+                torch.from_numpy(order.intruders.valid.astype(np.float32)), device
+            ),
             int(order.rows.shape[1]),
         )
 

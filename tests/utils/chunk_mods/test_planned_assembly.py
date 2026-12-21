@@ -23,6 +23,7 @@ from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_edits import DimEdit
+from src.utils.chunk_mods.device_step import DeviceStep
 from src.utils.chunk_mods.planned_assembly import (
     PlannedAssembler,
     PlannedBatch,
@@ -67,7 +68,9 @@ class TestPlannedAssembler:
         bay, table, cards = _planned_bay(run, EMPTY_CHAIN)
         rows = torch.arange(cards)
 
-        planned = PlannedAssembler(run.tables, table).assembled(bay, torch.Generator())
+        planned = PlannedAssembler(run.tables, table).assembled(
+            DeviceStep.copied_from(bay, CPU), torch.Generator()
+        )
         batch = canonical_batch(run.tables, GameId.MTG, rows, FIELD_DEPTH)
 
         width = batch.weights.shape[1]
@@ -84,7 +87,9 @@ class TestPlannedAssembler:
         bay, table, cards = _planned_bay(run, EMPTY_CHAIN)
 
         groups = (
-            PlannedAssembler(run.tables, table).assembled(bay, torch.Generator()).groups
+            PlannedAssembler(run.tables, table)
+            .assembled(DeviceStep.copied_from(bay, CPU), torch.Generator())
+            .groups
         )
 
         assert groups.group_ids.tolist() == list(range(8))
@@ -95,9 +100,11 @@ class TestPlannedAssembler:
         bay, table, _ = _planned_bay(run, StagedChain(vector_mods=(dim,)))
         plain_bay, plain_table, _ = _planned_bay(run, EMPTY_CHAIN)
 
-        dimmed = PlannedAssembler(run.tables, table).assembled(bay, torch.Generator())
+        dimmed = PlannedAssembler(run.tables, table).assembled(
+            DeviceStep.copied_from(bay, CPU), torch.Generator()
+        )
         plain = PlannedAssembler(run.tables, plain_table).assembled(
-            plain_bay, torch.Generator()
+            DeviceStep.copied_from(plain_bay, CPU), torch.Generator()
         )
 
         mask = bay.vector_selections[0]
@@ -107,7 +114,9 @@ class TestPlannedAssembler:
 
     def test_the_batch_shares_no_storage_with_the_bay(self, run: TreeRun) -> None:
         bay, table, _ = _planned_bay(run, EMPTY_CHAIN)
-        planned = PlannedAssembler(run.tables, table).assembled(bay, torch.Generator())
+        planned = PlannedAssembler(run.tables, table).assembled(
+            DeviceStep.copied_from(bay, CPU), torch.Generator()
+        )
         weights = planned.batch.weights.clone()
         copies = planned.groups.copies.clone()
 
@@ -122,13 +131,25 @@ class TestPlannedAssembler:
         table = VectorModTable((DimEdit(),))
 
         with pytest.raises(ValueError, match="vector mod entries"):
-            PlannedAssembler(run.tables, table).assembled(bay, torch.Generator())
+            PlannedAssembler(run.tables, table).assembled(
+                DeviceStep.copied_from(bay, CPU), torch.Generator()
+            )
 
     def test_padded_group_ids_follow_the_real_ones(self) -> None:
-        ids = np.array([0, 0, 1, -1, -1], dtype=np.int32)
+        ids = torch.tensor([0, 0, 1, -1, -1], dtype=torch.int32)
 
-        assert _padded_group_ids(ids).tolist() == [0, 0, 1, 2, 3]
-        assert _padded_group_ids(np.full(2, -1, np.int32)).tolist() == [0, 1]
+        padded = _padded_group_ids(ids)
+
+        assert padded.tolist() == [0, 0, 1, 2, 3]
+        assert padded.dtype == torch.int32
+        assert _padded_group_ids(torch.full((2,), -1, dtype=torch.int32)).tolist() == [
+            0,
+            1,
+        ]
+        assert _padded_group_ids(torch.tensor([2, 0], dtype=torch.int32)).tolist() == [
+            2,
+            0,
+        ]
 
 
 def _planned_cards(
@@ -147,7 +168,9 @@ def _planned_cards(
     bay = StepBuffers.allocate(limits, 1, pinned=False)
     cursor = FixedCardsCursor(game, np.array(rows), 0)
     planner.plan(cursor.peek(len(rows)), np.random.SeedSequence(0), bay)
-    return PlannedAssembler(tables, VectorModTable()).assembled(bay, torch.Generator())
+    return PlannedAssembler(tables, VectorModTable()).assembled(
+        DeviceStep.copied_from(bay, CPU), torch.Generator()
+    )
 
 
 def _model(

@@ -5,6 +5,10 @@ the Runway protocol are shared by every runway: the inline one (inline_runway.py
 which plans each step on the training thread when it is taken, and the
 threaded one (threaded_runway.py), which plans ahead on a thread of its
 own.
+
+A taken step's bay is the training thread's until it releases it with
+the bay's copy event (step_copies.py): the bay is refilled only
+once that copy is over. Every take must be released before the next.
 """
 
 from dataclasses import dataclass
@@ -12,6 +16,7 @@ from typing import Mapping, Protocol
 
 from src.dojos.resident.planned_dojo import DrafterView
 from src.training.resident.dojo_planning import PlannedStep
+from src.training.resident.step_copies import CopyEvent
 
 # Steps planned ahead of the training step, unless the run says otherwise
 DEFAULT_PLANNER_RUNWAY = 2
@@ -81,10 +86,19 @@ class Runway(Protocol):
     def take(self, step: int) -> RunwayStep:
         """The plan of the requested step step, once it is ready.
         Inputs: step (the oldest queued request's). Output: RunwayStep
-        (its bay valid until the next take). Side effects: dequeues it.
+        (its bay the caller's until release). Side effects: dequeues it.
         Exceptions: the planner's exception for that step (a fault of the
-        step alone); RunwayFault for another step or none queued, a
-        stopped runway or a dead planner."""
+        step alone; nothing to release); RunwayFault for another step or
+        none queued, a taken step not yet released, a stopped runway or a
+        dead planner."""
+        ...
+
+    def release(self, step: int, landed: CopyEvent | None) -> None:
+        """Hand back the taken step's bay: refilled once landed is done
+        (None: no copy from it can be running, so at once).
+        Inputs: step (the taken one's), landed. Output: none.
+        Side effects: the bay's state; wakes the planner.
+        Exceptions: RunwayFault if step is not the taken, unreleased one."""
         ...
 
     def cancel_pending(self) -> None:

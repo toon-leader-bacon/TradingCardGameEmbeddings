@@ -27,6 +27,7 @@ from src.training.resident.dojo_planning import (
     PlannedRunner,
     PlanningParts,
 )
+from src.utils.chunk_mods.device_step import DeviceStep
 
 # The bits of a digest a torch generator seed keeps
 _TORCH_SEED_MASK = 2**63 - 1
@@ -125,8 +126,9 @@ class PlannedScoring:
         seed: int,
     ) -> None:
         """Inputs: parts, dojos (the run's), runner, seed (the run's).
-        Output: none. Side effects: allocates one bay; builds every
-            dojo's drafter. Exceptions: as PlanningParts.drafters.
+        Output: none. Side effects: allocates one bay and its device set;
+            builds every dojo's drafter. Exceptions: as
+            PlanningParts.drafters.
 
         Example:
             >>> PlannedScoring(parts, dojos, PlannedRunner(model, parts.assembler), plan.seed)
@@ -136,6 +138,9 @@ class PlannedScoring:
             dojos, seed
         )
         self._planner = DojoStepPlanner(parts)
+        self._on_device = DeviceStep.allocate(
+            parts.limits, parts.vector_mods, parts.assembler.device
+        )
         self._runner = runner
         self._seed = seed
 
@@ -169,7 +174,12 @@ class PlannedScoring:
                 drafter, cursor, scoring_seeds(self._seed, dojo, split, step)
             )
         ) is not None:
-            loss = self._runner.loss_of(planned, stepped, draws.device)
+            # A blocking copy on the compute stream: queued behind every
+            # kernel the step before still runs on the set
+            self._on_device.copy_from(stepped.step, non_blocking=False)
+            loss = self._runner.loss_of(
+                planned, self._on_device, stepped.draft, draws.device
+            )
             yield ScoredStep(loss, stepped.fill.examples_kept)
             step += 1
 

@@ -19,13 +19,24 @@ from src.training.resident.dojo_planning import (
     PlanningParts,
 )
 from src.training.resident.inline_runway import InlineRunway
+from src.training.resident.threaded_runway import ThreadedRunway
 from src.training.resident.resident_step import (
     PlannedTraining,
     StepOptimizers,
     TrainingStep,
     clear_gradients,
 )
-from src.training.resident.runway import RunwayStep, StepRequest
+from src.training.resident.runway import Runway, RunwayStep, StepRequest
+from src.training.resident.step_copies import (
+    CopiedStep,
+    InlineStepCopies,
+    SideStepCopies,
+    StepCopies,
+    bays_pinned_for,
+    step_copies_for,
+)
+from src.utils.chunk_mods.device_step import DeviceStep
+from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.training.resident.step_ledger import StepLedger
 from tests.encoder_model.chunked.chunk_fakes import CPU
@@ -59,11 +70,13 @@ class _Steps:
         generator: torch.Generator,
     ) -> None:
         parts = planning_of(root, tables, typed(dojos), BUDGET)
-        self.runway = InlineRunway(parts, typed(dojos), 0)
+        device = tables.device
+        self.runway = InlineRunway(parts, typed(dojos), 0, bays_pinned_for(device))
         self.runway.send_views({n: d.drafter_view() for n, d in dojos.items()}, 0)
         runner = PlannedRunner(model, parts.assembler)
+        copies = step_copies_for(parts.limits, parts.vector_mods, device)
         self.step = TrainingStep(
-            weighting, generator, PlannedTraining(self.runway, runner)
+            weighting, generator, PlannedTraining(self.runway, copies, runner)
         )
         self._taken = 0
 
@@ -115,6 +128,40 @@ def test_a_good_step_trains_the_model_and_head(tmp_path: Path) -> None:
     window = setup.ledger.log_window()
     assert window.steps == {"d": 1} and window.failed == {"d": 0}
     assert all(p.grad is None for p in setup.model.parameters())
+
+
+class _CountedCopies:
+    """Satisfies StepCopies over inner, counting copies and finishes."""
+
+    def __init__(self, inner: StepCopies) -> None:
+        self._inner = inner
+        self.copies = self.finishes = 0
+
+    def copied(self, bay: StepBuffers) -> CopiedStep:
+        self.copies += 1
+        return self._inner.copied(bay)
+
+    def finished(self, copied: CopiedStep) -> None:
+        self.finishes += 1
+        self._inner.finished(copied)
+
+
+def test_a_step_that_raises_releases_its_bay_and_finishes_its_set(
+    tmp_path: Path,
+) -> None:
+    setup = _Setup(tmp_path, raising=True)
+    planned = setup.step._planned
+    counted = _CountedCopies(planned.copies)
+    object.__setattr__(planned, "copies", counted)
+
+    with pytest.raises(RuntimeError, match="a broken dojo"):
+        setup.steps.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
+
+    assert (counted.copies, counted.finishes) == (1, 1)
+    # Released: the next step is taken, not refused as unreleased
+    with pytest.raises(RuntimeError, match="a broken dojo"):
+        setup.steps.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
+    assert counted.finishes == 2
 
 
 def test_a_non_finite_step_changes_nothing_and_counts_a_failure(tmp_path: Path) -> None:
@@ -214,7 +261,11 @@ class _ReadyRunway:
     def ready(self, request: StepRequest) -> RunwayStep:
         self._runway.request(request)
         self._taken[request.step] = self._runway.take(request.step)
+        self._runway.release(request.step, None)
         return self._taken[request.step]
+
+    def release(self, step: int, landed: Any) -> None:
+        pass
 
     def request(self, request: StepRequest) -> None:
         raise AssertionError("steps are readied, never requested")
@@ -240,14 +291,19 @@ class _ReadyRunner(PlannedRunner):
     def ready(
         self, dojo: FakeDojo, planned: PlannedStep, generator: torch.Generator
     ) -> None:
-        batch = self._assembler_of.assembled(planned.step, generator)
+        on_device = DeviceStep.copied_from(planned.step, self._assembler_of.device)
+        batch = self._assembler_of.assembled(on_device, generator)
         draft = cast(FakeDraft, planned.draft)
-        self._ready[id(planned)] = (batch, dojo.device_task(draft))
+        self._ready[id(draft)] = (batch, dojo.device_task(draft))
 
     def loss_of(  # type: ignore[override]
-        self, dojo: FakeDojo, planned: PlannedStep, generator: torch.Generator
+        self,
+        dojo: FakeDojo,
+        step: DeviceStep,
+        draft: object,
+        generator: torch.Generator,
     ) -> DojoLoss:
-        batch, task = self._ready.pop(id(planned))
+        batch, task = self._ready.pop(id(draft))
         return dojo.task_loss(self._embed(batch.batch, batch.groups), task)
 
 
@@ -255,11 +311,13 @@ class _ReadyRunner(PlannedRunner):
 @pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype")
 def test_a_step_reads_no_device_value_after_its_copy(tmp_path: Path) -> None:
     run = _gpu_run(tmp_path)
-    inline = InlineRunway(run.parts, typed(run.dojos), 0)
+    inline = InlineRunway(run.parts, typed(run.dojos), 0, pinned=True)
     inline.send_views({n: d.drafter_view() for n, d in run.dojos.items()}, 0)
     runway = _ReadyRunway(inline)
     runner = _ReadyRunner(run.model, run.parts)
-    step = TrainingStep(None, run.generator, PlannedTraining(runway, runner))
+    parts = run.parts
+    copies = SideStepCopies(parts.limits, parts.vector_mods, torch.device("cuda"))
+    step = TrainingStep(None, run.generator, PlannedTraining(runway, copies, runner))
 
     def readied(dojo: FakeDojo, index: int) -> None:
         taken = runway.ready(StepRequest(0, index, dojo.name, 0))
@@ -286,12 +344,6 @@ def test_a_step_reads_no_device_value_after_its_copy(tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype")
-@pytest.mark.xfail(
-    strict=True,
-    raises=RuntimeError,
-    reason="the inline runway copies the bay to the device synchronously; pinned "
-    "bays and StepCopyStream come with step 3 (plans/step_planner.md)",
-)
 def test_steps_never_read_the_device(tmp_path: Path) -> None:
     run = _gpu_run(tmp_path)
     good, bad = run.dojos["good"], run.dojos["bad"]
@@ -309,3 +361,44 @@ def test_steps_never_read_the_device(tmp_path: Path) -> None:
         torch.cuda.set_sync_debug_mode("default")
 
     assert ledger.log_window().failed == {"good": 0, "bad": 1}
+
+
+def _trained_on_gpu(root: Path, threaded: bool) -> list[torch.Tensor]:
+    """The model's weights after four good steps on the GPU: planned
+    ahead with side-stream copies (threaded), or inline with blocking
+    copies."""
+    run = _gpu_run(root)
+    good = run.dojos["good"]
+    parts = run.parts
+    runway: Runway
+    copies: StepCopies
+    if threaded:
+        runway = ThreadedRunway(parts, typed(run.dojos), 0, 2, pinned=True)
+        copies = SideStepCopies(parts.limits, parts.vector_mods, torch.device("cuda"))
+    else:
+        runway = InlineRunway(parts, typed(run.dojos), 0)
+        copies = InlineStepCopies(parts.limits, parts.vector_mods, torch.device("cuda"))
+    runway.send_views({n: d.drafter_view() for n, d in run.dojos.items()}, 0)
+    runner = PlannedRunner(run.model, parts.assembler)
+    step = TrainingStep(None, run.generator, PlannedTraining(runway, copies, runner))
+    try:
+        # Threaded: every step requested ahead; inline: one at a time
+        ahead = 4 if threaded else 1
+        for index in range(ahead):
+            runway.request(StepRequest(0, index, good.name, 0))
+        for index in range(4):
+            if index >= ahead:
+                runway.request(StepRequest(0, index, good.name, 0))
+            step.take(good, run.optimizers, 1.0, run.ledger, index)
+    finally:
+        runway.stop()
+    assert run.ledger.log_window().failed == {"good": 0}
+    return [p.detach().cpu() for p in run.model.parameters()]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_side_copies_train_like_blocking_copies(tmp_path: Path) -> None:
+    ahead = _trained_on_gpu(tmp_path / "ahead", threaded=True)
+    inline = _trained_on_gpu(tmp_path / "inline", threaded=False)
+
+    assert all(torch.equal(a, b) for a, b in zip(ahead, inline))

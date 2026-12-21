@@ -1,39 +1,40 @@
 """PlannedAssembler: the device stage of the step planner
 (plans/step_planner.md, "From a ready plan to the device"). A planned
-bay (step_planning.StepBuffers) becomes the model's input: its arrays
-copied to the device, one gather from the run table (X[chunk_ids], key
-ids chunk_key_ids[chunk_ids]), then the run's vector mod table applied
-in table order, each edit over the whole batch under its entry's mask.
+bay already on the device (DeviceStep) becomes the model's input: one
+gather from the run table (X[chunk_ids], key ids
+chunk_key_ids[chunk_ids]), then the run's vector mod table applied in
+table order, each edit over the whole batch under its entry's mask.
 
 Every bay row is a card of the batch, padding rows included (absent,
 every weight 0), so the shape is the bay's [B_max, W_max] whatever the
 step kept; each padding row is its own group. No vector edit raises a
 weight from 0 (VectorEdit), so absent cards stay absent with no guard.
 
-The copy is synchronous and always a copy: assembled returns once the
-bay's arrays are on the device, and the batch never shares the bay's
-storage (on a CPU device too), so the caller may refill the bay at once.
-The threaded runway's copy stream (build step 3) replaces it with a
-non-blocking copy and the bay states that keep a bay from refilling
-until its copy ends.
+Assembly makes no copy from the host and reads no device value, so it
+queues behind whatever copied the set (the step copy stream's event).
+The batch's weights and groups are views of the set's arrays: the set
+is not overwritten until the step reading them is over (the copy
+stream's released events).
 """
 
 from dataclasses import dataclass
 
-import numpy as np
 import torch
 
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.vector_mods import VectorModTable
-from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.chunk_mods.device_step import DeviceStep
 
 
 @dataclass(frozen=True, eq=False)
 class PlannedBatch:
     """One planned step on the device: batch (ChunkBatch [B_max, W_max,
-    d]) and groups (CardGroups [B_max])."""
+    d]) and groups (CardGroups [B_max]). batch.weights and groups.copies
+    are views of the DeviceStep it was assembled from: valid only for
+    that step (until its StepCopies.finished); keep a copy, never the
+    view."""
 
     batch: ChunkBatch
     groups: CardGroups
@@ -55,43 +56,47 @@ class PlannedAssembler:
         self._tables = tables
         self._vector_mods = vector_mods
 
-    def assembled(self, step: StepBuffers, generator: torch.Generator) -> PlannedBatch:
-        """step's cards on the device: gathered, then every vector mod
-        table entry's edit under its mask, in table order.
+    @property
+    def device(self) -> torch.device:
+        """X's device (where a DeviceStep for this assembler lives).
+        Inputs: none. Output: torch.device. Side effects: none.
+        Exceptions: none."""
+        return self._tables.device
 
-        Inputs: step (a filled bay with this table's vector mod count),
-            generator (on the tables' device; the edits' value draws).
-        Output: PlannedBatch of step.limits.max_cards cards, sharing no
-            storage with step.
-        Side effects: synchronous host-to-device copies of the bay's
-            arrays; advances generator.
+    def assembled(self, step: DeviceStep, generator: torch.Generator) -> PlannedBatch:
+        """step's cards: gathered, then every vector mod table entry's
+        edit under its mask, in table order.
+
+        Inputs: step (a copied bay on the tables' device, with this
+            table's vector mod count), generator (on the tables' device;
+            the edits' value draws).
+        Output: PlannedBatch of step.limits.max_cards cards.
+        Side effects: device work only; advances generator.
         Exceptions: ValueError if step holds another vector mod count.
 
         Example:
-            >>> planned = assembler.assembled(bay, generator)
+            >>> planned = assembler.assembled(copied.step, generator)
             >>> embeddings = model(planned.batch, planned.groups)[: fill.cards]
         """
         # Validate inputs
         self._require_table_of(step)
 
-        # The bay's arrays on the device
-        device = self._tables.device
-        chunk_ids, weights, selections = _device_slots(step, device)
-
         # One gather: each slot's vector and key from the run table
-        ids = chunk_ids.long()
+        ids = step.chunk_ids.long()
         result = ChunkBatch(
             self._tables.run_table[ids].float(),
-            weights,
+            step.weights,
             self._tables.run_chunk_key_ids[ids],
         )
 
         # Each vector mod entry in table order, under its mask
         for entry, edit in enumerate(self._vector_mods.edits):
-            result = edit.edited_where(result, selections[entry], generator)
-        return PlannedBatch(result, _device_groups(step, device))
+            result = edit.edited_where(result, step.vector_selections[entry], generator)
+        return PlannedBatch(
+            result, CardGroups(_padded_group_ids(step.group_ids), step.copies)
+        )
 
-    def _require_table_of(self, step: StepBuffers) -> None:
+    def _require_table_of(self, step: DeviceStep) -> None:
         """Refuse a bay sized for another vector mod table.
 
         Private helper - single consumer is assembled. Inputs: step.
@@ -104,47 +109,15 @@ class PlannedAssembler:
             )
 
 
-def _device_slots(
-    step: StepBuffers, device: torch.device
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The bay's chunk ids, weights and vector mod masks on device.
-
-    Private helper - single consumer is PlannedAssembler.assembled.
-    Inputs: step, device. Output: (int32 [B, W], float32 [B, W],
-    bool [V, B, W]), each a copy. Side effects: synchronous host-to-device
-    copies. Exceptions: none.
-    """
-    return (
-        step.chunk_ids.to(device, copy=True),
-        step.weights.to(device, copy=True),
-        step.vector_selections.to(device, copy=True),
-    )
-
-
-def _device_groups(step: StepBuffers, device: torch.device) -> CardGroups:
-    """The bay's groups on device: its group ids, each padding row (-1)
-    given its own id after the last real group, and its copies.
-
-    Private helper - single consumer is PlannedAssembler.assembled.
-    Inputs: step, device. Output: CardGroups [B_max], copies.
-    Side effects: synchronous host-to-device copies. Exceptions: none.
-    """
-    group_ids = torch.from_numpy(_padded_group_ids(step.group_ids.numpy()))
-    return CardGroups(
-        group_ids.to(device, copy=True), step.copies.to(device, copy=True)
-    )
-
-
-def _padded_group_ids(group_ids: np.ndarray) -> np.ndarray:
+def _padded_group_ids(group_ids: torch.Tensor) -> torch.Tensor:
     """group_ids with every -1 replaced by a fresh id, consecutive after
-    the largest real one (vectorized).
+    the largest real one, on their device (no device read).
 
-    Private helper - single consumer is _device_groups.
+    Private helper - single consumer is PlannedAssembler.assembled.
     Inputs: group_ids (int32 [B], -1 for padding). Output: int32 [B].
-    Side effects: none. Exceptions: none.
+    Side effects: device work. Exceptions: none.
     """
-    result = group_ids.astype(np.int32, copy=True)
-    padding = result < 0
-    first_free = int(result.max(initial=-1)) + 1
-    result[padding] = first_free + np.arange(int(padding.sum()), dtype=np.int32)
-    return result
+    padding = group_ids < 0
+    first_free = group_ids.max().clamp(min=-1) + 1
+    fresh = first_free + torch.cumsum(padding, 0, dtype=torch.int32) - 1
+    return torch.where(padding, fresh, group_ids).to(torch.int32)

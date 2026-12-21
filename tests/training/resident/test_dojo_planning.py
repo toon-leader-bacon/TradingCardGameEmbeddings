@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import sys
+import threading
 
 import numpy as np
 import pytest
@@ -48,8 +49,9 @@ from src.training.resident.resident_step import (
 )
 from src.training.resident.run_assembly import RunTables, planning_parts_of
 from src.training.resident.run_chains import run_chains_of
-from src.training.resident.runway import RunwayFault, StepRequest
+from src.training.resident.runway import RunwayFault, RunwayStep, StepRequest
 from src.training.resident.scoring import PlannedScoring, ScoringDraws, SplitScorer
+from src.training.resident.step_copies import InlineStepCopies
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
@@ -197,7 +199,7 @@ class TestInlineRunway:
         runway, dojo = self._runway(fixture)
 
         runway.request(StepRequest(0, 5, dojo.name, 1))
-        taken = runway.take(5)
+        taken = _taken(runway, 5)
 
         assert taken.request.step == 5
         assert taken.planned.fill.examples_kept == BUDGET
@@ -208,7 +210,7 @@ class TestInlineRunway:
         ids = []
         for each in (runway, again):
             each.request(StepRequest(0, 5, dojo.name, 1))
-            ids.append(each.take(5).planned.draft.example_ids.tolist())
+            ids.append(_taken(each, 5).planned.draft.example_ids.tolist())
 
         assert ids[0] == ids[1]
 
@@ -217,20 +219,46 @@ class TestInlineRunway:
 
         runway.request(StepRequest(0, 5, dojo.name, 1))
         with pytest.raises(RunwayFault, match="step 6 is taken but 5"):
-            runway.take(6)
+            _taken(runway, 6)
         runway.request(StepRequest(0, 6, dojo.name, 2))
         with pytest.raises(ValueError, match="window 2"):
-            runway.take(6)
+            _taken(runway, 6)
 
     def test_a_place_before_the_last_taken_is_refused(
         self, fixture: MetricFixture
     ) -> None:
         runway, dojo = self._runway(fixture)
         runway.request(StepRequest(1, 3, dojo.name, 1))
-        runway.take(3)
+        _taken(runway, 3)
 
         with pytest.raises(RunwayFault, match="requested after"):
             runway.request(StepRequest(0, 9, dojo.name, 1))
+
+    def test_a_take_waits_out_the_last_copy(self, fixture: MetricFixture) -> None:
+        runway, dojo = self._runway(fixture)
+        held = _HeldCopy()
+        held.land()
+        runway.request(StepRequest(0, 0, dojo.name, 1))
+        runway.take(0)
+        runway.release(0, held)
+
+        runway.request(StepRequest(0, 1, dojo.name, 1))
+        _taken(runway, 1)
+
+        assert held.waited.is_set()
+
+    def test_a_take_before_the_last_release_is_refused(
+        self, fixture: MetricFixture
+    ) -> None:
+        runway, dojo = self._runway(fixture)
+        runway.request(StepRequest(0, 0, dojo.name, 1))
+        runway.take(0)
+        runway.request(StepRequest(0, 1, dojo.name, 1))
+
+        with pytest.raises(RunwayFault, match="not released"):
+            runway.take(1)
+        with pytest.raises(RunwayFault, match="released but 0"):
+            runway.release(1, None)
 
     def test_views_wait_for_the_requested_step(self, fixture: MetricFixture) -> None:
         runway, dojo = self._runway(fixture)
@@ -247,7 +275,19 @@ class TestInlineRunway:
 
         runway.request(StepRequest(0, 0, dojo.name, 2))
         with pytest.raises(ValueError, match="no TRAIN cursor"):
-            runway.take(0)
+            _taken(runway, 0)
+
+
+def _taken(runway: Any, step: int) -> RunwayStep:
+    """step taken, its bay released at once (no copy made)."""
+    result: RunwayStep = runway.take(step)
+    runway.release(step, None)
+    return result
+
+
+def _inline_copies(parts: PlanningParts) -> InlineStepCopies:
+    """Synchronous step copies on parts' device."""
+    return InlineStepCopies(parts.limits, parts.vector_mods, parts.assembler.device)
 
 
 def _planned_ids(runway: Any, requests: list[StepRequest]) -> list[list[int]]:
@@ -255,7 +295,7 @@ def _planned_ids(runway: Any, requests: list[StepRequest]) -> list[list[int]]:
     result = []
     for request in requests:
         runway.request(request)
-        result.append(runway.take(request.step).planned.draft.example_ids.tolist())
+        result.append(_taken(runway, request.step).planned.draft.example_ids.tolist())
     return result
 
 
@@ -268,6 +308,25 @@ def _wait_ready(runway: ThreadedRunway, plans: int) -> None:
 
 class _PlannerBroke(BaseException):
     """A failure outside any plan (not an Exception)."""
+
+
+class _HeldCopy:
+    """Satisfies CopyEvent: a copy the test lands by hand; waited is set
+    once a thread waits on it."""
+
+    def __init__(self) -> None:
+        self._landed = threading.Event()
+        self.waited = threading.Event()
+
+    def land(self) -> None:
+        self._landed.set()
+
+    def done(self) -> bool:
+        return self._landed.is_set()
+
+    def wait(self) -> None:
+        self.waited.set()
+        assert self._landed.wait(10)
 
 
 class TestThreadedRunway:
@@ -290,7 +349,7 @@ class TestThreadedRunway:
             for request in requests:
                 threaded.request(request)
             ahead = [
-                threaded.take(r.step).planned.draft.example_ids.tolist()
+                _taken(threaded, r.step).planned.draft.example_ids.tolist()
                 for r in requests
             ]
         finally:
@@ -305,7 +364,7 @@ class TestThreadedRunway:
             for step in range(3):
                 threaded.request(StepRequest(0, step, dojo.name, 1))
             for step in range(3):
-                threaded.take(step)
+                _taken(threaded, step)
             counts = threaded.read_counts()
         finally:
             threaded.stop()
@@ -324,7 +383,7 @@ class TestThreadedRunway:
             with pytest.raises(RunwayFault, match=r"\(1, 0\)"):
                 threaded.request(StepRequest(1, 0, dojo.name, 1))
             with pytest.raises(RunwayFault, match="step 0 is taken but 5"):
-                threaded.take(0)
+                _taken(threaded, 0)
         finally:
             threaded.stop()
 
@@ -336,8 +395,8 @@ class TestThreadedRunway:
             threaded.request(StepRequest(0, 0, dojo.name, 2))
             threaded.request(StepRequest(0, 1, dojo.name, 1))
             with pytest.raises(ValueError, match="window 2"):
-                threaded.take(0)
-            after = threaded.take(1).planned.draft.example_ids.tolist()
+                _taken(threaded, 0)
+            after = _taken(threaded, 1).planned.draft.example_ids.tolist()
         finally:
             threaded.stop()
 
@@ -352,11 +411,11 @@ class TestThreadedRunway:
             # Step 0 taken, steps 1-3 planned ahead, then dropped
             for request in requests:
                 threaded.request(request)
-            taken = [threaded.take(0).planned.draft.example_ids.tolist()]
+            taken = [_taken(threaded, 0).planned.draft.example_ids.tolist()]
             _wait_ready(threaded, 2)
             threaded.cancel_pending()
             with pytest.raises(RunwayFault, match="none is requested"):
-                threaded.take(1)
+                _taken(threaded, 1)
             taken += _planned_ids(threaded, requests[1:])
         finally:
             threaded.stop()
@@ -409,7 +468,7 @@ class TestThreadedRunway:
             threaded.request(StepRequest(0, 0, dojo.name, 2))
             threaded.cancel_pending()
             threaded.request(StepRequest(0, 0, dojo.name, 1))
-            kept = threaded.take(0).planned.fill.examples_kept
+            kept = _taken(threaded, 0).planned.fill.examples_kept
         finally:
             threaded.stop()
 
@@ -441,7 +500,7 @@ class TestThreadedRunway:
         with pytest.raises(RunwayFault, match="stopped"):
             threaded.request(StepRequest(0, 1, dojo.name, 1))
         with pytest.raises(RunwayFault, match="stopped"):
-            threaded.take(0)
+            _taken(threaded, 0)
 
     def test_a_dead_planner_halts_the_runway(
         self, fixture: MetricFixture, monkeypatch: pytest.MonkeyPatch
@@ -455,12 +514,80 @@ class TestThreadedRunway:
         try:
             threaded.request(StepRequest(0, 0, dojo.name, 1))
             with pytest.raises(RunwayFault, match="planner thread failed") as raised:
-                threaded.take(0)
+                _taken(threaded, 0)
             threaded.cancel_pending()
         finally:
             threaded.stop()
 
         assert isinstance(raised.value.__cause__, _PlannerBroke)
+
+    def test_a_bay_in_flight_is_refilled_once_its_copy_lands(
+        self, fixture: MetricFixture
+    ) -> None:
+        threaded, _, dojo = self._runways(fixture, depth=1)
+        held = _HeldCopy()
+        try:
+            for step in (0, 1):
+                threaded.request(StepRequest(0, step, dojo.name, 1))
+            _wait_ready(threaded, 2)
+            threaded.take(0)
+            threaded.release(0, held)
+
+            # Both bays busy (one ready, one in flight): the planner waits
+            threaded.request(StepRequest(0, 2, dojo.name, 1))
+            assert held.waited.wait(10)
+            with threaded._lock:
+                assert threaded._queue[-1].outcome is None
+
+            held.land()
+            _wait_ready(threaded, 2)
+        finally:
+            threaded.stop()
+
+    def test_a_take_before_the_last_release_is_refused(
+        self, fixture: MetricFixture
+    ) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            for step in (0, 1):
+                threaded.request(StepRequest(0, step, dojo.name, 1))
+            threaded.take(0)
+
+            with pytest.raises(RunwayFault, match="not released"):
+                threaded.take(1)
+            threaded.release(0, None)
+            assert _taken(threaded, 1).request.step == 1
+        finally:
+            threaded.stop()
+
+    def test_a_release_of_another_step_is_refused(self, fixture: MetricFixture) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            threaded.request(StepRequest(0, 0, dojo.name, 1))
+            threaded.take(0)
+
+            with pytest.raises(RunwayFault, match="released but 0"):
+                threaded.release(1, None)
+        finally:
+            threaded.release(0, None)
+            threaded.stop()
+
+    def test_stop_waits_out_copies_in_flight(self, fixture: MetricFixture) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        held = _HeldCopy()
+        threaded.request(StepRequest(0, 0, dojo.name, 1))
+        threaded.take(0)
+        threaded.release(0, held)
+
+        stopping = threading.Thread(target=threaded.stop)
+        stopping.start()
+        assert held.waited.wait(10)
+        assert stopping.is_alive()
+        held.land()
+        stopping.join(10)
+
+        assert not stopping.is_alive()
+        assert all(bay.state.name == "FREE" for bay in threaded._bays)
 
     def test_depth_below_one_is_refused(self, fixture: MetricFixture) -> None:
         dojo = card_dojo(fixture)
@@ -488,7 +615,7 @@ class TestPlannedTraining:
         step = TrainingStep(
             None,
             torch.Generator().manual_seed(0),
-            PlannedTraining(runway, run.planned_runner),
+            PlannedTraining(runway, _inline_copies(run.parts), run.planned_runner),
         )
         ledger = StepLedger((dojo.name,), FaultPolicy(), CPU)
 
@@ -511,7 +638,7 @@ class TestPlannedTraining:
         run = _Run(fixture, _named(dojo))
         runway = InlineRunway(run.parts, run.dojos, 0)
         runway.send_views({dojo.name: dojo.drafter_view()}, 0)
-        planned = PlannedTraining(runway, run.planned_runner)
+        planned = PlannedTraining(runway, _inline_copies(run.parts), run.planned_runner)
         step = TrainingStep(None, torch.Generator().manual_seed(0), planned)
         model_before = [p.detach().clone() for p in run.model.parameters()]
         optimizer = torch.optim.AdamW(run.model.parameters(), lr=1e-2, fused=True)
@@ -537,7 +664,7 @@ class TestPlannedTraining:
         run = _Run(fixture, {cards.name: cards, decks.name: decks})
         runway = InlineRunway(run.parts, run.dojos, 0)
         runway.send_views({d.name: d.drafter_view() for d in (cards, decks)}, 0)
-        planned = PlannedTraining(runway, run.planned_runner)
+        planned = PlannedTraining(runway, _inline_copies(run.parts), run.planned_runner)
         step = TrainingStep(None, torch.Generator().manual_seed(0), planned)
         heads = HeadOptimizers()
         ledger = StepLedger((cards.name,), FaultPolicy(), CPU)
@@ -545,6 +672,10 @@ class TestPlannedTraining:
 
         with pytest.raises(ValueError, match="planned for 'deck_value.mtg'"):
             step.take(cards, StepOptimizers(None, heads), 1.0, ledger, 0)
+
+        # Its bay was released all the same
+        runway.request(StepRequest(0, 1, cards.name, 0))
+        assert _taken(runway, 1).request.dojo == cards.name
 
 
 class TestPlannedScoring:

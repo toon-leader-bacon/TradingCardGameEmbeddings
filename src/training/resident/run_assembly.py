@@ -51,6 +51,7 @@ from src.data_refinement.deck_box.deck_box_catalog import MAIN_BOX, deck_box_pat
 from src.training.resident.checkpoint_selection import DietLossSelection
 from src.training.resident.game_scoring import GameDecks, scoring_set_of
 from src.training.resident.dojo_planning import PlanningParts
+from src.training.resident.step_copies import SIDE_COPY_SETS
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.novelty_scoring import option_novelty_scorer_of
 from src.training.resident.canonical_reading import CanonicalCardReader
@@ -78,6 +79,10 @@ from src.utils.step_planning.step_planner import (
     StepPlanner,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+
+# Device step sets a run keeps for life: the step copies' (at most
+# SideStepCopies'; InlineStepCopies keeps one) and scoring's one
+DEVICE_STEP_SETS = SIDE_COPY_SETS + 1
 
 
 class RunTables(NamedTuple):
@@ -295,21 +300,24 @@ def fixed_bytes_of(
     encoder: FrozenChunkEncoder,
     activation_reserve: int,
     scoring_bytes: int = 0,
+    step_bytes: int = 0,
 ) -> int:
     """The always-resident bytes: X's tensors, the model's parameters and
     buffers, a gradient and two AdamW state tensors per trainable
     parameter, the frozen stages on the device, the round scorers' sets,
-    and the activation reserve. From shapes, never measured.
+    the planned steps' device sets, and the activation reserve. From
+    shapes, never measured.
 
     Inputs: tables, model, encoder, activation_reserve (bytes >= 0),
-        scoring_bytes (RoundScoring.device_bytes; 0 without scoring).
+        scoring_bytes (RoundScoring.device_bytes; 0 without scoring),
+        step_bytes (the device step sets'; DEVICE_STEP_SETS of them).
     Output: int. Side effects: none. Exceptions: none.
 
     Example:
         >>> fixed_bytes_of(tables, model, encoder, 2 * 2**30)
     """
     # X, then the model with a gradient and two AdamW states per parameter
-    total = activation_reserve + scoring_bytes
+    total = activation_reserve + scoring_bytes + step_bytes
     for chunks in tables.games.values():
         total += sum(_tensor_bytes(tensor) for tensor in chunks.device_parts.values())
     total += sum(_tensor_bytes(buffer) for buffer in model.buffers())
@@ -469,14 +477,21 @@ def _trainer_parts(
         scoring, model.output_dim, config.run.activation_reserve_bytes
     )
 
-    # The StageManager, every phase's window checked now rather than mid-run
+    # The planner parts, then the StageManager, every phase's window
+    # checked now rather than mid-run
     tables = run_tables.tables
+    planning = planning_parts_of(
+        dojos,
+        run_tables,
+        StepLimits.of_tables(config.run.step_budget, tables, config.run.extra_slots),
+    )
     fixed = fixed_bytes_of(
         tables,
         model,
         run_tables.encoder,
         config.run.activation_reserve_bytes,
         scoring.device_bytes,
+        DEVICE_STEP_SETS * planning.device_step_bytes,
     )
     stage = StageManager(
         config.run.vram_budget_bytes,
@@ -501,13 +516,7 @@ def _trainer_parts(
         selection=(
             DietLossSelection() if config.scoring is None else config.scoring.selection
         ),
-        planning=planning_parts_of(
-            dojos,
-            run_tables,
-            StepLimits.of_tables(
-                config.run.step_budget, tables, config.run.extra_slots
-            ),
-        ),
+        planning=planning,
     )
 
 

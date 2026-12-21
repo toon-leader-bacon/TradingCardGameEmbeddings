@@ -4,14 +4,15 @@ requested step, strictly in request order, into one of depth + 1 bays
 (depth plans ready ahead, plus the taken one), while the training thread
 trains the steps before it.
 
-Bays move free -> filling -> ready -> taken -> free: the planner thread
-fills a free bay with the oldest unplanned request and publishes the
-outcome (the plan, or the planner's exception) with the bay's READY
-state in one locked block; take hands the plan to the training thread,
-and the bay taken before goes free (a taken bay is valid until the next
-take, as the inline runway's one bay). The copy to the device is
-synchronous (PlannedAssembler), so a taken bay is never read past its
-step.
+Bays move free -> filling -> ready -> taken -> in flight -> free: the
+planner thread fills a free bay with the oldest unplanned request and
+publishes the outcome (the plan, or the planner's exception) with the
+bay's READY state in one locked block; take hands the plan to the
+training thread; release puts the bay in flight with its copy event
+(step_copies.py). The planner takes an in-flight bay as free once
+its event is done (queried, non-blocking); when every bay is busy and
+one is in flight, it waits on that event outside the lock. Pinned bays
+(on a GPU) make the copy non-blocking.
 
 Plans equal the inline runway's: each step is planned from its dojo's
 cursor where the steps before it left it, under its own seeds
@@ -46,6 +47,7 @@ from src.training.resident.runway import (
     RunwayStep,
     StepRequest,
 )
+from src.training.resident.step_copies import CopyEvent
 from src.training.resident.training_cursors import TrainingCursors
 from src.utils.step_planning.example_cursors import CursorState
 
@@ -64,15 +66,18 @@ class _BayState(enum.Enum):
     FILLING = enum.auto()
     READY = enum.auto()
     TAKEN = enum.auto()
+    IN_FLIGHT = enum.auto()
 
 
 @dataclass(eq=False)
 class _Bay:
-    """One bay: planner (the DojoStepPlanner owning its StepBuffers) and
-    state. Mutated under the runway's lock only."""
+    """One bay: planner (the DojoStepPlanner owning its StepBuffers),
+    state, landed (its copy's event while IN_FLIGHT, else None). Mutated
+    under the runway's lock only."""
 
     planner: DojoStepPlanner
     state: _BayState = _BayState.FREE
+    landed: CopyEvent | None = None
 
 
 @dataclass(frozen=True, eq=False)
@@ -116,9 +121,11 @@ class ThreadedRunway:
         dojos: Mapping[str, PlannedDojo[Any, Any]],
         seed: int,
         depth: int,
+        pinned: bool = False,
     ) -> None:
         """Inputs: parts, dojos (the run's), seed (the run's), depth (>= 1:
-            the plans that may be ready ahead of the taken step).
+            the plans that may be ready ahead of the taken step), pinned
+            (page-locked bays, for non-blocking copies; needs a GPU).
         Output: none. Side effects: builds every dojo's drafter; allocates
             depth + 1 bays. The thread starts at the first request.
         Exceptions: ValueError for depth < 1; as TrainingCursors.
@@ -129,7 +136,7 @@ class ThreadedRunway:
         if depth < 1:
             raise ValueError(f"a threaded runway's depth is >= 1, not {depth}")
         self._cursors = TrainingCursors(parts, dojos, seed)
-        self._bays = [_Bay(DojoStepPlanner(parts)) for _ in range(depth + 1)]
+        self._bays = [_Bay(DojoStepPlanner(parts, pinned)) for _ in range(depth + 1)]
         self._queue: deque[_QueuedStep] = deque()
         self._lock = threading.Condition()
         self._taken: _Bay | None = None
@@ -161,18 +168,17 @@ class ThreadedRunway:
             self._lock.notify_all()
 
     def take(self, step: int) -> RunwayStep:
-        """See Runway: waits for the oldest queued step's plan; the bay
-        taken before goes free.
+        """See Runway: waits for the oldest queued step's plan.
 
         Example:
             >>> runway.take(17).planned.fill.examples_kept
             1024
         """
         with self._lock:
-            # Validate inputs; the previous step is over
+            # Validate inputs; the previous step was released
             self._require_running()
+            self._require_released()
             queued = self._oldest_for(step)
-            self._free_taken()
 
             # Wait for its plan (counted as starved when not ready yet)
             self._counts.record_take(queued.outcome is not None, self._ready_count())
@@ -186,8 +192,24 @@ class ThreadedRunway:
                 # A failed plan's bay is free now: wake the planner
                 self._lock.notify_all()
 
+    def release(self, step: int, landed: CopyEvent | None) -> None:
+        """See Runway: the bay goes IN_FLIGHT with landed (FREE for None).
+
+        Example:
+            >>> runway.release(17, copied.landed)
+        """
+        with self._lock:
+            # Validate inputs
+            bay = self._taken_bay_of(step)
+
+            # In flight until its copy is over; wake the planner
+            bay.state = _BayState.FREE if landed is None else _BayState.IN_FLIGHT
+            bay.landed = landed
+            self._taken = None
+            self._lock.notify_all()
+
     def cancel_pending(self) -> None:
-        """See Runway.
+        """See Runway: bays in flight stay in flight.
 
         Example:
             >>> runway.cancel_pending()
@@ -233,7 +255,8 @@ class ThreadedRunway:
             return self._counts.read()
 
     def stop(self) -> None:
-        """See Runway: the thread finishes a plan in progress, then ends.
+        """See Runway: the thread finishes a plan in progress, then ends;
+        every copy in flight is waited out.
 
         Example:
             >>> runway.stop()
@@ -246,12 +269,14 @@ class ThreadedRunway:
             thread = self._thread
         if thread is not None:
             thread.join()
+        self._wait_in_flight()
 
         # Every bay free; the switch interval as it was
         with self._lock:
             self._thread = None
             for bay in self._bays:
                 bay.state = _BayState.FREE
+                bay.landed = None
             self._taken = None
         self._restore_switch_interval()
 
@@ -271,6 +296,10 @@ class ThreadedRunway:
                 work = self._next_work()
                 if work is None:
                     return
+                if not isinstance(work, tuple):
+                    # Every bay busy: wait out the copy of one in flight
+                    work.wait()
+                    continue
                 queued, bay = work
                 outcome = self._outcome_of(queued.request, bay)
                 with self._lock:
@@ -282,12 +311,14 @@ class ThreadedRunway:
                 self._failure = failure
                 self._lock.notify_all()
 
-    def _next_work(self) -> tuple[_QueuedStep, _Bay] | None:
+    def _next_work(self) -> tuple[_QueuedStep, _Bay] | CopyEvent | None:
         """Wait for an unplanned queued step and a free bay (not while
-        cancelling); the bay becomes FILLING for it. None once stopping.
+        cancelling); the bay becomes FILLING for it. With a step waiting
+        and no bay free but one in flight, that bay's copy event instead
+        (the caller waits on it outside the lock). None once stopping.
 
         Private helper - single consumer is _plan_requests.
-        Inputs: none. Output: (queued step, bay) or None.
+        Inputs: none. Output: (queued step, bay), CopyEvent or None.
         Side effects: waits on the lock; the bay's state, the step's bay.
         Exceptions: none.
         """
@@ -301,6 +332,13 @@ class ThreadedRunway:
                     bay.state = _BayState.FILLING
                     queued.bay = bay
                     return queued, bay
+                in_flight = self._in_flight_copy()
+                if (
+                    not self._cancelling
+                    and queued is not None
+                    and in_flight is not None
+                ):
+                    return in_flight
                 self._lock.wait()
 
     def _outcome_of(self, request: StepRequest, bay: _Bay) -> _PlanOutcome:
@@ -389,13 +427,59 @@ class ThreadedRunway:
         self._taken = bay
         return RunwayStep(queued.request, outcome.planned)
 
-    def _free_taken(self) -> None:
-        """The bay taken last, if any, goes FREE. Private helper - single
-        consumer is take. Inputs: none. Output: none.
-        Side effects: its state; _taken. Exceptions: none."""
+    def _require_released(self) -> None:
+        """Refuse a take while the last taken step is unreleased.
+
+        Private helper - single consumer is take. Inputs: none.
+        Output: none. Side effects: none. Exceptions: RunwayFault.
+        """
         if self._taken is not None:
-            self._taken.state = _BayState.FREE
-            self._taken = None
+            raise RunwayFault(
+                f"step {self._last_taken} (phase, step) is taken and not released"
+            )
+
+    def _taken_bay_of(self, step: int) -> _Bay:
+        """The bay of the taken, unreleased step, which must be step.
+
+        Private helper - single consumer is release. Inputs: step.
+        Output: _Bay (TAKEN). Side effects: none.
+        Exceptions: RunwayFault for no such step.
+        """
+        taken, last = self._taken, self._last_taken
+        if taken is None or last is None or last[1] != step:
+            held = None if taken is None or last is None else last[1]
+            raise RunwayFault(f"step {step} is released but {held} is the taken one")
+        return taken
+
+    def _in_flight_copy(self) -> CopyEvent | None:
+        """The copy event of a bay IN_FLIGHT, if any (any one: each is
+        waited out in turn). Private helper - single consumer is _next_work.
+        Inputs: none. Output: CopyEvent or None. Side effects: none.
+        Exceptions: none."""
+        return next(iter(self._in_flight_events()), None)
+
+    def _in_flight_events(self) -> list[CopyEvent]:
+        """Every IN_FLIGHT bay's copy event (release sets the two
+        together). Private helper - consumers are _in_flight_copy and
+        _wait_in_flight. Inputs: none. Output: list. Side effects: none.
+        Exceptions: none."""
+        return [
+            bay.landed
+            for bay in self._bays
+            if bay.state is _BayState.IN_FLIGHT and bay.landed is not None
+        ]
+
+    def _wait_in_flight(self) -> None:
+        """Wait out every IN_FLIGHT bay's copy (outside the lock: the
+        planner thread has ended).
+
+        Private helper - single consumer is stop. Inputs: none.
+        Output: none. Side effects: waits. Exceptions: none.
+        """
+        with self._lock:
+            landed = self._in_flight_events()
+        for event in landed:
+            event.wait()
 
     def _rewind_cursors(self, dropped: list[_QueuedStep]) -> None:
         """Each dropped dojo's cursor back to its earliest dropped plan's
@@ -432,9 +516,17 @@ class ThreadedRunway:
         return next((queued for queued in self._queue if queued.bay is None), None)
 
     def _free_bay(self) -> _Bay | None:
-        """A FREE bay, if any. Private helper - single consumer is
-        _next_work. Inputs: none. Output: _Bay or None.
-        Side effects: none. Exceptions: none."""
+        """A FREE bay, if any; an IN_FLIGHT one whose copy is done becomes
+        FREE first. Private helper - single consumer is _next_work.
+        Inputs: none. Output: _Bay or None.
+        Side effects: in-flight bays' states.
+        Exceptions: RuntimeError from a copy event (a device error)."""
+        for bay in self._bays:
+            if bay.state is _BayState.IN_FLIGHT and (
+                bay.landed is None or bay.landed.done()
+            ):
+                bay.state = _BayState.FREE
+                bay.landed = None
         return next((bay for bay in self._bays if bay.state is _BayState.FREE), None)
 
     def _filling(self) -> bool:

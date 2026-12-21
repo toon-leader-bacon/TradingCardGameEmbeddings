@@ -39,6 +39,7 @@ from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import TaskT
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.device_copy import to_device
 
 
 class ShapeIds(NamedTuple):
@@ -214,10 +215,10 @@ def _device_draw(
     Output: _DeviceBlock. Side effects: host-to-device copies.
     Exceptions: none.
     """
-    rows = torch.from_numpy(order.rows).to(device)
+    rows = to_device(torch.from_numpy(order.rows), device)
     weights = None
     if order.weights is not None:
-        weights = torch.from_numpy(order.weights).to(device)
+        weights = to_device(torch.from_numpy(order.weights), device)
     gathered = None if targets is None else targets[rows]
     return _DeviceBlock(rows, weights, gathered)
 

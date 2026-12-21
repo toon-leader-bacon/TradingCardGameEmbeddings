@@ -66,6 +66,7 @@ from src.training.resident._phase_checkpoints import (
 from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.inline_runway import InlineRunway
+from src.training.resident.step_copies import bays_pinned_for, step_copies_for
 from src.training.resident.runway import (
     DEFAULT_PLANNER_RUNWAY,
     Runway,
@@ -243,8 +244,13 @@ class ResidentTrainer:
         generator = _training_generator(plan.seed, self._device)
         # One runway for training, scoring's own bay
         planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
-        self._runway = _runway_of(parts, settings.planner_runway, plan.seed)
-        training = PlannedTraining(self._runway, planned_runner)
+        self._runway = _runway_of(
+            parts, settings.planner_runway, plan.seed, self._device
+        )
+        copies = step_copies_for(
+            parts.planning.limits, parts.planning.vector_mods, self._device
+        )
+        training = PlannedTraining(self._runway, copies, planned_runner)
         scoring = PlannedScoring(parts.planning, parts.dojos, planned_runner, plan.seed)
         self._window_number = -1
         self._step = TrainingStep(plan.loss_weighting, generator, training)
@@ -1033,18 +1039,22 @@ def _require_trainable_heads(plan: TrainingPlan, parts: TrainerParts) -> None:
             )
 
 
-def _runway_of(parts: TrainerParts, planner_runway: int, seed: int) -> Runway:
+def _runway_of(
+    parts: TrainerParts, planner_runway: int, seed: int, device: torch.device
+) -> Runway:
     """The run's runway: inline at planner_runway 0, else threaded with
-    that depth.
+    that depth; its bays pinned on a GPU (non-blocking copies).
 
     Private helper - single caller is ResidentTrainer.__init__.
-    Inputs: parts, planner_runway (>= 0), seed (the plan's).
-    Output: Runway. Side effects: builds the dojos' drafters and bays.
+    Inputs: parts, planner_runway (>= 0), seed (the plan's), device (the
+        model's). Output: Runway.
+    Side effects: builds the dojos' drafters and bays.
     Exceptions: as InlineRunway and ThreadedRunway.
     """
+    pinned = bays_pinned_for(device)
     if planner_runway == 0:
-        return InlineRunway(parts.planning, parts.dojos, seed)
-    return ThreadedRunway(parts.planning, parts.dojos, seed, planner_runway)
+        return InlineRunway(parts.planning, parts.dojos, seed, pinned)
+    return ThreadedRunway(parts.planning, parts.dojos, seed, planner_runway, pinned)
 
 
 def _training_generator(seed: int, device: torch.device) -> torch.Generator:

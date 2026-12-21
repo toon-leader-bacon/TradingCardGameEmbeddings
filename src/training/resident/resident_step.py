@@ -1,13 +1,14 @@
-"""One resident training step. From the model on it reads no device
-value (a non-finite step is decided on the device); the inline runway
-still copies the bay to the device synchronously (pinned bays and the
-copy stream come with plans/step_planner.md build step 3).
+"""One resident training step. It reads no device value (a non-finite
+step is decided on the device); on a GPU the bay's copy is non-blocking
+too (step_copies.py).
 
 Every dojo's step (planned_dojo.py) is planned by the runway and run
-through PlannedRunner: the bay -> model -> the dojo's task loss -> the
-weighted total -> backward -> clip -> optimizers stepped with found_inf
-(a non-finite step leaves every weight unchanged, decided on the
-device) -> the step's ledger counts.
+through PlannedRunner: the bay taken -> copied to a device set (the bay
+released to the runway with the copy's event) -> model -> the dojo's
+task loss -> the weighted total -> backward -> clip -> optimizers
+stepped with found_inf (a non-finite step leaves every weight
+unchanged, decided on the device) -> the step's ledger counts -> the
+set finished (also when the step raised).
 """
 
 from dataclasses import dataclass
@@ -20,7 +21,8 @@ from src.dojos.resident.resident_dojo import ResidentDojo
 from src.training.loss_weighting import LossWeighting, baseline_floor_of
 from src.training.resident.dojo_planning import PlannedRunner
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.runway import Runway
+from src.training.resident.runway import Runway, RunwayStep
+from src.training.resident.step_copies import CopiedStep, CopyEvent, StepCopies
 from src.training.resident.step_ledger import StepLedger
 
 
@@ -36,19 +38,12 @@ class StepOptimizers:
 
 @dataclass(frozen=True, eq=False)
 class PlannedTraining:
-    """How dojos train: runway (plans their requested steps), runner (runs
-    a planned step)."""
+    """How dojos train: runway (plans their requested steps), copies (takes
+    a planned step's bay to the device), runner (runs it)."""
 
     runway: Runway
+    copies: StepCopies
     runner: PlannedRunner
-
-
-class StepLoss(NamedTuple):
-    """A step's dojo loss and the examples it holds (what the StageManager
-    counts toward exhaustion)."""
-
-    loss: DojoLoss
-    examples: int
 
 
 class WeightedLoss(NamedTuple):
@@ -103,7 +98,7 @@ class TrainingStep:
             counts toward exhaustion).
         Side effects: advances the generator; updates the model's and dojo's
             head weights and optimizer state; clears gradients; updates
-            the ledger.
+            the ledger; takes and releases the runway's step; copies it.
         Exceptions: ValueError if the runway's step is another dojo's;
             RunwayFault if it was not requested (or the runway failed);
             whatever the dojo, model or assembler raises (the caller counts
@@ -112,36 +107,51 @@ class TrainingStep:
         Example:
             >>> step.take(dojos["decks.mtg"], optimizers, phase.max_grad_norm, ledger, 17)
         """
-        # The step's loss, scaled by its weight over its baseline
-        loss, examples = self._step_loss(dojo, step)
-        total, normalized = self._weighted(dojo.name, loss)
-        total.backward()
+        # The step's bay on the device (released to the runway either way)
+        taken = self._planned.runway.take(step)
+        copied = self._copied(dojo, taken)
+        try:
+            # The step's loss, scaled by its weight over its baseline
+            loss = self._planned.runner.loss_of(
+                dojo, copied.step, taken.planned.draft, self._generator
+            )
+            total, normalized = self._weighted(dojo.name, loss)
+            total.backward()
 
-        # Clip and step without a read: a non-finite step is skipped on the device
-        parameters = _stepped_parameters(optimizers, dojo.name)
-        norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
-        failed = ~(torch.isfinite(total) & torch.isfinite(norm))
-        _step_unless_failed(optimizers, dojo.name, failed)
-        ledger.record_step(dojo.name, loss.value.detach(), normalized, failed)
-        return examples
+            # Clip and step without a read: a non-finite step is skipped on
+            # the device
+            parameters = _stepped_parameters(optimizers, dojo.name)
+            norm = torch.nn.utils.clip_grad_norm_(parameters, max_grad_norm)
+            failed = ~(torch.isfinite(total) & torch.isfinite(norm))
+            _step_unless_failed(optimizers, dojo.name, failed)
+            ledger.record_step(dojo.name, loss.value.detach(), normalized, failed)
+        finally:
+            # Every kernel reading the set is queued
+            self._planned.copies.finished(copied)
+        return taken.planned.fill.examples_kept
 
-    def _step_loss(self, dojo: ResidentDojo[Any, Any], step: int) -> StepLoss:
-        """dojo's loss on its next TRAIN step, taken from the runway.
+    def _copied(self, dojo: ResidentDojo[Any, Any], taken: RunwayStep) -> CopiedStep:
+        """taken's bay copied to a device set after checking it is dojo's;
+        the bay released to the runway with the copy's event (None when no
+        copy was made or the copy failed: then none is running).
 
         Private helper - single caller is take.
-        Inputs: dojo, step. Output: StepLoss.
-        Side effects: as take's generator, runway and autograd.
-        Exceptions: as take.
+        Inputs: dojo, taken. Output: CopiedStep.
+        Side effects: the copy; Runway.release.
+        Exceptions: ValueError if taken is another dojo's; the copy's.
         """
-        planned = self._planned
-        taken = planned.runway.take(step)
-        if taken.request.dojo != dojo.name:
-            raise ValueError(
-                f"step {step} was planned for {taken.request.dojo!r}, not "
-                f"{dojo.name!r}"
-            )
-        loss = planned.runner.loss_of(dojo, taken.planned, self._generator)
-        return StepLoss(loss, taken.planned.fill.examples_kept)
+        landed: CopyEvent | None = None
+        try:
+            if taken.request.dojo != dojo.name:
+                raise ValueError(
+                    f"step {taken.request.step} was planned for "
+                    f"{taken.request.dojo!r}, not {dojo.name!r}"
+                )
+            result = self._planned.copies.copied(taken.planned.step)
+            landed = result.landed
+            return result
+        finally:
+            self._planned.runway.release(taken.request.step, landed)
 
     def _weighted(self, dojo: str, loss: DojoLoss) -> WeightedLoss:
         """The step's total and its normalized loss, from one ratio:

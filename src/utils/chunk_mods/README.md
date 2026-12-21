@@ -139,16 +139,23 @@ which must never import it.
   chain table as the planner's `PlannedChain`s, indexed alike (size and
   pointer mods as they are, each vector mod as its selection and table
   entry), and the run's `VectorModTable`.
+- `device_step.py`: `DeviceStep`, a bay's arrays on the device (chunk
+  ids, weights, the vector mod masks, group ids, copies; the segment
+  arrays, rows and absent stay on the host), allocated once
+  (`allocate(limits, vector_mods, device)`) and overwritten per step
+  (`copy_from(bay, non_blocking)`; a bay of other limits or entry count
+  refused); `copied_from(bay, device)` for a one-off synchronous read;
+  `byte_count(limits, vector_mods)` from shapes.
 - `planned_assembly.py`: the planner's device stage.
-  `PlannedAssembler(tables, vector_mods).assembled(bay, generator)` ->
-  `PlannedBatch(batch, groups)`: the bay's arrays copied to the device
-  (synchronous, and always a copy: the batch never shares the bay's
-  storage, so the bay may refill at once), one gather from the run table
-  (`run_table[chunk_ids]`, key ids `run_chunk_key_ids[chunk_ids]`), then
-  each vector mod table entry's edit under its mask, in table order.
-  Every bay row is a card, padding rows included (absent, weight 0, each
-  its own group), so the batch is `[B_max, W_max]`; refuses a bay of
-  another table's entry count. Planned canonical cards embed as the
+  `PlannedAssembler(tables, vector_mods).assembled(step, generator)` ->
+  `PlannedBatch(batch, groups)` from a `DeviceStep` (no host copy, no
+  device read): one gather from the run table (`run_table[chunk_ids]`,
+  key ids `run_chunk_key_ids[chunk_ids]`), then each vector mod table
+  entry's edit under its mask, in table order. Every bay row is a card,
+  padding rows included (absent, weight 0, each its own group, numbered
+  on the device), so the batch is `[B_max, W_max]`; refuses a step of
+  another table's entry count. The batch's weights and copies are views
+  of the `DeviceStep`: valid only for its step. Planned canonical cards embed as the
   chunked model's live path does (tested at base depths 1 and 0).
 - `shared_suites.py`: `SharedSuites(every_card, games)`, a run's shared
   augmentation chains, built once (`NO_SHARED_SUITES`: no suites;
@@ -183,7 +190,8 @@ flowchart LR
     Cfg[config chunk_mods] --> Specs[specs] --> Staged[staged against ChunkModContext]
     Staged --> Chain[StagedChain of host forms]
     Chain --> Planned[planned_chains_of] --> Planner[StepPlanner] --> Bay[bay]
-    Bay --> Asm[PlannedAssembler: gather X, vector edits] --> Batch[ChunkBatch] --> Model[ChunkedCardModel]
+    Bay --> Dev[DeviceStep copy] --> Asm[PlannedAssembler: gather X, vector edits]
+    Asm --> Batch[ChunkBatch] --> Model[ChunkedCardModel]
 ```
 
 - **Host forms only.** A spec builds its forms once per run, reading the
@@ -214,6 +222,7 @@ flowchart LR
 ```python
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.device_step import DeviceStep
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
 from src.utils.chunk_mods.staged_chain import built_staged_chain
 
@@ -227,7 +236,9 @@ planned, vector_mods = planned_chains_of((chain,))
 planner = StepPlanner(shapes, planned, limits)
 bay = StepBuffers.allocate(limits, 1, pinned=True, vector_mods=len(vector_mods))
 planner.plan(candidates, seeds, bay)
-batch = PlannedAssembler(tables, vector_mods).assembled(bay, generator).batch
+on_device = DeviceStep.allocate(limits, len(vector_mods), tables.device)
+on_device.copy_from(bay, non_blocking=False)  # training: the step copies
+batch = PlannedAssembler(tables, vector_mods).assembled(on_device, generator).batch
 ```
 
 A `chunk_mods:` section (each chain in stage order):

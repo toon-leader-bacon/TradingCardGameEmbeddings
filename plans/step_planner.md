@@ -433,43 +433,21 @@ the caller's generator, no device read.
 
 ## From a ready plan to the device
 
-```python
-@dataclass(frozen=True)
-class PlannedStep:
-    """A ready bay, as the training thread takes it."""
-    request: StepRequest
-    fill: StepFill             # examples kept, for record_step
-    step: StepBuffers
-    task: TaskView
-    def release(self) -> None: ...   # hand the bay back (after its copy event)
-```
+Built (slice 3b, `src/training/resident/README.md`: `step_copies.py`,
+`runway.py`, `resident_step.py`; `DeviceStep` and `PlannedAssembler` in
+`src/utils/chunk_mods/README.md`): take, copy into one of two device
+step sets on a side stream behind the set's released event, release the
+bay with the copy's landed event, the step on the compute stream behind
+it, then the set's released event (also when the step raised). Vector
+edits' value draws come from the trainer's device generator. The device
+step sets count as fixed bytes.
 
-The training thread, per planned step:
-
-1. `runway.take(step)` returns the `PlannedStep`.
-2. On a dedicated `StepCopyStream`: wait on the target device buffer
-   set's `released` event (on the GPU, not the host), then copy the
-   bay's step and task buffers into that set (two sets, ping-pong; one
-   pair per dojo for task buffers), non-blocking from pinned memory,
-   and record `copied`.
-3. On the compute stream: wait on `copied`; `device_task` derives the
-   task from the dojo's task buffers; the step's device views (segments
-   from the segment arrays, rows, copies and group ids from the step
-   buffers) replace `CardOrder` for the losses and styles.
-4. `OrderComposer`, now the device stage: one gather per step
-   (`X[chunk_ids]`, key ids `chunk_key_ids[chunk_ids]`), then the vector
-   mod table's edits under their masks; it returns `ComposedBatch` as
-   today. The loss, backward and optimizer step follow; after the last
-   kernel of `TrainingStep.take`, record the buffer set's `released`
-   event. Nothing keeps the task or step views past the step.
-5. `release()` in a `finally`, so a failed copy or `device_task` never
-   strands a bay in flight.
-
-Vector edits' value draws come from the trainer's device generator.
-
-Device buffers: two step sets at `[B_max, W_max]` and two task sets per
-dojo, allocated at run start and declared to the StageManager
-as fixed bytes (as round scorers declare theirs).
+Not built: task buffers. Task data is each dojo's host draft, copied
+non-blocking by `device_task`; pinned task buffers per dojo (one pair
+per dojo, beside the step sets, declared as fixed bytes) only if
+profiling shows the task copy matters. The step's device views of the
+segment arrays and rows (in place of `CardOrder` for the losses and
+styles) are not built either: nothing on the device reads them yet.
 
 ## One path
 
@@ -613,7 +591,7 @@ class Runway(Protocol):
   flight), each one pinned block holding its step buffers and one task
   buffer set per planned dojo, allocated at run start, never per step.
 - **Bay states (a small finite state machine):** free -> filling ->
-  ready -> in flight -> free once its `copied` event has completed. The
+  ready -> in flight -> free once its `landed` event has completed. The
   planner thread queries in-flight bays' events itself (non-blocking,
   safe from any thread) whenever it needs a free bay, and its wait also
   wakes on `release`, cancel and stop; so neither thread waits on the
@@ -1003,7 +981,7 @@ Build these only if the runway's "planner starved" numbers show a need:
      host once (a host-returning variant would skip the round trip);
      plus 2h1's (`DeckPositives`' keep weights, rename `ContrastiveOrder`
      and `PassOrder`).
-3. Threaded runway, `StepCopyStream`, window number, cancelling and
+3. Threaded runway, `StepCopies`, window number, cancelling and
    cursor rewind. The window number was built in 2h1. Carved
    (2026-12-21):
    - 3a (built). `ThreadedRunway` (`src/training/resident/README.md`):
@@ -1026,12 +1004,21 @@ Build these only if the runway's "planner starved" numbers show a need:
      first take of every schedule (each round, each window change) is
      starved. Not built: the training thread's host time per step
      (the GIL contention number in "Timing").
-   - 3b. `StepCopyStream`: pinned bays, two device step sets, the
-     non-blocking copy, `copied` / `released` events, the in-flight bay
-     state and `PlannedStep.release()`. Task data is still the drafters'
-     host draft objects, copied synchronously by `device_task`; pinned
-     task buffers per dojo come with 3b or after it, if profiling shows
-     the task copy matters.
+   - 3b (built). `StepCopies` (`src/training/resident/README.md`,
+     `step_copies.py`; `DeviceStep` in `src/utils/chunk_mods/README.md`):
+     pinned bays on a GPU, `SIDE_COPY_SETS` (2) device step sets in turn,
+     the non-blocking side-stream copy behind each set's released event,
+     a landed event the compute stream waits for, the in-flight bay state
+     and `Runway.release(step, landed)`. As built: task data stays the
+     drafters' host draft objects, but every `device_task` copy is now
+     non-blocking (`to_device`), so the whole GPU step runs with no host
+     sync (the former strict expected failure passes). Measured on this
+     machine (ROCm Windows build): a side stream does not run beside the
+     compute stream, so the copy never overlaps compute here; the gain is
+     the host never waiting. The device step sets count as fixed bytes
+     (`DEVICE_STEP_SETS`). Not built: pinned task buffers per dojo (only
+     if profiling shows the task copy matters); the training thread's
+     host time per step (3a's open item).
 
 Then `packed_slots.md`.
 

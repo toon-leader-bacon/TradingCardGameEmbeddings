@@ -41,8 +41,10 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   passes, refused with no TRAIN example), `scoring_pass(view, split,
   pass_examples, generator)` (one pass, window `SCORING_WINDOW`), and
   `write_task(candidates, kept, limits)` (the kept prefix's task data,
-  laid out as the bay holds its cards). Task data is a host value copied
-  by `device_task`; fixed task buffers come with the threaded runway.
+  laid out as the bay holds its cards). Task data is a host value that
+  `device_task` copies non-blocking (`src/utils/device_copy.to_device`,
+  staged from pageable memory), so a training step needs no host sync;
+  pinned task buffers per dojo are not built.
 - `pass_cursor.py`: the drafters' shared `ExampleCursor`.
   `PassPlan(length, block_size, block_of)`: every pass's examples, drawn
   in blocks, block `(window, pass, block)` a pure function of its place;
