@@ -16,6 +16,13 @@ source that answers ExampleMembership (odd one out's intruder check).
 Sources hold their own per-split tables (SplitTensors, split_tensors.py) and report the
 shared deck tables they read; neither the style nor the trainer sees
 them.
+
+The step planner's drafters draw on the host instead (plans/
+step_planner.md, "Contrastive drafters"): a source's host_positives()
+is its host half (HostPositives), over host copies of the same tables,
+which draws a HostBlock for given example ids from a numpy Generator
+(host_draws.py: the same distributions as the device draws). Until the
+old path is deleted (slice 2h) a source keeps both.
 """
 
 from enum import StrEnum
@@ -82,6 +89,98 @@ class BlockDraw(NamedTuple):
         return int(self.rows.shape[0])
 
 
+class HostBlock(NamedTuple):
+    """One host draw: a block row per example, in the order asked.
+
+    rows: int64 [n, k], card snapshot rows of the source's game (never
+        the Unknown sentinel).
+    weights: float32 [n, k] or None (all 1), as BlockDraw.weights.
+    membership_ids: int64 [n] or None: each example's id in its
+        source's HostMembership numbering (decks: DeckTable deck ids;
+        set exactly when the source is an ExampleMembership).
+    """
+
+    rows: np.ndarray
+    weights: np.ndarray | None = None
+    membership_ids: np.ndarray | None = None
+
+
+class HostPositives(Protocol):
+    """A positive source's host half: host arrays only (picklable; never
+    a device tensor or generator)."""
+
+    @property
+    def game(self) -> GameId:
+        """As PositiveSource.game. Inputs: none. Output: GameId.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> host.game
+            <GameId.MTG: 'mtg'>
+        """
+        ...
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """As PositiveSource.layout. Inputs: none. Output: PositiveLayout.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> host.layout
+            <PositiveLayout.CLIQUE: 'clique'>
+        """
+        ...
+
+    @property
+    def per_group(self) -> int:
+        """k. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> host.per_group
+            2
+        """
+        ...
+
+    def block_of(
+        self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> HostBlock:
+        """One block row for each of example_ids (in their order, repeats
+        allowed), drawn as the source's device draw draws one.
+
+        Inputs: split, example_ids (int64 [n], in [0, example_count(split)):
+            the source's own numbering, whole whatever slice is resident),
+            generator.
+        Output: HostBlock with rows [n, per_group].
+        Side effects: advances generator. Exceptions: none.
+
+        Example:
+            >>> rng = np.random.default_rng(0)
+            >>> host.block_of(Split.TRAIN, np.array([3, 3, 0]), rng).rows.shape
+            (3, 2)
+        """
+        ...
+
+
+class HostMembership(Protocol):
+    """Which card rows an example holds, on the host (odd one out's
+    intruder check): an ExampleMembership source's host_membership()."""
+
+    def holds(self, membership_ids: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """Whether membership_ids[g] holds rows[g, c] in any entry (every
+        tier), for every (g, c).
+
+        Inputs: membership_ids (int64 [n], HostBlock.membership_ids of
+            this source), rows (int64 [n, C] card rows).
+        Output: bool [n, C]. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> host.holds(block.membership_ids, candidates).shape
+            (512, 4)
+        """
+        ...
+
+
 class PositiveSource(Protocol):
     """Strategy: what belongs together on each split."""
 
@@ -131,6 +230,30 @@ class PositiveSource(Protocol):
         Example:
             >>> source.draw(Split.TRAIN, 512, draws).rows.shape
             torch.Size([512, 2])
+        """
+        ...
+
+    def host_positives(self) -> HostPositives:
+        """Its host half, over host copies of its tables (built once,
+        shared by every drafter; no device tensor).
+        Inputs: none. Output: HostPositives. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> source.host_positives().per_group
+            2
+        """
+        ...
+
+    def resident_ids(self, split: Split) -> np.ndarray | None:
+        """The example ids split's resident table holds, ascending, when
+        it is a slice; None when whole or not on the device
+        (SplitTensors.resident_ids). Inputs: split.
+        Output: int64 array or None. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> source.resident_ids(Split.TRAIN)[:3]
+            array([2, 9, 11])
         """
         ...
 
@@ -229,5 +352,17 @@ class ExampleMembership(Protocol):
         Example:
             >>> source.holds(draw.example_ids, candidates).shape
             torch.Size([512, 4])
+        """
+        ...
+
+    def host_membership(self) -> HostMembership:
+        """The same test on the host, over its HostBlock.membership_ids
+        (built on first request, then shared).
+        Inputs: none. Output: HostMembership. Side effects: builds it
+        once. Exceptions: none.
+
+        Example:
+            >>> source.host_membership().holds(block.membership_ids, rows).shape
+            (512, 4)
         """
         ...

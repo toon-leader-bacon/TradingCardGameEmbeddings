@@ -15,19 +15,33 @@ uniform draw. With weighted_positives
 the draw's weights are 1 for the anchor and the neighbour's cosine
 weight for each neighbour; with targets (teacher-KL) each row's teacher
 vector is gathered from the split's target table.
+
+HostTeacherNeighbours is its host half (the step planner's drafters):
+the same draw from the lists' host copies (host_draws.py). Its blocks
+carry no targets: a planned dojo gathers them on the device from the
+block's card rows.
 """
 
-from typing import NamedTuple
+from dataclasses import dataclass, field
+from typing import Mapping, NamedTuple
 
 import numpy as np
 import torch
 
+from src.dojos.resident.contrastive import host_draws
 from src.dojos.resident.contrastive.distinct_draws import (
     padded_spans,
     weighted_distinct_columns,
 )
-from src.dojos.resident.contrastive.neighbour_tables import NeighbourTables
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.neighbour_tables import (
+    NeighbourLists,
+    NeighbourTables,
+)
+from src.dojos.resident.contrastive.positive_source import (
+    BlockDraw,
+    HostBlock,
+    PositiveLayout,
+)
 from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
@@ -166,9 +180,6 @@ class TeacherNeighbourPositives:
         self._weighted_positives = weighted_positives
 
         # Host facts read once; the tables live on as tensors only
-        self._max_neighbours = {
-            split: tables.lists[split].max_neighbours for split in Split
-        }
         self._coverage = {
             split: tables.card_rows_used(split, card_count) for split in Split
         }
@@ -176,6 +187,13 @@ class TeacherNeighbourPositives:
             {split: _tensors_of(tables, split, device) for split in Split},
             device,
             NeighbourSlicer(),
+        )
+        self._host = HostTeacherNeighbours(
+            game=game,
+            per_group=per_group,
+            lists={split: _host_lists(self._tensors.host(split)) for split in Split},
+            weighted_draw=weighted_draw,
+            weighted_positives=weighted_positives,
         )
 
     @property
@@ -227,7 +245,7 @@ class TeacherNeighbourPositives:
         slots = _neighbour_slots(
             tensors,
             picks,
-            self._max_neighbours[split],
+            self._host.max_neighbours[split],
             self._per_group - 1,
             draws.device,
             weighted=self._weighted_draw,
@@ -242,6 +260,24 @@ class TeacherNeighbourPositives:
             weights = _star_weights(tensors.weights[slots])
         targets = None if tensors.targets is None else tensors.targets[rows]
         return BlockDraw(rows, weights, targets)
+
+    def host_positives(self) -> "HostTeacherNeighbours":
+        """See PositiveSource: the lists' host copies.
+
+        Example:
+            >>> source.host_positives().layout
+            <PositiveLayout.STAR: 'star'>
+        """
+        return self._host
+
+    def resident_ids(self, split: Split) -> np.ndarray | None:
+        """See PositiveSource.
+
+        Example:
+            >>> source.resident_ids(Split.TRAIN) is None
+            True
+        """
+        return self._tensors.resident_ids(split)
 
     def example_count(self, split: Split) -> int:
         """See PositiveSource: split's anchors.
@@ -300,6 +336,115 @@ class TeacherNeighbourPositives:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
         self._tensors.move_to(tier, parts, slices)
+
+
+@dataclass(frozen=True, eq=False)
+class HostTeacherNeighbours:
+    """Satisfies HostPositives: TeacherNeighbourPositives' host half. An
+    example id is a position in lists[split].anchors.
+
+    lists: per split, the NeighbourLists (host arrays, views of the
+    source's pinned copies); weighted_draw, weighted_positives: as the
+    source's. max_neighbours (per split, the longest list: the weighted
+    draw's width) is derived.
+    """
+
+    game: GameId
+    per_group: int
+    lists: Mapping[Split, NeighbourLists]
+    weighted_draw: bool
+    weighted_positives: bool
+    max_neighbours: Mapping[Split, int] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Derive max_neighbours from lists.
+        Inputs: none. Output: none. Side effects: sets max_neighbours.
+        Exceptions: none.
+
+        Example:
+            >>> host.max_neighbours[Split.TRAIN]
+            4
+        """
+        longest = {split: lists.max_neighbours for split, lists in self.lists.items()}
+        object.__setattr__(self, "max_neighbours", longest)
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """See HostPositives: STAR.
+
+        Example:
+            >>> host.layout
+            <PositiveLayout.STAR: 'star'>
+        """
+        return PositiveLayout.STAR
+
+    def block_of(
+        self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> HostBlock:
+        """See HostPositives: each anchor, then k - 1 distinct neighbours
+        of it (uniform, or in proportion to the cosines); with
+        weighted_positives, weights 1 for the anchor and the cosines. A
+        uniform draw is Floyd's over each list (the device form's
+        exponential keys of weight 1 draw the same subsets).
+
+        Example:
+            >>> rng = np.random.default_rng(0)
+            >>> host.block_of(Split.TRAIN, np.array([0, 0]), rng).rows[:, 0]
+            array([17, 17])
+        """
+        lists = self.lists[split]
+        count = self.per_group - 1
+        starts = lists.offsets[example_ids]
+        lengths = lists.offsets[example_ids + 1] - starts
+
+        # k - 1 distinct neighbours of each: by the cosines, or uniformly
+        if self.weighted_draw:
+            positions, real = host_draws.padded_spans(
+                starts, lengths, self.max_neighbours[split]
+            )
+            chosen = host_draws.weighted_distinct_columns(
+                lists.weights[positions], real, count, generator
+            )
+            slots = np.take_along_axis(positions, chosen, axis=1)
+        else:
+            picks = host_draws.distinct_positions(lengths, count, generator)
+            slots = starts[:, None] + picks
+
+        # The block rows and, with weighted positives, their weights
+        rows = np.concatenate(
+            [lists.anchors[example_ids][:, None], lists.members[slots]], axis=1
+        )
+        star = None
+        if self.weighted_positives:
+            star = _host_star_weights(lists.weights[slots])
+        return HostBlock(rows.astype(np.int64), star)
+
+
+def _host_lists(tensors: NeighbourTensors) -> NeighbourLists:
+    """Views of a split's pinned host tensors as NeighbourLists (no copy:
+    the host half shares the source's host tables).
+
+    Private helper - single caller is TeacherNeighbourPositives.__init__.
+    Inputs: tensors (SplitTensors.host's). Output: NeighbourLists.
+    Side effects: none. Exceptions: none.
+    """
+    return NeighbourLists(
+        anchors=tensors.anchors.numpy(),
+        offsets=tensors.offsets.numpy(),
+        members=tensors.members.numpy(),
+        weights=tensors.weights.numpy(),
+    )
+
+
+def _host_star_weights(neighbour_weights: np.ndarray) -> np.ndarray:
+    """[n, k] weights: 1 for the anchor column, then the neighbours'.
+
+    Private helper - single caller is HostTeacherNeighbours.block_of.
+    Inputs: neighbour_weights (float32 [n, k - 1]). Output: float32
+    [n, k]. Side effects: none. Exceptions: none.
+    """
+    anchors = np.ones((len(neighbour_weights), 1), dtype=np.float32)
+    return np.concatenate([anchors, neighbour_weights.astype(np.float32)], axis=1)
 
 
 def _neighbour_slots(

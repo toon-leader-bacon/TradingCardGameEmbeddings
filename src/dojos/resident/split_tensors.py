@@ -385,6 +385,15 @@ class SplitIds:
         table = self.of(split)
         return table[drawn_positions(len(table), count, generator, table.device)]
 
+    def resident_ids(self, split: Split) -> np.ndarray | None:
+        """See SplitTensors.resident_ids.
+
+        Example:
+            >>> ids.resident_ids(Split.TRAIN) is None
+            True
+        """
+        return self._tensors.resident_ids(split)
+
     def count(self, split: Split) -> int:
         """split's ids, whole (SplitTensors.example_count; no device read).
         Inputs: split. Output: int. Side effects: none. Exceptions: none.

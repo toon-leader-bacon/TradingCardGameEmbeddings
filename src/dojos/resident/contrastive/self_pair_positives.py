@@ -9,15 +9,23 @@ sentinel; drawn uniformly with replacement. Self pairs cover no rows
 (card_rows_used is all False), so a self-pair dojo never empties a
 misfit one. Misfits are self pairs whose anchors also leave out the
 rows other dojos cover (excluded: DojoBuildContext.covered_rows).
+
+HostSelfPairs is its host half (the step planner's drafters): an
+example's block row is its anchor k times, no draw.
 """
 
+from dataclasses import dataclass
 from typing import Mapping
 
 import numpy as np
 import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.positive_source import (
+    BlockDraw,
+    HostBlock,
+    PositiveLayout,
+)
 from src.dojos.resident.split_tensors import SplitIds
 from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
@@ -62,13 +70,12 @@ class SelfPairPositives:
         self._game = card_snapshot.source_game
         self._per_group = per_group
         self._card_count = card_snapshot.card_count
-        self._anchors = SplitIds(
-            {
-                split: _anchor_rows(card_snapshot, holdout, split, excluded)
-                for split in Split
-            },
-            device,
-        )
+        anchors = {
+            split: _anchor_rows(card_snapshot, holdout, split, excluded)
+            for split in Split
+        }
+        self._anchors = SplitIds(anchors, device)
+        self._host = HostSelfPairs(self._game, per_group, anchors)
 
     @property
     def game(self) -> GameId:
@@ -112,6 +119,24 @@ class SelfPairPositives:
         anchors = self._anchors.drawn(split, groups, draws.device)
         rows = anchors.unsqueeze(1).expand(groups, self._per_group)
         return BlockDraw(rows.contiguous())
+
+    def host_positives(self) -> "HostSelfPairs":
+        """See PositiveSource: the anchor rows.
+
+        Example:
+            >>> source.host_positives().per_group
+            2
+        """
+        return self._host
+
+    def resident_ids(self, split: Split) -> np.ndarray | None:
+        """See PositiveSource.
+
+        Example:
+            >>> source.resident_ids(Split.TRAIN) is None
+            True
+        """
+        return self._anchors.resident_ids(split)
 
     def example_count(self, split: Split) -> int:
         """See PositiveSource: anchor cards of split's own tier.
@@ -170,6 +195,38 @@ class SelfPairPositives:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
         self._anchors.move_to(tier, parts, slices)
+
+
+@dataclass(frozen=True, eq=False)
+class HostSelfPairs:
+    """Satisfies HostPositives: SelfPairPositives' host half. An example
+    id is a position in anchors[split] (int64 card rows, ascending)."""
+
+    game: GameId
+    per_group: int
+    anchors: Mapping[Split, np.ndarray]
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """See HostPositives: CLIQUE.
+
+        Example:
+            >>> host.layout
+            <PositiveLayout.CLIQUE: 'clique'>
+        """
+        return PositiveLayout.CLIQUE
+
+    def block_of(
+        self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> HostBlock:
+        """See HostPositives: each anchor k times; draws nothing.
+
+        Example:
+            >>> host.block_of(Split.TRAIN, np.array([0]), np.random.default_rng(0)).rows
+            array([[17, 17]])
+        """
+        anchors = self.anchors[split][example_ids]
+        return HostBlock(np.repeat(anchors[:, None], self.per_group, axis=1))
 
 
 def _anchor_rows(

@@ -19,15 +19,28 @@ usable one: [G, longest] per step, longest at most 292 entries across
 the 2026-12 deck snapshots (MTG; most games under 70). The Unknown
 sentinel is never visible, so never drawn. The shared DeckTable is read
 through the table at each draw (its tensors move with the StageManager).
+
+HostDeckPositives is its host half (the step planner's drafters): the
+same draw from the table's host arrays (host_draws.py).
+HostDeckMembership is the membership test on the host: a binary search
+of each deck's card rows, sorted once (a fixed number of array
+operations whatever the longest deck), built on first request since
+only odd one out asks.
 """
 
-from typing import NamedTuple
+from dataclasses import dataclass, field
+from typing import Mapping, NamedTuple
 
 import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive import host_draws
+from src.dojos.resident.contrastive.positive_source import (
+    BlockDraw,
+    HostBlock,
+    PositiveLayout,
+)
 from src.dojos.resident.contrastive.distinct_draws import (
     distinct_positions,
     padded_spans,
@@ -100,11 +113,17 @@ class DeckPositives:
             split: _covered_rows(table, split, decks, card_count)
             for split, decks in usable.items()
         }
-        self._longest = {
-            split: _longest_prefix(table, split, decks)
-            for split, decks in usable.items()
-        }
         self._longest_deck = _longest_deck(table)
+        self._host = HostDeckPositives(
+            game=table.source.game,
+            per_group=per_group,
+            usable=usable,
+            offsets=table.host_offsets,
+            card_rows=table.host_card_rows,
+            visible={split: table.host_visible_counts[split] for split in Split},
+            keep=keep_weights,
+        )
+        self._membership: HostDeckMembership | None = None
         keep = (
             None if keep_weights is None else pinned_host_tensor(keep_weights, device)
         )
@@ -172,7 +191,7 @@ class DeckPositives:
             positions = distinct_positions(visible, self._per_group, generator)
         else:
             positions = self._kept_positions(
-                tensors.keep, starts, visible, self._longest[split], generator
+                tensors.keep, starts, visible, self._host.longest[split], generator
             )
 
         # Positions -> entries -> card rows; the decks are the examples
@@ -195,6 +214,37 @@ class DeckPositives:
             real, self._table.card_rows[entries].long(), torch.full_like(entries, -1)
         )
         return (cards.unsqueeze(1) == rows.unsqueeze(2)).any(dim=2)
+
+    def host_positives(self) -> "HostDeckPositives":
+        """See PositiveSource: built once from the table's host arrays.
+
+        Example:
+            >>> source.host_positives().layout
+            <PositiveLayout.CLIQUE: 'clique'>
+        """
+        return self._host
+
+    def host_membership(self) -> "HostDeckMembership":
+        """See ExampleMembership: sorted on first request.
+
+        Example:
+            >>> source.host_membership().holds(np.array([12]), np.array([[3]]))
+            array([[ True]])
+        """
+        if self._membership is None:
+            self._membership = HostDeckMembership.of(
+                self._table.host_offsets, self._table.host_card_rows
+            )
+        return self._membership
+
+    def resident_ids(self, split: Split) -> np.ndarray | None:
+        """See PositiveSource.
+
+        Example:
+            >>> source.resident_ids(Split.VALIDATION) is None
+            True
+        """
+        return self._tensors.resident_ids(split)
 
     def example_count(self, split: Split) -> int:
         """See PositiveSource: usable decks.
@@ -278,6 +328,180 @@ class DeckPositives:
         return weighted_distinct_columns(weights, real, self._per_group, generator)
 
 
+@dataclass(frozen=True, eq=False)
+class HostDeckPositives:
+    """Satisfies HostPositives: DeckPositives' host half. An example id
+    is a position in usable[split].
+
+    game, per_group (k); usable: per split, the usable deck ids (int64,
+    ascending); offsets (int64 [decks + 1]), card_rows (int32 [entries])
+    and visible (per split, int32 [decks]) are the deck table's host
+    arrays (views, never written); keep: float32 [card rows] keep
+    weights or None (uniform). longest (per split, the longest usable
+    visible prefix: the keep-weighted draw's width) is derived.
+    """
+
+    game: GameId
+    per_group: int
+    usable: Mapping[Split, np.ndarray]
+    offsets: np.ndarray
+    card_rows: np.ndarray
+    visible: Mapping[Split, np.ndarray]
+    keep: np.ndarray | None
+    longest: Mapping[Split, int] = field(init=False)
+
+    def __post_init__(self) -> None:
+        """Derive longest from usable and visible.
+        Inputs: none. Output: none. Side effects: sets longest.
+        Exceptions: none.
+
+        Example:
+            >>> host.longest[Split.TRAIN]
+            4
+        """
+        longest = {
+            split: int(self.visible[split][decks].max()) if len(decks) else 0
+            for split, decks in self.usable.items()
+        }
+        object.__setattr__(self, "longest", longest)
+
+    @property
+    def layout(self) -> PositiveLayout:
+        """See HostPositives: CLIQUE.
+
+        Example:
+            >>> host.layout
+            <PositiveLayout.CLIQUE: 'clique'>
+        """
+        return PositiveLayout.CLIQUE
+
+    def block_of(
+        self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
+    ) -> HostBlock:
+        """See HostPositives: k distinct visible entries of each deck,
+        uniform or in proportion to the keep weights; membership_ids are
+        the deck ids.
+
+        Example:
+            >>> rng = np.random.default_rng(0)
+            >>> host.block_of(Split.TRAIN, np.array([0, 4]), rng).membership_ids
+            array([12, 57])
+        """
+        deck_ids = self.usable[split][example_ids]
+        visible = self.visible[split][deck_ids].astype(np.int64)
+        starts = self.offsets[deck_ids]
+
+        # k distinct positions in each deck's visible prefix
+        if self.keep is None:
+            positions = host_draws.distinct_positions(
+                visible, self.per_group, generator
+            )
+        else:
+            positions = self._kept_positions(starts, visible, split, generator)
+
+        # Positions -> entries -> card rows; the decks are the members
+        rows = self.card_rows[starts[:, None] + positions].astype(np.int64)
+        return HostBlock(rows, membership_ids=deck_ids)
+
+    def _kept_positions(
+        self,
+        starts: np.ndarray,
+        visible: np.ndarray,
+        split: Split,
+        generator: np.random.Generator,
+    ) -> np.ndarray:
+        """k distinct positions per deck in its visible prefix, in
+        proportion to the entries' cards' keep weights.
+
+        Private helper - single caller is block_of.
+        Inputs: starts, visible (int64 [n]), split (its longest prefix),
+        generator. Output: int64 [n, k]. Side effects: advances
+        generator. Exceptions: none.
+        """
+        assert self.keep is not None
+        entries, real = host_draws.padded_spans(starts, visible, self.longest[split])
+        weights = self.keep[self.card_rows[entries]]
+        return host_draws.weighted_distinct_columns(
+            weights, real, self.per_group, generator
+        )
+
+
+@dataclass(frozen=True, eq=False)
+class HostDeckMembership:
+    """Satisfies HostMembership: whether a deck holds a card row, by
+    binary search of its entries' card rows sorted within each deck.
+
+    offsets: int64 [decks + 1] (the table's); sorted_rows: int32
+    [entries], each deck's card rows ascending in its own span.
+    """
+
+    offsets: np.ndarray
+    sorted_rows: np.ndarray
+
+    @classmethod
+    def of(cls, offsets: np.ndarray, card_rows: np.ndarray) -> "HostDeckMembership":
+        """Sort card_rows within each deck's span: one sort of the keys
+        deck * (rows + 1) + row, whose decks already ascend (seconds for a
+        hundred million entries, once).
+
+        Inputs: offsets (int64 [decks + 1]), card_rows (int32 [entries]).
+        Output: HostDeckMembership. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> HostDeckMembership.of(np.array([0, 2]), np.array([5, 3], np.int32)).sorted_rows
+            array([3, 5], dtype=int32)
+        """
+        lengths = np.diff(offsets)
+        width = int(card_rows.max()) + 1 if len(card_rows) else 1
+        keys = np.repeat(np.arange(len(lengths), dtype=np.int64) * width, lengths)
+        keys += card_rows
+        keys.sort()
+        return cls(offsets, (keys % width).astype(np.int32))
+
+    def holds(self, membership_ids: np.ndarray, rows: np.ndarray) -> np.ndarray:
+        """See HostMembership: a vectorized lower-bound search in each
+        deck's sorted span (log2 of the longest deck's steps, each over
+        [n, C]).
+
+        Example:
+            >>> membership.holds(np.array([0]), np.array([[3, 4]]))
+            array([[ True, False]])
+        """
+        low = np.broadcast_to(self.offsets[membership_ids][:, None], rows.shape)
+        high = np.broadcast_to(self.offsets[membership_ids + 1][:, None], rows.shape)
+        found = _lower_bounds(self.sorted_rows, low, high, rows)
+        inside = found < high
+        result = np.zeros(rows.shape, dtype=bool)
+        result[inside] = self.sorted_rows[found[inside]] == rows[inside]
+        return result
+
+
+def _lower_bounds(
+    values: np.ndarray, low: np.ndarray, high: np.ndarray, targets: np.ndarray
+) -> np.ndarray:
+    """For each cell, the first position in [low, high) whose value is
+    >= target (high when none), values ascending within each range.
+
+    Private helper - single caller is HostDeckMembership.holds.
+    Inputs: values (sorted within each range), low, high, targets (same
+    shape, int64; low and high may be read-only views: copied here).
+    Output: int64 positions. Side effects: none.
+    Exceptions: none.
+    """
+    low, high = low.copy(), high.copy()
+    # Halve every range at once until each is empty
+    while True:
+        open_ = low < high
+        if not open_.any():
+            return low
+        middle = (low + high) // 2
+        below = np.zeros(low.shape, dtype=bool)
+        below[open_] = values[middle[open_]] < targets[open_]
+        low = np.where(open_ & below, middle + 1, low)
+        high = np.where(open_ & ~below, middle, high)
+
+
 def _usable_decks(table: DeckTable, split: Split, per_group: int) -> np.ndarray:
     """split's deck ids with at least per_group visible entries.
 
@@ -310,18 +534,6 @@ def _covered_rows(
         entries = span_positions(starts, all_lengths[block])
         result[table.host_card_rows[entries]] = True
     return result
-
-
-def _longest_prefix(table: DeckTable, split: Split, decks: np.ndarray) -> int:
-    """The longest visible prefix among decks on split (0 for none).
-
-    Private helper - single caller is DeckPositives.__init__.
-    Inputs: table, split, decks. Output: int. Side effects: none.
-    Exceptions: none.
-    """
-    if not len(decks):
-        return 0
-    return int(table.host_visible_counts[split][decks].max())
 
 
 class _DeckTensors(NamedTuple):

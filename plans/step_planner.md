@@ -968,7 +968,21 @@ Build these only if the runway's "planner starved" numbers show a need:
      a planned metric dojo window by window. Contrastive dojos keep the
      old path until 2g (their ExpandFields and depth-0 refusals with
      it). `MaskedFields` wildcard paths ("Subtree masking") remain open.
-   - 2g. Contrastive drafters (host draws).
+   - 2g. Contrastive drafters (host draws), in two:
+     - 2g1. Host draws. Built (`src/dojos/resident/contrastive/README.md`:
+       `host_draws.py`, each source's host half). As built: a source's
+       `host_positives()` draws a `HostBlock` for given example ids (its
+       own numbering; the cursor draws the ids); membership is its own
+       host object (`host_membership()`, a binary search of each deck's
+       sorted card rows, not the padded compare); teacher targets stay off
+       the host block. Acceptance: every host draw matches its device
+       form's distribution; padded spans and membership equal.
+     - 2g2. The contrastive drafter and cursor (passes drawn in blocks
+       keyed by place), host layouts for every style laid out example by
+       example, compact task data expanded on the device (`device_task`),
+       `ContrastiveDojo` a `PlannedDojo`; the ExpandFields and depth-0
+       refusals lifted for every dojo. Odd one out's spec requires a
+       membership source once at build.
    - 2h. Delete the old path; specs build host forms directly ("Host mod
      forms").
 3. Threaded runway, `StepCopyStream`, window number, cancelling and

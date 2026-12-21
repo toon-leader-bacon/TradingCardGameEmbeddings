@@ -45,6 +45,15 @@ toward evaluation: attention that ignores context wins it outright.
   draws carry `example_ids` and that answers `holds(example_ids, rows)`
   (does example g hold card row r in any entry). `DeckPositives` is one
   (its example ids are deck ids), which odd one out needs.
+  The step planner's host half: `host_positives()` gives a source's
+  `HostPositives` (game, layout, k, `block_of(split, example_ids,
+  generator)` -> `HostBlock(rows [n, k], weights, membership_ids)`, numpy
+  only and picklable: one block row per example id asked, in the source's
+  own numbering, drawn as the device draw draws one), `resident_ids(split)`
+  the resident slice's example ids (None when whole), and
+  `ExampleMembership.host_membership()` the membership test on the host
+  (`HostMembership.holds(membership_ids, rows)`). Teacher targets are not
+  in a `HostBlock`; they are gathered on the device from its card rows.
 - `../split_tensors.py` (shared with the metric dojos): `SplitTensors`,
   `SplitIds` and `drawn_positions`, the sources' per-split tables. Each
   source's tables slice by split (`move_to(..., slices)`): decks slice
@@ -60,6 +69,11 @@ toward evaluation: attention that ignores context wins it outright.
   columns of it without replacement, in proportion to weights
   (exponential keys `weight / Exp(1)`, top k). Teacher neighbours and
   staple-thinned decks use the latter two.
+- `host_draws.py`: the device draws in numpy, the same distributions
+  from a numpy Generator (never draw for draw alike): `distinct_positions`
+  (Floyd, vectorized), `row_shuffles`, `padded_spans` and
+  `weighted_distinct_columns` (exponential keys, the k largest by
+  `argpartition`, so a row's columns come in no particular order).
 - `host_spans.py`: the host-side counterparts over CSR spans:
   `span_positions` (every position of a set of spans, flattened) and
   `entry_capped_blocks` (runs of spans of about 16M positions each, so
@@ -76,7 +90,12 @@ toward evaluation: attention that ignores context wins it outright.
   drawn without replacement in proportion to each entry's card's keep
   weight, over the visible prefixes padded to the split's longest
   (`[G, longest]` per step; 292 entries at most in the current deck
-  snapshots, MTG).
+  snapshots, MTG). `HostDeckPositives` is its host half over the deck
+  table's host arrays (an example id is a position in the split's usable
+  decks; `membership_ids` are the deck ids). `HostDeckMembership` tests
+  membership on the host by a vectorized binary search of each deck's
+  card rows, sorted once (one sort, on the first `host_membership()`
+  request), so its cost never grows with the longest deck.
 - `staple_frequencies.py`: `StapleFrequencies` (a `StoredTable`, one
   `.npz` file): each card row's share of the deck table's TRAIN decks
   holding it, counted by `staple_frequencies_of(table, card_snapshot)`
@@ -93,7 +112,8 @@ toward evaluation: attention that ignores context wins it outright.
   split's own tier (`holdout.own_tier`: VALIDATION anchors are cards
   never trained on), less any `excluded` rows (misfits leave out the
   rows other dojos cover); a block row is one anchor k times. It covers
-  no rows, so it never empties a misfit dojo.
+  no rows, so it never empties a misfit dojo. `HostSelfPairs`, its host
+  half, repeats each named anchor k times.
 - `neighbour_tables.py`: `NeighbourTables` (a `StoredTable`, one `.npz`
   file read whole) and `neighbour_tables_of(teachers, card_snapshot,
   holdout, min_neighbours, covered_only)`. On split S the anchors are
@@ -115,6 +135,8 @@ toward evaluation: attention that ignores context wins it outright.
   cosines, with `weighted_positives` the anchor-neighbour pairs weigh
   the neighbour's cosine, and with teacher-KL tables each row carries
   its teacher vector. It covers anchors and neighbours.
+  `HostTeacherNeighbours`, its host half over views of the lists' pinned
+  copies, draws the same stars (a uniform draw by Floyd over each list).
 - `contrastive_style.py`: `groups_within(budget, rows_per_block)`, the
   shared body of every style's `groups_for`; `ContrastiveStyle` (Strategy): `groups_for
   (budget, k)`, `order_of(draw, budget, chain, generator)` (the step's
