@@ -9,20 +9,17 @@ of an S deck may be drawn, lower-tier cards included (a VALIDATION
 deck's TRAIN-tier cards); cards of a higher tier than S are never
 visible on S, so nothing leaks downward.
 
-A draw takes G usable decks uniformly with replacement, then k distinct
-positions in each deck's visible prefix: uniform over entries (not
-weighted by copies), with Floyd's algorithm run for every deck at once
-on the device; or, with staple subsampling (keep_weights), without
-replacement in proportion to each entry's card's keep weight
-(staple_frequencies.py), over the prefix padded to the split's longest
-usable one: [G, longest] per step, longest at most 292 entries across
-the 2026-12 deck snapshots (MTG; most games under 70). The Unknown
-sentinel is never visible, so never drawn. The shared DeckTable is read
-through the table at each draw (its tensors move with the StageManager).
-
-HostDeckPositives is its host half (the step planner's drafters): the
-same draw from the table's host arrays (host_draws.py).
-HostDeckMembership is the membership test on the host: a binary search
+HostDeckPositives, its host half (the step planner's drafters), draws
+from the table's host arrays (host_draws.py): for each given deck, k
+distinct positions in its visible prefix, uniform over entries (not
+weighted by copies; Floyd's algorithm for every deck at once), or with
+staple subsampling (keep_weights) without replacement in proportion to
+each entry's card's keep weight (staple_frequencies.py), over the
+prefix padded to the split's longest usable one (at most 292 entries
+across the 2026-12 deck snapshots: MTG; most games under 70). The
+Unknown sentinel is never visible, so never drawn. The source's own
+tables (the usable deck ids and keep weights) still move with the
+StageManager. HostDeckMembership is the membership test on the host: a binary search
 of each deck's card rows, sorted once (a fixed number of array
 operations whatever the longest deck), built on first request since
 only odd one out asks.
@@ -33,27 +30,16 @@ from typing import Mapping, NamedTuple
 
 import numpy as np
 import torch
-from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
-from src.dojos.resident.contrastive.positive_source import (
-    BlockDraw,
-    HostBlock,
-    PositiveLayout,
-)
-from src.dojos.resident.contrastive.distinct_draws import (
-    distinct_positions,
-    padded_spans,
-    weighted_distinct_columns,
-)
+from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
 from src.dojos.resident.contrastive.host_spans import (
     DEFAULT_BLOCK_ENTRIES,
     entry_capped_blocks,
     span_positions,
 )
-from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
+from src.dojos.resident.split_tensors import SplitTensors
 from src.dojos.resident.table_slicers import RowSlicer
-from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -75,7 +61,7 @@ _COVERAGE_BLOCK_ENTRIES = DEFAULT_BLOCK_ENTRIES
 
 class DeckPositives:
     """Satisfies PositiveSource and ExampleMembership: decks of one deck
-    table (a draw's example_ids are its deck ids)."""
+    table (a host block's membership_ids are its deck ids)."""
 
     def __init__(
         self,
@@ -113,7 +99,6 @@ class DeckPositives:
             split: _covered_rows(table, split, decks, card_count)
             for split, decks in usable.items()
         }
-        self._longest_deck = _longest_deck(table)
         self._host = HostDeckPositives(
             game=table.source.game,
             per_group=per_group,
@@ -166,54 +151,6 @@ class DeckPositives:
             2
         """
         return self._per_group
-
-    def draw(self, split: Split, groups: int, draws: StepDraws) -> BlockDraw:
-        """See PositiveSource: G usable decks with replacement, k distinct
-        visible entries of each.
-
-        Example:
-            >>> source.draw(Split.TRAIN, 512, draws).rows.shape
-            torch.Size([512, 2])
-        """
-        generator = draws.device
-        tensors = self._tensors.of(split)
-
-        # G decks, uniformly with replacement
-        picks = drawn_positions(
-            tensors.decks.shape[0], groups, generator, tensors.decks.device
-        )
-        deck_ids = tensors.decks[picks]
-
-        # k distinct positions in each deck's visible prefix
-        visible = self._table.visible_counts(split)[deck_ids].long()
-        starts = self._table.offsets[deck_ids]
-        if tensors.keep is None:
-            positions = distinct_positions(visible, self._per_group, generator)
-        else:
-            positions = self._kept_positions(
-                tensors.keep, starts, visible, self._host.longest[split], generator
-            )
-
-        # Positions -> entries -> card rows; the decks are the examples
-        rows = self._table.card_rows[starts.unsqueeze(1) + positions].long()
-        return BlockDraw(rows, example_ids=deck_ids)
-
-    def holds(self, example_ids: Tensor, rows: Tensor) -> Tensor:
-        """See ExampleMembership: whether deck example_ids[g] holds
-        rows[g, c] in any entry (every tier), over the decks' entries
-        padded to the table's longest deck.
-
-        Example:
-            >>> source.holds(draw.example_ids, candidates).shape
-            torch.Size([128, 4])
-        """
-        starts = self._table.offsets[example_ids]
-        lengths = self._table.offsets[example_ids + 1] - starts
-        entries, real = padded_spans(starts, lengths, self._longest_deck)
-        cards = torch.where(
-            real, self._table.card_rows[entries].long(), torch.full_like(entries, -1)
-        )
-        return (cards.unsqueeze(1) == rows.unsqueeze(2)).any(dim=2)
 
     def host_positives(self) -> "HostDeckPositives":
         """See PositiveSource: built once from the table's host arrays.
@@ -313,28 +250,6 @@ class DeckPositives:
             >>> source.move_to(StageTier.DEVICE, frozenset(DojoPart))
         """
         self._tensors.move_to(tier, parts, slices)
-
-    def _kept_positions(
-        self,
-        keep: torch.Tensor,
-        starts: torch.Tensor,
-        visible: torch.Tensor,
-        longest: int,
-        generator: torch.Generator,
-    ) -> torch.Tensor:
-        """k distinct positions per deck in its visible prefix, drawn in
-        proportion to the entries' cards' keep weights.
-
-        Private helper - single caller is draw.
-        Inputs: keep (float32 [card rows]), starts and visible (int64
-        [G]: each deck's first entry and visible count), longest (host
-        int, the split's longest usable prefix), generator.
-        Output: int64 [G, k]. Side effects: advances generator.
-        Exceptions: none.
-        """
-        entries, real = padded_spans(starts, visible, longest)
-        weights = keep[self._table.card_rows[entries].long()]
-        return weighted_distinct_columns(weights, real, self._per_group, generator)
 
 
 @dataclass(frozen=True, eq=False)
@@ -561,17 +476,6 @@ class _DeckTensors(NamedTuple):
 
     decks: torch.Tensor
     keep: torch.Tensor | None
-
-
-def _longest_deck(table: DeckTable) -> int:
-    """The most entries any deck of table holds (0 for none).
-
-    Private helper - single caller is DeckPositives.__init__.
-    Inputs: table. Output: int. Side effects: none. Exceptions: none.
-    """
-    if not table.deck_count:
-        return 0
-    return int(np.diff(table.host_offsets).max())
 
 
 def _require_keep_weights(keep_weights: np.ndarray | None, card_count: int) -> None:

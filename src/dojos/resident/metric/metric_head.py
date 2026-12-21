@@ -9,7 +9,7 @@ from torch import Tensor, nn
 from src.dojos.resident.metric.metric_reductions import InputsT, Reduction
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.readouts import Readout
-from src.dojos.resident.orders import DojoLoss
+from src.dojos.resident.dojo_loss import DojoLoss
 
 
 class MetricHead(nn.Module, Generic[InputsT]):

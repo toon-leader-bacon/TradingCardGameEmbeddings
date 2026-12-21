@@ -1,9 +1,9 @@
 """The resident dojo contract: what the resident trainer and the
 StageManager ask of a dojo.
 
-A dojo decides which cards a step needs (an order); the trainer decides
-when and how many, assembles them, runs the model and hands the dojo its
-slice of the embeddings back for its loss. A dojo never sees another
+A dojo decides which cards a step needs (its drafter's candidates); the
+planner decides how many fit, the trainer assembles them, runs the model
+and hands the dojo the step's embeddings back for its task loss. A dojo never sees another
 dojo's cards, and the trainer never sees a dojo's task data.
 
 Card visibility, every dojo: per split, only card rows whose tier is in
@@ -15,23 +15,18 @@ Residency: a built dojo's parts (DojoPart) start in host memory
 keeps its Parameter objects for life (moves and resets change their
 data in place), so an optimizer registered over them stays bound. Any
 of its table parts may be resident as a slice of their examples
-(ExampleSlice, in the split's fixed order); that split's orders (TRAIN
-and scoring alike) then draw from the slice alone, and slice_bytes
-sizes it.
+(ExampleSlice, in the split's fixed order); that split's passes (TRAIN
+and scoring alike, through drafter_view) then draw from the slice
+alone, and slice_bytes sizes it.
 """
 
-from typing import Iterator, Mapping, NamedTuple, Protocol
+from typing import Mapping, NamedTuple, Protocol
 
 import numpy as np
-from torch import Tensor, nn
+from torch import nn
 
 from src.dojos.resident.dojo_chains import DojoChains
-from src.dojos.resident.orders import (
-    CardOrder,
-    DojoLoss,
-    StepDraws,
-    TaskT,
-)
+from src.dojos.resident.planned_dojo import DraftT, PlannedDojo, TaskT
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
     DojoPart,
@@ -78,67 +73,16 @@ class ResidentFootprint(NamedTuple):
         return 0
 
 
-class ResidentDojo(Protocol[TaskT]):
-    """A dojo whose every step is device tensors. TaskT is the dojo's own
-    per-order task data (CardOrder.task)."""
-
-    @property
-    def name(self) -> str:
-        """The dojo's unique run name. Inputs: none. Output: str.
-        Side effects: none. Exceptions: none."""
-        ...
+class ResidentDojo(PlannedDojo[TaskT, DraftT], Protocol):
+    """A dojo the resident trainer runs: planned by the step planner
+    (PlannedDojo: its drafter, view, device task and task loss; TaskT its
+    device task data, DraftT its host draft) and staged by the
+    StageManager (the members below)."""
 
     @property
     def holdout(self) -> HoldoutSpec:
         """The holdout it was built under. Inputs: none.
         Output: HoldoutSpec. Side effects: none. Exceptions: none."""
-        ...
-
-    def train_order(self, budget: int, draws: StepDraws) -> CardOrder[TaskT]:
-        """One TRAIN step's order (augmentation chain included).
-
-        Inputs: budget (rows the order fills exactly), draws.
-        Output: CardOrder with size == budget.
-        Side effects: advances draws' generators; host-to-device copies.
-        Exceptions: ValueError if the budget cannot hold one example.
-
-        Example:
-            >>> dojo.train_order(1024, draws).size
-            1024
-        """
-        ...
-
-    def scoring_orders(
-        self, split: Split, budget: int, max_examples: int, draws: StepDraws
-    ) -> Iterator[CardOrder[TaskT]]:
-        """A split's scoring orders, at most max_examples examples in all,
-        each of size budget; task chain only; from the split's resident
-        examples (its slice when one is). draws are fixed per (run seed,
-        dojo, split), so every round scores the same inputs of the same
-        resident examples.
-
-        Inputs: split (not TRAIN), budget, max_examples (>= 1), draws.
-        Output: iterator of CardOrder (none if the split has no examples).
-        Side effects: advances draws' generators.
-        Exceptions: ValueError for TRAIN.
-
-        Example:
-            >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
-            500
-        """
-        ...
-
-    def loss(self, embeddings: Tensor, order: CardOrder[TaskT]) -> DojoLoss:
-        """The order's loss and baseline.
-
-        Inputs: embeddings (float32 [order.size, D], the order's slice of
-            the batch, in its rows' order), order.
-        Output: DojoLoss. Side effects: none. Exceptions: none.
-
-        Example:
-            >>> dojo.loss(embeddings[start:stop], order).value.shape
-            torch.Size([])
-        """
         ...
 
     def head(self) -> nn.Module | None:
@@ -166,7 +110,7 @@ class ResidentDojo(Protocol[TaskT]):
         ...
 
     def chains(self) -> DojoChains:
-        """The chains its orders' segments use, per segment game and split
+        """The chains its steps' segments use, per segment game and split
         (assembly refuses a TRAIN chain that adds more chunks to a card
         than the run's extra_slots). Inputs: none. Output: DojoChains.
         Side effects: none. Exceptions: none.
@@ -264,21 +208,3 @@ class ResidentDojo(Protocol[TaskT]):
             8021
         """
         ...
-
-
-def require_scoring_request(split: Split, max_examples: int) -> None:
-    """Raise unless a scoring_orders request is valid: split VALIDATION or
-    TEST, max_examples >= 1 (every dojo checks before its first order).
-
-    Inputs: split, max_examples. Output: none. Side effects: none.
-    Exceptions: ValueError naming the bad input.
-
-    Example:
-        >>> require_scoring_request(Split.TRAIN, 10)
-        Traceback (most recent call last):
-        ValueError: scoring orders are for VALIDATION or TEST, not TRAIN
-    """
-    if split is Split.TRAIN:
-        raise ValueError("scoring orders are for VALIDATION or TEST, not TRAIN")
-    if max_examples < 1:
-        raise ValueError(f"max_examples must be >= 1, got {max_examples}")

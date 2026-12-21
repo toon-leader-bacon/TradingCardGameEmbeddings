@@ -31,50 +31,41 @@ toward evaluation: attention that ignores context wins it outright.
 
 ## Files
 
-- `positive_source.py`: `PositiveSource` (Strategy), `BlockDraw` and
-  `PositiveLayout`. Every source draws the same shape, a `[G, k]` block
-  of one game's card rows on the device, each block row one group and
-  one example (`BlockDraw.examples` is G, from the shape), optionally
-  with per-row positive `weights` `[G, k]` and teacher `targets`
-  `[G, k, D]`. k is fixed when the source is built. Its `layout` says
-  which pairs of a block row are positive: `CLIQUE` (every pair) or
-  `STAR` (column 0 is the anchor; only anchor-neighbour pairs). A
-  source also reports its examples per split, the card rows it covers,
-  the shared deck tables it reads, and its own tables' footprint and
-  moves. `ExampleMembership` is an optional capability: a source whose
-  draws carry `example_ids` and that answers `holds(example_ids, rows)`
-  (does example g hold card row r in any entry). `DeckPositives` is one
-  (its example ids are deck ids), which odd one out needs.
-  The step planner's host half: `host_positives()` gives a source's
+- `positive_source.py`: `PositiveSource` (Strategy), `HostBlock` and
+  `PositiveLayout`. A source's examples are block rows of one game's
+  card rows, k per row (k fixed when the source is built), each block row
+  one group and one example. Its `layout` says which pairs of a block row
+  are positive: `CLIQUE` (every pair) or `STAR` (column 0 is the anchor;
+  only anchor-neighbour pairs). A source reports its examples per split,
+  the card rows it covers, the shared deck tables it reads, and its own
+  tables' footprint and moves. `host_positives()` gives its
   `HostPositives` (game, layout, k, `block_of(split, example_ids,
   generator)` -> `HostBlock(rows [n, k], weights, membership_ids)`, numpy
   only and picklable: one block row per example id asked, in the source's
-  own numbering, drawn as the device draw draws one), `resident_ids(split)`
-  the resident slice's example ids (None when whole), and
-  `ExampleMembership.host_membership()` the membership test on the host
-  (`HostMembership.holds(membership_ids, rows)`). Teacher targets are not
-  in a `HostBlock`; they are gathered on the device from its card rows.
-- `../split_tensors.py` (shared with the metric dojos): `SplitTensors`,
-  `SplitIds` and `drawn_positions`, the sources' per-split tables. Each
+  own numbering), `resident_ids(split)` the resident slice's example ids
+  (None when whole) and `device_targets(split)` the teacher vectors per
+  card row on the device (None without), gathered there by card row.
+  `ExampleMembership` is an optional capability: a source whose
+  `host_membership()` answers `HostMembership.holds(membership_ids,
+  rows)` (does example g hold card row r in any entry). `DeckPositives`
+  is one (its membership ids are deck ids), which odd one out needs.
+- `../split_tensors.py` (shared with the metric dojos): `SplitTensors`
+  and `SplitIds`, the sources' per-split tables. Each
   source's tables slice by split (`move_to(..., slices)`): decks slice
   their usable deck ids (positions in that list; the shared `DeckTable`
   and the per-card keep weights stay whole), self pairs and misfits
   their anchor rows, teacher neighbours a set of anchors with their
   lists (`NeighbourSlicer`: offsets rebuilt, per-card targets whole).
-- `distinct_draws.py`: the device draws per block row. `row_shuffles`
-  gives a uniformly random permutation of every row's columns (the
-  group styles' shuffles). `distinct_positions` is uniform over
-  k-subsets (Floyd's algorithm, vectorized). `padded_spans` lays CSR spans out as a padded
-  `[G, L]` matrix, and `weighted_distinct_columns` draws k distinct real
-  columns of it without replacement, in proportion to weights
-  (exponential keys `weight / Exp(1)`, top k). Teacher neighbours and
-  staple-thinned decks use the latter two.
-- `host_draws.py`: the device draws in numpy, the same distributions
-  from a numpy Generator (never draw for draw alike): `distinct_positions`
-  (Floyd, vectorized), `row_shuffles` (`shuffled_rows` applies one),
-  `padded_spans` and
-  `weighted_distinct_columns` (exponential keys, the k largest by
-  `argpartition`, so a row's columns come in no particular order).
+- `host_draws.py`: the host draws per block row, from a numpy Generator:
+  `distinct_positions` (uniform over k-subsets, Floyd's algorithm,
+  vectorized), `row_shuffles` (a uniformly random permutation of every
+  row's columns; `shuffled_rows` applies one: the group styles'
+  shuffles), `padded_spans` (CSR spans laid out as a padded `[n, L]`
+  matrix) and `weighted_distinct_columns` (k distinct real columns
+  without replacement, in proportion to weights: exponential keys
+  `weight / Exp(1)`, the k largest by `argpartition`, so a row's columns
+  come in no particular order). Teacher neighbours and staple-thinned
+  decks use the latter two.
 - `host_spans.py`: the host-side counterparts over CSR spans:
   `span_positions` (every position of a set of spans, flattened) and
   `entry_capped_blocks` (runs of spans of about 16M positions each, so
@@ -89,9 +80,9 @@ toward evaluation: attention that ignores context wins it outright.
   coverage is the rows in its usable decks' visible prefixes. The k
   entries are uniform, or, given `keep_weights` (staple subsampling),
   drawn without replacement in proportion to each entry's card's keep
-  weight, over the visible prefixes padded to the split's longest
-  (`[G, longest]` per step; 292 entries at most in the current deck
-  snapshots, MTG). `HostDeckPositives` is its host half over the deck
+  weight, over the visible prefixes padded to the split's longest (292
+  entries at most in the current deck snapshots, MTG).
+  `HostDeckPositives` is its host half over the deck
   table's host arrays (an example id is a position in the split's usable
   decks; `membership_ids` are the deck ids). `HostDeckMembership` tests
   membership on the host by a vectorized binary search of each deck's
@@ -137,22 +128,20 @@ toward evaluation: attention that ignores context wins it outright.
   the neighbour's cosine, and with teacher-KL tables each row carries
   its teacher vector. It covers anchors and neighbours.
   `HostTeacherNeighbours`, its host half over views of the lists' pinned
-  copies, draws the same stars (a uniform draw by Floyd over each list).
-- `contrastive_style.py`: `groups_within(budget, rows_per_block)`, the
-  shared body of every style's `groups_for`; `ContrastiveStyle` (Strategy): `groups_for
-  (budget, k)`, `order_of(draw, budget, chain, generator)` (the step's
-  device generator: group styles shuffle slots and draw intruders with
-  it) and `loss(embeddings, order, temperature)`, one object so a
-  style's loss reads exactly what its layout built. Its planned half:
-  `host_layout(k)` gives a `HostLayout` (numpy, picklable:
-  `rows_per_example` R, per example `group_sizes`, and
-  `laid_out(block, example_ids, generator)` -> `ContrastiveOrder`), and
-  `device_task(order, max_cards, targets)` / `task_loss(embeddings, task,
-  temperature)` score it on the device. `ContrastiveOrder(example_ids,
-  rows [n, R], weights, intruders)` is the host task data, example after
-  example as the bay holds it; `intruders` is odd one out's
-  `IntruderPlaces(places, valid)`. Given the same rows, a planned task
-  scores as `loss` on the order `order_of` builds.
+  copies, draws the stars (a uniform draw by Floyd over each list, a
+  weighted one by exponential keys over the lists padded to the
+  split's longest).
+- `contrastive_style.py`: `ContrastiveStyle` (Strategy), one object so
+  a style's loss reads exactly what its layout built: `host_layout(k)`
+  gives a `HostLayout` (numpy, picklable: `rows_per_example` R, per
+  example `group_sizes`, and `laid_out(block, example_ids, generator)`
+  -> `ContrastiveOrder`; group styles shuffle slots and draw intruders
+  with the generator), and `device_task(order, max_cards, targets)` /
+  `task_loss(embeddings, task, temperature)` score it on the device.
+  `ContrastiveOrder(example_ids, rows [n, R], weights, intruders)` is
+  the host task data, example after example as the bay holds it (the
+  name predates the step planner); `intruders` is odd one out's
+  `IntruderPlaces(places, valid)`.
 - `single_card_style.py`: `SingleCardStyle(chunks, layout, objective)`,
   every card its own unit. For rows i != j: a positive pair of one block
   row under the layout is positive, weighted by the product of the two
@@ -162,19 +151,20 @@ toward evaluation: attention that ignores context wins it outright.
   ignored. A deck drawn twice gives negative cross pairs except
   same-card ones; a self-pair block row's copies are positives.
   `PlainHostLayout(k)` keeps the block rows as drawn (R = k, each card
-  its own group); `device_task` gathers teacher targets by card row.
+  its own group); `device_task` gathers teacher targets by card row and
+  builds the masks over the bay (their layout cached per shape).
 - `pooled_units_style.py`: `PooledUnitsStyle(chunks, layout)`, the
-  four pooled group styles. A `UnitLayout` (Strategy) turns a `[G, k]`
-  draw into the order's rows group after group (`Groups` sizes, host
-  ints from G and k) and a `UnitTask(members, weights, masks)`: each
+  four pooled group styles. A `UnitLayout` (Strategy) arranges each
+  example's k shuffled entries as its R rows, group after group, and
+  builds a `UnitTask(members, weights, masks)` over them: each
   unit a weighted sum of some rows' contextual embeddings
   (`pooled_units`), with `PairMasks` over the units. The loss is the
   InfoNCE core over the units, and its baseline is the constant-logit
   loss of the same masks. Padding rows are in no unit. A layout gives
   `example_columns(k)` (which shuffled column fills each of an
   example's R places; the anchor's twice), `example_groups(k)` and
-  `units_of(arranged)` over the `[G, R]` arranged rows; `order_of` and
-  the host layout (`PooledHostLayout`) both shuffle, then arrange.
+  `units_of(arranged)` over the `[n, R]` arranged rows (on the device);
+  the host layout (`PooledHostLayout`) shuffles, then arranges.
 - `group_layouts.py`: the layouts. Every one shuffles each block row
   first (the draw's slot order is not a uniform permutation).
   Every layout is example-major: an example's groups, then the next
@@ -201,9 +191,9 @@ toward evaluation: attention that ignores context wins it outright.
   candidates (another block row's random entry, at a random nonzero
   offset) that the host deck does not hold in any entry (the source's
   `ExampleMembership`). A block row without a clean candidate stays in
-  the order with zero loss weight, as does a lone block row.
-  `OddOneOutHostLayout` draws the same way on the host, candidates from
-  the other examples of its draw block, through `host_membership()`.
+  the step with zero loss weight, as does a lone block row.
+  `OddOneOutHostLayout` draws them on the host, candidates from the
+  other examples of its draw block, through `host_membership()`.
 - `pair_objectives.py`: `PairObjective` (Strategy), what the style
   scores a laid-out order with. `InfoNceObjective`: task data
   `PairMasks(positives, ignored)`, the InfoNCE core
@@ -213,21 +203,15 @@ toward evaluation: attention that ignores context wins it outright.
   teacher-KL core (`../../loss/teacher_kl.py`) against a uniform
   student's baseline.
 - `contrastive_dojo.py`: `ContrastiveDojo(name, holdout, source, style,
-  chains, temperature)`. A TRAIN order holds G = `style.groups_for(budget, k)` block
-  rows, padded with absent rows to the budget; a dojo with no TRAIN
-  example refuses to train. Scoring uses the same sampling (with
-  replacement) from the trainer's fixed draws: full orders until
-  `max_examples` examples, the last one shorter; every argument is
-  checked before the first order. The style must lay out the source's
-  game. It is also a `PlannedDojo`: `drafter(chains, seed)` (a
+  chains, temperature)`, a `ResidentDojo`: `drafter(chains, seed)` (a
   `ContrastiveDrafter` over the source's `host_positives()` and the
   style's `host_layout(k)`), `drafter_view()`, `device_task(draft)` (the
   source's `device_targets(split)`, teacher targets or None) and
-  `task_loss`.
+  `task_loss` at the dojo's temperature. The style must lay out the
+  source's game; a dojo with no TRAIN example refuses a training cursor.
 - `contrastive_drafting.py`: `ContrastiveDrafter`, the host half. An
   example is one block row laid out as R card rows, so its bounds are
-  (1, None) and the planner keeps `B_max // R` examples (as
-  `groups_for`). A TRAIN pass is about as many draws, uniformly with
+  (1, None) and the planner keeps `B_max // R` examples. A TRAIN pass is about as many draws, uniformly with
   replacement, as resident examples, rounded up to whole blocks of
   `TRAINING_BLOCK_EXAMPLES` (4096); block b of pass p in window w draws
   its ids, block rows and layout from `place_generator(seed, dojo, w, p,
@@ -295,24 +279,22 @@ dojos:
 
 ## How it works
 
-Sizes are host decisions: G and k are host ints, padding is `budget -
-G k`, and example counts come from host arrays. Which rows fill the
-positions is drawn on the device from `StepDraws.device`: G decks (or
-anchors) uniformly with replacement, then, for decks, k distinct
-positions in each deck's visible prefix by Floyd's algorithm run for
-every deck at once (k steps, one uniform draw per deck each: at step i,
-with j = count - k + i, draw t in [0, j] and take j if t is already
-chosen). A step reads no device value on the host.
+Every draw is the host's: the drafter draws a block's example ids
+(uniformly with replacement) and the source draws their block rows
+(`block_of`): for decks, k distinct positions in each deck's visible
+prefix by Floyd's algorithm run for every deck at once (k steps, one
+uniform draw per deck each: at step i, with j = count - k + i, draw t in
+[0, j] and take j if t is already chosen); for teacher neighbours, each
+anchor's k - 1 neighbours without replacement by exponential keys over
+its list padded to the split's longest (a host int fixed at build), the
+k - 1 largest `weight / E`, E ~ Exp(1) (weight 1 for a uniform draw),
+padding below every real key. The style's host layout then lays each
+row out. The device only builds the task from the kept rows; a step
+reads no device value on the host.
 
-The masks' layout depends only on (G, k, budget): each row's block row
-and slot (-1 for padding) are cached per shape as `[n]` vectors, and the
-`[n, n]` masks are built from them and the draw at each order.
-
-A teacher neighbour draw picks G anchors uniformly with replacement,
-then each anchor's k - 1 neighbours without replacement by exponential
-keys: over the anchor's list padded to the split's longest list (a host
-int fixed at build), the k - 1 largest `weight / E`, E ~ Exp(1) (weight
-1 for a uniform draw), padding below every real key.
+The masks' layout depends only on (n, k, `B_max`): each row's block row
+and slot (-1 for padding) are cached per shape as `[B_max]` vectors, and
+the `[B_max, B_max]` masks are built from them and the step's rows.
 
 Misfits are derived dojos: assembly builds them after the others, with
 `covered_rows` the union of what the others' task data covers (decks:

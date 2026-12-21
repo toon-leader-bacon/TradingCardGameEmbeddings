@@ -61,7 +61,7 @@ class _Spec:
     def games(self) -> frozenset[GameId]:
         return frozenset({self.game})
 
-    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any, Any]:
         raise AssertionError("never built in these tests")
 
 

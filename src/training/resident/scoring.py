@@ -4,12 +4,11 @@ scores a dojo slice by slice).
 
 Every round scores the same inputs: a dojo's scoring draws come from
 (run seed, dojo name, split) through a stable hash, not Python's hash,
-which is salted per process. A planned dojo (planned_dojo.py) is scored
-through the step planner (plans/step_planner.md, "Dojo scoring"): one
-scoring pass per split, drawn from the scoring draws' host generator,
-each step's mod seeds from (that digest, the step's index in the pass),
-its vector edits' value draws from their device generator; any other
-dojo through its scoring orders (until slice 2h).
+which is salted per process. A dojo is scored through the step planner
+(plans/step_planner.md, "Dojo scoring"): one scoring pass per split,
+drawn from the scoring draws' host generator, each step's mod seeds
+from (that digest, the step's index in the pass), its vector edits'
+value draws from their device generator.
 """
 
 import hashlib
@@ -18,8 +17,8 @@ from typing import Any, Iterable, Iterator, Mapping, NamedTuple
 import numpy as np
 import torch
 
-from src.dojos.resident.orders import DojoLoss, StepDraws
-from src.dojos.resident.planned_dojo import StepDrafter
+from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.planned_dojo import PlannedDojo, StepDrafter
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.schema.splits import Split
 from src.training.recording.reports import SplitLoss
@@ -28,21 +27,29 @@ from src.training.resident.dojo_planning import (
     PlannedRunner,
     PlanningParts,
 )
-from src.training.resident.order_composition import OrderRunner
 
 # The bits of a digest a torch generator seed keeps
 _TORCH_SEED_MASK = 2**63 - 1
 
 
+class ScoringDraws(NamedTuple):
+    """A scoring pass's randomness. host: the pass's example order (the
+    drafter's scoring_pass permutation); device: the vector edits' value
+    draws (the planned runner passes it to the assembler)."""
+
+    host: np.random.Generator
+    device: torch.Generator
+
+
 def scoring_draws(
     seed: int, dojo: str, split: Split, device: torch.device
-) -> StepDraws:
+) -> ScoringDraws:
     """The fixed draws a dojo's split is scored with: a numpy generator and
     a torch generator on device, both seeded from a blake2b digest of
     (seed, dojo, split).
 
     Inputs: seed (the run's), dojo, split, device.
-    Output: StepDraws, fresh each call (the same values every call).
+    Output: ScoringDraws, fresh each call (the same values every call).
     Side effects: none. Exceptions: none.
 
     Example:
@@ -53,12 +60,12 @@ def scoring_draws(
     generator = torch.Generator(device=device)
     # torch seeds must fit in a signed 64-bit integer
     generator.manual_seed(digest & _TORCH_SEED_MASK)
-    return StepDraws(host, generator)
+    return ScoringDraws(host, generator)
 
 
 class LossSums(NamedTuple):
     """A scoring pass's example-weighted sums: loss and baseline summed
-    over its examples (each order's mean times its examples), and the
+    over its examples (each step's mean times its examples), and the
     examples. Passes add (sum_of); the mean is SplitScorer.loss_of's."""
 
     loss: float
@@ -107,35 +114,38 @@ def scoring_seeds(
 
 
 class PlannedScoring:
-    """How planned dojos are scored: their drafters, one DojoStepPlanner
-    of scoring's own (its own bay), the runner and the run's seed."""
+    """How dojos are scored: their drafters, one DojoStepPlanner of
+    scoring's own (its own bay), the runner and the run's seed."""
 
-    def __init__(self, parts: PlanningParts, runner: PlannedRunner, seed: int) -> None:
-        """Inputs: parts, runner, seed (the run's).
+    def __init__(
+        self,
+        parts: PlanningParts,
+        dojos: Mapping[str, PlannedDojo[Any, Any]],
+        runner: PlannedRunner,
+        seed: int,
+    ) -> None:
+        """Inputs: parts, dojos (the run's), runner, seed (the run's).
         Output: none. Side effects: allocates one bay; builds every
-            planned dojo's drafter. Exceptions: as PlanningParts.drafters.
+            dojo's drafter. Exceptions: as PlanningParts.drafters.
 
         Example:
-            >>> PlannedScoring(parts, PlannedRunner(model, parts.assembler), plan.seed)
+            >>> PlannedScoring(parts, dojos, PlannedRunner(model, parts.assembler), plan.seed)
         """
-        self._dojos = parts.dojos
-        self._drafters: Mapping[str, StepDrafter[Any, Any]] = parts.drafters(seed)
+        self._dojos = dojos
+        self._drafters: Mapping[str, StepDrafter[Any, Any]] = parts.drafters(
+            dojos, seed
+        )
         self._planner = DojoStepPlanner(parts)
         self._runner = runner
         self._seed = seed
 
-    def scores(self, dojo: str) -> bool:
-        """Whether dojo is scored here (a planned dojo). Inputs: dojo (a name).
-        Output: bool. Side effects: none. Exceptions: none."""
-        return dojo in self._dojos
-
     def step_losses(
-        self, dojo: str, split: Split, max_examples: int, draws: StepDraws
+        self, dojo: str, split: Split, max_examples: int, draws: ScoringDraws
     ) -> Iterator["ScoredStep"]:
         """dojo's scoring pass on split over its residency now, step by
         step: each step's loss and examples.
 
-        Inputs: dojo (one scores() accepts), split (not TRAIN), max_examples
+        Inputs: dojo (a planned dojo's name), split (not TRAIN), max_examples
             (>= 1), draws (scoring_draws').
         Output: generator of ScoredStep. Side effects: advances draws;
             the bay; device work.
@@ -172,28 +182,20 @@ class ScoredStep(NamedTuple):
 
 
 class SplitScorer:
-    """Scores dojos on a split for one run, through the run's
-    OrderRunner (what a training step uses, less the generators)."""
+    """Scores dojos on a split for one run, through the planner
+    (PlannedScoring)."""
 
-    def __init__(
-        self,
-        runner: OrderRunner,
-        baseline_floor: float,
-        planned: PlannedScoring | None = None,
-    ) -> None:
-        """Inputs: runner (the run's model, composer and budget),
-            baseline_floor (> 0; the scored baseline is clamped to it),
-            planned (how planned dojos are scored; None: every dojo by its
-            scoring orders).
+    def __init__(self, baseline_floor: float, planned: PlannedScoring) -> None:
+        """Inputs: baseline_floor (> 0; the scored baseline is clamped to
+            it), planned (scoring's planner and runner).
         Output: none (constructor). Side effects: none.
         Exceptions: ValueError for baseline_floor <= 0.
 
         Example:
-            >>> scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting))
+            >>> scorer = SplitScorer(baseline_floor_of(plan.loss_weighting), planned)
         """
         if not baseline_floor > 0:
             raise ValueError(f"baseline_floor must be > 0, got {baseline_floor}")
-        self._runner = runner
         self._baseline_floor = baseline_floor
         self._planned = planned
 
@@ -215,13 +217,13 @@ class SplitScorer:
 
     def summed(
         self,
-        dojo: ResidentDojo[Any],
+        dojo: ResidentDojo[Any, Any],
         split: Split,
         max_examples: int,
-        draws: StepDraws,
+        draws: ScoringDraws,
     ) -> LossSums | None:
         """dojo's example-weighted loss and baseline sums over its scoring
-        orders on split (of its resident examples). Run under
+        pass on split (of its resident examples). Run under
         torch.no_grad; the caller sets the model and head to eval mode.
         Sums stay on the device until one read at the end.
 
@@ -229,8 +231,7 @@ class SplitScorer:
             (scoring_draws').
         Output: LossSums, or None when the split has no examples.
         Side effects: advances draws; one device read.
-        Exceptions: ValueError if an order does not fill the budget;
-            whatever the dojo, composer or model raises.
+        Exceptions: whatever the dojo, planner, assembler or model raises.
 
         Example:
             >>> scorer.summed(dojo, Split.VALIDATION, 2000, draws).examples
@@ -242,8 +243,8 @@ class SplitScorer:
 
         # Each step's loss and baseline, weighted by its examples, summed on the device
         with torch.no_grad():
-            for loss, step_examples in self._scored_steps(
-                dojo, split, max_examples, draws
+            for loss, step_examples in self._planned.step_losses(
+                dojo.name, split, max_examples, draws
             ):
                 weighted_loss = loss.value.float() * step_examples
                 weighted_baseline = loss.baseline.float() * step_examples
@@ -262,30 +263,6 @@ class SplitScorer:
         # The one read: the sums
         loss_total, baseline_total = torch.stack([loss_sum, baseline_sum]).tolist()
         return LossSums(loss_total, baseline_total, examples)
-
-    def _scored_steps(
-        self,
-        dojo: ResidentDojo[Any],
-        split: Split,
-        max_examples: int,
-        draws: StepDraws,
-    ) -> Iterator[ScoredStep]:
-        """dojo's scoring steps on split: planned when it is a planned dojo,
-        its scoring orders otherwise.
-
-        Private helper - single caller is summed.
-        Inputs: as summed. Output: generator of ScoredStep.
-        Side effects and exceptions: as summed.
-        """
-        planned = self._planned
-        if planned is not None and planned.scores(dojo.name):
-            yield from planned.step_losses(dojo.name, split, max_examples, draws)
-            return
-        budget = self._runner.budget
-        for order in dojo.scoring_orders(split, budget, max_examples, draws):
-            yield ScoredStep(
-                self._runner.loss_of(dojo, order, draws.device), order.examples
-            )
 
 
 def _scoring_digest(seed: int, dojo: str, split: Split) -> int:

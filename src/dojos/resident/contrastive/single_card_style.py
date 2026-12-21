@@ -1,25 +1,24 @@
 """SingleCardStyle: every card is its own unit, compared with every other
-card of the order.
+card of the step.
 
 Masks, for rows i != j: a positive pair of the same block row (by the
 source's layout: any pair of a clique; anchor-neighbour pairs of a star)
 -> positive, weighted by the product of the two rows' draw weights;
 otherwise the same block row (a star's neighbour-neighbour pairs) or the
 same card -> ignored; otherwise negative. The diagonal is ignored, and
-absent rows (the order's padding) are ignored on both sides, so they are
-never anchors. A deck drawn twice gives negative cross pairs except
+padding rows (the bay's rows past the kept examples) are ignored on
+both sides, so they are never anchors. A deck drawn twice gives negative cross pairs except
 same-card ones; a self-pair block row's copies are positives, not
 ignored duplicates. Each row's block row and slot (-1 for padding)
-depend only on (G, k, budget) and are cached per shape as [n] vectors;
-the [n, n] masks are built from them and the draw at each order. The
-objective (pair_objectives.py: InfoNCE or teacher-KL) turns the laid-out
-rows into the order's task data and scores it. The segment's copies are
-None (every row once).
+depend only on (G, k, B_max) and are cached per shape as [n] vectors
+(at most B_max // k shapes); the [n, n] masks are built from them and
+the kept rows at each step. The objective (pair_objectives.py: InfoNCE
+or teacher-KL) turns the laid-out rows into the step's task data and
+scores it.
 
-On the step planner its host half (PlainHostLayout) keeps each block row
-as drawn, every card its own group; device_task builds the same masks
-from the kept examples' rows (the bay's first n x k rows), so a planned
-step and an order of the same rows score alike.
+Its host half (PlainHostLayout) keeps each block row as drawn, every
+card its own group; device_task builds the masks from the kept
+examples' rows (the bay's first n x k rows).
 """
 
 from dataclasses import dataclass
@@ -29,30 +28,16 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.contrastive_style import (
-    ContrastiveOrder,
-    groups_within,
-)
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
 from src.dojos.resident.contrastive.pair_objectives import (
     LaidOutRows,
     PairMasks,
     PairObjective,
 )
-from src.dojos.resident.contrastive.positive_source import (
-    BlockDraw,
-    HostBlock,
-    PositiveLayout,
-)
-from src.dojos.resident.orders import (
-    CardOrder,
-    CardSegment,
-    DojoLoss,
-    Singletons,
-    TaskT,
-    padded_segments,
-)
+from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
+from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.planned_dojo import TaskT
 from src.schema.game_id import GameId
-from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_inputs.game_chunks import GameChunks
 
 
@@ -78,8 +63,8 @@ class SingleCardStyle(Generic[TaskT]):
         layout: PositiveLayout,
         objective: PairObjective[TaskT],
     ) -> None:
-        """Inputs: chunks (the game's X: its Unknown row pads orders, its
-            device holds the masks), layout (the source's), objective.
+        """Inputs: chunks (the game's X: its game, and its device holds
+            the masks), layout (the source's), objective.
         Output: none. Side effects: none. Exceptions: none.
 
         Example:
@@ -100,45 +85,6 @@ class SingleCardStyle(Generic[TaskT]):
             <GameId.MTG: 'mtg'>
         """
         return self._chunks.game
-
-    def groups_for(self, budget: int, per_group: int) -> int:
-        """See ContrastiveStyle: budget // per_group.
-
-        Example:
-            >>> style = SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
-            >>> style.groups_for(1025, 2)
-            512
-        """
-        return groups_within(budget, per_group)
-
-    def order_of(
-        self,
-        draw: BlockDraw,
-        budget: int,
-        chain: StagedChain,
-        generator: torch.Generator,
-    ) -> CardOrder[TaskT]:
-        """See ContrastiveStyle: one Singletons segment of the G x k rows
-        under chain, then absent rows up to budget; the objective's task
-        data over them. Draws nothing from generator.
-
-        Example:
-            >>> style.order_of(draw, 1024, (), draws.device).segments[0].size
-            1024
-        """
-        groups, per_group = draw.rows.shape
-        rows = draw.rows.reshape(-1)
-
-        # The drawn rows, then the padding
-        drawn = CardSegment(self._chunks.game, rows, chain, Singletons())
-        segments = padded_segments(self._chunks, drawn, budget)
-        padding = budget - drawn.size
-
-        # The shape's ids plus this draw's rows, weights and targets
-        shape = self._shape_ids_of(groups, per_group, budget)
-        all_rows = torch.cat([segment.rows for segment in segments])
-        laid = _laid_out(shape, all_rows, draw, padding, self._layout)
-        return CardOrder(segments, draw.examples, self._objective.task_of(laid))
 
     def host_layout(self, per_group: int) -> "PlainHostLayout":
         """See ContrastiveStyle: block rows as drawn (k >= 1).
@@ -182,23 +128,11 @@ class SingleCardStyle(Generic[TaskT]):
         """
         return self._objective.loss(embeddings, task, temperature)
 
-    def loss(
-        self, embeddings: Tensor, order: CardOrder[TaskT], temperature: float
-    ) -> DojoLoss:
-        """See ContrastiveStyle: the objective's loss over the order's
-        task data.
-
-        Example:
-            >>> style.loss(embeddings, order, 0.07).value.shape
-            torch.Size([])
-        """
-        return self._objective.loss(embeddings, order.task, temperature)
-
     def _shape_ids_of(self, groups: int, per_group: int, budget: int) -> ShapeIds:
         """Each row's block row and slot (-1 for padding) for this shape,
         cached.
 
-        Private helper - callers are order_of and device_task.
+        Private helper - single caller is device_task.
         Inputs: groups (G), per_group (k), budget (n). Output: ShapeIds
         on the chunks' device. Side effects: fills the cache.
         Exceptions: none.
@@ -260,15 +194,24 @@ class PlainHostLayout:
         return ContrastiveOrder(example_ids, block.rows, block.weights)
 
 
+class _DeviceBlock(NamedTuple):
+    """The kept examples on the device: rows (int64 [G, k]), weights
+    (float32 [G, k] or None), targets (float32 [G, k, D] or None)."""
+
+    rows: Tensor
+    weights: Tensor | None
+    targets: Tensor | None
+
+
 def _device_draw(
     order: ContrastiveOrder, targets: Tensor | None, device: torch.device
-) -> BlockDraw:
-    """order's rows and weights on the device as a BlockDraw, each row's
-    teacher vector gathered from targets.
+) -> _DeviceBlock:
+    """order's rows and weights on the device, each row's teacher vector
+    gathered from targets.
 
     Private helper - single caller is SingleCardStyle.device_task.
     Inputs: order, targets (on device, or None), device.
-    Output: BlockDraw. Side effects: host-to-device copies.
+    Output: _DeviceBlock. Side effects: host-to-device copies.
     Exceptions: none.
     """
     rows = torch.from_numpy(order.rows).to(device)
@@ -276,20 +219,20 @@ def _device_draw(
     if order.weights is not None:
         weights = torch.from_numpy(order.weights).to(device)
     gathered = None if targets is None else targets[rows]
-    return BlockDraw(rows, weights, gathered)
+    return _DeviceBlock(rows, weights, gathered)
 
 
 def _laid_out(
     shape: ShapeIds,
     rows: Tensor,
-    draw: BlockDraw,
+    draw: _DeviceBlock,
     padding: int,
     layout: PositiveLayout,
 ) -> LaidOutRows:
-    """The order's rows, presence, masks and targets (padding rows get
+    """The step's rows, presence, masks and targets (padding rows get
     weight 0 and zero targets).
 
-    Private helper - callers are SingleCardStyle.order_of and device_task.
+    Private helper - single caller is SingleCardStyle.device_task.
     Inputs: shape (its ids), rows (int64 [n]), draw, padding (absent
     rows at the end), layout. Output: LaidOutRows (fresh tensors).
     Side effects: device work. Exceptions: none.

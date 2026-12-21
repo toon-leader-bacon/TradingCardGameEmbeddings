@@ -4,9 +4,8 @@ block row (a deck's); the style shuffles every block row (the draw's
 slot order is not a uniform permutation), and the layout arranges each
 shuffled row as its example's groups, consecutive (example_columns,
 example_groups), and builds the units over those example-major rows
-(units_of). The order path and the step planner share both, so a
-planned step and an order of the same arranged rows score alike. The
-examples below use decks A and B.
+(units_of): the host lays the rows out and the device task builds the
+units. The examples below use decks A and B.
 
 - MissingCardLayout (k >= 2): per deck, one card out and the other
   k - 1 as a slice: [a2 a3 a4] -> context_A, then [a1] -> card_A alone.
@@ -41,15 +40,6 @@ from src.dojos.resident.contrastive.pooled_units_style import UnitTask
 
 class MissingCardLayout:
     """Satisfies UnitLayout: a slice per deck and its missing card."""
-
-    def rows_per_block(self, per_group: int) -> int:
-        """See UnitLayout: k (k - 1 slice cards and the missing one).
-
-        Example:
-            >>> MissingCardLayout().rows_per_block(9)
-            9
-        """
-        return per_group
 
     def require_per_group(self, per_group: int) -> None:
         """See UnitLayout: k >= 2.
@@ -93,15 +83,6 @@ class MissingCardLayout:
 
 class CrossSliceCardLayout:
     """Satisfies UnitLayout: two slices per deck, cards matched across."""
-
-    def rows_per_block(self, per_group: int) -> int:
-        """See UnitLayout: k.
-
-        Example:
-            >>> CrossSliceCardLayout().rows_per_block(8)
-            8
-        """
-        return per_group
 
     def require_per_group(self, per_group: int) -> None:
         """See UnitLayout: an even k >= 2.
@@ -147,15 +128,6 @@ class CrossSliceCardLayout:
 class SliceMatchLayout:
     """Satisfies UnitLayout: two slices per deck, slices matched."""
 
-    def rows_per_block(self, per_group: int) -> int:
-        """See UnitLayout: k.
-
-        Example:
-            >>> SliceMatchLayout().rows_per_block(8)
-            8
-        """
-        return per_group
-
     def require_per_group(self, per_group: int) -> None:
         """See UnitLayout: an even k >= 2.
 
@@ -200,15 +172,6 @@ class SliceMatchLayout:
 
 class CardInContextsLayout:
     """Satisfies UnitLayout: one anchor in two contexts per deck."""
-
-    def rows_per_block(self, per_group: int) -> int:
-        """See UnitLayout: k + 1 (the anchor appears twice).
-
-        Example:
-            >>> CardInContextsLayout().rows_per_block(15)
-            16
-        """
-        return per_group + 1
 
     def require_per_group(self, per_group: int) -> None:
         """See UnitLayout: an odd k >= 3.

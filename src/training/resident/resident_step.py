@@ -1,26 +1,26 @@
-"""One resident training step, with no device read.
+"""One resident training step. From the model on it reads no device
+value (a non-finite step is decided on the device); the inline runway
+still copies the bay to the device synchronously (pinned bays and the
+copy stream come with plans/step_planner.md build step 3).
 
-A planned dojo's step (planned_dojo.py) is planned by the runway and
-run through PlannedRunner; any other dojo's order is composed by
-OrderRunner (until slice 2h). Either way: the batch -> model -> the
-dojo's loss -> the weighted total -> backward -> clip -> optimizers
-stepped with found_inf (a non-finite step leaves every weight unchanged,
-decided on the device) -> the step's ledger counts.
+Every dojo's step (planned_dojo.py) is planned by the runway and run
+through PlannedRunner: the bay -> model -> the dojo's task loss -> the
+weighted total -> backward -> clip -> optimizers stepped with found_inf
+(a non-finite step leaves every weight unchanged, decided on the
+device) -> the step's ledger counts.
 """
 
 from dataclasses import dataclass
-from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from typing import Any, Iterable, NamedTuple, Sequence
 
 import torch
 
-from src.dojos.resident.orders import DojoLoss, StepDraws
-from src.dojos.resident.planned_dojo import PlannedDojo
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.training.loss_weighting import LossWeighting, baseline_floor_of
 from src.training.resident.dojo_planning import PlannedRunner
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.runway import Runway
-from src.training.resident.order_composition import OrderRunner
 from src.training.resident.step_ledger import StepLedger
 
 
@@ -36,10 +36,9 @@ class StepOptimizers:
 
 @dataclass(frozen=True, eq=False)
 class PlannedTraining:
-    """How planned dojos train: dojos (the planned ones, by name), runway
-    (plans their requested steps), runner (runs a planned step)."""
+    """How dojos train: runway (plans their requested steps), runner (runs
+    a planned step)."""
 
-    dojos: Mapping[str, PlannedDojo[Any, Any]]
     runway: Runway
     runner: PlannedRunner
 
@@ -65,52 +64,48 @@ class TrainingStep:
 
     def __init__(
         self,
-        runner: OrderRunner,
         loss_weighting: LossWeighting | None,
-        draws: StepDraws,
-        planned: PlannedTraining | None = None,
+        generator: torch.Generator,
+        planned: PlannedTraining,
     ) -> None:
-        """Inputs: runner (the run's model, composer and budget),
-            loss_weighting (None: the raw loss, the raw-loss control),
-            draws (the run's training generators, advanced by every step),
-            planned (how planned dojos train; None: every dojo composes
-            orders).
+        """Inputs: loss_weighting (None: the raw loss, the raw-loss
+            control), generator (on the model's device: the vector
+            edits' value draws, advanced by every step), planned (the
+            runway and the planned runner).
         Output: none (constructor). Side effects: none.
         Exceptions: none.
 
         Example:
-            >>> step = TrainingStep(runner, plan.loss_weighting, draws)
+            >>> step = TrainingStep(plan.loss_weighting, generator, planned)
         """
-        self._runner = runner
         self._loss_weighting = loss_weighting
         self._floor = baseline_floor_of(loss_weighting)
-        self._draws = draws
+        self._generator = generator
         self._planned = planned
 
     def take(
         self,
-        dojo: ResidentDojo[Any],
+        dojo: ResidentDojo[Any, Any],
         optimizers: StepOptimizers,
         max_grad_norm: float,
         ledger: StepLedger,
         step: int,
     ) -> int:
-        """One step on dojo's next TRAIN examples (a planned dojo's from the
-        runway, any other's order). Weights change unless the step is
-        non-finite; the ledger counts it either way.
+        """One step on dojo's next TRAIN examples, planned by the runway.
+        Weights change unless the step is non-finite; the ledger counts
+        it either way.
 
         Inputs: dojo, optimizers (the phase's; learning rates already set),
             max_grad_norm (the phase's), ledger, step (the phase's step
-            index; a planned dojo's step was requested of the runway under
-            it, for dojo).
+            index; the step was requested of the runway under it, for
+            dojo).
         Output: the step's examples (a host int: what the StageManager
             counts toward exhaustion).
-        Side effects: advances the draws; updates the model's and dojo's
+        Side effects: advances the generator; updates the model's and dojo's
             head weights and optimizer state; clears gradients; updates
             the ledger.
-        Exceptions: ValueError if the order does not fill the budget, or
-            the runway's step is another dojo's or not requested;
-            whatever the dojo, model or composer raises (the caller counts
+        Exceptions: ValueError if the runway's step is another dojo's or
+            not requested; whatever the dojo, model or assembler raises (the caller counts
             it with ledger.record_exception).
 
         Example:
@@ -129,31 +124,23 @@ class TrainingStep:
         ledger.record_step(dojo.name, loss.value.detach(), normalized, failed)
         return examples
 
-    def _step_loss(self, dojo: ResidentDojo[Any], step: int) -> StepLoss:
-        """dojo's loss on its next TRAIN step: taken from the runway when
-        dojo is planned, its train_order composed otherwise.
+    def _step_loss(self, dojo: ResidentDojo[Any, Any], step: int) -> StepLoss:
+        """dojo's loss on its next TRAIN step, taken from the runway.
 
         Private helper - single caller is take.
         Inputs: dojo, step. Output: StepLoss.
-        Side effects: as take's draws, runway and autograd.
+        Side effects: as take's generator, runway and autograd.
         Exceptions: as take.
         """
         planned = self._planned
-        if planned is not None and dojo.name in planned.dojos:
-            taken = planned.runway.take(step)
-            if taken.request.dojo != dojo.name:
-                raise ValueError(
-                    f"step {step} was planned for {taken.request.dojo!r}, not "
-                    f"{dojo.name!r}"
-                )
-            loss = planned.runner.loss_of(
-                planned.dojos[dojo.name], taken.planned, self._draws.device
+        taken = planned.runway.take(step)
+        if taken.request.dojo != dojo.name:
+            raise ValueError(
+                f"step {step} was planned for {taken.request.dojo!r}, not "
+                f"{dojo.name!r}"
             )
-            return StepLoss(loss, taken.planned.fill.examples_kept)
-        order = dojo.train_order(self._runner.budget, self._draws)
-        return StepLoss(
-            self._runner.loss_of(dojo, order, self._draws.device), order.examples
-        )
+        loss = planned.runner.loss_of(dojo, taken.planned, self._generator)
+        return StepLoss(loss, taken.planned.fill.examples_kept)
 
     def _weighted(self, dojo: str, loss: DojoLoss) -> WeightedLoss:
         """The step's total and its normalized loss, from one ratio:

@@ -1,17 +1,16 @@
 """PooledUnitsStyle: a group style scored by InfoNCE over pooled units.
 
-The style shuffles every block row of a [G, k] draw; a UnitLayout
-(Strategy, group_layouts.py) arranges each shuffled row as its
-example's groups (example_columns, example_groups: host ints fixed by
-k) and builds the units over the example-major rows (units_of): each
-unit a weighted sum of some rows' contextual embeddings (a slice's mean,
-one card, an anchor's output), with PairMasks over the units. On the
-step planner PooledHostLayout does the shuffle and arrangement on the
-host and device_task builds the same units from the kept rows. The
-style pads the order with absent rows (never in a unit), pools, and scores the units with the shared
-InfoNCE core; its baseline is the constant-logit loss of the same masks.
-With NoContext a slice's mean is a mean of single-card embeddings; with
-GroupAttention it is the contextual task the layout was designed as.
+Its host half (PooledHostLayout) shuffles every block row and a
+UnitLayout (Strategy, group_layouts.py) arranges each shuffled row as
+its example's groups (example_columns, example_groups: host ints fixed
+by k). device_task builds the units over the kept example-major rows
+(units_of): each unit a weighted sum of some rows' contextual
+embeddings (a slice's mean, one card, an anchor's output), with
+PairMasks over the units; the bay's padding rows are in no unit. The
+style pools and scores the units with the shared InfoNCE core; its
+baseline is the constant-logit loss of the same masks. With NoContext a
+slice's mean is a mean of single-card embeddings; with GroupAttention it
+is the contextual task the layout was designed as.
 """
 
 from dataclasses import dataclass
@@ -22,23 +21,12 @@ import torch
 from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
-from src.dojos.resident.contrastive.contrastive_style import (
-    ContrastiveOrder,
-    groups_within,
-)
-from src.dojos.resident.contrastive.distinct_draws import shuffled_block_rows
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
-from src.dojos.resident.contrastive.positive_source import BlockDraw, HostBlock
-from src.dojos.resident.orders import (
-    CardOrder,
-    CardSegment,
-    DojoLoss,
-    Groups,
-    padded_segments,
-)
+from src.dojos.resident.contrastive.positive_source import HostBlock
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
-from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_inputs.game_chunks import GameChunks
 
 
@@ -58,18 +46,6 @@ class UnitTask(NamedTuple):
 
 class UnitLayout(Protocol):
     """Strategy: how one group style lays a draw out and what it compares."""
-
-    def rows_per_block(self, per_group: int) -> int:
-        """The order rows one block row of k entries becomes.
-
-        Inputs: per_group (k, valid for this layout). Output: int >= 1.
-        Side effects: none. Exceptions: none.
-
-        Example:
-            >>> MissingCardLayout().rows_per_block(9)
-            9
-        """
-        ...
 
     def require_per_group(self, per_group: int) -> None:
         """Raise unless this layout can lay out block rows of k entries.
@@ -126,8 +102,8 @@ class PooledUnitsStyle:
     """Satisfies ContrastiveStyle[UnitTask] for one game's cards."""
 
     def __init__(self, chunks: GameChunks, layout: UnitLayout) -> None:
-        """Inputs: chunks (the game's X: its Unknown row pads orders),
-            layout.
+        """Inputs: chunks (the game's X: its game, and its device holds
+            the units), layout.
         Output: none. Side effects: none. Exceptions: none.
 
         Example:
@@ -145,44 +121,6 @@ class PooledUnitsStyle:
             <GameId.MTG: 'mtg'>
         """
         return self._chunks.game
-
-    def groups_for(self, budget: int, per_group: int) -> int:
-        """See ContrastiveStyle: budget // the layout's rows per block;
-        also raises the layout's ValueError for a k it cannot lay out.
-
-        Example:
-            >>> PooledUnitsStyle(chunks, MissingCardLayout()).groups_for(1024, 8)
-            128
-        """
-        self._layout.require_per_group(per_group)
-        return groups_within(budget, self._layout.rows_per_block(per_group))
-
-    def order_of(
-        self,
-        draw: BlockDraw,
-        budget: int,
-        chain: StagedChain,
-        generator: torch.Generator,
-    ) -> CardOrder[UnitTask]:
-        """See ContrastiveStyle: one Groups segment of the layout's rows
-        under chain, then absent rows up to budget.
-
-        Example:
-            >>> style.order_of(draw, 1024, (), draws.device).examples
-            128
-        """
-        groups, per_group = draw.rows.shape
-        shuffled = shuffled_block_rows(draw.rows, generator)
-        columns = torch.from_numpy(self._layout.example_columns(per_group))
-        arranged = shuffled[:, columns.to(shuffled.device)]
-
-        # The grouped rows, then the padding (never in a unit)
-        sizes = self._layout.example_groups(per_group) * groups
-        grouped = CardSegment(
-            self._chunks.game, arranged.reshape(-1), chain, Groups(sizes)
-        )
-        segments = padded_segments(self._chunks, grouped, budget)
-        return CardOrder(segments, draw.examples, self._layout.units_of(arranged))
 
     def host_layout(self, per_group: int) -> "PooledHostLayout":
         """See ContrastiveStyle: the layout's arrangement on the host.
@@ -223,17 +161,6 @@ class PooledUnitsStyle:
         value = info_nce(units, task.masks.positives, task.masks.ignored, temperature)
         baseline = constant_logit_baseline(task.masks.positives, task.masks.ignored)
         return DojoLoss(value, baseline)
-
-    def loss(
-        self, embeddings: Tensor, order: CardOrder[UnitTask], temperature: float
-    ) -> DojoLoss:
-        """See ContrastiveStyle: InfoNCE over the pooled units.
-
-        Example:
-            >>> style.loss(embeddings, order, 0.07).value.shape
-            torch.Size([])
-        """
-        return self.task_loss(embeddings, order.task, temperature)
 
 
 def pooled_units(embeddings: Tensor, members: Tensor, weights: Tensor) -> Tensor:

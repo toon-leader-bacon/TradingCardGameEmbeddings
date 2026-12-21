@@ -26,7 +26,8 @@ from src.dojos.resident.contrastive.pair_objectives import (
     PairMasks,
     TeacherKlObjective,
 )
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
     NeighbourSlicer,
@@ -43,10 +44,9 @@ from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from tests.dojos.resident.contrastive.contrastive_fakes import (
-    GENERATOR,
     OWN_TIER_ROWS,
     build_context,
-    draws,
+    contrastive_step,
 )
 from tests.dojos.resident.contrastive.teacher_fakes import (
     FakeTeacherShelf,
@@ -173,6 +173,19 @@ class TestNeighbourTables:
             neighbour_tables_of(teachers, cards, HOLDOUT, 1, False)
 
 
+def _block(
+    source: TeacherNeighbourPositives, split: Split, count: int, seed: int = 0
+) -> HostBlock:
+    """count host block rows of split's resident anchors, drawn uniformly
+    with replacement (as a cursor draws)."""
+    generator = np.random.default_rng(seed)
+    resident = source.resident_ids(split)
+    if resident is None:
+        resident = np.arange(source.example_count(split))
+    ids = resident[generator.integers(0, len(resident), count)]
+    return source.host_positives().block_of(split, ids, generator)
+
+
 class TestTeacherNeighbourPositives:
     def _source(
         self, tmp_path: Path, k: int = 3, covered_only: bool = False, **knobs: bool
@@ -191,7 +204,7 @@ class TestTeacherNeighbourPositives:
         self, tmp_path: Path
     ) -> None:
         source = self._source(tmp_path)
-        rows = source.draw(Split.VALIDATION, 64, draws()).rows
+        rows = _block(source, Split.VALIDATION, 64).rows
         assert rows.shape == (64, 3)
         assert set(rows[:, 0].tolist()) <= set(OWN_TIER_ROWS[Split.VALIDATION])
         for row in rows.tolist():
@@ -219,7 +232,7 @@ class TestTeacherNeighbourPositives:
         source.move_to(
             StageTier.DEVICE, frozenset(DojoPart), {DojoPart.TRAIN_TABLES: cut}
         )
-        rows = source.draw(Split.TRAIN, 64, draws()).rows
+        rows = _block(source, Split.TRAIN, 64).rows
 
         assert source.example_count(Split.TRAIN) == whole
         assert set(rows[:, 0].tolist()) <= kept
@@ -229,17 +242,17 @@ class TestTeacherNeighbourPositives:
         )
 
     def test_weighted_positives_put_the_anchor_at_one(self, tmp_path: Path) -> None:
-        draw = self._source(tmp_path, weighted_positives=True).draw(
-            Split.TRAIN, 8, draws()
-        )
-        assert draw.weights is not None and draw.weights.shape == (8, 3)
-        assert (draw.weights[:, 0] == 1).all() and draw.targets is None
+        source = self._source(tmp_path, weighted_positives=True)
+        block = _block(source, Split.TRAIN, 8)
+        assert block.weights is not None and block.weights.shape == (8, 3)
+        assert (block.weights[:, 0] == 1).all()
+        assert source.device_targets(Split.TRAIN) is None
 
     def test_weighted_draw_favours_heavy_neighbours(self, tmp_path: Path) -> None:
         source = self._source(tmp_path, k=2, weighted_draw=True)
         tables = _tables(tmp_path)
         lists = tables.lists[Split.VALIDATION]
-        rows = source.draw(Split.VALIDATION, 20000, draws()).rows
+        rows = _block(source, Split.VALIDATION, 20000).rows
         anchor = int(lists.anchors[0])
         members = lists.members[lists.offsets[0] : lists.offsets[1]]
         weights = lists.weights[lists.offsets[0] : lists.offsets[1]]
@@ -250,10 +263,9 @@ class TestTeacherNeighbourPositives:
     def test_targets_are_each_rows_teacher_vector(self, tmp_path: Path) -> None:
         source = self._source(tmp_path, covered_only=True)
         tables = _tables(tmp_path, covered_only=True)
-        draw = source.draw(Split.TRAIN, 4, draws())
-        assert draw.targets is not None and tables.targets is not None
-        expected = torch.from_numpy(tables.targets[Split.TRAIN])[draw.rows]
-        assert torch.equal(draw.targets, expected)
+        targets = source.device_targets(Split.TRAIN)
+        assert targets is not None and tables.targets is not None
+        assert torch.equal(targets, torch.from_numpy(tables.targets[Split.TRAIN]))
 
     def test_coverage_is_anchors_and_neighbours(self, tmp_path: Path) -> None:
         used = self._source(tmp_path).card_rows_used(Split.TRAIN)
@@ -273,17 +285,17 @@ class TestTeacherNeighbourPositives:
 
     def test_draws_are_reproducible(self, tmp_path: Path) -> None:
         source = self._source(tmp_path, weighted_draw=True)
-        first = source.draw(Split.TRAIN, 16, draws(3)).rows
-        assert torch.equal(first, source.draw(Split.TRAIN, 16, draws(3)).rows)
+        first = _block(source, Split.TRAIN, 16, seed=3).rows
+        assert np.array_equal(first, _block(source, Split.TRAIN, 16, seed=3).rows)
 
 
 class TestStarLayout:
     def test_only_anchor_neighbour_pairs_are_positive(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, InfoNceObjective())
-        weights = torch.tensor([[1.0, 0.5, 0.25]])
-        draw = BlockDraw(torch.tensor([[3, 9, 10]]), weights)
-        masks: PairMasks = style.order_of(draw, 4, (), GENERATOR).task
+        weights = np.array([[1.0, 0.5, 0.25]], dtype=np.float32)
+        order = ContrastiveOrder(np.arange(1), np.array([[3, 9, 10]]), weights)
+        masks: PairMasks = style.device_task(order, 4, None)
         assert masks.positives[0].tolist() == [0.0, 0.5, 0.25, 0.0]
         assert masks.positives[1].tolist() == [0.5, 0.0, 0.0, 0.0]
         # neighbour-neighbour and padding pairs are ignored
@@ -293,9 +305,8 @@ class TestStarLayout:
     def test_cliques_keep_every_pair_positive(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
-        masks: PairMasks = style.order_of(
-            BlockDraw(torch.tensor([[3, 9, 10]])), 3, (), GENERATOR
-        ).task
+        order = ContrastiveOrder(np.arange(1), np.array([[3, 9, 10]]))
+        masks: PairMasks = style.device_task(order, 3, None)
         assert masks.positives.tolist() == [[0, 1, 1], [1, 0, 1], [1, 1, 0]]
 
 
@@ -329,9 +340,8 @@ class TestTeacherKl:
     ) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
-        rows = torch.tensor([[3, 9], [3, 10]])
-        draw = BlockDraw(rows, None, torch.ones(2, 2, 4))
-        task: KlTask = style.order_of(draw, 5, (), GENERATOR).task
+        order = ContrastiveOrder(np.arange(2), np.array([[3, 9], [3, 10]]))
+        task: KlTask = style.device_task(order, 5, torch.ones(13, 4))
         assert task.targets.shape == (5, 4) and not task.targets[4].any()
         assert not bool(task.compared[0, 2])  # the same card twice
         assert bool(task.compared[0, 1]) and not bool(task.compared[0, 4])
@@ -340,7 +350,9 @@ class TestTeacherKl:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         with pytest.raises(ValueError, match="targets"):
-            style.order_of(BlockDraw(torch.tensor([[3, 9]])), 2, (), GENERATOR)
+            style.device_task(
+                ContrastiveOrder(np.arange(1), np.array([[3, 9]])), 2, None
+            )
 
 
 class TestSpecs:
@@ -351,8 +363,8 @@ class TestSpecs:
         dojo = _spec().built(context)
         assert dojo.example_count(Split.TRAIN) == 4
         assert dojo.deck_sources() == frozenset()
-        order = dojo.train_order(16, draws())
-        loss = dojo.loss(torch.randn(16, 8), order)
+        step = contrastive_step(dojo, Split.TRAIN, 4, 16)
+        loss = dojo.task_loss(torch.randn(16, 8), step.task)
         assert torch.isfinite(loss.value) and float(loss.baseline) > 0
         entry = tmp_path / "tables" / "neighbours.ppmi.mtg.k2"
         assert (entry / "stamp.json").exists()
@@ -360,9 +372,9 @@ class TestSpecs:
     def test_teacher_kl_trains_on_covered_rows(self, tmp_path: Path) -> None:
         positives = TeacherNeighbourPositivesSpec("ppmi", NeighbourLoss.KL)
         dojo = _spec(positives=positives).built(_context(tmp_path))
-        order = dojo.train_order(8, draws())
-        assert isinstance(order.task, KlTask)
-        assert torch.isfinite(dojo.loss(torch.randn(8, 8), order).value)
+        step = contrastive_step(dojo, Split.TRAIN, 4, 8)
+        assert isinstance(step.task, KlTask)
+        assert torch.isfinite(dojo.task_loss(torch.randn(8, 8), step.task).value)
         assert (tmp_path / "tables" / "neighbours.ppmi.mtg.k2.covered").exists()
 
     def test_kl_with_weighted_positives_is_refused(self) -> None:

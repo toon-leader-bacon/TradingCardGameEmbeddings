@@ -1,5 +1,5 @@
 """Tests for staple subsampling on the resident deck source: the shared
-draws (distinct_draws), StapleFrequencies (counts, keep weights, the
+host draws (host_draws), StapleFrequencies (counts, keep weights, the
 stored file), the keep-weighted DeckPositives draw and the spec knob."""
 
 from collections import Counter
@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 import pytest
-import torch
 
 from src.dojos.resident.contrastive import contrastive_specs
 from src.dojos.resident.contrastive.contrastive_specs import (
@@ -16,7 +15,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     DeckPositivesSpec,
 )
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
-from src.dojos.resident.contrastive.distinct_draws import (
+from src.dojos.resident.contrastive.host_draws import (
     padded_spans,
     weighted_distinct_columns,
 )
@@ -35,37 +34,44 @@ from src.schema.splits import Split
 from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
-from tests.dojos.resident.contrastive.contrastive_fakes import build_context, draws
+from tests.dojos.resident.contrastive.contrastive_fakes import build_context
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT
 from tests.encoder_model.chunked.chunk_fakes import CPU
 
 MTG = DeckSourceId.main(GameId.MTG)
 
 
+def _block_rows(source: DeckPositives, count: int, seed: int) -> np.ndarray:
+    """count host block rows of the one VALIDATION deck."""
+    ids = np.zeros(count, dtype=np.int64)
+    host = source.host_positives()
+    return host.block_of(Split.VALIDATION, ids, np.random.default_rng(seed)).rows
+
+
 class TestPaddedSpans:
     def test_pads_with_the_start_and_marks_real_slots(self) -> None:
-        positions, real = padded_spans(torch.tensor([0, 5]), torch.tensor([2, 3]), 3)
+        positions, real = padded_spans(np.array([0, 5]), np.array([2, 3]), 3)
         assert positions.tolist() == [[0, 1, 0], [5, 6, 7]]
         assert real.tolist() == [[True, True, False], [True, True, True]]
 
     def test_zero_width_is_empty(self) -> None:
-        positions, real = padded_spans(torch.tensor([4]), torch.tensor([0]), 0)
+        positions, real = padded_spans(np.array([4]), np.array([0]), 0)
         assert positions.shape == (1, 0) and real.shape == (1, 0)
 
 
 class TestWeightedDistinctColumns:
     def test_columns_are_distinct_and_real(self) -> None:
-        real = torch.tensor([[True, True, True, False]] * 500)
-        generator = torch.Generator().manual_seed(0)
-        chosen = weighted_distinct_columns(torch.ones(500, 4), real, 2, generator)
+        real = np.array([[True, True, True, False]] * 500)
+        generator = np.random.default_rng(0)
+        chosen = weighted_distinct_columns(np.ones((500, 4)), real, 2, generator)
         for first, second in chosen.tolist():
             assert first != second
             assert {first, second} <= {0, 1, 2}
 
     def test_heavier_columns_are_drawn_more_often(self) -> None:
-        weights = torch.tensor([[1.0, 0.1, 1.0]]).expand(4000, 3)
-        real = torch.ones(4000, 3, dtype=torch.bool)
-        generator = torch.Generator().manual_seed(1)
+        weights = np.tile(np.array([[1.0, 0.1, 1.0]]), (4000, 1))
+        real = np.ones((4000, 3), dtype=bool)
+        generator = np.random.default_rng(1)
         counts = Counter(
             weighted_distinct_columns(weights, real, 1, generator).flatten().tolist()
         )
@@ -73,9 +79,9 @@ class TestWeightedDistinctColumns:
         assert counts[1] / 4000 == pytest.approx(0.1 / 2.1, abs=0.02)
 
     def test_k_equal_to_the_real_count_takes_them_all(self) -> None:
-        real = torch.tensor([[True, False, True]])
-        generator = torch.Generator().manual_seed(2)
-        chosen = weighted_distinct_columns(torch.ones(1, 3), real, 2, generator)
+        real = np.array([[True, False, True]])
+        generator = np.random.default_rng(2)
+        chosen = weighted_distinct_columns(np.ones((1, 3)), real, 2, generator)
         assert sorted(chosen.flatten().tolist()) == [0, 2]
 
 
@@ -155,8 +161,8 @@ class TestKeepWeightedDeckPositives:
         # The one VALIDATION deck shows all five of its cards: uniformly,
         # a pair holds card 3 with chance 2/5
         def share_of_three(positives: DeckPositives) -> float:
-            rows = positives.draw(Split.VALIDATION, 2000, draws(4)).rows
-            return float((rows == 3).any(dim=1).float().mean())
+            rows = _block_rows(positives, 2000, seed=4)
+            return float((rows == 3).any(axis=1).mean())
 
         assert share_of_three(uniform) == pytest.approx(0.4, abs=0.04)
         assert share_of_three(source) < 0.1
@@ -164,7 +170,7 @@ class TestKeepWeightedDeckPositives:
     def test_draws_stay_distinct_entries_of_one_deck(self, tmp_path: Path) -> None:
         cards = build_context(tmp_path).card_snapshots[GameId.MTG].card_count
         source = self._source(tmp_path, np.full(cards, 0.5, dtype=np.float32))
-        rows = source.draw(Split.VALIDATION, 300, draws(5)).rows
+        rows = _block_rows(source, 300, seed=5)
         assert set(rows.flatten().tolist()) == {2, 3, 7, 8, 12}
         assert (rows[:, 0] != rows[:, 1]).all()
 

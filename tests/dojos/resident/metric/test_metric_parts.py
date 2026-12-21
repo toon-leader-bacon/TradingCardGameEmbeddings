@@ -30,8 +30,7 @@ from src.dojos.resident.metric.readouts import (
     RegressionReadout,
     TrainLabels,
 )
-from src.dojos.resident.orders import absent_segment, filled_segments
-from src.dojos.resident.resident_dojo import require_scoring_request
+from src.dojos.resident.planned_dojo import DrafterView
 from src.dojos.tensor_tables.columns import (
     ByCardTier,
     CardColumn,
@@ -207,15 +206,22 @@ class TestSpecs:
             resident_dojo_kinds({"decks.single_card": lambda section, entry: None})  # type: ignore
 
 
-class TestShared:
-    def test_filled_segments_pad_several_segments(self, tmp_path: Path) -> None:
-        context = build_context(tmp_path)
-        chunks = context.tables.chunks_of(GameId.MTG)
-        parts = (absent_segment(chunks, 2), absent_segment(chunks, 1))
-        assert [s.size for s in filled_segments(chunks, parts, 5)] == [2, 1, 2]
-        with pytest.raises(ValueError, match="exceed"):
-            filled_segments(chunks, parts, 2)
-
+class TestScoringIds:
     def test_scoring_requests_need_a_scoring_split(self) -> None:
-        with pytest.raises(ValueError, match=">= 1"):
-            require_scoring_request(Split.TEST, 0)
+        view = DrafterView({split: None for split in Split})
+        rng = np.random.default_rng(0)
+        with pytest.raises(ValueError, match="pass_examples"):
+            view.scoring_ids(Split.TEST, 3, 0, rng)
+        with pytest.raises(ValueError, match="not TRAIN"):
+            view.scoring_ids(Split.TRAIN, 3, 10, rng)
+
+    def test_a_pass_is_a_permutation_cut(self) -> None:
+        view = DrafterView({Split.TEST: np.array([2, 5, 7]), Split.VALIDATION: None})
+        rng = np.random.default_rng(0)
+
+        cut = view.scoring_ids(Split.TEST, 9, 2, rng)
+        whole = view.scoring_ids(Split.VALIDATION, 4, 10, rng)
+
+        assert len(cut) == 2 and set(cut.tolist()) <= {2, 5, 7}
+        assert sorted(whole.tolist()) == [0, 1, 2, 3]
+        assert len(view.scoring_ids(Split.VALIDATION, 0, 5, rng)) == 0

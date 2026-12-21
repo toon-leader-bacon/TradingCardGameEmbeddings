@@ -116,7 +116,7 @@ class StageManager:
         self,
         budget_bytes: int,
         fixed_bytes: int,
-        dojos: Mapping[str, ResidentDojo[Any]],
+        dojos: Mapping[str, ResidentDojo[Any, Any]],
         heads: HeadOptimizers,
         deck_tables: Mapping[DeckSourceId, DeckTable],
         staging: StagingPolicySpec,
@@ -226,7 +226,7 @@ class StageManager:
         """Count a step's TRAIN examples and consult the policy.
 
         Inputs: dojo (a trained dojo of the current window), examples
-            (>= 0, the order's CardOrder.examples).
+            (>= 0, the step's kept examples).
         Output: the new TrainingWindow the policy decided, not yet
             entered (the caller passes it to enter_training), or None when
             the window stays.

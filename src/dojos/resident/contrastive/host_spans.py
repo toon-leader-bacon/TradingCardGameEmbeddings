@@ -1,7 +1,7 @@
 """Host-side helpers over CSR spans (offsets into a flat array), shared
 by the contrastive tables built on the host: deck coverage, staple
-frequencies and neighbour lists. The device-side counterpart is
-distinct_draws.padded_spans.
+frequencies and neighbour lists. The draws' padded counterpart is
+host_draws.padded_spans.
 
 - span_positions: every position of a set of spans, flattened.
 - entry_capped_blocks: consecutive runs of spans holding about a budget

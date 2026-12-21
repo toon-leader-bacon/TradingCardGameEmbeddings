@@ -58,20 +58,21 @@ built (never cached).
   renamed key, a whole-card run) refuses the dojo with its name.
 - `metric_dojo.py`: `MetricDojo` and `GameParts(chunks, deck_tables)`.
   `option_novelty(split, novel_rows)` gives an options pick's novelty
-  baseline (None for another shape). It is also a `PlannedDojo`
-  (`../planned_dojo.py`): `drafter(chains, seed)` (a `MetricDrafter`
+  baseline (None for another shape). It is a `ResidentDojo`
+  (`../resident_dojo.py`): `drafter(chains, seed)` (a `MetricDrafter`
   whose game views hold only each game's Unknown row and deck tables),
   `drafter_view()`, `device_task(draft)` (label rows from the residency
-  now) and `task_loss(embeddings, task)`, which `loss` delegates to.
+  now) and `task_loss(embeddings, task)`.
 - `metric_drafting.py`: `MetricDrafter`, the metric dojo's host half;
   its cursors are `PassCursor`s (`../pass_cursor.py`, alias
-  `MetricCursor`) over `PassOrder` passes, one block per pass. A TRAIN
+  `MetricCursor`) over `PassOrder` passes (an example order; the name
+  predates the step planner), one block per pass. A TRAIN
   pass is drawn from `place_generator(run seed, dojo name, window, pass)`: game-balanced (the default), as
   many draws with replacement as resident ids, a game uniformly then
   one of its examples; otherwise a permutation; a swapping pair shape
   draws each example's swap with it. A scoring pass is the caller's
-  generator's permutation of the resident ids cut at `pass_examples`,
-  as `scoring_orders` chose them, never swapped. Peeks cross passes
+  generator's permutation of the resident ids cut at `pass_examples`
+  (`DrafterView.scoring_ids`), never swapped. Peeks cross passes
   (the cursor's rules). A peek lays its examples out
   by the shape, one candidate segment per game holding some of them, in
   table order (example i owns rows only in its game's segment; the
@@ -134,9 +135,10 @@ built (never cached).
   StS2 run picks (deck as context; split by run, the card reward may
   skip). `registered_recipes.py` is `METRIC_RECIPES` (106), which the
   resident dojo catalog offers as kinds.
-- `metric_task.py`: `MetricTask`, an order's device task data (example
-  ids, each row's unit, -1 for padding, units' examples and roles, the
-  pair swaps); `LabelTensors(values, mask)`.
+- `metric_task.py`: `MetricTask`, a step's device task data (each bay
+  row's unit, -1 for padding, units' examples and roles, the pair swaps,
+  each example's label row; the example ids stay on the host in
+  `MetricDraft`); `LabelTensors(values, mask)`.
 - `metric_reductions.py`: `UnitPool` (mean, or attention with one
   learned query; a learned placeholder for a unit without rows) and the
   reductions: `CardReduction`, `PooledReduction`, `PairReduction`
@@ -166,10 +168,9 @@ bound is computed once per split.
 
 ```mermaid
 flowchart LR
-    D[draw example ids<br/>TRAIN: game-balanced,<br/>with replacement<br/>scoring: fixed permutation] --> P[pack the prefix<br/>whose row bounds fit]
-    P --> S[sort by id = by game]
-    S --> L[per game: card_lists,<br/>shape.laid_out]
-    L --> O[one segment per game<br/>+ absent rows<br/>MetricTask]
+    D[draw example ids<br/>TRAIN: game-balanced,<br/>with replacement<br/>scoring: fixed permutation] --> L[peek: per game card_lists,<br/>shape.laid_out]
+    L --> P[planner keeps the prefix<br/>that fits B_max]
+    P --> O[write_task: units numbered<br/>segment by segment<br/>MetricDraft -> MetricTask]
     O --> T[trainer: embeddings]
     T --> H[loss: labels by example id,<br/>flipped where swapped,<br/>head = reduce + read out]
 ```
@@ -177,12 +178,12 @@ flowchart LR
 On TRAIN a game is drawn uniformly among those with examples, then an
 example of it (`game_balanced: false` draws examples uniformly). A pair
 shape with a flip swaps each TRAIN example's sides with probability 1/2
-and flips its label; scoring orders never swap. Scoring orders take a
+and flips its label; scoring passes never swap. A scoring pass takes a
 fixed permutation of the split (the trainer's draws are fixed per run
-seed, dojo and split), cut at `max_examples`, until every example is
-placed; an example alone over the budget is an error. Units within an
-order are numbered across its game segments in row order; padding rows
-belong to no unit.
+seed, dojo and split), cut at `pass_examples`, planned step by step
+until every example is placed; an example whose rows can exceed `B_max`
+refuses the run at assembly. Units within a step are numbered across
+its game segments in row order; padding rows belong to no unit.
 
 `card_rows_used(split)` is every card row the shape's inputs of the
 split's examples read (deck entries visible on the split; the Unknown row never
@@ -206,6 +207,8 @@ dojos:
 recipe = MetricRecipe(declaration, SingleCardShape("card"))
 spec = MetricDojoSpec("card_average.mtg", recipe, frozenset({GameId.MTG}), None, NeverReset())
 dojo = spec.built(context)
-order = dojo.train_order(1024, draws)
-loss = dojo.loss(embeddings, order)
+drafter = dojo.drafter(chain_indices, seed)
+cursor = drafter.training_cursor(dojo.drafter_view(), window)
+# The trainer's runway plans each step; then:
+loss = dojo.task_loss(embeddings, dojo.device_task(planned.draft))
 ```

@@ -2,16 +2,10 @@
 MetricHead (Bridge: its tables, an example shape, a readout, its
 DojoChains).
 
-Orders are built on the host from the split's example tables: the
-examples are drawn (TRAIN: uniformly with replacement from the resident
-labels, the whole split or the resident slice's ids, by default
-game-balanced: a game uniformly among those with resident TRAIN
-examples, then an example of it, so a slice holding few of a game's
-examples draws those often; scoring: a fixed permutation of the split,
-cut at max_examples), packed in draw order while their row bounds fit
-the budget (example_inputs.row_bounds), sorted by id (so by game), and
-laid out by the shape as one segment per game; absent rows fill the
-rest. The labels live on the device (one table per split, moved by
+Its drafter (metric_drafting.py) draws and lays out the examples on the
+host from the split's example tables (TRAIN: by default game-balanced
+draws with replacement; scoring: a permutation of the resident
+examples). The labels live on the device (one table per split, moved by
 DojoPart, TRAIN possibly as a slice); the loss gathers them by the
 task's label_rows. The example tables stay on the host, so a slice
 saves only label bytes.
@@ -25,24 +19,16 @@ import torch
 from torch import Tensor, nn
 
 from src.dojos.resident.metric.example_inputs import GameView, card_lists, row_bounds
-from src.dojos.resident.metric.example_shapes import ExampleLayout, OptionsShape
+from src.dojos.resident.metric.example_shapes import OptionsShape
 from src.dojos.resident.metric.metric_drafting import MetricDraft, MetricDrafter
 from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
 from src.dojos.resident.dojo_chains import DojoChains
-from src.dojos.resident.orders import (
-    CardOrder,
-    CardSegment,
-    DojoLoss,
-    Groups,
-    Singletons,
-    StepDraws,
-    filled_segments,
-)
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import ChainIndices, DrafterView
-from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
+from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.split_tensors import SplitTensors
 from src.dojos.resident.table_slicers import RowSlicer
 from src.dojos.resident.stage_tier import (
@@ -56,7 +42,7 @@ from src.dojos.tensor_tables.columns import InputColumn
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable
 from src.dojos.tensor_tables.input_tables import ExampleLabels
-from src.dojos.tensor_tables.split_tables import ExampleTable, SplitTables
+from src.dojos.tensor_tables.split_tables import SplitTables
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -68,7 +54,7 @@ _COVERAGE_BLOCK_ROWS = 1 << 22
 
 
 class GameParts(NamedTuple):
-    """One game's parts a metric dojo lays orders out with: its X (for
+    """One game's parts a metric dojo lays steps out with: its X (for
     the Unknown row and absent rows) and, per deck input, the deck table
     it reads."""
 
@@ -77,8 +63,7 @@ class GameParts(NamedTuple):
 
 
 class MetricDojo:
-    """Satisfies ResidentDojo[MetricTask] and PlannedDojo[MetricTask,
-    MetricDraft]."""
+    """Satisfies ResidentDojo[MetricTask, MetricDraft]."""
 
     def __init__(
         self,
@@ -135,65 +120,6 @@ class MetricDojo:
     def holdout(self) -> HoldoutSpec:
         """See ResidentDojo."""
         return self._holdout
-
-    def train_order(self, budget: int, draws: StepDraws) -> CardOrder[MetricTask]:
-        """See ResidentDojo: drawn TRAIN examples packed into budget, the
-        TRAIN chain on every real row; a swapping pair shape swaps each
-        example with probability 1/2.
-
-        Exceptions: ValueError with no TRAIN example, or when the first
-            drawn example alone exceeds budget.
-
-        Example:
-            >>> dojo.train_order(1024, draws).size
-            1024
-        """
-        if self.example_count(Split.TRAIN) == 0:
-            raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
-
-        # Candidates: at most one per row; swaps for a swapping shape
-        candidates = self._drawn_ids(Split.TRAIN, budget, draws.host)
-        swapped = None
-        if self._shape.flip is not None:
-            swapped = draws.host.random(len(candidates)) < 0.5
-        order = self._order_of(Split.TRAIN, candidates, swapped, budget)
-        if order.examples == 0:
-            raise ValueError(
-                f"dojo {self._name!r}: a budget of {budget} rows cannot hold one "
-                f"example of {int(self._bounds[Split.TRAIN][candidates[0]])} rows"
-            )
-        return order
-
-    def scoring_orders(
-        self, split: Split, budget: int, max_examples: int, draws: StepDraws
-    ) -> Iterator[CardOrder[MetricTask]]:
-        """See ResidentDojo: a fixed permutation of split's resident
-        examples (its slice's when one is), cut at max_examples, packed
-        order by order (task chain only, no swaps). Checked before the
-        first order: split, max_examples.
-
-        Example:
-            >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
-            500
-        """
-        require_scoring_request(split, max_examples)
-        count = self.example_count(split)
-        if count == 0:
-            return iter(())
-        resident = self._labels.resident_ids(split)
-        ids = np.arange(count, dtype=np.int64) if resident is None else resident
-        chosen = ids[draws.host.permutation(len(ids))[:max_examples]]
-        return self._scoring_orders(split, chosen, budget)
-
-    def loss(self, embeddings: Tensor, order: CardOrder[MetricTask]) -> DojoLoss:
-        """See ResidentDojo: the order's labels (flipped where swapped)
-        through the head.
-
-        Example:
-            >>> dojo.loss(embeddings, order).value.shape
-            torch.Size([])
-        """
-        return self.task_loss(embeddings, order.task)
 
     def task_loss(self, embeddings: Tensor, task: MetricTask) -> DojoLoss:
         """See PlannedDojo: task's labels (flipped where swapped) through
@@ -258,7 +184,6 @@ class MetricDojo:
         swapped = draft.swapped
         return MetricTask(
             draft.split,
-            self._on_device(draft.example_ids),
             self._on_device(draft.units),
             self._on_device(draft.unit_examples),
             self._on_device(draft.unit_roles),
@@ -309,7 +234,7 @@ class MetricDojo:
         slices: PartSlices = NO_SLICES,
     ) -> None:
         """See ResidentDojo: labels by part (a sliced part as its slice);
-        HEAD in place (Module.to). A sliced split's orders then draw from
+        HEAD in place (Module.to). A sliced split's cursors then draw from
         the slice's ids.
 
         Example:
@@ -374,145 +299,6 @@ class MetricDojo:
             result[game] = used
         return result
 
-    def _scoring_orders(
-        self, split: Split, chosen: np.ndarray, budget: int
-    ) -> Iterator[CardOrder[MetricTask]]:
-        """Orders over chosen until every one is placed.
-
-        Private helper - single caller is scoring_orders.
-        Inputs: split, chosen (ids, in scoring order), budget.
-        Output: generator. Side effects: copies to the device.
-        Exceptions: ValueError for an example alone over budget.
-        """
-        while len(chosen):
-            order = self._order_of(split, chosen, None, budget)
-            if order.examples == 0:
-                raise ValueError(
-                    f"dojo {self._name!r}: a budget of {budget} rows cannot hold a "
-                    f"{split.value} example of {int(self._bounds[split][chosen[0]])} rows"
-                )
-            chosen = chosen[order.examples :]
-            yield order
-
-    def _drawn_ids(
-        self, split: Split, count: int, rng: np.random.Generator
-    ) -> np.ndarray:
-        """count example ids of split, with replacement, from its resident
-        labels (the whole split, or the resident slice's ids): uniform, or
-        a game uniformly among those with resident examples, then an
-        example of it.
-
-        Private helper - single caller is train_order.
-        Inputs: split, count (>= 1), rng. Output: int64 [count].
-        Side effects: advances rng. Exceptions: none.
-        """
-        table = self._tables.splits[split]
-        resident = self._labels.resident_ids(split)
-        spans = np.array([[0, table.count]], dtype=np.int64)
-        if self._game_balanced:
-            spans = np.array(list(table.game_ranges.values()), dtype=np.int64)
-
-        # Spans as positions in the resident ids (ids themselves when whole)
-        if resident is not None:
-            spans = np.searchsorted(resident, spans).astype(np.int64)
-        positions = _balanced_positions(spans, count, rng)
-        return positions if resident is None else resident[positions]
-
-    def _order_of(
-        self,
-        split: Split,
-        candidates: np.ndarray,
-        swapped: np.ndarray | None,
-        budget: int,
-    ) -> CardOrder[MetricTask]:
-        """The order of candidates' longest prefix whose row bounds fit
-        budget (its examples: how many it took).
-
-        Private helper - callers are train_order and _scoring_orders.
-        Inputs: split, candidates (int64 ids), swapped (bool, as
-            candidates, or None), budget.
-        Output: CardOrder of size budget (0 examples: absent rows only).
-        Side effects: copies rows and task data to the device.
-        Exceptions: none.
-        """
-        taken = int(
-            np.searchsorted(np.cumsum(self._bounds[split][candidates]), budget, "right")
-        )
-        sort = np.argsort(candidates[:taken], kind="stable")
-        ids = candidates[:taken][sort]
-        flips = None if swapped is None else swapped[:taken][sort]
-
-        # One segment per game; units and examples numbered across them
-        segments: list[CardSegment] = []
-        units, unit_examples, roles = [], [], []
-        unit_base = example_base = 0
-        for game, span in _games_of_ids(self._tables.splits[split], ids):
-            layout = self._game_layout(
-                split, game, ids[span], None if flips is None else flips[span]
-            )
-            segments.append(self._segment_of(game, layout, split))
-            units.append(layout.units + unit_base)
-            unit_examples.append(layout.unit_examples + example_base)
-            roles.append(layout.unit_roles)
-            unit_base += len(layout.unit_examples)
-            example_base += span.stop - span.start
-        padding_game = segments[-1].game if segments else next(iter(self._games))
-        filled = filled_segments(
-            self._games[padding_game].chunks, tuple(segments), budget
-        )
-        padding = budget - sum(segment.size for segment in segments)
-        units.append(np.full(padding, -1, dtype=np.int64))
-
-        task = MetricTask(
-            split,
-            self._on_device(ids),
-            self._on_device(np.concatenate(units)),
-            self._on_device(_concatenated(unit_examples)),
-            self._on_device(_concatenated(roles)),
-            None if flips is None else torch.as_tensor(flips).to(self._device),
-            self._on_device(self._labels.resident_rows(split, ids)),
-        )
-        return CardOrder(filled, taken, task)
-
-    def _game_layout(
-        self, split: Split, game: GameId, ids: np.ndarray, swapped: np.ndarray | None
-    ) -> ExampleLayout:
-        """The shape's layout of game's examples ids on split.
-
-        Private helper - single caller is _order_of.
-        Inputs: split, game, ids (sorted, all game's), swapped.
-        Output: ExampleLayout. Side effects: none. Exceptions: none.
-        """
-        view = self._view_of(split, game)
-        table = self._tables.splits[split]
-        lists = {
-            name: card_lists(
-                self._columns[name], table.inputs[name].gathered(ids), view
-            )
-            for name in self._shape.input_names
-        }
-        return self._shape.laid_out(lists, swapped)
-
-    def _segment_of(
-        self, game: GameId, layout: ExampleLayout, chain_split: Split
-    ) -> CardSegment:
-        """layout as one segment of game under chain_split's chain.
-
-        Private helper - single caller is _order_of.
-        Inputs: game, layout, chain_split. Output: CardSegment (device).
-        Side effects: copies to the device. Exceptions: none.
-        """
-        rows = self._on_device(layout.rows)
-        copies = None
-        if layout.copies is not None:
-            copies = torch.as_tensor(layout.copies, dtype=torch.float32).to(
-                self._device
-            )
-        grouping = Singletons() if layout.singletons else Groups(layout.group_sizes())
-        return CardSegment(
-            game, rows, self._chains.chain_for(game, chain_split), grouping, copies
-        )
-
     def _row_bounds_of(self, split: Split) -> np.ndarray:
         """Every example of split's row bound (the shape's inputs summed).
 
@@ -533,7 +319,7 @@ class MetricDojo:
     def _view_of(self, split: Split, game: GameId) -> GameView:
         """game's GameView on split.
 
-        Private helper - callers are the layout and bound helpers.
+        Private helper - callers are card_rows_used and _row_bounds_of.
         Inputs: split, game. Output: GameView. Side effects: none.
         Exceptions: none.
         """
@@ -543,7 +329,7 @@ class MetricDojo:
     def _on_device(self, values: np.ndarray) -> Tensor:
         """int64 values on the dojo's device.
 
-        Private helper - callers are the order builders.
+        Private helper - single consumer is device_task.
         Inputs: values. Output: int64 Tensor. Side effects: one copy.
         Exceptions: none.
         """
@@ -581,37 +367,6 @@ def _label_tensors(labels: ExampleLabels, device: torch.device) -> LabelTensors:
     return LabelTensors(pinned_host_tensor(labels.values, device), mask)
 
 
-def _balanced_positions(
-    spans: np.ndarray, count: int, rng: np.random.Generator
-) -> np.ndarray:
-    """count positions, with replacement: a non-empty span uniformly,
-    then a position in it uniformly.
-
-    Private helper - single caller is MetricDojo._drawn_ids.
-    Inputs: spans (int64 [S, 2], [start, stop) each; one non-empty at
-        least: the caller's check), count, rng. Output: int64 [count].
-    Side effects: advances rng. Exceptions: none.
-    """
-    filled = spans[spans[:, 1] > spans[:, 0]]
-    picks = rng.integers(0, len(filled), size=count)
-    return rng.integers(filled[picks, 0], filled[picks, 1], dtype=np.int64)
-
-
-def _games_of_ids(table: ExampleTable, ids: np.ndarray) -> list[tuple[GameId, slice]]:
-    """The sorted ids' slice of each game, in table order.
-
-    Private helper - single caller is MetricDojo._order_of.
-    Inputs: table, ids (sorted int64). Output: list of (game, slice).
-    Side effects: none. Exceptions: none.
-    """
-    result = []
-    for game, (start, stop) in table.game_ranges.items():
-        low, high = np.searchsorted(ids, [start, stop])
-        if high > low:
-            result.append((game, slice(int(low), int(high))))
-    return result
-
-
 def _row_capped_blocks(
     bounds: np.ndarray, start: int, stop: int
 ) -> Iterator[np.ndarray]:
@@ -630,13 +385,3 @@ def _row_capped_blocks(
         last = max(last, first + 1)
         yield np.arange(start + first, start + last, dtype=np.int64)
         first = last
-
-
-def _concatenated(parts: list[np.ndarray]) -> np.ndarray:
-    """parts joined, or an empty int64 array for none.
-
-    Private helper - callers are MetricDojo._order_of.
-    Inputs: parts. Output: int64 ndarray. Side effects: none.
-    Exceptions: none.
-    """
-    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)

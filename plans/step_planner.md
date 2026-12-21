@@ -406,7 +406,7 @@ chunk by chance, key groups widened to subtrees), the planner's stage 2
 and stage-3 selections, the vector mod table and its masks in the step
 buffers. As built: the table matches edits by equality (the key
 statistics edits by spec); the old path keeps the torch selections and
-pointer mods until 2h. What remains is the device half:
+pointer mods until 2h2. What remains is the device half:
 
 ```
 device:          copy -> gather X[chunk_ids] -> vector edits on the selected slots -> model
@@ -475,11 +475,9 @@ as fixed bytes (as round scorers declare theirs).
 
 Every dojo, metric and contrastive, is a `PlannedDojo`; so are round
 scoring and the final check. Build step 2 deletes the old path in the
-development branch, so the merge carries one path:
-`ResidentDojo.train_order` / `scoring_orders`, `CardOrder`'s device
-rows, `OrderComposer`'s device-row entry, `CardAssembler`'s mod loop,
-the torch selections and pointer mods, and the contrastive dojos'
-device draws (`draws.device`; "Contrastive drafters").
+development branch, so the merge carries one path. The dojo half is
+deleted (slice 2h1). What remains (2h2): `CardAssembler`'s mod loop,
+the torch selections and the device pointer mods.
 
 - **Round scoring and the final check** plan through the planner
   without a dojo or a loss. Each scored game's card list becomes a
@@ -807,7 +805,7 @@ As built, the protocols hold only the host-form members (`planned`,
 
 `planned(tables)` reads back to the host what the device form holds
 (`BorrowChunks.planned` copies its lending rows), once per run. This is
-the form until 2h. **At 2h** the device mods go and these objects would
+the form until 2h2. **At 2h2** the device mods go and these objects would
 only hold `planned`, so the step disappears: each spec's
 `built(context)` (`ChunkModContext`, which then holds host arrays)
 returns the host form directly, `StagedChain` holds host forms and
@@ -817,7 +815,7 @@ change of caller, not of the form: each form is built from its spec's
 values and host arrays, never from a device mod's tensors.
 
 `StagedChain` (built, `staged_chain.py`) changes its field types from
-`tuple[ChunkMod, ...]` to these three protocols at 2h.
+`tuple[ChunkMod, ...]` to these three protocols at 2h2.
 
 Each selection (rate, count, key groups including deck key groups,
 fixed keys, and subtree widening) has its host form (built, slice 2d);
@@ -832,7 +830,7 @@ slot budget alone (`packed_slots.md` removes `W_max`).
 task, skipping the task's fixed-key masked keys, which `dojo_chains`
 takes from the dojo (`masked_keys`): only a masked-field dojo's task
 holds a fixed-key mask, and once built a fixed-key and a deck-group
-selection look alike. At 2h, when `StagedChain` holds host forms,
+selection look alike. At 2h2, when `StagedChain` holds host forms,
 `PlannedKeySelection` is distinguishable and inspecting the composed
 chain may replace the parameter. Subtree masking (built, slice 2d)
 keeps the mask correct at whatever depth the expansion left. The run's
@@ -900,7 +898,7 @@ Build these only if the runway's "planner starved" numbers show a need:
    fixed-key `MaskEdit`; subtree masking at base depth 1 equals today's
    mask); round-scoring scores of a base-depth-1 checkpoint unchanged
    (float tolerance). Carved into slices (2026-12-20), each committed on
-   its own; every slice until 2h adds the host path beside the old one
+   its own; every slice until 2h1 adds the host path beside the old one
    and tests it against it:
    - 2a. Run-wide X (one device table, each game's a view of it;
      run-wide ids) and `ForestShapes` (children, frontier sizes, each
@@ -998,8 +996,38 @@ Build these only if the runway's "planner starved" numbers show a need:
        planner. Left for 2h: the drafters' near-identical `scoring_pass`
        bodies. For `packed_slots.md`: the single card shape cache is
        keyed by kept groups (bounded by `B_max // R` entries).
-   - 2h. Delete the old path; specs build host forms directly ("Host mod
-     forms").
+   - 2h1. One path for dojos. Built (`src/dojos/resident/README.md`,
+     `src/dojos/resident/contrastive/README.md`,
+     `src/dojos/resident/metric/README.md`,
+     `src/training/resident/README.md`). Deleted: `orders.py`
+     (`DojoLoss` moved to a file of its own; `StepDraws` became
+     scoring's `ScoringDraws`, since training's host draws are the
+     cursors' and `TrainingStep` takes only the device generator),
+     `order_composition.py`, `distinct_draws.py`, every dojo's
+     `train_order` / `scoring_orders` / `loss`, the styles' `order_of` /
+     `groups_for`, the sources' device draws and `holds`, and
+     `SplitIds.drawn`. `ResidentDojo[TaskT, DraftT]` is a `PlannedDojo`;
+     `PlanningParts` no longer holds the dojos (the trainer and the
+     runway take them), `TrainerSettings` no budget, and `W_max` is
+     `StepLimits.of_tables` (the widest game's chunk width plus
+     `extra_slots`). The drafters' shared scoring ids are
+     `DrafterView.scoring_ids`. `dojo_chains` lost its `planned` flag
+     and the not-planned depth-0 refusal (any dojo may run any mod at
+     depth 0). As built: host-draw tests check each draw against its
+     exact distribution (the device forms are gone); the GPU no-sync
+     step test is a strict expected failure, since the inline runway
+     copies the bay synchronously (pinned bays and the copy stream come
+     with step 3); a passing GPU test guards everything after the copy
+     (model, loss, backward, clip, optimizers, ledger). `MetricTask`
+     no longer copies the example ids (they stay in `MetricDraft`).
+     Follow-ups: trim the sources' device tables that only the host now
+     reads (first: `DeckPositives`' per-split keep weights, which count
+     against the VRAM budget); rename `ContrastiveOrder` and `PassOrder`
+     (pre-planner names).
+   - 2h2. The chunk mods become host forms only: specs build host forms
+     directly ("Host mod forms"), `StagedChain` holds them, and the
+     device mods, the torch selections and `CardAssembler`'s mod loop
+     go.
 3. Threaded runway, `StepCopyStream`, window number, cancelling and
    cursor rewind.
 

@@ -15,10 +15,10 @@ checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
 one of the dojo's failures; fault decisions are made at round end.
 
-Planned dojos (the parts' planning) train through the inline runway and
-are scored through the planner. The trainer numbers every training
-window it enters, run-wide (open_phase's and every decided one), and
-gives the runway the planned dojos' views of it right after entering.
+Every dojo trains through the inline runway and is scored through the
+planner (the parts' planning). The trainer numbers every training window
+it enters, run-wide (open_phase's and every decided one), and gives the
+runway the window's dojos' views right after entering.
 """
 
 import enum
@@ -28,11 +28,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Mapping, NamedTuple, Sequence
 
-import numpy as np
 import torch
 
 from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
-from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.diet.diet_sampler import DietSampler, diet_sampler_for
@@ -63,7 +61,6 @@ from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.inline_runway import InlineRunway
 from src.training.resident.runway import Runway, StepRequest
-from src.training.resident.order_composition import OrderComposer, OrderRunner
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 from src.training.resident.resident_records import (
     ResidentRoundRecord,
@@ -94,33 +91,32 @@ class TrainerParts:
     """What run assembly builds for the trainer.
 
     model: the chunked model, on the device. dojos: every built dojo by
-        name, registered with heads. composer: over the run's assembler.
+        name, registered with heads.
     stage: the StageManager (every phase's windows already checked).
     heads: the dojo heads' optimizers.
     head_resets: each dojo's policy (NeverReset for a headless dojo).
     scoring: the round scorers run on swept rounds (none by default).
     selection: how a swept round becomes a phase's best (the diet loss by
         default).
-    planning: the planned dojos' planner parts (None: every dojo composes
-        orders).
+    planning: the dojos' planner parts (its chain table covers every dojo;
+        its limits' B_max is the run's B).
     """
 
     model: ChunkedCardModel
-    dojos: Mapping[str, ResidentDojo[Any]]
-    composer: OrderComposer
+    dojos: Mapping[str, ResidentDojo[Any, Any]]
+    planning: PlanningParts
     stage: StageManager
     heads: HeadOptimizers
     head_resets: Mapping[str, HeadResetPolicy]
     scoring: RoundScoring = field(default_factory=RoundScoring)
     selection: CheckpointSelection = field(default_factory=DietLossSelection)
-    planning: PlanningParts | None = None
 
 
 class TrainerSettings(NamedTuple):
-    """budget: B, cards per step. log_every: steps between log lines.
-    sweep: when sweeps run and how much of each dojo they score."""
+    """log_every: steps between log lines. sweep: when sweeps run and how
+    much of each dojo they score. (B, cards per step, is the planner's
+    B_max: TrainerParts.planning.limits.)"""
 
-    budget: int
     log_every: int
     sweep: SweepSpec
 
@@ -200,16 +196,20 @@ class ResidentTrainer:
         """Inputs: plan, parts, settings, checkpointer (None: never save),
             listeners (ResidentRunListeners also get the round record).
         Output: none (constructor).
-        Side effects: seeds the training generators from plan.seed.
+        Side effects: seeds the training generator and the schedule
+            RNG from plan.seed.
         Exceptions: ValueError if head_resets does not name exactly the
             dojos, a dojo's holdout is not the plan's, a
             plan name is no dojo, a head reset policy other than
             NeverReset is set on a headless dojo, a phase freezing the
             encoder trains a headless dojo (its steps would train
-            nothing), or settings are out of range.
+            nothing), a dojo has no chain-table entries in the planning
+            parts (checked here, before the first window, though the
+            runway's drafters refuse it too), or settings are out of
+            range.
 
         Example:
-            >>> settings = TrainerSettings(1024, 200, SweepSpec(every_rounds=5))
+            >>> settings = TrainerSettings(200, SweepSpec(every_rounds=5))
             >>> trainer = ResidentTrainer(plan, parts, settings, ckpt, [])
         """
         _require_consistent(plan, parts, settings)
@@ -225,26 +225,15 @@ class ResidentTrainer:
             listeners,
         )
         self._device = next(parts.model.parameters()).device
-        self._draws = _training_draws(plan.seed, self._device)
-        runner = OrderRunner(parts.model, parts.composer, settings.budget)
-
-        # Planned dojos: one runway for training, scoring's own bay
-        self._runway: Runway | None = None
-        training: PlannedTraining | None = None
-        scoring: PlannedScoring | None = None
-        if parts.planning is not None:
-            planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
-            self._runway = InlineRunway(parts.planning, plan.seed)
-            training = PlannedTraining(
-                parts.planning.dojos, self._runway, planned_runner
-            )
-            scoring = PlannedScoring(parts.planning, planned_runner, plan.seed)
-        self._planned = (
-            frozenset() if parts.planning is None else frozenset(parts.planning.dojos)
-        )
+        generator = _training_generator(plan.seed, self._device)
+        # One runway for training, scoring's own bay
+        planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
+        self._runway: Runway = InlineRunway(parts.planning, parts.dojos, plan.seed)
+        training = PlannedTraining(self._runway, planned_runner)
+        scoring = PlannedScoring(parts.planning, parts.dojos, planned_runner, plan.seed)
         self._window_number = -1
-        self._step = TrainingStep(runner, plan.loss_weighting, self._draws, training)
-        scorer = SplitScorer(runner, baseline_floor_of(plan.loss_weighting), scoring)
+        self._step = TrainingStep(plan.loss_weighting, generator, training)
+        scorer = SplitScorer(baseline_floor_of(plan.loss_weighting), scoring)
         self._validation = RoundValidation(
             parts.model,
             parts.dojos,
@@ -554,7 +543,7 @@ class ResidentTrainer:
 
         Private helper - single caller is _steps_until_window_change.
         Inputs: state, name (the scheduled dojo).
-        Output: the order's examples (0 when the step raised).
+        Output: the step's kept examples (0 when the step raised).
         Side effects: as TrainingStep.take; step counters.
         Exceptions: none (KeyboardInterrupt propagates).
         """
@@ -568,17 +557,12 @@ class ResidentTrainer:
         failure: Exception | None = None
         examples = 0
         try:
-            # The same test as TrainingStep's (both read parts.planning.dojos):
-            # a planned step is requested here and taken there
-            if self._runway is not None and name in self._planned:
-                self._runway.request(
-                    StepRequest(
-                        state.phase_index,
-                        state.step_attempts,
-                        name,
-                        self._window_number,
-                    )
+            # The step is requested here and taken by TrainingStep
+            self._runway.request(
+                StepRequest(
+                    state.phase_index, state.step_attempts, name, self._window_number
                 )
+            )
             examples = self._step.take(
                 self._parts.dojos[name],
                 state.optimizers,
@@ -750,12 +734,9 @@ class ResidentTrainer:
         Exceptions: none.
         """
         self._window_number += 1
-        planning = self._parts.planning
-        if self._runway is None or planning is None:
-            return
         views = {
             name: dojo.drafter_view()
-            for name, dojo in planning.dojos.items()
+            for name, dojo in self._parts.dojos.items()
             if name in window.trained
         }
         self._runway.send_views(views, self._window_number)
@@ -914,8 +895,8 @@ def _require_consistent(
     Inputs: plan, parts, settings. Output: none. Side effects: none.
     Exceptions: ValueError naming the first problem.
     """
-    if settings.budget < 1 or settings.log_every < 1:
-        raise ValueError(f"budget and log_every must be >= 1, got {settings}")
+    if settings.log_every < 1:
+        raise ValueError(f"log_every must be >= 1, got {settings}")
     if set(parts.head_resets) != set(parts.dojos):
         raise ValueError(
             f"head_resets names {sorted(parts.head_resets)}, but the dojos are "
@@ -923,8 +904,9 @@ def _require_consistent(
         )
     _require_plan_dojos(plan, parts.dojos)
     _require_trainable_heads(plan, parts)
-    if parts.planning is not None:
-        _require_planning_fits(parts.planning, parts.dojos, settings.budget)
+    missing = sorted(set(parts.dojos) - set(parts.planning.chains))
+    if missing:
+        raise ValueError(f"the planner has no chain-table entries for {missing}")
     scalar = parts.selection.scalar
     if scalar is not None and scalar not in parts.scoring.scalar_names:
         raise ValueError(
@@ -933,28 +915,8 @@ def _require_consistent(
         )
 
 
-def _require_planning_fits(
-    planning: PlanningParts, dojos: Mapping[str, ResidentDojo[Any]], budget: int
-) -> None:
-    """Raise unless planning's dojos are parts' dojos themselves and its
-    B_max is the budget (one step shape whichever path a step takes).
-
-    Private helper - single caller is _require_consistent.
-    Inputs: planning, dojos, budget. Output: none. Side effects: none.
-    Exceptions: ValueError naming the problem.
-    """
-    for name, dojo in planning.dojos.items():
-        if dojos.get(name) is not dojo:
-            raise ValueError(f"planned dojo {name!r} is not the parts' dojo")
-    if planning.limits.max_cards != budget:
-        raise ValueError(
-            f"the planner's B_max is {planning.limits.max_cards}, the budget "
-            f"{budget}: every step must have one shape"
-        )
-
-
 def _require_plan_dojos(
-    plan: TrainingPlan, dojos: Mapping[str, ResidentDojo[Any]]
+    plan: TrainingPlan, dojos: Mapping[str, ResidentDojo[Any, Any]]
 ) -> None:
     """Raise unless every name the plan uses is a dojo and every dojo was
     built under the plan's holdout.
@@ -1007,17 +969,17 @@ def _require_trainable_heads(plan: TrainingPlan, parts: TrainerParts) -> None:
             )
 
 
-def _training_draws(seed: int, device: torch.device) -> StepDraws:
-    """The run's training generators: numpy and torch (on device), seeded
-    from seed.
+def _training_generator(seed: int, device: torch.device) -> torch.Generator:
+    """The run's training steps' device generator (the vector edits'
+    value draws), seeded from seed. Host draws are the cursors' own.
 
     Private helper - single caller is ResidentTrainer.__init__.
-    Inputs: seed, device. Output: StepDraws. Side effects: none.
-    Exceptions: none.
+    Inputs: seed, device. Output: torch.Generator on device.
+    Side effects: none. Exceptions: none.
     """
     generator = torch.Generator(device=device)
     generator.manual_seed(seed)
-    return StepDraws(np.random.default_rng(seed), generator)
+    return generator
 
 
 def _trained_label(window: TrainingWindow, name: str) -> str:

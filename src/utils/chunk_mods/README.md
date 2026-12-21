@@ -14,11 +14,11 @@ The top of the chunk packages: it imports `../chunk_inputs/` and
 `../step_planning/`, which never import it (`tests/utils/
 test_layering.py`). The planner knows only the host-form protocols
 (`PlannedMod`, `HostPointerMod`, `HostSelection`); every concrete form
-is built here, next to its mod. The device mods and the card assembler are
-the old path, deleted once the planner's device stage replaces them
-(`plans/step_planner.md`, slice 2h); that device stage
+is built here, next to its mod. The planner's device stage
 (`planned_assembly.py`), assembly rather than a mod, lives here too
-since the vector edits run inside it.
+since the vector edits run inside it. The device mods and the card
+assembler no longer run in training (every dojo is planned); they go
+with `plans/step_planner.md` slice 2h2.
 Imports `data_refinement`, `encoder_model` and `schema`, which must never
 import it.
 
@@ -94,8 +94,8 @@ import it.
   masked fields. `ShuffleChunks.planned` is `PlannedShuffle`.
 - `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods,
   base_depth=FIELD_DEPTH)` (frozen; each field holds only its stage's
-  mods; `base_depth` is where a card's pointers start, which
-  `OrderComposer` passes to `assemble`), with `flat` (the mods in stage
+  mods; `base_depth` is where a card's pointers start: the run's chain
+  table plans each chain at its own), with `flat` (the mods in stage
   order, what `assemble` takes), `added_slots`, `draws_randomly`,
   `then(other)` (stage by stage: both chains' stage 1, then both chains'
   stage 2, then stage 3; refuses two base depths) and `at_depth(depth)`.

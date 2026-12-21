@@ -11,7 +11,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
-from src.dojos.resident.planned_dojo import DrafterView, StepDrafter
+from src.dojos.resident.planned_dojo import DrafterView, PlannedDojo, StepDrafter
 from src.training.resident.dojo_planning import DojoStepPlanner, PlanningParts
 from src.training.resident.runway import RunwayStep, StepRequest
 from src.utils.step_planning.example_cursors import ExampleCursor
@@ -20,18 +20,25 @@ from src.utils.step_planning.example_cursors import ExampleCursor
 class InlineRunway:
     """Satisfies Runway: plans each step when it is taken."""
 
-    def __init__(self, parts: PlanningParts, seed: int) -> None:
-        """Inputs: parts, seed (the run's: drafters' passes and every
-            step's mod seeds).
+    def __init__(
+        self,
+        parts: PlanningParts,
+        dojos: Mapping[str, PlannedDojo[Any, Any]],
+        seed: int,
+    ) -> None:
+        """Inputs: parts, dojos (the run's), seed (the run's: drafters'
+            passes and every step's mod seeds).
         Output: none. Side effects: allocates one bay; builds every
-            planned dojo's drafter. Exceptions: as PlanningParts.drafters.
+            dojo's drafter. Exceptions: as PlanningParts.drafters.
 
         Example:
-            >>> runway = InlineRunway(parts, plan.seed)
+            >>> runway = InlineRunway(parts, dojos, plan.seed)
         """
         self._seed = seed
         self._planner = DojoStepPlanner(parts)
-        self._drafters: Mapping[str, StepDrafter[Any, Any]] = parts.drafters(seed)
+        self._drafters: Mapping[str, StepDrafter[Any, Any]] = parts.drafters(
+            dojos, seed
+        )
         self._cursors: dict[str, ExampleCursor[Any]] = {}
         self._window: int | None = None
         self._pending: StepRequest | None = None

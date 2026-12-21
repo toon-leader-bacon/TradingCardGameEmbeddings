@@ -115,8 +115,6 @@ class DojoBuildContext:
         spec: "ResidentDojoSpec",
         task: StagedChain,
         masked_keys: FixedKeys | None = None,
-        *,
-        planned: bool = False,
     ) -> DojoChains:
         """A dojo's chains: task on every split; on TRAIN, per game it
         reads, task then its augmentation chain (if it names one), and,
@@ -130,9 +128,9 @@ class DojoBuildContext:
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and
             staged, at FIELD_DEPTH), masked_keys (the keys task masks by
-            fixed keys, a masked-field dojo's; None for none), planned
-            (the step planner lays the dojo out: any mod may run at base
-            depth 0, the planner opening pointers as the tree allows).
+            fixed keys, a masked-field dojo's; None for none). Any mod may
+            run at base depth 0: the step planner opens pointers as the
+            tree allows.
         Output: DojoChains.
         Side effects: none.
         Exceptions: ValueError as named_chain or FixedKeys.key_ids, for a
@@ -140,14 +138,7 @@ class DojoBuildContext:
             and validation and scoring read at the base depth), for a
             TRAIN chain whose sources hold two (naming them), for a
             masked-field dojo at ROOT_DEPTH (its fields' nearest held
-            ancestor is the root, so the mask would hide the whole card),
-            or for any other dojo at ROOT_DEPTH that is not planned whose
-            task or TRAIN chains hold a stage-1 or stage-2 mod: a
-            whole card is one keyless pointer, so a mod that edits
-            pointers (a deck mask, a borrow, a drop) would hide nothing
-            or empty the card; vector mods are allowed. Such a dojo with
-            shared suites turns them off (`shared_augmentations: off`)
-            unless they are vector-only.
+            ancestor is the root, so the mask would hide the whole card).
 
         Example:
             >>> chains = context.dojo_chains(spec, EMPTY_CHAIN)  # jittered
@@ -179,12 +170,9 @@ class DojoBuildContext:
                 train = with_skipped_keys(train, frozenset(ids))
             result[game] = train.at_depth(spec.base_depth)
 
-        # Validate: a whole card has no pointers of its own to edit
+        # Validate: a mask at the root would hide the whole card
         if spec.base_depth == ROOT_DEPTH:
             _require_unmasked_at_root(spec.name, masked_keys)
-            if not planned:
-                for chain in (task, *result.values()):
-                    _require_vector_mods_only(spec.name, chain)
         return DojoChains(task.at_depth(spec.base_depth), MappingProxyType(result))
 
     def built_chain(self, dojo: str, specs: tuple[ChunkModSpec, ...]) -> StagedChain:
@@ -303,7 +291,7 @@ class ResidentDojoSpec(Protocol):
         Side effects: none. Exceptions: none."""
         ...
 
-    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any, Any]:
         """The dojo, its parts in host memory.
 
         Inputs: context (covered_rows set exactly when derived).
@@ -357,23 +345,4 @@ def _require_unmasked_at_root(dojo: str, masked_keys: FixedKeys | None) -> None:
             f"dojo {dojo!r} masks fields but reads whole cards (base depth 0), "
             "where the mask would hide the whole card; give it base depth 1 or "
             "deeper"
-        )
-
-
-def _require_vector_mods_only(dojo: str, chain: StagedChain) -> None:
-    """Raise unless chain holds only stage-3 (vector) mods: what a dojo
-    reading whole cards (base depth 0) may run.
-
-    Private helper - single consumer is DojoBuildContext.dojo_chains.
-    Inputs: dojo (its name, for the message), chain. Output: none.
-    Side effects: none.
-    Exceptions: ValueError naming the dojo and the first such mod.
-    """
-    pointer_editing = chain.size_mods + chain.pointer_mods
-    if pointer_editing:
-        raise ValueError(
-            f"dojo {dojo!r} reads whole cards (base depth 0), where "
-            f"{type(pointer_editing[0]).__name__} has no field pointers to edit; "
-            f"give it base depth 1, or keep its chains (and shared "
-            f"augmentations) to vector mods"
         )

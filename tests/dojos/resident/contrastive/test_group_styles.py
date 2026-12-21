@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import numpy as np
 import pytest
 import torch
 
@@ -23,16 +24,16 @@ from src.dojos.resident.contrastive.group_layouts import (
     MissingCardLayout,
     SliceMatchLayout,
 )
-from src.dojos.resident.contrastive.distinct_draws import shuffled_block_rows
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.host_draws import shuffled_rows
 from src.dojos.resident.contrastive.odd_one_out_style import OddOneOutStyle
 from src.dojos.resident.contrastive.pooled_units_style import (
     PooledUnitsStyle,
     UnitTask,
     pooled_units,
 )
-from src.dojos.resident.contrastive.positive_source import BlockDraw
+from src.dojos.resident.contrastive.positive_source import HostBlock
 from src.dojos.resident.head_reset_policy import NeverReset
-from src.dojos.resident.orders import Groups
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -42,15 +43,15 @@ from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from tests.dojos.resident.contrastive.contrastive_fakes import (
     DECKS,
     build_context,
-    draws,
+    contrastive_step,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU
 
 MTG = DeckSourceId.main(GameId.MTG)
 
 
-def _generator(seed: int = 0) -> torch.Generator:
-    return torch.Generator().manual_seed(seed)
+def _generator(seed: int = 0) -> np.random.Generator:
+    return np.random.default_rng(seed)
 
 
 def _spec(
@@ -70,26 +71,26 @@ def _spec(
 
 
 class _Laid(NamedTuple):
-    """A layout's order as the order path builds it."""
+    """A layout's example rows as the host lays them out, and their units."""
 
     rows: torch.Tensor
     sizes: tuple[int, ...]
     task: UnitTask
 
 
-def _laid(layout: Any, rows: torch.Tensor, generator: torch.Generator) -> _Laid:
-    """rows shuffled, arranged by layout and its units (PooledUnitsStyle's
-    order_of without the chunks)."""
+def _laid(layout: Any, rows: torch.Tensor, generator: np.random.Generator) -> _Laid:
+    """rows shuffled and arranged by layout (PooledHostLayout.laid_out),
+    and their units."""
     groups, per_group = rows.shape
-    shuffled = shuffled_block_rows(rows, generator)
-    arranged = shuffled[:, torch.from_numpy(layout.example_columns(per_group))]
+    shuffled, _ = shuffled_rows(rows.numpy(), generator)
+    arranged = torch.from_numpy(shuffled[:, layout.example_columns(per_group)])
     sizes = layout.example_groups(per_group) * groups
     return _Laid(arranged.reshape(-1), sizes, layout.units_of(arranged))
 
 
 def test_shuffling_keeps_each_block_row_cards() -> None:
-    rows = torch.tensor([[1, 2, 3, 4], [5, 6, 7, 8]])
-    shuffled = shuffled_block_rows(rows, _generator())
+    rows = np.array([[1, 2, 3, 4], [5, 6, 7, 8]])
+    shuffled, _ = shuffled_rows(rows, _generator())
     assert [sorted(row) for row in shuffled.tolist()] == rows.tolist()
 
 
@@ -215,8 +216,8 @@ class TestCardInContextsLayout:
         with pytest.raises(ValueError, match="odd"):
             CardInContextsLayout().require_per_group(per_group)
 
-    def test_rows_per_block_count_the_anchor_twice(self) -> None:
-        assert CardInContextsLayout().rows_per_block(15) == 16
+    def test_an_example_counts_the_anchor_twice(self) -> None:
+        assert len(CardInContextsLayout().example_columns(15)) == 16
 
 
 @pytest.mark.parametrize(
@@ -228,10 +229,9 @@ class TestCardInContextsLayout:
         (CardInContextsLayout(), 7),
     ],
 )
-def test_the_three_row_counts_agree(layout: Any, per_group: int) -> None:
+def test_the_row_counts_agree(layout: Any, per_group: int) -> None:
     columns = layout.example_columns(per_group)
     assert len(columns) == sum(layout.example_groups(per_group))
-    assert len(columns) == layout.rows_per_block(per_group)
     assert set(columns.tolist()) == set(range(per_group))
 
 
@@ -242,34 +242,32 @@ class TestPooledUnitsStyle:
         )
         assert units.tolist() == [[0.5, 0.5]]
 
-    def test_orders_group_the_slices_and_pad(self, tmp_path: Path) -> None:
+    def test_the_host_layout_groups_the_slices(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = PooledUnitsStyle(chunks, SliceMatchLayout())
-        assert style.groups_for(9, 4) == 2
-        order = style.order_of(
-            BlockDraw(torch.tensor([[3, 9, 10, 11], [2, 3, 7, 8]])), 9, (), _generator()
-        )
-        assert order.size == 9 and order.examples == 2
-        assert order.segments[0].grouping == Groups((2, 2, 2, 2))
+        host = style.host_layout(4)
+        block = HostBlock(np.array([[3, 9, 10, 11], [2, 3, 7, 8]]))
+
+        order = host.laid_out(block, np.arange(2), _generator())
+
+        assert host.group_sizes == (2, 2) and host.rows_per_example == 4
+        assert order.rows.shape == (2, 4)
+        assert style.device_task(order, 9, None).members.shape == (4, 2)
 
     def test_loss_falls_when_units_match(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
-        style = PooledUnitsStyle(chunks, CardInContextsLayout())
-        draw = BlockDraw(torch.tensor([[3, 9, 10], [2, 7, 8]]))
-        order = style.order_of(draw, 8, (), _generator())
+        layout = CardInContextsLayout()
+        style = PooledUnitsStyle(chunks, layout)
+        rows = np.array([[3, 9, 10], [2, 7, 8]])[:, layout.example_columns(3)]
+        task = style.device_task(ContrastiveOrder(np.arange(2), rows), 8, None)
         # Deck 0's anchor outputs point one way, deck 1's another
         embeddings = torch.zeros(8, 2)
         embeddings[[0, 2]] = torch.tensor([1.0, 0.0])
         embeddings[[4, 6]] = torch.tensor([0.0, 1.0])
-        loss = style.loss(embeddings, order, 0.1)
+        loss = style.task_loss(embeddings, task, 0.1)
         assert float(loss.value) < float(loss.baseline)
         # Each anchor: one positive, two negatives
         assert float(loss.baseline) == pytest.approx(math.log(3))
-
-    def test_a_budget_below_one_block_is_refused(self, tmp_path: Path) -> None:
-        chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
-        with pytest.raises(ValueError, match="budget"):
-            PooledUnitsStyle(chunks, MissingCardLayout()).groups_for(3, 4)
 
 
 @pytest.fixture
@@ -280,15 +278,17 @@ def decks(tmp_path: Path) -> DeckPositives:
 
 
 class TestDeckMembership:
-    def test_a_draw_carries_its_deck_ids(self, decks: DeckPositives) -> None:
-        draw = decks.draw(Split.TRAIN, 50, draws())
-        assert draw.example_ids is not None
-        assert set(draw.example_ids.tolist()) <= {0, 1}
+    def test_a_block_carries_its_deck_ids(self, decks: DeckPositives) -> None:
+        block = decks.host_positives().block_of(
+            Split.TRAIN, np.array([0, 1, 1, 0]), _generator()
+        )
+        assert block.membership_ids is not None
+        assert set(block.membership_ids.tolist()) <= {0, 1}
 
     def test_holds_checks_every_entry_of_the_deck(self, decks: DeckPositives) -> None:
-        ids = torch.tensor([0, 1, 3])
-        rows = torch.tensor([[3, 2], [2, 10], [12, 0]])
-        held = decks.holds(ids, rows)
+        ids = np.array([0, 1, 3])
+        rows = np.array([[3, 2], [2, 10], [12, 0]])
+        held = decks.host_membership().holds(ids, rows)
         assert held.tolist() == [[True, False], [True, False], [True, False]]
 
 
@@ -301,50 +301,49 @@ class TestOddOneOutStyle:
     def test_the_intruder_is_from_another_deck_and_not_the_host(
         self, tmp_path: Path, decks: DeckPositives
     ) -> None:
-        style = self._style(tmp_path / "x", decks)
-        draw = BlockDraw(
-            torch.tensor([[3, 9], [2, 7], [0, 1]]), example_ids=torch.tensor([0, 3, 2])
-        )
+        host_layout = self._style(tmp_path / "x", decks).host_layout(2)
+        deck_ids = np.array([0, 3, 2])
+        block = HostBlock(np.array([[3, 9], [2, 7], [0, 1]]), membership_ids=deck_ids)
         for seed in range(10):
-            order = style.order_of(draw, 9, (), _generator(seed))
-            groups = order.segments[0].rows.reshape(3, 3)
-            for g, place in enumerate(order.task.intruders.tolist()):
-                if order.task.valid[g]:
-                    intruder = int(groups[g, place])
-                    host = DECKS[int(draw.example_ids[g])]
-                    assert intruder not in host
+            order = host_layout.laid_out(block, np.arange(3), _generator(seed))
+            assert order.intruders is not None
+            for g, place in enumerate(order.intruders.places.tolist()):
+                if order.intruders.valid[g]:
+                    intruder = int(order.rows[g, place])
+                    assert intruder not in DECKS[int(deck_ids[g])]
 
     def test_one_block_row_has_no_intruder(
         self, tmp_path: Path, decks: DeckPositives
     ) -> None:
         style = self._style(tmp_path / "x", decks)
-        draw = BlockDraw(torch.tensor([[3, 9]]), example_ids=torch.tensor([0]))
-        order = style.order_of(draw, 3, (), _generator())
-        loss = style.loss(torch.randn(3, 4), order, 0.07)
+        block = HostBlock(np.array([[3, 9]]), membership_ids=np.array([0]))
+        order = style.host_layout(2).laid_out(block, np.arange(1), _generator())
+        task = style.device_task(order, 3, None)
+        loss = style.task_loss(torch.randn(3, 4), task, 0.07)
         assert float(loss.value) == 0.0 and float(loss.baseline) == 0.0
 
     def test_a_misfit_intruder_lowers_the_loss(
         self, tmp_path: Path, decks: DeckPositives
     ) -> None:
         style = self._style(tmp_path / "x", decks)
-        draw = BlockDraw(
-            torch.tensor([[3, 9], [0, 1]]), example_ids=torch.tensor([0, 2])
-        )
-        order = style.order_of(draw, 6, (), _generator())
-        assert bool(order.task.valid.all())
+        block = HostBlock(np.array([[3, 9], [0, 1]]), membership_ids=np.array([0, 2]))
+        order = style.host_layout(2).laid_out(block, np.arange(2), _generator())
+        task = style.device_task(order, 6, None)
+        assert bool(task.valid.all())
         embeddings = torch.tensor([1.0, 0.0]).repeat(6, 1)
-        for g, place in enumerate(order.task.intruders.tolist()):
+        for g, place in enumerate(task.intruders.tolist()):
             embeddings[3 * g + place] = torch.tensor([-1.0, 0.0])
-        loss = style.loss(embeddings, order, 0.1)
+        loss = style.task_loss(embeddings, task, 0.1)
         assert float(loss.baseline) == pytest.approx(math.log(3))
         assert float(loss.value) < 0.1
 
-    def test_a_draw_without_example_ids_is_refused(
+    def test_a_block_without_membership_ids_is_refused(
         self, tmp_path: Path, decks: DeckPositives
     ) -> None:
-        with pytest.raises(ValueError, match="example_ids"):
-            self._style(tmp_path / "x", decks).order_of(
-                BlockDraw(torch.tensor([[3, 9]])), 3, (), _generator()
+        host_layout = self._style(tmp_path / "x", decks).host_layout(2)
+        with pytest.raises(ValueError, match="membership_ids"):
+            host_layout.laid_out(
+                HostBlock(np.array([[3, 9]])), np.arange(1), _generator()
             )
 
 
@@ -363,11 +362,12 @@ class TestSpecs:
         self, tmp_path: Path, style: ContrastiveStyleKind, per_group: int
     ) -> None:
         dojo = _spec(style, per_group).built(build_context(tmp_path))
-        order = dojo.train_order(16, draws())
-        assert order.size == 16
-        loss = dojo.loss(torch.randn(16, 4, requires_grad=True), order)
+        step = contrastive_step(dojo, Split.TRAIN, 4, 16)
+        assert step.candidates.example_count == 4
+        loss = dojo.task_loss(torch.randn(16, 4, requires_grad=True), step.task)
         assert torch.isfinite(loss.value)
-        assert list(dojo.scoring_orders(Split.VALIDATION, 16, 4, draws()))
+        scoring = contrastive_step(dojo, Split.VALIDATION, 4, 16, pass_examples=4)
+        assert scoring.candidates.example_count > 0
 
     def test_a_group_style_over_self_pairs_is_refused(self) -> None:
         with pytest.raises(ValueError, match="decks only"):

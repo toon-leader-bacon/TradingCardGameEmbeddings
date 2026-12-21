@@ -83,7 +83,7 @@ class OptionNoveltyScorer:
 
 
 def option_novelty_scorer_of(
-    dojos: Mapping[str, ResidentDojo[Any]],
+    dojos: Mapping[str, ResidentDojo[Any, Any]],
     card_snapshots: Mapping[GameId, CardSnapshot],
     holdout: HoldoutSpec,
 ) -> OptionNoveltyScorer | None:

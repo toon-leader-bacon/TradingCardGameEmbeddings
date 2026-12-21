@@ -7,13 +7,19 @@ the Unknown sentinel. With k = 2 the usable decks are TRAIN {0, 1}
 """
 
 from pathlib import Path
+from typing import Any, NamedTuple
 
 import numpy as np
 import torch
 
 from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
+from src.dojos.resident.contrastive.contrastive_drafting import (
+    ContrastiveDraft,
+    ContrastiveDrafter,
+    ContrastivePeek,
+)
 from src.dojos.resident.dojo_building import DojoBuildContext
-from src.dojos.resident.orders import StepDraws
 from src.dojos.tensor_tables.deck_table import DeckTables
 from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
@@ -21,6 +27,8 @@ from src.schema.splits import Split
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunks
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.step_planning.candidates import Candidates
+from src.utils.step_planning.step_limits import StepLimits
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT, FakeShelf, deck_snapshot
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
@@ -63,6 +71,42 @@ def build_context(tmp_path: Path) -> DojoBuildContext:
     )
 
 
-def draws(seed: int = 0) -> StepDraws:
-    """Seeded CPU draws."""
-    return StepDraws(np.random.default_rng(seed), torch.Generator().manual_seed(seed))
+# Every split's MTG chain entry, for drafter_of
+CHAINS = {(GameId.MTG, split): index for index, split in enumerate(Split)}
+
+
+class ContrastiveStep(NamedTuple):
+    """One drafted step: the peeked candidates, every one kept."""
+
+    candidates: Candidates[ContrastivePeek]
+    draft: ContrastiveDraft
+    task: Any
+
+
+def drafter_of(dojo: ContrastiveDojo[Any], seed: int = 0) -> ContrastiveDrafter:
+    """dojo's drafter over CHAINS."""
+    return dojo.drafter(CHAINS, seed)
+
+
+def contrastive_step(
+    dojo: ContrastiveDojo[Any],
+    split: Split,
+    examples: int,
+    max_cards: int,
+    seed: int = 0,
+    pass_examples: int = 100,
+) -> ContrastiveStep:
+    """examples peeked from dojo's TRAIN cursor (window 0, drafter seed),
+    or from a scoring pass of pass_examples on another split, all kept:
+    the draft on a bay of max_cards cards and its device task."""
+    drafter = drafter_of(dojo, seed)
+    view = dojo.drafter_view()
+    if split is Split.TRAIN:
+        cursor = drafter.training_cursor(view, 0)
+    else:
+        generator = np.random.default_rng(seed)
+        cursor = drafter.scoring_pass(view, split, pass_examples, generator)
+    candidates = cursor.peek(examples)
+    limits = StepLimits.padded(max_cards, 8)
+    draft = drafter.write_task(candidates, candidates.example_count, limits)
+    return ContrastiveStep(candidates, draft, dojo.device_task(draft))

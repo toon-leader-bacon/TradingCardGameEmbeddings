@@ -37,7 +37,7 @@ from src.dojos.loss.loss_calibration import best_constant_huber_location
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.metric.metric_reductions import InputsT, OptionInputs
 from src.dojos.resident.metric.metric_task import LabelTensors
-from src.dojos.resident.orders import DojoLoss
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.tensor_tables.columns import (
     BucketedClassLabel,
     ClassLabel,

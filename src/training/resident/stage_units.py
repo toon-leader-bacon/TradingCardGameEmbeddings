@@ -111,7 +111,7 @@ class UnitCatalog:
 
     def __init__(
         self,
-        dojos: Mapping[str, ResidentDojo[Any]],
+        dojos: Mapping[str, ResidentDojo[Any, Any]],
         heads: HeadOptimizers,
         deck_tables: Mapping[DeckSourceId, DeckTable],
         validation_subset: int,
@@ -356,7 +356,7 @@ def _require_registered_head(
 
 def _checked_deck_sources(
     name: str,
-    dojo: ResidentDojo[Any],
+    dojo: ResidentDojo[Any, Any],
     deck_tables: Mapping[DeckSourceId, DeckTable],
 ) -> frozenset[DeckSourceId]:
     """dojo's deck sources, each refused unless deck_tables has it.

@@ -177,7 +177,7 @@ def _manager(
         name: _Dojo(name, footprint, reads.get(name, frozenset()))
         for name, footprint in footprints.items()
     }
-    typed: dict[str, ResidentDojo[Any]] = dojos
+    typed: dict[str, ResidentDojo[Any, Any]] = dojos
     built: dict[DeckSourceId, Any] = {
         source: _Table(source, size) for source, size in (tables or {}).items()
     }

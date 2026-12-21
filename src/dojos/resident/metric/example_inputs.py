@@ -1,5 +1,5 @@
-"""A metric example's inputs as card lists, on the host: what an order's
-rows are built from.
+"""A metric example's inputs as card lists, on the host: what a step's
+candidate rows are built from.
 
 Every input kind becomes one card list per example: a card is a list of
 one, a card list is itself, and a deck is its entries on the split under
@@ -7,7 +7,7 @@ its input's policy (Placeholder: every entry, those past the split's
 visible prefix replaced by the game's Unknown row; DropCard and
 DropExample: the visible prefix), without its excluded card, with its
 copy counts unless the deck column is distinct, followed by its
-always-included cards. Only the examples an order takes are expanded;
+always-included cards. Only the examples a peek takes are expanded;
 row_bounds sizes every example of a split without expanding decks.
 """
 
@@ -42,8 +42,8 @@ class GameView(NamedTuple):
 
 def row_bounds(column: InputColumn, table: InputTable, view: GameView) -> np.ndarray:
     """An upper bound on each example's rows from this input: exact but
-    for a deck's excluded card (counted as if present), so an order
-    packed by bounds never overflows its budget.
+    for a deck's excluded card (counted as if present), so a peek sized
+    by bounds never holds more rows than it allows.
 
     Inputs: column (the input's declaration), table (its examples), view.
     Output: int64 [examples]. Side effects: none.
@@ -68,7 +68,7 @@ def card_lists(
     """This input of every example in table as one card list each (the
     module docstring's expansion).
 
-    Inputs: column, table (usually an order's few examples), view.
+    Inputs: column, table (usually a peek's few examples), view.
     Output: CardListInputTable of table.count lists; copies float32 per
         entry, or None when every entry counts once.
     Side effects: none. Exceptions: KeyError for a deck input without

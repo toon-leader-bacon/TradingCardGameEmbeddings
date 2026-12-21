@@ -1,10 +1,11 @@
-"""Tests for the single card style (orders and masks), ContrastiveDojo
-(train and scoring orders, refusals, residency) and the contrastive
-specs and their parsers."""
+"""Tests for the single card style (its masks), ContrastiveDojo (drafted
+steps, scoring passes, refusals, residency) and the contrastive specs and
+their parsers."""
 
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 
@@ -15,7 +16,8 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     SelfPairPositivesSpec,
 )
 from src.dojos.resident.contrastive.pair_objectives import InfoNceObjective, PairMasks
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.positive_source import PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.head_reset_policy import NeverReset, ResetOnSaturation
 from src.dojos.resident.dojo_chains import DojoChains
@@ -28,9 +30,9 @@ from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from tests.dojos.resident.contrastive.contrastive_fakes import (
-    GENERATOR,
     build_context,
-    draws,
+    contrastive_step,
+    drafter_of,
 )
 
 MTG = DeckSourceId.main(GameId.MTG)
@@ -59,12 +61,11 @@ class TestSingleCardStyle:
     ) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         # Two block rows; card 3 appears in both
-        draw = BlockDraw(torch.tensor([[3, 9], [3, 10]]))
+        order = ContrastiveOrder(np.arange(2), np.array([[3, 9], [3, 10]]))
 
-        order = style.order_of(draw, 6, (), GENERATOR)
+        masks: PairMasks = style.device_task(order, 6, None)
 
-        masks: PairMasks = order.task
-        assert order.size == 6 and order.examples == 2
+        assert masks.positives.shape == (6, 6)
         expected_positives = torch.zeros(6, 6)
         expected_positives[0, 1] = expected_positives[1, 0] = 1
         expected_positives[2, 3] = expected_positives[3, 2] = 1
@@ -77,45 +78,41 @@ class TestSingleCardStyle:
 
     def test_self_pair_copies_are_positives(self, tmp_path: Path) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
-        masks: PairMasks = style.order_of(
-            BlockDraw(torch.tensor([[3, 3]])), 2, (), GENERATOR
-        ).task
+        order = ContrastiveOrder(np.arange(1), np.array([[3, 3]]))
+        masks: PairMasks = style.device_task(order, 2, None)
         assert masks.positives[0, 1] == 1
         assert not masks.ignored[0, 1]
 
-    def test_a_budget_below_one_group_is_refused(self, tmp_path: Path) -> None:
-        style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
-        with pytest.raises(ValueError, match="cannot hold one block"):
-            style.groups_for(1, 2)
-
 
 class TestContrastiveDojo:
-    def test_train_orders_fill_the_budget(self, tmp_path: Path) -> None:
+    def test_a_train_step_trains(self, tmp_path: Path) -> None:
         dojo = _spec().built(build_context(tmp_path))
 
-        order = dojo.train_order(9, draws())
+        step = contrastive_step(dojo, Split.TRAIN, 4, 9)
 
-        assert order.size == 9
-        assert order.examples == 4
-        loss = dojo.loss(torch.randn(9, 4, requires_grad=True), order)
+        assert step.draft.order.rows.shape == (4, 2)
+        loss = dojo.task_loss(torch.randn(9, 4, requires_grad=True), step.task)
         assert loss.value.requires_grad and not loss.baseline.requires_grad
 
-    def test_scoring_stops_at_max_examples(self, tmp_path: Path) -> None:
+    def test_scoring_takes_each_example_once(self, tmp_path: Path) -> None:
         dojo = _spec().built(build_context(tmp_path))
+        cursor = drafter_of(dojo).scoring_pass(
+            dojo.drafter_view(), Split.VALIDATION, 10, np.random.default_rng(0)
+        )
 
-        orders = list(dojo.scoring_orders(Split.VALIDATION, 8, 10, draws()))
+        first = cursor.peek(100)
+        cursor.advance(first.example_count)
 
-        assert [order.examples for order in orders] == [4, 4, 2]
-        assert all(order.size == 8 for order in orders)
+        # A permutation: VALIDATION's one deck, once, though 10 were asked
+        assert first.example_count == dojo.example_count(Split.VALIDATION) == 1
+        assert cursor.peek(100).example_count == 0
 
-    def test_scoring_requests_are_checked_before_iterating(
-        self, tmp_path: Path
-    ) -> None:
+    def test_train_is_never_scored(self, tmp_path: Path) -> None:
         dojo = _spec().built(build_context(tmp_path))
         with pytest.raises(ValueError, match="not TRAIN"):
-            dojo.scoring_orders(Split.TRAIN, 8, 10, draws())
-        with pytest.raises(ValueError, match="cannot hold one block"):
-            dojo.scoring_orders(Split.VALIDATION, 1, 10, draws())
+            drafter_of(dojo).scoring_pass(
+                dojo.drafter_view(), Split.TRAIN, 10, np.random.default_rng(0)
+            )
 
     def test_a_dojo_without_train_examples_refuses_to_train(
         self, tmp_path: Path
@@ -123,9 +120,13 @@ class TestContrastiveDojo:
         context = build_context(tmp_path)
         dojo = _spec(per_group=5).built(context)  # no TRAIN deck shows 5 cards
 
+        drafter = drafter_of(dojo)
         with pytest.raises(ValueError, match="no TRAIN example"):
-            dojo.train_order(10, draws())
-        assert list(dojo.scoring_orders(Split.TEST, 10, 3, draws())) == []
+            drafter.training_cursor(dojo.drafter_view(), 0)
+        cursor = drafter.scoring_pass(
+            dojo.drafter_view(), Split.TEST, 3, np.random.default_rng(0)
+        )
+        assert cursor.peek(3).example_count == 0
 
     def test_reports_its_deck_table_and_moves_its_own_tables(
         self, tmp_path: Path

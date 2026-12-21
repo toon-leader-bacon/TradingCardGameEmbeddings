@@ -5,19 +5,18 @@ composed with the style's.
 An example is one block row (a deck, an anchor), laid out by the style
 as R card rows. A TRAIN pass is about as many draws as there are
 resident examples (rounded up to whole blocks), uniformly with
-replacement (as the device draws drew each step's G), drawn in blocks
+replacement, drawn in blocks
 of TRAINING_BLOCK_EXAMPLES: block b of pass p in window w draws its
 example ids, block rows and layout from place_generator(seed, dojo, w,
 p, b). A scoring pass is the caller's generator's permutation of the
 resident examples cut at pass_examples, drawn whole when the cursor is
-built (not draws with replacement, as the order path scored).
+built, so a pass scores each example at most once.
 
 Every example takes R rows, so the drafter's bounds are (1, None): the
-planner keeps B_max // R examples, the order path's groups_for G. The
-plan's fixed G (min = max = G) is exactly this while a step's cost is
-its rows; a configured or packed G comes with packed_slots.md. A peek is
-one segment of the dojo's one game, example after example, each
-example's groups as the layout's.
+planner keeps B_max // R examples. The plan's fixed G (min = max = G)
+is exactly this while a step's cost is its rows; a configured or packed
+G comes with packed_slots.md. A peek is one segment of the dojo's one
+game, example after example, each example's groups as the layout's.
 """
 
 import functools
@@ -38,7 +37,6 @@ from src.dojos.resident.pass_cursor import (
     place_generator,
 )
 from src.dojos.resident.planned_dojo import SCORING_WINDOW, DrafterView
-from src.dojos.resident.resident_dojo import require_scoring_request
 from src.schema.splits import Split
 from src.utils.step_planning.candidates import (
     CandidateSegment,
@@ -124,7 +122,8 @@ class ContrastiveDrafter:
         Example:
             >>> drafter.training_cursor(dojo.drafter_view(), 0).peek(512)
         """
-        resident = self._resident_ids(view, Split.TRAIN)
+        count = self._positives.example_count(Split.TRAIN)
+        resident = view.ids_of(Split.TRAIN, count)
         if not len(resident):
             raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
 
@@ -151,9 +150,8 @@ class ContrastiveDrafter:
         Example:
             >>> drafter.scoring_pass(view, Split.VALIDATION, 500, rng)
         """
-        require_scoring_request(split, pass_examples)
-        resident = self._resident_ids(view, split)
-        ids = resident[generator.permutation(len(resident))[:pass_examples]]
+        count = self._positives.example_count(split)
+        ids = view.scoring_ids(split, count, pass_examples, generator)
 
         # The whole pass, drawn now: one block
         plan = PassPlan.whole(self._laid_out(split, ids, generator))
@@ -232,12 +230,3 @@ class ContrastiveDrafter:
         """
         block = self._positives.block_of(split, ids, generator)
         return self._layout.laid_out(block, ids, generator)
-
-    def _resident_ids(self, view: DrafterView, split: Split) -> np.ndarray:
-        """split's resident example ids: the view's slice, or all.
-
-        Private helper - consumers are the cursor builders.
-        Inputs: view, split. Output: int64 ids, ascending.
-        Side effects: none. Exceptions: none.
-        """
-        return view.ids_of(split, self._positives.example_count(split))

@@ -1,5 +1,5 @@
 """Tests for MetricDojo end to end: metric files over contrastive_fakes'
-build context -> built dojos -> orders, losses, scoring and coverage."""
+build context -> built dojos -> drafted steps, losses, scoring and coverage."""
 
 from pathlib import Path
 
@@ -14,7 +14,6 @@ from src.dojos.resident.metric.example_shapes import (
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_reductions import PoolingKind
-from src.dojos.resident.orders import Groups, Singletons
 from src.dojos.resident.example_order import example_order, slice_ids
 from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.columns import (
@@ -29,13 +28,16 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.chunk_mods.chunk_edits import SelectedEdit
 from src.utils.chunk_mods.chunk_slot_mods import AbsentKeyFill
-from tests.dojos.resident.contrastive.contrastive_fakes import OWN_TIER_ROWS, draws
+from tests.dojos.resident.contrastive.contrastive_fakes import OWN_TIER_ROWS
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
     MetricFixture,
     card_dojo,
     deck_dojo,
+    drafted,
+    drafter_of,
     embeddings,
+    loss_of,
     pair_dojo,
     two_game_dojo,
 )
@@ -50,24 +52,21 @@ def fixture(tmp_path: Path) -> MetricFixture:
 
 
 class TestSingleCard:
-    def test_a_train_order_fills_its_budget_with_train_cards(
-        self, fixture: MetricFixture
-    ) -> None:
+    def test_a_train_step_is_single_train_cards(self, fixture: MetricFixture) -> None:
         dojo = card_dojo(fixture)
 
-        order = dojo.train_order(8, draws())
+        (segment,) = drafted(dojo, Split.TRAIN, 8).candidates.segments
 
-        assert order.size == 8 and order.examples == 8
-        assert isinstance(order.segments[0].grouping, Singletons)
-        assert set(order.segments[0].rows.tolist()) <= set(TRAIN_ROWS)
+        assert len(segment.rows) == 8 and segment.group_sizes.tolist() == [1] * 8
+        assert set(segment.rows.tolist()) <= set(TRAIN_ROWS)
 
     def test_the_loss_trains_the_head_against_a_positive_baseline(
         self, fixture: MetricFixture
     ) -> None:
         dojo = card_dojo(fixture)
-        order = dojo.train_order(8, draws())
+        step = drafted(dojo, Split.TRAIN, 8)
 
-        loss = dojo.loss(embeddings(8), order)
+        loss = dojo.task_loss(embeddings(64), step.task)
         loss.value.backward()
 
         assert torch.isfinite(loss.value) and loss.baseline.item() > 0
@@ -78,11 +77,9 @@ class TestSingleCard:
     def test_scoring_places_each_example_once(self, fixture: MetricFixture) -> None:
         dojo = card_dojo(fixture)
 
-        orders = list(dojo.scoring_orders(Split.VALIDATION, 3, 100, draws()))
+        step = drafted(dojo, Split.VALIDATION, 100)
 
-        assert [order.size for order in orders] == [3, 3]
-        ids = torch.cat([order.task.example_ids for order in orders]).tolist()
-        assert sorted(ids) == [0, 1, 2, 3]
+        assert sorted(step.draft.example_ids.tolist()) == [0, 1, 2, 3]
 
     def test_scoring_covers_a_validation_slice_once(
         self, fixture: MetricFixture
@@ -94,15 +91,17 @@ class TestSingleCard:
             StageTier.DEVICE, frozenset(DojoPart), {DojoPart.VALIDATION_TABLES: cut}
         )
 
-        orders = list(dojo.scoring_orders(Split.VALIDATION, 3, 100, draws()))
+        step = drafted(dojo, Split.VALIDATION, 100)
 
-        ids = torch.cat([order.task.example_ids for order in orders]).tolist()
-        assert sorted(ids) == kept.tolist()
-        assert all(torch.isfinite(dojo.loss(embeddings(3), o).value) for o in orders)
+        assert sorted(step.draft.example_ids.tolist()) == kept.tolist()
+        assert torch.isfinite(loss_of(dojo, step))
 
     def test_scoring_refuses_train(self, fixture: MetricFixture) -> None:
+        dojo = card_dojo(fixture)
         with pytest.raises(ValueError, match="not TRAIN"):
-            card_dojo(fixture).scoring_orders(Split.TRAIN, 3, 1, draws())
+            drafter_of(dojo).scoring_pass(
+                dojo.drafter_view(), Split.TRAIN, 1, np.random.default_rng(0)
+            )
 
     def test_card_rows_used_are_the_splits_cards(self, fixture: MetricFixture) -> None:
         used = card_dojo(fixture).card_rows_used(Split.TRAIN)[MTG]
@@ -145,13 +144,12 @@ class TestSingleCard:
         dojo.move_to(
             StageTier.DEVICE, frozenset(DojoPart), {DojoPart.TRAIN_TABLES: cut}
         )
-        order = dojo.train_order(8, draws())
-        loss = dojo.loss(embeddings(8), order)
+        step = drafted(dojo, Split.TRAIN, 8)
 
-        ids = order.task.example_ids.tolist()
+        ids = step.draft.example_ids.tolist()
         assert set(ids) <= set(kept.tolist())
-        assert order.task.label_rows.tolist() == np.searchsorted(kept, ids).tolist()
-        assert torch.isfinite(loss.value)
+        assert step.task.label_rows.tolist() == np.searchsorted(kept, ids).tolist()
+        assert torch.isfinite(loss_of(dojo, step))
         assert dojo.slice_bytes(DojoPart.TRAIN_TABLES, cut) == 2 * 4
         assert dojo.example_count(Split.TRAIN) == 4
 
@@ -159,8 +157,7 @@ class TestSingleCard:
         self, fixture: MetricFixture
     ) -> None:
         dojo = card_dojo(fixture, pooling=PoolingKind.ATTENTION, hidden=4)
-        order = dojo.train_order(4, draws())
-        assert torch.isfinite(dojo.loss(embeddings(4), order).value)
+        assert torch.isfinite(loss_of(dojo, drafted(dojo, Split.TRAIN, 4)))
 
 
 class TestDecks:
@@ -169,11 +166,11 @@ class TestDecks:
     ) -> None:
         dojo = deck_dojo(fixture)
 
-        orders = list(dojo.scoring_orders(Split.VALIDATION, 8, 10, draws()))
+        step = drafted(dojo, Split.VALIDATION, 10)
 
         # Deck 3 [2, 3, 7, 8, 12] is all visible on VALIDATION
-        segment = orders[0].segments[0]
-        assert isinstance(segment.grouping, Groups) and segment.grouping.sizes == (5,)
+        (segment,) = step.candidates.segments
+        assert segment.group_sizes.tolist() == [5]
         assert sorted(segment.rows.tolist()) == [2, 3, 7, 8, 12]
 
     def test_train_decks_keep_their_length_with_hidden_cards_masked(
@@ -182,11 +179,9 @@ class TestDecks:
         dojo = deck_dojo(fixture)
         assert dojo.example_count(Split.TRAIN) == 3
 
-        order = dojo.train_order(12, draws(3))
+        (segment,) = drafted(dojo, Split.TRAIN, 3, seed=3).candidates.segments
 
-        segment = order.segments[0]
-        assert isinstance(segment.grouping, Groups)
-        assert set(segment.grouping.sizes) <= {4, 3, 2}
+        assert set(segment.group_sizes.tolist()) <= {4, 3, 2}
         assert 2 not in segment.rows.tolist()
         assert dojo.deck_sources() == frozenset({DeckSourceId(MTG, "main")})
 
@@ -200,40 +195,39 @@ class TestDecks:
 
     def test_the_loss_pools_each_deck(self, fixture: MetricFixture) -> None:
         dojo = deck_dojo(fixture)
-        order = dojo.train_order(12, draws(1))
-        loss = dojo.loss(embeddings(12), order)
+        step = drafted(dojo, Split.TRAIN, 3, seed=1)
+        loss = dojo.task_loss(embeddings(64), step.task)
         assert torch.isfinite(loss.value) and loss.baseline.item() >= 0
 
 
 class TestPairs:
-    def test_train_orders_swap_and_scoring_orders_never(
+    def test_train_steps_swap_and_scoring_passes_never(
         self, fixture: MetricFixture
     ) -> None:
         dojo = pair_dojo(fixture)
 
-        train = dojo.train_order(16, draws(2))
-        scoring = next(iter(dojo.scoring_orders(Split.TEST, 16, 10, draws())))
+        train = drafted(dojo, Split.TRAIN, 3, seed=2)
+        scoring = drafted(dojo, Split.TEST, 10)
 
         assert train.task.swapped is not None
         assert scoring.task.swapped is None
         assert train.task.unit_roles.tolist()[:2] == [0, 1]
-        assert torch.isfinite(dojo.loss(embeddings(16), train).value)
+        assert torch.isfinite(loss_of(dojo, train))
 
     def test_a_swap_lays_the_second_deck_first(self, fixture: MetricFixture) -> None:
         dojo = pair_dojo(fixture)
         for seed in range(20):
-            order = dojo.train_order(16, draws(seed))
-            assert order.task.swapped is not None
-            if bool(order.task.swapped[0]):
-                example = int(order.task.example_ids[0])
+            step = drafted(dojo, Split.TRAIN, 1, seed=seed)
+            assert step.task.swapped is not None
+            if bool(step.task.swapped[0]):
+                example = int(step.draft.example_ids[0])
                 break
         else:
             pytest.fail("no swap in 20 draws")
         # TRAIN pairs by id: (0, 1), (1, 4), (4, 0); the first unit is "b"
         second_lengths = {0: 3, 1: 2, 2: 4}
-        sizes = order.segments[0].grouping
-        assert isinstance(sizes, Groups)
-        assert sizes.sizes[0] == second_lengths[example]
+        (segment,) = step.candidates.segments
+        assert segment.group_sizes[0] == second_lengths[example]
 
 
 def _pick_dojo(fixture: MetricFixture, with_context: bool = False) -> MetricDojo:
@@ -272,10 +266,10 @@ class TestOptions:
         dojo = _pick_dojo(fixture)
         assert dojo.example_count(Split.TRAIN) > 0
 
-        order = dojo.train_order(9, draws())
-        loss = dojo.loss(embeddings(9), order)
+        step = drafted(dojo, Split.TRAIN, 3)
+        loss = dojo.task_loss(embeddings(64), step.task)
 
-        assert order.examples == 3
+        assert len(step.draft.example_ids) == 3
         assert loss.baseline.item() == pytest.approx(np.log(3))
         assert torch.isfinite(loss.value)
 
@@ -298,11 +292,11 @@ class TestOptions:
     ) -> None:
         dojo = _pick_dojo(fixture, with_context=True)
 
-        order = dojo.train_order(8, draws())
+        step = drafted(dojo, Split.TRAIN, 2)
 
-        assert order.examples == 2
-        assert order.task.unit_roles.tolist() == [0, 0, 0, 1, 0, 0, 0, 1]
-        assert torch.isfinite(dojo.loss(embeddings(8), order).value)
+        assert len(step.draft.example_ids) == 2
+        assert step.task.unit_roles.tolist() == [0, 0, 0, 1, 0, 0, 0, 1]
+        assert torch.isfinite(loss_of(dojo, step))
 
 
 class TestTwoGames:
@@ -314,26 +308,22 @@ class TestTwoGames:
         for split in (Split.TRAIN, Split.VALIDATION, Split.TEST):
             if dojo.example_count(split) == 0:
                 continue
-            if split is Split.TRAIN:
-                order = dojo.train_order(64, draws(4))
-            else:
-                order = next(iter(dojo.scoring_orders(split, 400, 100, draws())))
-            real = [s for s in order.segments if isinstance(s.grouping, Groups)]
-            sizes = [size for s in real for size in s.grouping.sizes]  # type: ignore[union-attr]
+            step = drafted(dojo, split, 12, seed=4)
+            segments = step.candidates.segments
+            sizes = [size for s in segments for size in s.group_sizes.tolist()]
             if split is not Split.TRAIN:
-                assert {s.game for s in real} == {MTG, GameId.GUNDAM}
+                assert {s.game for s in segments} == {MTG, GameId.GUNDAM}
 
-            # Each real row's unit runs on across segments; padding is -1
-            units = order.task.units.tolist()
+            # Each card's unit runs on across segments; padding is -1
+            units = step.task.units.tolist()
             expected = np.repeat(np.arange(len(sizes)), sizes).tolist()
             assert units[: len(expected)] == expected
             assert set(units[len(expected) :]) <= {-1}
 
-            # One unit per example, in example (id) order
-            assert order.task.unit_examples.tolist() == list(range(order.examples))
-            ids = order.task.example_ids.tolist()
-            assert ids == sorted(ids)
-            assert torch.isfinite(dojo.loss(embeddings(order.size), order).value)
+            # One unit per example, in step order
+            examples = len(step.draft.example_ids)
+            assert step.task.unit_examples.tolist() == list(range(examples))
+            assert torch.isfinite(loss_of(dojo, step))
 
     def test_a_slice_balances_over_the_games_it_holds(
         self, fixture: MetricFixture
@@ -348,8 +338,8 @@ class TestTwoGames:
         )
         ids = [
             i
-            for _ in range(5)
-            for i in dojo.train_order(16, draws()).task.example_ids.tolist()
+            for window in range(5)
+            for i in drafted(dojo, Split.TRAIN, 8, window=window).draft.example_ids
         ]
 
         assert set(ids) <= kept

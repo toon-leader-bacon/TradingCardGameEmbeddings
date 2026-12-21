@@ -1,21 +1,15 @@
 """ContrastiveDojo: a ResidentDojo composing a positive source (what
-belongs together) with a style (how a draw is laid out and scored), its
-DojoChains and a temperature. Headless: no head, nothing to reset.
+belongs together) with a style (how examples are laid out and scored),
+its DojoChains and a temperature. Headless: no head, nothing to reset.
 
 One example is one block row (a deck for decks, an anchor card for self
-pairs). Training draws G = style.groups_for(budget, k) block rows per
-step. Scoring follows the prototype's rule: the same sampling as
-training (with replacement) from the trainer's fixed draws, full orders
-until max_examples examples, the last one shorter (absent rows pad it).
-
-It is also a PlannedDojo (../planned_dojo.py): its drafter composes the
-source's host half with the style's (contrastive_drafting.py), and its
-device task is the style's expansion of the kept examples. A planned
-scoring pass draws a permutation of the resident examples, not draws
-with replacement. The order path stays until slice 2h.
+pairs). Its drafter composes the source's host half with the style's
+(contrastive_drafting.py): TRAIN draws with replacement, a scoring pass
+a permutation of the resident examples. Its device task is the style's
+expansion of the kept examples.
 """
 
-from typing import Generic, Iterator, Mapping
+from typing import Generic, Mapping
 
 import numpy as np
 from torch import Tensor, nn
@@ -28,9 +22,9 @@ from src.dojos.resident.contrastive.contrastive_style import (
 )
 from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.dojo_chains import DojoChains
-from src.dojos.resident.orders import CardOrder, DojoLoss, StepDraws, TaskT
-from src.dojos.resident.planned_dojo import ChainIndices, DrafterView
-from src.dojos.resident.resident_dojo import ResidentFootprint, require_scoring_request
+from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.planned_dojo import ChainIndices, DrafterView, TaskT
+from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
     DojoPart,
@@ -45,8 +39,7 @@ from src.schema.splits import Split
 
 
 class ContrastiveDojo(Generic[TaskT]):
-    """Satisfies ResidentDojo[TaskT] and PlannedDojo[TaskT,
-    ContrastiveDraft]: source x style."""
+    """Satisfies ResidentDojo[TaskT, ContrastiveDraft]: source x style."""
 
     def __init__(
         self,
@@ -102,47 +95,6 @@ class ContrastiveDojo(Generic[TaskT]):
             0
         """
         return self._holdout
-
-    def train_order(self, budget: int, draws: StepDraws) -> CardOrder[TaskT]:
-        """See ResidentDojo: G block rows of TRAIN under the TRAIN chain.
-        Also refuses a dojo with no TRAIN example (a held-out game's).
-
-        Example:
-            >>> dojo.train_order(1024, draws).size
-            1024
-        """
-        groups = self._style.groups_for(budget, self._source.per_group)
-        if self._source.example_count(Split.TRAIN) == 0:
-            raise ValueError(f"dojo {self._name!r} has no TRAIN example to train on")
-        draw = self._source.draw(Split.TRAIN, groups, draws)
-        chain = self._chains.chain_for(self._source.game, Split.TRAIN)
-        return self._style.order_of(draw, budget, chain, draws.device)
-
-    def scoring_orders(
-        self, split: Split, budget: int, max_examples: int, draws: StepDraws
-    ) -> Iterator[CardOrder[TaskT]]:
-        """See ResidentDojo: orders of G block rows (the last one fewer)
-        until max_examples; none when split has no example. Every input
-        is checked here, before the first order is asked for.
-
-        Example:
-            >>> sum(o.examples for o in dojo.scoring_orders(Split.VALIDATION, 1024, 500, draws))
-            500
-        """
-        require_scoring_request(split, max_examples)
-        groups = self._style.groups_for(budget, self._source.per_group)
-        if self._source.example_count(split) == 0:
-            return iter(())
-        return self._scoring_orders(split, budget, groups, max_examples, draws)
-
-    def loss(self, embeddings: Tensor, order: CardOrder[TaskT]) -> DojoLoss:
-        """See ResidentDojo: the style's loss at the dojo's temperature.
-
-        Example:
-            >>> dojo.loss(embeddings, order).value.shape
-            torch.Size([])
-        """
-        return self._style.loss(embeddings, order, self._temperature)
 
     def drafter(self, chains: ChainIndices, seed: int) -> ContrastiveDrafter:
         """See PlannedDojo: the source's host half and the style's, under
@@ -272,27 +224,3 @@ class ContrastiveDojo(Generic[TaskT]):
             8021
         """
         return {self._source.game: self._source.card_rows_used(split)}
-
-    def _scoring_orders(
-        self,
-        split: Split,
-        budget: int,
-        groups: int,
-        max_examples: int,
-        draws: StepDraws,
-    ) -> Iterator[CardOrder[TaskT]]:
-        """Full orders of groups block rows, then the remainder, until
-        max_examples.
-
-        Private helper - single caller is scoring_orders.
-        Inputs: as scoring_orders (checked), groups (G per order).
-        Output: generator. Side effects: advances draws.
-        Exceptions: none.
-        """
-        chain = self._chains.chain_for(self._source.game, split)
-        remaining = max_examples
-        while remaining > 0:
-            count = min(groups, remaining)
-            draw = self._source.draw(split, count, draws)
-            yield self._style.order_of(draw, budget, chain, draws.device)
-            remaining -= count

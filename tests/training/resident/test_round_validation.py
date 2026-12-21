@@ -8,7 +8,7 @@ from typing import Any, Mapping, Sequence
 import pytest
 from torch import nn
 
-from src.dojos.resident.orders import StepDraws
+from src.training.resident.scoring import ScoringDraws
 from src.dojos.resident.stage_tier import ExampleSlice
 from src.schema.splits import Split
 from src.training.recording.reports import SplitLoss
@@ -84,7 +84,7 @@ class _Scorer:
         self._failing = failing
 
     def summed(
-        self, dojo: Any, split: Split, max_examples: int, draws: StepDraws
+        self, dojo: Any, split: Split, max_examples: int, draws: ScoringDraws
     ) -> LossSums | None:
         window = self._stage.entered[-1]
         name = next(iter(window.dojos))

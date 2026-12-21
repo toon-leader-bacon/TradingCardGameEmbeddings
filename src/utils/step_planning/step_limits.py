@@ -6,6 +6,8 @@ buffers, so P_max must be B_max x W_max; packed_slots.md makes it bind.
 
 from dataclasses import dataclass
 
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
+
 
 @dataclass(frozen=True)
 class StepLimits:
@@ -42,6 +44,30 @@ class StepLimits:
             32768
         """
         return cls(max_cards, max_width, max_cards * max_width)
+
+    @classmethod
+    def of_tables(
+        cls, max_cards: int, tables: ChunkTables, extra_slots: int
+    ) -> "StepLimits":
+        """The padded limits of a run over tables: W_max is the widest
+        base card of any game (C_max) plus extra_slots.
+
+        Inputs: max_cards (B_max, the run's step budget), tables (X),
+            extra_slots (>= 0, run.extra_slots).
+        Output: StepLimits. Side effects: none.
+        Exceptions: ValueError for extra_slots < 0, or as __post_init__.
+
+        Example:
+            >>> StepLimits.of_tables(1024, tables, 4).max_width
+            15
+        """
+        if extra_slots < 0:
+            raise ValueError(f"extra_slots must be >= 0, got {extra_slots}")
+        widest = max(
+            (int(chunks.card_chunks.shape[1]) for chunks in tables.games.values()),
+            default=0,
+        )
+        return cls.padded(max_cards, widest + extra_slots)
 
     def examples_to_peek(self, min_rows_per_example: int) -> int:
         """How many examples a step peeks: B_max // min_rows_per_example,

@@ -34,7 +34,6 @@ from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.dojos.resident.dojo_building import DojoBuildContext, ResidentDojoSpec
 from src.training.resident.run_teachers import RunTeachers
-from src.dojos.resident.planned_dojo import PlannedDojo
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.table_store import TABLE_STORE_ROOT, TableStore
@@ -61,7 +60,6 @@ from src.training.resident.round_scoring import (
     RoundScorer,
     RoundScoring,
 )
-from src.training.resident.order_composition import OrderComposer
 from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
@@ -70,10 +68,8 @@ from src.training.resident.shared_suite_building import shared_suites_of
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
-from src.utils.chunk_mods.card_assembler import CardAssembler
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.expand_fields import expansions_in
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
 from src.utils.step_planning.forest_shapes import forest_shapes_of
 from src.utils.step_planning.step_limits import StepLimits
@@ -209,7 +205,7 @@ def _round_scoring(
     config: ResidentRunConfig,
     shelf: CardShelf,
     run_tables: RunTables,
-    dojos: Mapping[str, ResidentDojo[Any]],
+    dojos: Mapping[str, ResidentDojo[Any, Any]],
 ) -> RoundScoring:
     """The run's round scorers: the game embedding suite over the scored
     games (with scoring:), and the option novelty baselines of the
@@ -369,7 +365,7 @@ def _key_statistics(config: ResidentRunConfig) -> KeyStatistics | None:
 
 def _built_dojos(
     specs: tuple[ResidentDojoSpec, ...], context: DojoBuildContext
-) -> dict[str, ResidentDojo[Any]]:
+) -> dict[str, ResidentDojo[Any, Any]]:
     """Every spec built: the specs not derived against context, then the
     derived ones against context with covered_rows (the union of the
     others' card_rows_used per game and split); each checked as built.
@@ -379,13 +375,13 @@ def _built_dojos(
     Side effects: builds dojos. Exceptions: ValueError from
         _require_built_fits; whatever a build raises.
     """
-    plain: dict[str, ResidentDojo[Any]] = {}
+    plain: dict[str, ResidentDojo[Any, Any]] = {}
     for spec in specs:
         if not spec.derived:
             plain[spec.name] = _checked_build(spec, context)
 
     # Derived dojos see the rows every other dojo covers
-    derived: dict[str, ResidentDojo[Any]] = {}
+    derived: dict[str, ResidentDojo[Any, Any]] = {}
     derived_specs = [spec for spec in specs if spec.derived]
     if derived_specs:
         covered = _covered_rows(plain, context.tables)
@@ -399,14 +395,12 @@ def _built_dojos(
 
 
 def _require_built_fits(
-    spec: ResidentDojoSpec, dojo: ResidentDojo[Any], context: DojoBuildContext
+    spec: ResidentDojoSpec, dojo: ResidentDojo[Any, Any], context: DojoBuildContext
 ) -> None:
     """Refuse a built dojo that is not its spec's (another name, another
     holdout than the run's) or whose TRAIN chains can add more chunks to a
     card than context.extra_slots (DojoChains.most_added_slots), since a
-    mod would then silently do less, or, unless it is a planned dojo,
-    that holds an ExpandFields (only the step planner runs one: refused
-    here, before any data is read).
+    mod would then silently do less.
 
     Private helper - single caller is _built_dojos.
     Inputs: spec, dojo, context. Output: none. Side effects: none.
@@ -418,12 +412,6 @@ def _require_built_fits(
         raise ValueError(
             f"dojo {spec.name!r} was built under another holdout than the run's"
         )
-    for chain in dojo.chains().train.values():
-        if expansions_in(chain) and not isinstance(dojo, PlannedDojo):
-            raise ValueError(
-                f"dojo {spec.name!r}: ExpandFields runs only through the step "
-                "planner, and this dojo is not a planned one"
-            )
     added = dojo.chains().most_added_slots
     if added > context.extra_slots:
         raise ValueError(
@@ -434,7 +422,7 @@ def _require_built_fits(
 
 
 def _covered_rows(
-    dojos: Mapping[str, ResidentDojo[Any]], tables: ChunkTables
+    dojos: Mapping[str, ResidentDojo[Any, Any]], tables: ChunkTables
 ) -> dict[GameId, dict[Split, np.ndarray]]:
     """Per game and split, the union of dojos' card_rows_used (host bool
     over the game's card rows; all False where no dojo covers any).
@@ -457,12 +445,12 @@ def _covered_rows(
 def _trainer_parts(
     config: ResidentRunConfig,
     model: ChunkedCardModel,
-    dojos: dict[str, ResidentDojo[Any]],
+    dojos: dict[str, ResidentDojo[Any, Any]],
     run_tables: RunTables,
     deck_tables: Mapping[DeckSourceId, DeckTable],
     scoring: RoundScoring,
 ) -> TrainerParts:
-    """Register every head, build the composer and the StageManager, and
+    """Register every head, build the planner parts and the StageManager, and
     check every phase's window (head reset policies and the selection are
     checked by ResidentTrainer, which every run builds).
 
@@ -496,7 +484,6 @@ def _trainer_parts(
         config.run.activation_reserve_bytes,
         scoring.device_bytes,
     )
-    composer = OrderComposer(CardAssembler(tables, config.run.extra_slots))
     stage = StageManager(
         config.run.vram_budget_bytes,
         fixed,
@@ -513,7 +500,6 @@ def _trainer_parts(
     return TrainerParts(
         model=model,
         dojos=dojos,
-        composer=composer,
         stage=stage,
         heads=heads,
         head_resets={spec.name: spec.head_reset for spec in config.dojos},
@@ -524,66 +510,66 @@ def _trainer_parts(
         planning=planning_parts_of(
             dojos,
             run_tables,
-            StepLimits.padded(config.run.step_budget, composer.chunk_width),
+            StepLimits.of_tables(
+                config.run.step_budget, tables, config.run.extra_slots
+            ),
         ),
     )
 
 
 def planning_parts_of(
-    dojos: Mapping[str, ResidentDojo[Any]],
+    dojos: Mapping[str, ResidentDojo[Any, Any]],
     run_tables: RunTables,
     limits: StepLimits,
-) -> PlanningParts | None:
-    """The planner parts of dojos' planned ones: their chain table, the
-    forest shapes at its base depths, the planner and the device stage
-    over X.
+) -> PlanningParts:
+    """The planner parts of dojos: their chain table, the forest shapes at
+    its base depths, the planner and the device stage over X.
 
-    Inputs: dojos (every built dojo, in config order), run_tables,
-        limits (B_max the run's step budget; W_max the composer's chunk
-        width, so every step has one shape whichever path it takes).
-    Output: PlanningParts, or None when no dojo is planned.
+    Inputs: dojos (every built dojo, in config order; at least one),
+        run_tables, limits (StepLimits.of_tables: B_max the run's step
+        budget, W_max the widest card plus run.extra_slots).
+    Output: PlanningParts.
     Side effects: builds the forest shapes (host) and the host forms.
-    Exceptions: ValueError for a planned dojo whose examples can take
+    Exceptions: ValueError for no dojo, a dojo whose examples can take
         more rows than B_max, or as StepPlanner (a chain too wide for
         W_max) and planned_chains_of.
 
     Example:
         >>> parts = planning_parts_of(dojos, run_tables, StepLimits.padded(1024, 40))
     """
-    planned = {
-        name: dojo for name, dojo in dojos.items() if isinstance(dojo, PlannedDojo)
-    }
-    if not planned:
-        return None
+    if not dojos:
+        raise ValueError("a run plans at least one dojo")
 
     # The table, its host forms, the forest at its depths
-    run_chains = run_chains_of(planned)
+    run_chains = run_chains_of(dojos)
     chains, vector_mods = planned_chains_of(run_chains.chains, run_tables.tables)
     shapes = forest_shapes_of(
         run_tables.chunk_snapshots, run_tables.tables, run_chains.base_depths
     )
     result = PlanningParts(
-        dojos=planned,
         chains=run_chains.indices,
         planner=StepPlanner(shapes, chains, limits),
         limits=limits,
-        max_segments=max(len(dojo.chains().train) for dojo in planned.values()),
+        max_segments=max(len(dojo.chains().train) for dojo in dojos.values()),
         vector_mods=len(vector_mods),
         assembler=PlannedAssembler(run_tables.tables, vector_mods),
     )
-    _require_examples_fit(result)
+    _require_examples_fit(result, dojos)
     return result
 
 
-def _require_examples_fit(parts: PlanningParts) -> None:
-    """Refuse a planned dojo one of whose examples can take more card rows
+def _require_examples_fit(
+    parts: PlanningParts, dojos: Mapping[str, ResidentDojo[Any, Any]]
+) -> None:
+    """Refuse a dojo one of whose examples can take more card rows
     than B_max (it could never be planned).
 
     Private helper - single caller is planning_parts_of.
-    Inputs: parts. Output: none. Side effects: builds throwaway drafters.
+    Inputs: parts, dojos (its). Output: none.
+    Side effects: builds throwaway drafters.
     Exceptions: ValueError naming the dojo and both counts.
     """
-    for name, drafter in parts.drafters(0).items():
+    for name, drafter in parts.drafters(dojos, 0).items():
         rows = drafter.max_rows_per_example
         if rows > parts.limits.max_cards:
             raise ValueError(
@@ -625,7 +611,7 @@ def _mib(byte_count: int) -> int:
 
 def _checked_build(
     spec: ResidentDojoSpec, context: DojoBuildContext
-) -> ResidentDojo[Any]:
+) -> ResidentDojo[Any, Any]:
     """spec built against context, then checked (_require_built_fits).
 
     Private helper - single caller is _built_dojos.

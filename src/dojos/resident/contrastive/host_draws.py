@@ -1,7 +1,5 @@
-"""The device draws of distinct_draws.py in numpy, for the contrastive
-drafters (plans/step_planner.md, "Contrastive drafters"): the same
-distributions, drawn on the host from a numpy Generator. A numpy draw
-never equals its torch form draw for draw; tests compare distributions.
+"""The contrastive drafters' draws, on the host from a numpy Generator
+(the sources' host halves and the host layouts use them).
 
 - distinct_positions: uniform over k-subsets of [0, count) per row, by
   Floyd's algorithm vectorized over rows.

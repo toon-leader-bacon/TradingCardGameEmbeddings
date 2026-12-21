@@ -71,7 +71,7 @@ class MetricDojoSpec:
         """See ResidentDojoSpec: False."""
         return False
 
-    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any, Any]:
         """See ResidentDojoSpec: the declaration's tables (stored, under
         metric.<declaration name>) restricted to games, the deck tables
         they name, a head over context.embedding_dim, the dojo.
@@ -89,11 +89,9 @@ class MetricDojoSpec:
         task = context.built_chain(self.name, self.recipe.task_specs())
         masked = self.recipe.masked
         chains = context.dojo_chains(
-            # A MetricDojo is a PlannedDojo: what assembly checks (until 2h)
             self,
             task,
             masked.keys if masked is not None else None,
-            planned=True,
         )
         declaration = self.recipe.declaration
 

@@ -207,7 +207,7 @@ class TestResidency:
         assert tensors.part_bytes(DojoPart.HEAD) == 0
         assert tensors.footprint() == (10 * 4 + 12, 4 * 4 + 12, 2 * 4 + 12, 0)
 
-    def test_split_ids_draw_from_their_slice(self) -> None:
+    def test_split_ids_hold_their_slice(self) -> None:
         host = {split: np.arange(100, 120, dtype=np.int64) for split in Split}
         ids = SplitIds(host, CPU)
         ids.move_to(
@@ -215,9 +215,11 @@ class TestResidency:
             frozenset(DojoPart),
             {DojoPart.TRAIN_TABLES: ExampleSlice(0, 5)},
         )
-        resident = set(ids.of(Split.TRAIN).tolist())
 
-        drawn = ids.drawn(Split.TRAIN, 200, torch.Generator().manual_seed(0))
+        resident = ids.resident_ids(Split.TRAIN)
 
-        assert len(resident) == 5 and set(drawn.tolist()) <= resident
+        assert resident is not None and len(resident) == 5
+        # The resident example ids, and their values on the device
+        assert set(resident.tolist()) <= set(range(20))
+        assert ids.of(Split.TRAIN).tolist() == host[Split.TRAIN][resident].tolist()
         assert ids.count(Split.TRAIN) == 20

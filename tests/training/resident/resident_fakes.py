@@ -1,22 +1,19 @@
 """Small real parts for the resident trainer's tests: X over two tiny
-games, a chunked model on the CPU, and a fake regression dojo over MTG
-rows with knobs for the failures a trainer must survive."""
+games, a chunked model on the CPU, and a fake planned regression dojo
+over MTG rows with knobs for the failures a trainer must survive."""
 
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 import torch
 from torch import nn
 
 from src.dojos.resident.dojo_chains import DojoChains
-from src.dojos.resident.orders import (
-    CardOrder,
-    CardSegment,
-    DojoLoss,
-    Singletons,
-    StepDraws,
-)
+from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.pass_cursor import PassCursor, PassPlan, place_generator
+from src.dojos.resident.planned_dojo import SCORING_WINDOW, ChainIndices, DrafterView
 from src.dojos.resident.resident_dojo import ResidentDojo, ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -32,10 +29,16 @@ from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.chunked_model_spec import build_chunked_model
-from src.training.resident.order_composition import OrderComposer
-from src.utils.chunk_mods.card_assembler import CardAssembler
+from src.training.resident.dojo_planning import PlanningParts
+from src.training.resident.run_assembly import RunTables, planning_parts_of
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
+from src.utils.step_planning.candidates import (
+    CandidateSegment,
+    Candidates,
+    ExampleBounds,
+)
+from src.utils.step_planning.step_limits import StepLimits
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
@@ -62,9 +65,22 @@ def chunked_model(tables: ChunkTables, seed: int = 0) -> ChunkedCardModel:
     )
 
 
-def composer(tables: ChunkTables) -> OrderComposer:
-    """An OrderComposer over tables, no extra slots."""
-    return OrderComposer(CardAssembler(tables, 0))
+def planning_of(
+    root: Path,
+    tables: ChunkTables,
+    dojos: Mapping[str, ResidentDojo[Any, Any]],
+    max_cards: int,
+) -> PlanningParts:
+    """The planner parts of dojos over two_games(root)'s X (tables), B_max
+    max_cards, no extra slots."""
+    files = two_games(root)
+    run = RunTables(
+        {game: f.card_snapshot for game, f in files.items()},
+        {game: f.chunk_snapshot for game, f in files.items()},
+        frozen_encoder(),
+        tables,
+    )
+    return planning_parts_of(dojos, run, StepLimits.of_tables(max_cards, tables, 0))
 
 
 def phase(*names: str, **changes: Any) -> Phase:
@@ -84,11 +100,113 @@ def phase(*names: str, **changes: Any) -> Phase:
     return Phase(**fields)
 
 
+@dataclass(frozen=True)
+class _RowPart:
+    """A PassPart of MTG card rows, one example each."""
+
+    rows: np.ndarray
+
+    @property
+    def example_count(self) -> int:
+        return len(self.rows)
+
+    def sliced(self, start: int, stop: int) -> "_RowPart":
+        return _RowPart(self.rows[start:stop])
+
+
+@dataclass(frozen=True)
+class FakeDraft:
+    """The kept rows of one step, on split."""
+
+    split: Split
+    rows: np.ndarray
+
+
+@dataclass(frozen=True)
+class FakeTask:
+    """A step's kept rows on the device (the bay's first len(rows))."""
+
+    split: Split
+    rows: torch.Tensor
+
+
+class _FakeDrafter:
+    """Satisfies StepDrafter: each example one MTG card row. TRAIN rows
+    are drawn per place; a scoring pass is rows 0, 1, ... (mod MTG_ROWS),
+    min(pass_examples, the dojo's scoring_examples) of them."""
+
+    def __init__(self, dojo: "FakeDojo", chains: ChainIndices, seed: int) -> None:
+        self._dojo = dojo
+        self._chains = {split: chains[GameId.MTG, split] for split in Split}
+        self._seed = seed
+
+    @property
+    def bounds(self) -> ExampleBounds:
+        return ExampleBounds(1, None)
+
+    @property
+    def min_rows_per_example(self) -> int:
+        return 1
+
+    @property
+    def max_rows_per_example(self) -> int:
+        return 1
+
+    def training_cursor(
+        self, view: DrafterView, window: int
+    ) -> PassCursor[_RowPart, FakeDraft]:
+        plan = PassPlan(MTG_ROWS, MTG_ROWS, self._training_block)
+        return PassCursor(plan, window, self._candidates(Split.TRAIN), ends=False)
+
+    def scoring_pass(
+        self,
+        view: DrafterView,
+        split: Split,
+        pass_examples: int,
+        generator: np.random.Generator,
+    ) -> PassCursor[_RowPart, FakeDraft]:
+        self._dojo.scorings.append((split, pass_examples))
+        count = min(pass_examples, self._dojo.scoring_examples)
+        rows = np.arange(count, dtype=np.int64) % MTG_ROWS
+        plan = PassPlan.whole(_RowPart(rows))
+        return PassCursor(plan, SCORING_WINDOW, self._candidates(split), ends=True)
+
+    def write_task(
+        self, candidates: Candidates[FakeDraft], kept: int, limits: StepLimits
+    ) -> FakeDraft:
+        draw = candidates.draw
+        return FakeDraft(draw.split, draw.rows[:kept])
+
+    def _training_block(self, window: int, pass_index: int, block: int) -> _RowPart:
+        generator = place_generator(self._seed, self._dojo.name, window, pass_index)
+        return _RowPart(generator.integers(0, MTG_ROWS, size=MTG_ROWS))
+
+    def _candidates(
+        self, split: Split
+    ) -> Callable[[Sequence[_RowPart]], Candidates[FakeDraft]]:
+        def candidates_of(parts: Sequence[_RowPart]) -> Candidates[FakeDraft]:
+            rows = np.concatenate([part.rows for part in parts]).astype(np.int64)
+            count = len(rows)
+            segment = CandidateSegment(
+                game=GameId.MTG,
+                rows=rows,
+                absent=np.zeros(count, dtype=bool),
+                example_offsets=np.arange(count + 1, dtype=np.int64),
+                group_sizes=np.ones(count, dtype=np.int64),
+                copies=None,
+                chain_index=self._chains[split],
+            )
+            return Candidates((segment,), self.bounds, FakeDraft(split, rows))
+
+        return candidates_of
+
+
 class FakeDojo:
-    """A regression dojo over MTG rows: its head maps each embedding to
-    the row's fixed target. headless: the loss is the embeddings' mean
-    square. raising: train_order raises. non_finite: the loss is NaN.
-    Records reset_head and move_to calls."""
+    """A regression dojo over MTG rows, planned: its head maps each kept
+    row's embedding to the row's fixed target. headless: the loss is the
+    kept embeddings' mean square. raising: a TRAIN device_task raises.
+    non_finite: the loss is NaN. Records reset_head and move_to calls,
+    and each scoring pass's (split, pass_examples)."""
 
     def __init__(
         self,
@@ -107,12 +225,12 @@ class FakeDojo:
         self._head = None if headless else nn.Linear(output_dim, 1).to(device)
         self._raising = raising
         self._non_finite = non_finite
-        self._scoring_examples = scoring_examples
+        self.scoring_examples = scoring_examples
         self.targets = torch.linspace(-1.0, 1.0, MTG_ROWS, device=device)
         self._baseline = torch.tensor(0.5, device=device)
         self.resets = 0
         self.moves: list[tuple[StageTier, frozenset[DojoPart]]] = []
-        # Each scoring pass's (split, max_examples)
+        # Each scoring pass's (split, pass_examples)
         self.scorings: list[tuple[Split, int]] = []
         self.dojo_chains = DojoChains(EMPTY_CHAIN, {GameId.MTG: EMPTY_CHAIN})
 
@@ -124,36 +242,24 @@ class FakeDojo:
     def holdout(self) -> HoldoutSpec:
         return self._holdout
 
-    def train_order(self, budget: int, draws: StepDraws) -> CardOrder[torch.Tensor]:
-        if self._raising:
+    def drafter(self, chains: ChainIndices, seed: int) -> _FakeDrafter:
+        return _FakeDrafter(self, chains, seed)
+
+    def drafter_view(self) -> DrafterView:
+        return DrafterView({split: None for split in Split})
+
+    def device_task(self, draft: FakeDraft) -> FakeTask:
+        if self._raising and draft.split is Split.TRAIN:
             raise RuntimeError("a broken dojo")
-        rows = torch.from_numpy(draws.host.integers(0, MTG_ROWS, size=budget))
-        return self._order(rows)
+        return FakeTask(draft.split, torch.from_numpy(draft.rows).to(self._device))
 
-    def scoring_orders(
-        self, split: Split, budget: int, max_examples: int, draws: StepDraws
-    ) -> Iterator[CardOrder[torch.Tensor]]:
-        self.scorings.append((split, max_examples))
-        remaining = min(max_examples, self._scoring_examples)
-        while remaining > 0:
-            examples = min(remaining, budget)
-            rows = torch.arange(budget, dtype=torch.int64) % MTG_ROWS
-            yield CardOrder(self._order(rows).segments, examples, rows)
-            remaining -= examples
-
-    def _order(self, rows: torch.Tensor) -> CardOrder[torch.Tensor]:
-        on_device = rows.to(torch.int64).to(self._device, non_blocking=True)
-        segment = CardSegment(GameId.MTG, on_device, EMPTY_CHAIN, Singletons())
-        return CardOrder((segment,), int(rows.shape[0]), on_device)
-
-    def loss(
-        self, embeddings: torch.Tensor, order: CardOrder[torch.Tensor]
-    ) -> DojoLoss:
+    def task_loss(self, embeddings: torch.Tensor, task: FakeTask) -> DojoLoss:
+        kept = embeddings[: len(task.rows)]
         if self._head is None:
-            value = embeddings.pow(2).mean()
+            value = kept.pow(2).mean()
         else:
-            targets = self.targets[order.task]
-            value = (self._head(embeddings).squeeze(1) - targets).pow(2).mean()
+            targets = self.targets[task.rows]
+            value = (self._head(kept).squeeze(1) - targets).pow(2).mean()
         if self._non_finite:
             value = value * float("nan")
         return DojoLoss(value, self._baseline)
@@ -198,7 +304,7 @@ class FakeDojo:
         return {GameId.MTG: used}
 
 
-def typed(dojos: Mapping[str, FakeDojo]) -> dict[str, ResidentDojo[Any]]:
+def typed(dojos: Mapping[str, FakeDojo]) -> dict[str, ResidentDojo[Any, Any]]:
     """dojos as the trainer's mapping type."""
-    result: dict[str, ResidentDojo[Any]] = dict(dojos)
+    result: dict[str, ResidentDojo[Any, Any]] = dict(dojos)
     return result

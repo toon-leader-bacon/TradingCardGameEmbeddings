@@ -2,17 +2,16 @@
 SplitScorer (example-weighted, floored, one read)."""
 
 from pathlib import Path
-from typing import Iterator
-
 import pytest
 import torch
 
-from src.dojos.resident.orders import CardOrder, StepDraws
+from src.training.resident.scoring import ScoringDraws
 from src.schema.splits import Split
-from src.training.resident.order_composition import OrderRunner
+from src.training.resident.dojo_planning import PlannedRunner
 from src.training.recording.reports import SplitLoss
 from src.training.resident.scoring import (
     LossSums,
+    PlannedScoring,
     SplitScorer,
     scoring_draws,
     sum_of,
@@ -21,8 +20,9 @@ from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.resident_fakes import (
     FakeDojo,
     chunked_model,
-    composer,
+    planning_of,
     run_tables,
+    typed,
 )
 
 
@@ -31,7 +31,7 @@ def _scored(
     dojo: FakeDojo,
     split: Split,
     max_examples: int,
-    draws: StepDraws,
+    draws: ScoringDraws,
 ) -> SplitLoss | None:
     """One pass's loss: summed, then loss_of."""
     sums = scorer.summed(dojo, split, max_examples, draws)
@@ -64,26 +64,36 @@ class TestScoringDraws:
 
 class TestSplitScorer:
     def _scorer(
-        self, tmp_path: Path, budget: int, floor: float = 0.05
-    ) -> tuple[SplitScorer, FakeDojo]:
+        self,
+        tmp_path: Path,
+        budget: int,
+        floor: float = 0.05,
+        scoring_examples: int = 5,
+    ) -> tuple[SplitScorer, PlannedScoring, FakeDojo]:
         tables = run_tables(tmp_path)
         model = chunked_model(tables)
         model.eval()
-        dojo = FakeDojo("d", model.output_dim, scoring_examples=5)
-        return SplitScorer(OrderRunner(model, composer(tables), budget), floor), dojo
+        dojo = FakeDojo("d", model.output_dim, scoring_examples=scoring_examples)
+        dojos = typed({"d": dojo})
+        parts = planning_of(tmp_path, tables, dojos, budget)
+        planned = PlannedScoring(parts, dojos, PlannedRunner(model, parts.assembler), 0)
+        return SplitScorer(floor, planned), planned, dojo
 
-    def test_the_loss_is_example_weighted_over_orders(self, tmp_path: Path) -> None:
-        scorer, dojo = self._scorer(tmp_path, budget=4)
-        draws = scoring_draws(0, "d", Split.VALIDATION, CPU)
+    def test_the_loss_is_example_weighted_over_steps(self, tmp_path: Path) -> None:
+        scorer, planned, dojo = self._scorer(tmp_path, budget=4)
 
-        # By hand: orders of 4 and 1 examples, weighted by their examples
-        expected = 0.0
-        orders = list(dojo.scoring_orders(Split.VALIDATION, 4, 100, draws))
-        for order in orders:
-            with torch.no_grad():
-                loss = scorer._runner.loss_of(dojo, order, draws.device)
-            expected += loss.value.item() * order.examples
-        expected /= sum(order.examples for order in orders)
+        # By hand: steps of 4 and 1 examples, weighted by their examples
+        with torch.no_grad():
+            steps = list(
+                planned.step_losses(
+                    "d",
+                    Split.VALIDATION,
+                    100,
+                    scoring_draws(0, "d", Split.VALIDATION, CPU),
+                )
+            )
+        expected = sum(step.loss.value.item() * step.examples for step in steps)
+        expected /= sum(step.examples for step in steps)
 
         scored = _scored(
             scorer,
@@ -93,13 +103,13 @@ class TestSplitScorer:
             scoring_draws(0, "d", Split.VALIDATION, CPU),
         )
 
-        assert [order.examples for order in orders] == [4, 1]
+        assert [step.examples for step in steps] == [4, 1]
         assert scored is not None
         assert scored.loss == pytest.approx(expected)
         assert scored.baseline_loss == pytest.approx(0.5)
 
     def test_the_baseline_is_floored(self, tmp_path: Path) -> None:
-        scorer, dojo = self._scorer(tmp_path, budget=4, floor=0.8)
+        scorer, _, dojo = self._scorer(tmp_path, budget=4, floor=0.8)
 
         scored = _scored(
             scorer,
@@ -112,13 +122,12 @@ class TestSplitScorer:
         assert scored is not None and scored.baseline_loss == 0.8
 
     def test_a_split_without_examples_scores_none(self, tmp_path: Path) -> None:
-        scorer, _ = self._scorer(tmp_path, budget=4)
-        empty = FakeDojo("d", 4, scoring_examples=0)
+        scorer, _, dojo = self._scorer(tmp_path, budget=4, scoring_examples=0)
 
         assert (
             _scored(
                 scorer,
-                empty,
+                dojo,
                 Split.VALIDATION,
                 10,
                 scoring_draws(0, "d", Split.VALIDATION, CPU),
@@ -126,30 +135,10 @@ class TestSplitScorer:
             is None
         )
 
-    def test_an_order_off_the_budget_is_refused(self, tmp_path: Path) -> None:
-        scorer, _ = self._scorer(tmp_path, budget=4)
-
-        class Short(FakeDojo):
-            def scoring_orders(
-                self, split: Split, budget: int, max_examples: int, draws: StepDraws
-            ) -> Iterator[CardOrder[torch.Tensor]]:
-                return super().scoring_orders(split, budget - 1, max_examples, draws)
-
-        short = Short("d", 4)
-        with pytest.raises(ValueError, match="fill the budget"):
-            _scored(
-                scorer,
-                short,
-                Split.VALIDATION,
-                10,
-                scoring_draws(0, "d", Split.VALIDATION, CPU),
-            )
-
     def test_a_floor_of_zero_is_refused(self, tmp_path: Path) -> None:
-        tables = run_tables(tmp_path)
-        runner = OrderRunner(chunked_model(tables), composer(tables), 4)
+        _, planned, _ = self._scorer(tmp_path, budget=4)
         with pytest.raises(ValueError, match="baseline_floor"):
-            SplitScorer(runner, 0.0)
+            SplitScorer(0.0, planned)
 
 
 class TestLossSums:
@@ -160,6 +149,6 @@ class TestLossSums:
         )
 
     def test_loss_of_takes_means_and_floors_the_baseline(self) -> None:
-        scorer = SplitScorer(None, 0.5)  # type: ignore[arg-type]
+        scorer = SplitScorer(0.5, None)  # type: ignore[arg-type]
         assert scorer.loss_of(LossSums(3.0, 6.0, 3)) == SplitLoss(1.0, 2.0)
         assert scorer.loss_of(LossSums(3.0, 0.3, 3)) == SplitLoss(1.0, 0.5)

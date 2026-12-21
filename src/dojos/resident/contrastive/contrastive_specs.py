@@ -134,7 +134,7 @@ class PositiveSourceSpec(Protocol):
         ...
 
     def objective(self) -> PairObjective[Any]:
-        """The objective its orders are scored with under the single
+        """The objective its steps are scored with under the single
         card style (the group styles bring their own losses).
 
         Inputs: none. Output: PairObjective. Side effects: none.
@@ -537,7 +537,7 @@ class ContrastiveDojoSpec:
         """
         return self.positives.derived
 
-    def built(self, context: DojoBuildContext) -> ResidentDojo[Any]:
+    def built(self, context: DojoBuildContext) -> ResidentDojo[Any, Any]:
         """See ResidentDojoSpec.
 
         Example:
@@ -546,7 +546,7 @@ class ContrastiveDojoSpec:
         """
         # The chains first: a bad chain fails before any data is read
         task = self.positives.task_chain(self.name, context)
-        chains = context.dojo_chains(self, task, planned=True)
+        chains = context.dojo_chains(self, task)
 
         # The source, and the style over the game's X
         source = self.positives.source_of(self.game, self.per_group, context)

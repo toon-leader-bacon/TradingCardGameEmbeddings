@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 import torch
 
-from src.dojos.resident.contrastive import pooled_units_style
 from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
 from src.dojos.resident.contrastive.contrastive_drafting import (
     TRAINING_BLOCK_EXAMPLES,
@@ -40,24 +39,22 @@ from src.dojos.resident.contrastive.pair_objectives import (
     TeacherKlObjective,
 )
 from src.dojos.resident.contrastive.pooled_units_style import PooledUnitsStyle
-from src.dojos.resident.contrastive.positive_source import BlockDraw, PositiveLayout
+from src.dojos.resident.contrastive.positive_source import PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
     TeacherNeighbourPositives,
 )
 from src.dojos.resident.head_reset_policy import NeverReset
-from src.dojos.resident.planned_dojo import SCORING_WINDOW, PlannedDojo
+from src.dojos.resident.planned_dojo import SCORING_WINDOW
 from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from src.utils.step_planning.candidates import Candidates
 from src.utils.step_planning.step_limits import StepLimits
 from tests.dojos.resident.contrastive.contrastive_fakes import (
     DECKS,
     EMBEDDING_DIM,
-    GENERATOR,
     build_context,
 )
 from tests.dojos.resident.contrastive.teacher_fakes import teacher_of, views_of
@@ -171,10 +168,9 @@ class TestTrainingCursor:
         assert draft.split is Split.TRAIN and draft.max_cards == 24
         assert np.array_equal(draft.order.rows, _order(candidates).rows[:7])
 
-    def test_the_dojo_is_planned(self, tmp_path: Path) -> None:
+    def test_a_drafter_needs_every_chain_entry(self, tmp_path: Path) -> None:
         dojo = deck_dojo(tmp_path)
 
-        assert isinstance(dojo, PlannedDojo)
         with pytest.raises(ValueError, match="no chain entry"):
             dojo.drafter({(GameId.MTG, Split.TRAIN): 0}, 0)
 
@@ -227,7 +223,7 @@ def _block_rows(source: DeckPositives, count: int) -> tuple[np.ndarray, np.ndarr
 
 
 class TestPlannedLosses:
-    def test_single_card_scores_as_its_order(self, tmp_path: Path) -> None:
+    def test_single_card_masks_pair_each_example(self, tmp_path: Path) -> None:
         context = build_context(tmp_path)
         chunks = context.tables.chunks_of(GameId.MTG)
         source = DeckPositives(
@@ -237,19 +233,16 @@ class TestPlannedLosses:
         ids, rows = _block_rows(source, 5)
         embeddings = _embeddings(12)
 
-        old = style.order_of(
-            BlockDraw(torch.from_numpy(rows)), 12, EMPTY_CHAIN, GENERATOR
-        )
         task = style.device_task(ContrastiveOrder(ids, rows), 12, None)
 
-        expected = style.loss(embeddings, old, 0.1)
         planned = style.task_loss(embeddings, task, 0.1)
-        assert torch.equal(task.positives, old.task.positives)
-        assert torch.equal(task.ignored, old.task.ignored)
-        assert planned.value == pytest.approx(float(expected.value))
-        assert planned.baseline == pytest.approx(float(expected.baseline))
+        # Each example's two rows are positives; padding is ignored
+        for example in range(5):
+            assert task.positives[2 * example, 2 * example + 1] == 1
+        assert bool(task.ignored[10:].all())
+        assert torch.isfinite(planned.value) and float(planned.baseline) > 0
 
-    def test_teacher_kl_stars_score_as_their_order(self, tmp_path: Path) -> None:
+    def test_teacher_kl_stars_score(self, tmp_path: Path) -> None:
         context = build_context(tmp_path)
         cards = context.card_snapshots[GameId.MTG]
         tables = neighbour_tables_of(
@@ -271,21 +264,13 @@ class TestPlannedLosses:
         block = host.block_of(Split.TRAIN, ids, np.random.default_rng(0))
         targets = source.device_targets(Split.TRAIN)
         assert targets is not None
-        rows = torch.from_numpy(block.rows)
-        weights = None if block.weights is None else torch.from_numpy(block.weights)
         embeddings = _embeddings(12)
 
-        old = style.order_of(
-            BlockDraw(rows, weights, targets[rows]), 12, EMPTY_CHAIN, GENERATOR
-        )
         task = style.device_task(
             ContrastiveOrder(ids, block.rows, block.weights), 12, targets
         )
 
-        expected = style.loss(embeddings, old, 0.1)
-        assert style.task_loss(embeddings, task, 0.1).value == pytest.approx(
-            float(expected.value)
-        )
+        assert torch.isfinite(style.task_loss(embeddings, task, 0.1).value)
 
     @pytest.mark.parametrize(
         "layout, per_group",
@@ -296,12 +281,8 @@ class TestPlannedLosses:
             (CardInContextsLayout(), 3),
         ],
     )
-    def test_group_layouts_score_as_their_order(
-        self,
-        tmp_path: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        layout: Any,
-        per_group: int,
+    def test_group_layouts_score(
+        self, tmp_path: Path, layout: Any, per_group: int
     ) -> None:
         context = build_context(tmp_path)
         chunks = context.tables.chunks_of(GameId.MTG)
@@ -313,22 +294,12 @@ class TestPlannedLosses:
         host = style.host_layout(per_group)
         budget = 3 * host.rows_per_example + 2
         embeddings = _embeddings(budget)
-        # The order path with its shuffle fixed, so both lay out the same rows
-        monkeypatch.setattr(
-            pooled_units_style, "shuffled_block_rows", lambda rows, generator: rows
-        )
-
-        old = style.order_of(
-            BlockDraw(torch.from_numpy(rows)), budget, EMPTY_CHAIN, GENERATOR
-        )
         arranged = rows[:, layout.example_columns(per_group)]
         task = style.device_task(ContrastiveOrder(ids, arranged), budget, None)
 
-        expected = style.loss(embeddings, old, 0.1)
         planned = style.task_loss(embeddings, task, 0.1)
         assert host.group_sizes == layout.example_groups(per_group)
-        assert planned.value == pytest.approx(float(expected.value))
-        assert planned.baseline == pytest.approx(float(expected.baseline))
+        assert torch.isfinite(planned.value) and float(planned.baseline) > 0
 
     def test_odd_one_out_intruders_are_clean_and_placed(self, tmp_path: Path) -> None:
         context = build_context(tmp_path)

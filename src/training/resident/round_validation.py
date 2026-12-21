@@ -105,7 +105,7 @@ class RoundValidation:
     def __init__(
         self,
         model: ChunkedCardModel,
-        dojos: Mapping[str, ResidentDojo[Any]],
+        dojos: Mapping[str, ResidentDojo[Any, Any]],
         stage: StageManager,
         scorer: SplitScorer,
         settings: ValidationSettings,
@@ -319,7 +319,7 @@ def _sums_within(cuts: list[_ScoredCut], stop: int) -> LossSums | None:
 
 
 def _sweep_stops_of(
-    name: str, dojo: ResidentDojo[Any], stage: StageManager, sweep: SweepSpec
+    name: str, dojo: ResidentDojo[Any, Any], stage: StageManager, sweep: SweepSpec
 ) -> _SweepStops:
     """name's subset stop (the StageManager's subset, or every example)
     and sweep stop (sweep.examples_per_dojo, or every example when None,

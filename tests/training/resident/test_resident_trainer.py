@@ -50,13 +50,16 @@ from tests.training.resident.resident_fakes import (
     HOLDOUT,
     FakeDojo,
     chunked_model,
-    composer,
+    planning_of,
     phase,
     run_tables,
     typed,
 )
 
-SETTINGS = TrainerSettings(budget=4, log_every=2, sweep=SweepSpec())
+SETTINGS = TrainerSettings(log_every=2, sweep=SweepSpec())
+
+# B, cards per step
+BUDGET = 4
 # Each dojo's fixed VALIDATION subset (eval_examples_per_dojo)
 SUBSET = 4
 
@@ -78,7 +81,7 @@ class _Checkpointer:
         self,
         model: ChunkedCardModel,
         heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any]],
+        dojos: Mapping[str, ResidentDojo[Any, Any]],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
@@ -89,7 +92,7 @@ class _Checkpointer:
         self,
         model: ChunkedCardModel,
         heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any]],
+        dojos: Mapping[str, ResidentDojo[Any, Any]],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
@@ -152,7 +155,7 @@ class _Run:
         self.parts = TrainerParts(
             model=self.model,
             dojos=typed(self.dojos),
-            composer=composer(tables),
+            planning=planning_of(tmp_path, tables, typed(self.dojos), BUDGET),
             stage=stage,
             heads=heads,
             head_resets=policies,
@@ -540,5 +543,5 @@ class TestRefuses:
         run = _Run(tmp_path, (phase("a"),))
         with pytest.raises(ValueError, match="log_every"):
             ResidentTrainer(
-                run.plan, run.parts, TrainerSettings(4, 0, SweepSpec()), None, []
+                run.plan, run.parts, TrainerSettings(0, SweepSpec()), None, []
             )

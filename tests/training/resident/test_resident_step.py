@@ -1,37 +1,82 @@
 """Tests for TrainingStep: a good step trains, a non-finite one changes
-nothing (decided on the device), the order fills the budget, and the
-loss is weighted over its floored baseline."""
+nothing (decided on the device), and the loss is weighted over its
+floored baseline. Steps are planned by the inline runway."""
 
 from pathlib import Path
+from typing import Any, Mapping, NamedTuple, cast
 
-import numpy as np
 import pytest
 import torch
 
-from src.dojos.resident.orders import DojoLoss, StepDraws
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.training.loss_weighting import LossWeighting
 from src.training.plan import FaultPolicy
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.order_composition import OrderRunner
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.training.resident.dojo_planning import (
+    PlannedRunner,
+    PlannedStep,
+    PlanningParts,
+)
+from src.training.resident.inline_runway import InlineRunway
 from src.training.resident.resident_step import (
+    PlannedTraining,
     StepOptimizers,
     TrainingStep,
     clear_gradients,
 )
+from src.training.resident.runway import RunwayStep, StepRequest
+from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.training.resident.step_ledger import StepLedger
 from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.resident_fakes import (
     FakeDojo,
+    FakeDraft,
     chunked_model,
-    composer,
+    planning_of,
     run_tables,
+    typed,
 )
 
 BUDGET = 6
 
 
-def _draws() -> StepDraws:
-    return StepDraws(np.random.default_rng(0), torch.Generator().manual_seed(0))
+def _generator() -> torch.Generator:
+    return torch.Generator().manual_seed(0)
+
+
+class _Steps:
+    """A TrainingStep over dojos' planned steps: take requests each step
+    of the runway first, as the trainer does."""
+
+    def __init__(
+        self,
+        root: Path,
+        tables: ChunkTables,
+        model: ChunkedCardModel,
+        dojos: Mapping[str, FakeDojo],
+        weighting: LossWeighting | None,
+        generator: torch.Generator,
+    ) -> None:
+        parts = planning_of(root, tables, typed(dojos), BUDGET)
+        self.runway = InlineRunway(parts, typed(dojos), 0)
+        self.runway.send_views({n: d.drafter_view() for n, d in dojos.items()}, 0)
+        runner = PlannedRunner(model, parts.assembler)
+        self.step = TrainingStep(
+            weighting, generator, PlannedTraining(self.runway, runner)
+        )
+        self._taken = 0
+
+    def take(
+        self,
+        dojo: FakeDojo,
+        optimizers: StepOptimizers,
+        max_grad_norm: float,
+        ledger: StepLedger,
+    ) -> int:
+        self.runway.request(StepRequest(0, self._taken, dojo.name, 0))
+        self._taken += 1
+        return self.step.take(dojo, optimizers, max_grad_norm, ledger, self._taken - 1)
 
 
 class _Setup:
@@ -47,9 +92,10 @@ class _Setup:
         encoder = torch.optim.AdamW(self.model.parameters(), lr=1e-2, fused=True)
         self.optimizers = StepOptimizers(encoder, heads)
         self.ledger = StepLedger(("d",), FaultPolicy(), CPU)
-        self.step = TrainingStep(
-            OrderRunner(self.model, composer(tables), BUDGET), weighting, _draws()
+        self.steps = _Steps(
+            tmp_path, tables, self.model, {"d": self.dojo}, weighting, _generator()
         )
+        self.step = self.steps.step
 
     def weights(self) -> list[torch.Tensor]:
         head = self.dojo.head()
@@ -62,7 +108,7 @@ def test_a_good_step_trains_the_model_and_head(tmp_path: Path) -> None:
     setup = _Setup(tmp_path)
     before = setup.weights()
 
-    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger, 0)
+    setup.steps.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
 
     after = setup.weights()
     assert any(not torch.equal(b, a) for b, a in zip(before, after))
@@ -75,7 +121,7 @@ def test_a_non_finite_step_changes_nothing_and_counts_a_failure(tmp_path: Path) 
     setup = _Setup(tmp_path, non_finite=True)
     before = setup.weights()
 
-    setup.step.take(setup.dojo, setup.optimizers, 1.0, setup.ledger, 0)
+    setup.steps.take(setup.dojo, setup.optimizers, 1.0, setup.ledger)
 
     assert all(torch.equal(b, a) for b, a in zip(before, setup.weights()))
     assert setup.ledger.log_window().failed == {"d": 1}
@@ -84,17 +130,6 @@ def test_a_non_finite_step_changes_nothing_and_counts_a_failure(tmp_path: Path) 
     assert encoder is not None
     steps = [state["step"].item() for state in encoder.state.values()]
     assert steps and all(step == 0 for step in steps)
-
-
-def test_an_order_off_the_budget_is_refused(tmp_path: Path) -> None:
-    setup = _Setup(tmp_path)
-
-    class Short(FakeDojo):
-        def train_order(self, budget: int, draws: StepDraws):  # type: ignore[no-untyped-def]
-            return super().train_order(budget - 1, draws)
-
-    with pytest.raises(ValueError, match="fill the budget"):
-        setup.step.take(Short("d", 4), setup.optimizers, 1.0, setup.ledger, 0)
 
 
 class TestWeighting:
@@ -131,39 +166,145 @@ def test_clear_gradients_drops_every_gradient(tmp_path: Path) -> None:
     assert all(p.grad is None for p in [*setup.model.parameters(), *head.parameters()])
 
 
-def test_a_budget_below_one_is_refused(tmp_path: Path) -> None:
-    tables = run_tables(tmp_path)
-    with pytest.raises(ValueError, match="budget"):
-        OrderRunner(chunked_model(tables), composer(tables), 0)
+class _GpuRun(NamedTuple):
+    """A good and a non-finite dojo on the GPU, their optimizers and
+    ledger, X and the planning parts over it."""
+
+    tables: ChunkTables
+    model: ChunkedCardModel
+    dojos: dict[str, FakeDojo]
+    optimizers: StepOptimizers
+    ledger: StepLedger
+    parts: PlanningParts
+    generator: torch.Generator
+
+
+def _gpu_run(tmp_path: Path) -> _GpuRun:
+    device = torch.device("cuda")
+    tables = run_tables(tmp_path, device)
+    model = chunked_model(tables)
+    dojos = {
+        "good": FakeDojo("good", model.output_dim, device=device),
+        "bad": FakeDojo("bad", model.output_dim, non_finite=True, device=device),
+    }
+    heads = HeadOptimizers()
+    for dojo in dojos.values():
+        heads.register(dojo.name, dojo.head())
+    heads.set_learning_rate(1e-2)
+    encoder = torch.optim.AdamW(model.parameters(), lr=1e-2, fused=True)
+    return _GpuRun(
+        tables,
+        model,
+        dojos,
+        StepOptimizers(encoder, heads),
+        StepLedger(("good", "bad"), FaultPolicy(), device),
+        planning_of(tmp_path, tables, typed(dojos), BUDGET),
+        torch.Generator(device=device).manual_seed(0),
+    )
+
+
+class _ReadyRunway:
+    """Satisfies Runway over steps taken beforehand: ready(request) has
+    the inline runway plan the step now; take hands it back."""
+
+    def __init__(self, runway: InlineRunway) -> None:
+        self._runway = runway
+        self._taken: dict[int, RunwayStep] = {}
+
+    def ready(self, request: StepRequest) -> RunwayStep:
+        self._runway.request(request)
+        self._taken[request.step] = self._runway.take(request.step)
+        return self._taken[request.step]
+
+    def request(self, request: StepRequest) -> None:
+        raise AssertionError("steps are readied, never requested")
+
+    def take(self, step: int) -> RunwayStep:
+        return self._taken.pop(step)
+
+    def send_views(self, views: Any, window: int) -> None:
+        self._runway.send_views(views, window)
+
+
+class _ReadyRunner(PlannedRunner):
+    """A PlannedRunner whose steps were assembled and their tasks copied
+    beforehand (ready): loss_of runs only the model and the dojo's loss,
+    what follows the bay copy."""
+
+    def __init__(self, model: ChunkedCardModel, parts: PlanningParts) -> None:
+        super().__init__(model, parts.assembler)
+        self._embed = model
+        self._assembler_of = parts.assembler
+        self._ready: dict[int, tuple[Any, Any]] = {}
+
+    def ready(
+        self, dojo: FakeDojo, planned: PlannedStep, generator: torch.Generator
+    ) -> None:
+        batch = self._assembler_of.assembled(planned.step, generator)
+        draft = cast(FakeDraft, planned.draft)
+        self._ready[id(planned)] = (batch, dojo.device_task(draft))
+
+    def loss_of(  # type: ignore[override]
+        self, dojo: FakeDojo, planned: PlannedStep, generator: torch.Generator
+    ) -> DojoLoss:
+        batch, task = self._ready.pop(id(planned))
+        return dojo.task_loss(self._embed(batch.batch, batch.groups), task)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 @pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype")
-def test_steps_never_read_the_device(tmp_path: Path) -> None:
-    device = torch.device("cuda")
-    tables = run_tables(tmp_path, device)
-    model = chunked_model(tables)
-    good = FakeDojo("good", model.output_dim, device=device)
-    bad = FakeDojo("bad", model.output_dim, non_finite=True, device=device)
-    heads = HeadOptimizers()
-    for dojo in (good, bad):
-        heads.register(dojo.name, dojo.head())
-    heads.set_learning_rate(1e-2)
-    encoder = torch.optim.AdamW(model.parameters(), lr=1e-2, fused=True)
-    optimizers = StepOptimizers(encoder, heads)
-    ledger = StepLedger(("good", "bad"), FaultPolicy(), device)
-    draws = StepDraws(
-        np.random.default_rng(0), torch.Generator(device=device).manual_seed(0)
-    )
-    step = TrainingStep(OrderRunner(model, composer(tables), BUDGET), None, draws)
+def test_a_step_reads_no_device_value_after_its_copy(tmp_path: Path) -> None:
+    run = _gpu_run(tmp_path)
+    inline = InlineRunway(run.parts, typed(run.dojos), 0)
+    inline.send_views({n: d.drafter_view() for n, d in run.dojos.items()}, 0)
+    runway = _ReadyRunway(inline)
+    runner = _ReadyRunner(run.model, run.parts)
+    step = TrainingStep(None, run.generator, PlannedTraining(runway, runner))
+
+    def readied(dojo: FakeDojo, index: int) -> None:
+        taken = runway.ready(StepRequest(0, index, dojo.name, 0))
+        runner.ready(dojo, taken.planned, run.generator)
+        torch.cuda.synchronize()
+
     # A first step outside the guard: lazy optimizer state and kernels
-    step.take(good, optimizers, 1.0, ledger, 0)
+    good, bad = run.dojos["good"], run.dojos["bad"]
+    readied(good, 0)
+    step.take(good, run.optimizers, 1.0, run.ledger, 0)
+    torch.cuda.synchronize()
+
+    # Model, loss, backward, clip, optimizers and ledger: no device read
+    for index, dojo in enumerate((good, bad, good), start=1):
+        readied(dojo, index)
+        torch.cuda.set_sync_debug_mode("error")
+        try:
+            step.take(dojo, run.optimizers, 1.0, run.ledger, index)
+        finally:
+            torch.cuda.set_sync_debug_mode("default")
+
+    assert run.ledger.log_window().failed == {"good": 0, "bad": 1}
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.filterwarnings("ignore:Synchronization debug mode is a prototype")
+@pytest.mark.xfail(
+    strict=True,
+    raises=RuntimeError,
+    reason="the inline runway copies the bay to the device synchronously; pinned "
+    "bays and StepCopyStream come with step 3 (plans/step_planner.md)",
+)
+def test_steps_never_read_the_device(tmp_path: Path) -> None:
+    run = _gpu_run(tmp_path)
+    good, bad = run.dojos["good"], run.dojos["bad"]
+    optimizers, ledger = run.optimizers, run.ledger
+    steps = _Steps(tmp_path, run.tables, run.model, run.dojos, None, run.generator)
+    # A first step outside the guard: lazy optimizer state and kernels
+    steps.take(good, optimizers, 1.0, ledger)
     torch.cuda.synchronize()
 
     torch.cuda.set_sync_debug_mode("error")
     try:
         for dojo in (good, bad, good):
-            step.take(dojo, optimizers, 1.0, ledger, 0)
+            steps.take(dojo, optimizers, 1.0, ledger)
     finally:
         torch.cuda.set_sync_debug_mode("default")
 

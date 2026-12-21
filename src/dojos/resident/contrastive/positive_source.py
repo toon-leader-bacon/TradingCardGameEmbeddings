@@ -1,28 +1,23 @@
 """What a contrastive dojo's positives come from (PositiveSource) and what
-one draw gives (BlockDraw).
+one host draw gives (HostBlock).
 
-Every source returns the same draw shape, a [G, k] block of one game's
-card rows with each block row one group and one example, so a style
-never branches on its source. Which pairs inside a block row are
+Every source's host half (HostPositives, from host_positives()) draws
+the same shape, a [n, k] block of one game's card rows, each block row
+one example, for given example ids from a numpy Generator
+(host_draws.py), so a style never branches on its source. Which pairs inside a block row are
 positive comes from the source's layout (PositiveLayout): a clique
 (decks, self pairs: every pair of a block row) or a star (teacher
 neighbours: column 0 is the anchor, only anchor-neighbour pairs). k is
 fixed when the source is built (a deck source drops decks with fewer
-than k visible entries then); the spec requires k >= 2. A draw may
-carry per-row positive weights, for teacher-KL each row's teacher
-target vector, and the source's example ids (decks: the deck ids) for a
-source that answers ExampleMembership (odd one out's intruder check).
+than k visible entries then); the spec requires k >= 2. A block may
+carry per-row positive weights and the source's membership ids (decks:
+the deck ids) for a source that answers ExampleMembership (odd one
+out's intruder check). Teacher-KL's target vectors stay on the device
+(device_targets), gathered by card row.
 
-Sources hold their own per-split tables (SplitTensors, split_tensors.py) and report the
-shared deck tables they read; neither the style nor the trainer sees
-them.
-
-The step planner's drafters draw on the host instead (plans/
-step_planner.md, "Contrastive drafters"): a source's host_positives()
-is its host half (HostPositives), over host copies of the same tables,
-which draws a HostBlock for given example ids from a numpy Generator
-(host_draws.py: the same distributions as the device draws). Until the
-old path is deleted (slice 2h) a source keeps both.
+Sources hold their own per-split tables (SplitTensors, split_tensors.py)
+and report the shared deck tables they read; neither the style nor the
+trainer sees them.
 """
 
 from enum import StrEnum
@@ -31,7 +26,6 @@ from typing import NamedTuple, Protocol, runtime_checkable
 import numpy as np
 from torch import Tensor
 
-from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -58,43 +52,12 @@ class PositiveLayout(StrEnum):
     STAR = "star"
 
 
-class BlockDraw(NamedTuple):
-    """One draw, on the device.
-
-    rows: int64 [G, k], card snapshot rows of the source's game, each
-        block row one group (never the Unknown sentinel).
-    weights: float32 [G, k] or None (all 1). A positive pair's weight is
-        the product of its two rows' weights (a star's anchor holds 1, so
-        an anchor-neighbour pair weighs the neighbour's weight).
-    targets: float32 [G, k, D] or None: each row's teacher vector
-        (teacher-KL).
-    example_ids: int64 [G] or None: each block row's example in the
-        source's own numbering (ExampleMembership.holds reads them).
-    """
-
-    rows: Tensor
-    weights: Tensor | None = None
-    targets: Tensor | None = None
-    example_ids: Tensor | None = None
-
-    @property
-    def examples(self) -> int:
-        """G, one example per block row (tensor metadata, no device read).
-        Inputs: none. Output: int. Side effects: none. Exceptions: none.
-
-        Example:
-            >>> BlockDraw(torch.zeros(3, 2, dtype=torch.long)).examples
-            3
-        """
-        return int(self.rows.shape[0])
-
-
 class HostBlock(NamedTuple):
     """One host draw: a block row per example, in the order asked.
 
     rows: int64 [n, k], card snapshot rows of the source's game (never
         the Unknown sentinel).
-    weights: float32 [n, k] or None (all 1), as BlockDraw.weights.
+    weights: float32 [n, k] or None (all 1): each row's positive weight.
     membership_ids: int64 [n] or None: each example's id in its
         source's HostMembership numbering (decks: DeckTable deck ids;
         set exactly when the source is an ExampleMembership).
@@ -157,7 +120,7 @@ class HostPositives(Protocol):
         self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
     ) -> HostBlock:
         """One block row for each of example_ids (in their order, repeats
-        allowed), drawn as the source's device draw draws one.
+        allowed), drawn by the source's rule (its class docstring).
 
         Inputs: split, example_ids (int64 [n], in [0, example_count(split)):
             the source's own numbering, whole whatever slice is resident),
@@ -228,22 +191,6 @@ class PositiveSource(Protocol):
         """
         ...
 
-    def draw(self, split: Split, groups: int, draws: StepDraws) -> BlockDraw:
-        """groups block rows of split, drawn with replacement on the
-        device.
-
-        Inputs: split (example_count(split) >= 1: the caller's check),
-            groups (G >= 1, a host int), draws (device generator used).
-        Output: BlockDraw with rows [groups, per_group].
-        Side effects: advances draws.device; no host read.
-        Exceptions: none (an empty split fails inside torch).
-
-        Example:
-            >>> source.draw(Split.TRAIN, 512, draws).rows.shape
-            torch.Size([512, 2])
-        """
-        ...
-
     def host_positives(self) -> HostPositives:
         """Its host half, over host copies of its tables (built once,
         shared by every drafter; no device tensor).
@@ -284,7 +231,7 @@ class PositiveSource(Protocol):
         """split's examples (usable decks, anchor cards), whole whatever
         slice is resident, from the host. A slice's example ids are
         positions in this list (for decks: in the usable-deck table, not
-        DeckTable deck ids, which BlockDraw.example_ids hold).
+        DeckTable deck ids, which HostBlock.membership_ids hold).
         Inputs: split. Output: int >= 0. Side effects: none.
         Exceptions: none.
 
@@ -362,24 +309,10 @@ class PositiveSource(Protocol):
 class ExampleMembership(Protocol):
     """A source that can say which card rows an example holds (all of
     them, whatever their tier): odd one out's check that an intruder is
-    not in its host deck. Its draws always carry example_ids."""
-
-    def holds(self, example_ids: Tensor, rows: Tensor) -> Tensor:
-        """Whether example_ids[g] holds rows[g, c], for every (g, c).
-
-        Inputs: example_ids (int64 [G], BlockDraw.example_ids of this
-            source), rows (int64 [G, C] card rows), on the device.
-        Output: bool [G, C]. Side effects: device work only.
-        Exceptions: none.
-
-        Example:
-            >>> source.holds(draw.example_ids, candidates).shape
-            torch.Size([512, 4])
-        """
-        ...
+    not in its host deck. Its host blocks always carry membership_ids."""
 
     def host_membership(self) -> HostMembership:
-        """The same test on the host, over its HostBlock.membership_ids
+        """The test on the host, over its HostBlock.membership_ids
         (built on first request, then shared).
         Inputs: none. Output: HostMembership. Side effects: builds it
         once. Exceptions: none.

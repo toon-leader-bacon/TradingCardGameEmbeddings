@@ -16,12 +16,12 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.step_planning.example_cursors import CursorState
 from src.utils.step_planning.step_limits import StepLimits
-from tests.dojos.resident.contrastive.contrastive_fakes import draws
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
     MetricFixture,
     card_dojo,
     deck_dojo,
+    drafter_of,
     embeddings,
     pair_dojo,
     two_game_dojo,
@@ -36,11 +36,7 @@ def fixture(tmp_path: Path) -> MetricFixture:
 
 
 def _drafter(dojo: MetricDojo, seed: int = 0) -> MetricDrafter:
-    games = (MTG, GameId.GUNDAM)
-    return dojo.drafter(
-        {(game, split): index for index, game in enumerate(games) for split in Split},
-        seed,
-    )
+    return drafter_of(dojo, seed)
 
 
 def _ids(cursor, count: int) -> list[int]:  # type: ignore[no-untyped-def]
@@ -159,22 +155,24 @@ class TestTrainingCursor:
 
 
 class TestScoringPass:
-    def test_it_chooses_as_scoring_orders_did_and_ends(
+    def test_it_chooses_a_fixed_cut_of_the_split_and_ends(
         self, fixture: MetricFixture
     ) -> None:
         dojo = card_dojo(fixture)
-        old = [
-            order.task.example_ids.tolist()
-            for order in dojo.scoring_orders(Split.VALIDATION, 100, 3, draws())
-        ]
+        view = dojo.drafter_view()
+        again = _drafter(dojo).scoring_pass(
+            view, Split.VALIDATION, 3, np.random.default_rng(0)
+        )
         cursor = _drafter(dojo).scoring_pass(
-            dojo.drafter_view(), Split.VALIDATION, 3, draws().host
+            view, Split.VALIDATION, 3, np.random.default_rng(0)
         )
 
         peeked = cursor.peek(10)
         cursor.advance(peeked.example_count)
 
-        assert sorted(peeked.draw.ids.tolist()) == sorted(old[0])
+        ids = peeked.draw.ids.tolist()
+        assert len(set(ids)) == 3 and set(ids) <= set(range(4))
+        assert again.peek(10).draw.ids.tolist() == ids
         assert cursor.peek(10).example_count == 0
         assert cursor.position().window == SCORING_WINDOW
 
@@ -182,7 +180,7 @@ class TestScoringPass:
         dojo = card_dojo(fixture)
         with pytest.raises(ValueError, match="not TRAIN"):
             _drafter(dojo).scoring_pass(
-                dojo.drafter_view(), Split.TRAIN, 3, draws().host
+                dojo.drafter_view(), Split.TRAIN, 3, np.random.default_rng(0)
             )
 
 
@@ -192,7 +190,7 @@ class TestCandidatesAndTask:
     ) -> None:
         dojo = card_dojo(fixture)
         cursor = _drafter(dojo).scoring_pass(
-            dojo.drafter_view(), Split.VALIDATION, 10, draws().host
+            dojo.drafter_view(), Split.VALIDATION, 10, np.random.default_rng(0)
         )
 
         candidates = cursor.peek(10)
@@ -250,9 +248,10 @@ class TestCandidatesAndTask:
         drafter = _drafter(dojo)
         candidates = drafter.training_cursor(dojo.drafter_view(), 0).peek(4)
 
-        task = dojo.device_task(drafter.write_task(candidates, 4, LIMITS))
+        draft = drafter.write_task(candidates, 4, LIMITS)
+        task = dojo.device_task(draft)
 
-        assert torch.equal(task.label_rows, task.example_ids)
+        assert task.label_rows.tolist() == draft.example_ids.tolist()
         assert task.units.shape == (LIMITS.max_cards,)
 
     def test_a_two_game_peek_is_one_segment_per_game_in_cursor_order(
@@ -301,9 +300,10 @@ class TestCandidatesAndTask:
         drafter = _drafter(dojo)
         candidates = drafter.training_cursor(dojo.drafter_view(), 0).peek(8)
 
-        task = dojo.device_task(drafter.write_task(candidates, 8, LIMITS))
+        draft = drafter.write_task(candidates, 8, LIMITS)
+        task = dojo.device_task(draft)
 
-        ids = task.example_ids.numpy()
+        ids = draft.example_ids
         assert task.label_rows.tolist() == np.searchsorted(resident, ids).tolist()
         assert torch.isfinite(dojo.task_loss(embeddings(16), task).value)
 

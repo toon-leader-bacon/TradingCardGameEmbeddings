@@ -20,7 +20,8 @@ from torch import Tensor
 
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
 from src.dojos.loss.teacher_kl import teacher_kl, uniform_kl_baseline
-from src.dojos.resident.orders import DojoLoss, TaskT
+from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.planned_dojo import TaskT
 
 
 class PairMasks(NamedTuple):

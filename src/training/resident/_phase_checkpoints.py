@@ -53,7 +53,7 @@ class SavedParts(NamedTuple):
 
     model: ChunkedCardModel
     heads: HeadOptimizers
-    dojos: Mapping[str, ResidentDojo[Any]]
+    dojos: Mapping[str, ResidentDojo[Any, Any]]
 
 
 class PhaseCheckpoints:

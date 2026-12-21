@@ -41,7 +41,7 @@ class RunChains:
         return tuple(dict.fromkeys(chain.base_depth for chain in self.chains))
 
 
-def run_chains_of(dojos: Mapping[str, ResidentDojo[Any]]) -> RunChains:
+def run_chains_of(dojos: Mapping[str, ResidentDojo[Any, Any]]) -> RunChains:
     """The chain table of dojos: each one's DojoChains.chain_for every
     game it reads and every split.
 

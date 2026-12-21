@@ -7,7 +7,9 @@ VALIDATION; 4 TRAIN [5, 10] (5 is the Unknown sentinel).
 """
 
 from pathlib import Path
+from typing import NamedTuple
 
+import numpy as np
 import pandas as pd
 import torch
 
@@ -28,6 +30,12 @@ from src.dojos.resident.metric.example_shapes import (
 )
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
+from src.dojos.resident.metric.metric_drafting import (
+    MetricDraft,
+    MetricDrafter,
+    MetricDraw,
+)
+from src.dojos.resident.metric.metric_task import MetricTask
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
 from src.dojos.tensor_tables.columns import (
@@ -50,6 +58,9 @@ from src.dojos.tensor_tables.metric_declaration import (
     MetricSourceSpec,
 )
 from src.schema.game_id import GameId
+from src.schema.splits import Split
+from src.utils.step_planning.candidates import Candidates
+from src.utils.step_planning.step_limits import StepLimits
 from tests.dojos.resident.contrastive.contrastive_fakes import (
     EMBEDDING_DIM,
     build_context,
@@ -132,6 +143,55 @@ class MetricFixture:
         dojo = spec.built(self.context)
         assert isinstance(dojo, MetricDojo)
         return dojo
+
+
+# A step's B_max and W_max for the drafted helper
+DRAFTED_LIMITS = StepLimits.padded(64, 8)
+
+
+class Drafted(NamedTuple):
+    """One drafted step: the peeked candidates, every one kept."""
+
+    candidates: Candidates[MetricDraw]
+    draft: MetricDraft
+    task: MetricTask
+
+
+def drafter_of(dojo: MetricDojo, seed: int = 0) -> MetricDrafter:
+    """dojo's drafter, MTG then Gundam numbered 0 and 1 on every split."""
+    games = (MTG, GameId.GUNDAM)
+    return dojo.drafter(
+        {(game, split): index for index, game in enumerate(games) for split in Split},
+        seed,
+    )
+
+
+def drafted(
+    dojo: MetricDojo,
+    split: Split,
+    examples: int,
+    seed: int = 0,
+    window: int = 0,
+    pass_examples: int = 100,
+) -> Drafted:
+    """examples peeked from dojo's TRAIN cursor at window (drafter seed),
+    or from a scoring pass of pass_examples on another split (draws(seed)),
+    all kept: the draft on DRAFTED_LIMITS and its device task."""
+    drafter = drafter_of(dojo, seed)
+    view = dojo.drafter_view()
+    if split is Split.TRAIN:
+        cursor = drafter.training_cursor(view, window)
+    else:
+        generator = np.random.default_rng(seed)
+        cursor = drafter.scoring_pass(view, split, pass_examples, generator)
+    candidates = cursor.peek(examples)
+    draft = drafter.write_task(candidates, candidates.example_count, DRAFTED_LIMITS)
+    return Drafted(candidates, draft, dojo.device_task(draft))
+
+
+def loss_of(dojo: MetricDojo, step: Drafted) -> torch.Tensor:
+    """dojo's loss on step over random embeddings of DRAFTED_LIMITS' cards."""
+    return dojo.task_loss(embeddings(DRAFTED_LIMITS.max_cards), step.task).value
 
 
 def embeddings(rows: int, seed: int = 0) -> torch.Tensor:

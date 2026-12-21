@@ -5,7 +5,7 @@ under mods is the task.
 
 Anchors on split S are the cards of S's own tier (holdout.own_tier:
 VALIDATION anchors are cards never trained on), never the Unknown
-sentinel; drawn uniformly with replacement. Self pairs cover no rows
+sentinel. Self pairs cover no rows
 (card_rows_used is all False), so a self-pair dojo never empties a
 misfit one. Misfits are self pairs whose anchors also leave out the
 rows other dojos cover (excluded: DojoBuildContext.covered_rows).
@@ -21,13 +21,8 @@ import numpy as np
 import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
-from src.dojos.resident.contrastive.positive_source import (
-    BlockDraw,
-    HostBlock,
-    PositiveLayout,
-)
+from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
 from src.dojos.resident.split_tensors import SplitIds
-from src.dojos.resident.orders import StepDraws
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -106,19 +101,6 @@ class SelfPairPositives:
             2
         """
         return self._per_group
-
-    def draw(self, split: Split, groups: int, draws: StepDraws) -> BlockDraw:
-        """See PositiveSource: G anchors with replacement, each k times.
-
-        Example:
-            >>> rows = source.draw(Split.VALIDATION, 4, draws).rows
-            >>> bool((rows[:, 0] == rows[:, 1]).all())
-            True
-        """
-        # G anchors, uniformly with replacement, each repeated k times
-        anchors = self._anchors.drawn(split, groups, draws.device)
-        rows = anchors.unsqueeze(1).expand(groups, self._per_group)
-        return BlockDraw(rows.contiguous())
 
     def host_positives(self) -> "HostSelfPairs":
         """See PositiveSource: the anchor rows.

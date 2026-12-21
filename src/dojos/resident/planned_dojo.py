@@ -12,21 +12,20 @@ built), so a later move never changes a cursor's examples. A drafter is
 typed by its draw (DrawT: what its cursors' peeks carry, which only it
 reads back) and its task data (DraftT).
 
-As built (slice 2f): the task data is a host value the drafter returns
-(DraftT), copied to the device by device_task; fixed pinned task
-buffers come with the threaded runway (build step 3). drafter() takes
-the dojo's chain-table entries and the run's seed. During the
-transition a planned dojo is also a ResidentDojo (its old train_order and
-scoring_orders stay until slice 2h); the trainer plans it.
+The task data is a host value the drafter returns (DraftT), copied to
+the device by device_task; fixed pinned task buffers come with the
+threaded runway (build step 3). drafter() takes the dojo's chain-table
+entries and the run's seed. Every ResidentDojo is a PlannedDojo: the
+trainer plans every step.
 """
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Protocol, TypeVar, runtime_checkable
+from typing import Any, Mapping, Protocol, TypeVar
 
 import numpy as np
 from torch import Tensor
 
-from src.dojos.resident.orders import DojoLoss
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.step_planning.candidates import Candidates, DrawT, ExampleBounds
@@ -69,6 +68,33 @@ class DrafterView:
         if resident is None:
             return np.arange(count, dtype=np.int64)
         return resident.astype(np.int64)
+
+    def scoring_ids(
+        self,
+        split: Split,
+        count: int,
+        pass_examples: int,
+        generator: np.random.Generator,
+    ) -> np.ndarray:
+        """A scoring pass's example ids: generator's permutation of split's
+        resident ids, cut at pass_examples (every drafter's scoring_pass
+        rule; each example at most once).
+
+        Inputs: split (VALIDATION or TEST), count (the split's examples,
+            whole), pass_examples (>= 1), generator.
+        Output: int64 [min(n, pass_examples)].
+        Side effects: advances generator (not for an empty split).
+        Exceptions: ValueError for TRAIN or pass_examples < 1.
+
+        Example:
+            >>> view.scoring_ids(Split.TEST, 3, 2, np.random.default_rng(0)).shape
+            (2,)
+        """
+        _require_scoring_request(split, pass_examples)
+        ids = self.ids_of(split, count)
+        if not len(ids):
+            return ids
+        return ids[generator.permutation(len(ids))[:pass_examples]]
 
 
 class StepDrafter(Protocol[DrawT, DraftT_co]):
@@ -135,7 +161,6 @@ class StepDrafter(Protocol[DrawT, DraftT_co]):
         ...
 
 
-@runtime_checkable
 class PlannedDojo(Protocol[TaskT, DraftT]):
     """A dojo the step planner lays out."""
 
@@ -179,3 +204,17 @@ class PlannedDojo(Protocol[TaskT, DraftT]):
         Side effects: autograd. Exceptions: none.
         """
         ...
+
+
+def _require_scoring_request(split: Split, pass_examples: int) -> None:
+    """Raise unless a scoring pass request is valid: split VALIDATION or
+    TEST, pass_examples >= 1.
+
+    Private helper - single caller is DrafterView.scoring_ids.
+    Inputs: split, pass_examples. Output: none. Side effects: none.
+    Exceptions: ValueError naming the bad input.
+    """
+    if split is Split.TRAIN:
+        raise ValueError("scoring passes are for VALIDATION or TEST, not TRAIN")
+    if pass_examples < 1:
+        raise ValueError(f"pass_examples must be >= 1, got {pass_examples}")

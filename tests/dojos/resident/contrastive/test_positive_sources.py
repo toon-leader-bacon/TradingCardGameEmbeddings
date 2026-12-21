@@ -1,17 +1,15 @@
 """Tests for the contrastive positive sources: SplitIds, DeckPositives
-(usable decks, distinct visible draws, coverage, Floyd's uniformity) and
+(usable decks, distinct visible host draws, coverage) and
 SelfPairPositives (own-tier anchors)."""
 
-from collections import Counter
 from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
 from src.dojos.resident.contrastive import deck_positives
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
-from src.dojos.resident.contrastive.distinct_draws import distinct_positions
+from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.contrastive.self_pair_positives import SelfPairPositives
 from src.dojos.resident.split_tensors import SplitIds
 from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
@@ -22,12 +20,24 @@ from tests.dojos.resident.contrastive.contrastive_fakes import (
     DECKS,
     OWN_TIER_ROWS,
     build_context,
-    draws,
 )
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT
 from tests.encoder_model.chunked.chunk_fakes import CPU
 
 MTG = DeckSourceId.main(GameId.MTG)
+
+
+def _block_rows(
+    source: PositiveSource, split: Split, count: int, seed: int = 0
+) -> np.ndarray:
+    """count host block rows of split's resident examples, drawn uniformly
+    with replacement (as a cursor draws)."""
+    generator = np.random.default_rng(seed)
+    resident = source.resident_ids(split)
+    if resident is None:
+        resident = np.arange(source.example_count(split))
+    ids = resident[generator.integers(0, len(resident), count)]
+    return source.host_positives().block_of(split, ids, generator).rows
 
 
 @pytest.fixture
@@ -79,7 +89,7 @@ class TestDeckPositives:
         self, decks: DeckPositives
     ) -> None:
         train_tier = set(OWN_TIER_ROWS[Split.TRAIN])
-        rows = decks.draw(Split.TRAIN, 200, draws()).rows
+        rows = _block_rows(decks, Split.TRAIN, 200)
 
         assert rows.shape == (200, 2)
         for first, second in rows.tolist():
@@ -90,7 +100,7 @@ class TestDeckPositives:
     def test_a_validation_deck_draws_lower_tier_cards_too(
         self, decks: DeckPositives
     ) -> None:
-        rows = decks.draw(Split.VALIDATION, 300, draws()).rows
+        rows = _block_rows(decks, Split.VALIDATION, 300)
         assert set(rows.flatten().tolist()) == set(DECKS[3])
 
     def test_coverage_is_the_usable_decks_visible_rows(
@@ -115,35 +125,15 @@ class TestDeckPositives:
             {DojoPart.TRAIN_TABLES: ExampleSlice(0, 1)},
         )
 
-        rows = set(decks.draw(Split.TRAIN, 100, draws()).rows.flatten().tolist())
+        rows = set(_block_rows(decks, Split.TRAIN, 100).flatten().tolist())
 
         assert any(rows <= set(deck) for deck in DECKS[:2])
         assert decks.slice_bytes(DojoPart.TRAIN_TABLES, ExampleSlice(0, 1)) == 8
         assert decks.example_count(Split.TRAIN) == 2
 
     def test_draws_are_reproducible(self, decks: DeckPositives) -> None:
-        first = decks.draw(Split.TRAIN, 50, draws(3)).rows
-        assert torch.equal(first, decks.draw(Split.TRAIN, 50, draws(3)).rows)
-
-
-class TestDistinctPositions:
-    def test_every_pair_is_about_equally_likely(self) -> None:
-        generator = torch.Generator().manual_seed(0)
-        counts = torch.full((20_000,), 5, dtype=torch.int64)
-
-        positions = distinct_positions(counts, 2, generator)
-
-        pairs = Counter(tuple(sorted(pair)) for pair in positions.tolist())
-        assert len(pairs) == 10
-        assert all(abs(seen - 2000) < 200 for seen in pairs.values())
-
-    def test_k_equal_to_the_count_takes_every_position(self) -> None:
-        generator = torch.Generator().manual_seed(0)
-        counts = torch.tensor([3, 3], dtype=torch.int64)
-
-        positions = distinct_positions(counts, 3, generator)
-
-        assert [sorted(row) for row in positions.tolist()] == [[0, 1, 2]] * 2
+        first = _block_rows(decks, Split.TRAIN, 50, seed=3)
+        assert np.array_equal(first, _block_rows(decks, Split.TRAIN, 50, seed=3))
 
 
 class TestSelfPairPositives:
@@ -152,13 +142,13 @@ class TestSelfPairPositives:
     ) -> None:
         for split, rows in OWN_TIER_ROWS.items():
             assert self_pairs.example_count(split) == len(rows)
-            drawn = self_pairs.draw(split, 100, draws()).rows
+            drawn = _block_rows(self_pairs, split, 100)
             assert set(drawn.flatten().tolist()) <= set(rows)
 
     def test_a_block_row_repeats_its_anchor(
         self, self_pairs: SelfPairPositives
     ) -> None:
-        rows = self_pairs.draw(Split.TRAIN, 10, draws()).rows
+        rows = _block_rows(self_pairs, Split.TRAIN, 10)
         assert rows.shape == (10, 3)
         assert bool((rows == rows[:, :1]).all())
 

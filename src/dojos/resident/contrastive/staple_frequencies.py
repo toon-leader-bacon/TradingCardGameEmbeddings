@@ -8,9 +8,9 @@ object path (src/dojos/contrastive/staple_subsampling.py, after
 word2vec's frequent-word subsampling) keeps each occurrence with
 probability min(1, sqrt(t / df)), df the share of TRAIN decks holding
 the card. Rolling each occurrence independently would make a deck's
-size a device value, so the resident draw keeps k on the host instead:
-it takes k distinct visible entries without replacement, each in
-proportion to its keep weight min(1, sqrt(t / df)) (distinct_draws.py).
+size vary, so the resident draw keeps k fixed instead: it takes k
+distinct visible entries without replacement, each in proportion to its
+keep weight min(1, sqrt(t / df)) (host_draws.py).
 Staples are drawn less often, as in the object path, but a deck of
 staples alone still yields a block row.
 

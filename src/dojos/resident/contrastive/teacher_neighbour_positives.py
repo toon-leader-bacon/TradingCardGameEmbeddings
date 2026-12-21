@@ -7,19 +7,15 @@ rule: anchors on split S are cards of tier S only, neighbours visible
 on S, each split from its own teacher view. One example is an anchor;
 coverage is anchors and neighbours.
 
-The draw runs on the device: G anchors uniformly with replacement, then
-k - 1 neighbours of each without replacement
-(distinct_draws.weighted_distinct_columns) over the anchor's list padded
-to the split's longest (a host int fixed at build), weight 1 for a
-uniform draw. With weighted_positives
-the draw's weights are 1 for the anchor and the neighbour's cosine
-weight for each neighbour; with targets (teacher-KL) each row's teacher
-vector is gathered from the split's target table.
-
-HostTeacherNeighbours is its host half (the step planner's drafters):
-the same draw from the lists' host copies (host_draws.py). Its blocks
-carry no targets: a planned dojo gathers them on the device from the
-block's card rows.
+HostTeacherNeighbours, its host half (the step planner's drafters),
+draws from the lists' host copies (host_draws.py): for each given
+anchor, k - 1 distinct neighbours, uniformly (Floyd) or in proportion
+to the teacher cosines (exponential keys over the anchor's list padded
+to the split's longest). With weighted_positives a block's weights are
+1 for the anchor and the neighbour's cosine weight for each neighbour.
+Its blocks carry no targets: with teacher-KL the dojo gathers each
+row's teacher vector on the device from the split's target table
+(device_targets).
 """
 
 from dataclasses import dataclass, field
@@ -29,21 +25,12 @@ import numpy as np
 import torch
 
 from src.dojos.resident.contrastive import host_draws
-from src.dojos.resident.contrastive.distinct_draws import (
-    padded_spans,
-    weighted_distinct_columns,
-)
 from src.dojos.resident.contrastive.neighbour_tables import (
     NeighbourLists,
     NeighbourTables,
 )
-from src.dojos.resident.contrastive.positive_source import (
-    BlockDraw,
-    HostBlock,
-    PositiveLayout,
-)
-from src.dojos.resident.split_tensors import SplitTensors, drawn_positions
-from src.dojos.resident.orders import StepDraws
+from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
+from src.dojos.resident.split_tensors import SplitTensors
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
     NO_SLICES,
@@ -226,41 +213,6 @@ class TeacherNeighbourPositives:
         """
         return self._per_group
 
-    def draw(self, split: Split, groups: int, draws: StepDraws) -> BlockDraw:
-        """See PositiveSource: G anchors with replacement, then k - 1
-        distinct neighbours each (module docstring).
-
-        Example:
-            >>> source.draw(Split.TRAIN, 512, draws).rows.shape
-            torch.Size([512, 2])
-        """
-        tensors = self._tensors.of(split)
-
-        # G anchors, uniformly with replacement (positions in the list)
-        picks = drawn_positions(
-            tensors.anchors.shape[0], groups, draws.device, tensors.anchors.device
-        )
-
-        # k - 1 distinct neighbours of each, by exponential keys
-        slots = _neighbour_slots(
-            tensors,
-            picks,
-            self._host.max_neighbours[split],
-            self._per_group - 1,
-            draws.device,
-            weighted=self._weighted_draw,
-        )
-
-        # The block rows, their weights and targets
-        rows = torch.cat(
-            [tensors.anchors[picks].unsqueeze(1), tensors.members[slots]], dim=1
-        )
-        weights = None
-        if self._weighted_positives:
-            weights = _star_weights(tensors.weights[slots])
-        targets = None if tensors.targets is None else tensors.targets[rows]
-        return BlockDraw(rows, weights, targets)
-
     def host_positives(self) -> "HostTeacherNeighbours":
         """See PositiveSource: the lists' host copies.
 
@@ -403,8 +355,8 @@ class HostTeacherNeighbours:
         """See HostPositives: each anchor, then k - 1 distinct neighbours
         of it (uniform, or in proportion to the cosines); with
         weighted_positives, weights 1 for the anchor and the cosines. A
-        uniform draw is Floyd's over each list (the device form's
-        exponential keys of weight 1 draw the same subsets).
+        uniform draw is Floyd's over each list (uniform k - 1 subsets); a
+        weighted one takes the k - 1 largest exponential keys.
 
         Example:
             >>> rng = np.random.default_rng(0)
@@ -464,50 +416,6 @@ def _host_star_weights(neighbour_weights: np.ndarray) -> np.ndarray:
     """
     anchors = np.ones((len(neighbour_weights), 1), dtype=np.float32)
     return np.concatenate([anchors, neighbour_weights.astype(np.float32)], axis=1)
-
-
-def _neighbour_slots(
-    tensors: NeighbourTensors,
-    picks: torch.Tensor,
-    max_neighbours: int,
-    count: int,
-    generator: torch.Generator,
-    *,
-    weighted: bool,
-) -> torch.Tensor:
-    """count distinct positions in members per picked anchor, by
-    exponential keys over its list padded to max_neighbours.
-
-    Private helper - single caller is TeacherNeighbourPositives.draw.
-    Inputs: tensors (the split's), picks (int64 [G], anchor positions),
-    max_neighbours (host int >= count), count (k - 1), generator,
-    weighted (keyword). Output: int64 [G, count], positions into members.
-    Side effects: advances generator. Exceptions: none.
-    """
-    starts = tensors.offsets[picks]
-    lengths = tensors.offsets[picks + 1] - starts
-
-    # Every anchor's list, padded: positions and which are real
-    positions, real = padded_spans(starts, lengths, max_neighbours)
-
-    # count real columns, in proportion to the weights (or uniformly)
-    if weighted:
-        weights = tensors.weights[positions]
-    else:
-        weights = torch.ones(real.shape, device=picks.device)
-    chosen = weighted_distinct_columns(weights, real, count, generator)
-    return positions.gather(1, chosen)
-
-
-def _star_weights(neighbour_weights: torch.Tensor) -> torch.Tensor:
-    """[G, k] weights: 1 for the anchor column, then the neighbours'.
-
-    Private helper - single caller is TeacherNeighbourPositives.draw.
-    Inputs: neighbour_weights (float32 [G, k - 1]). Output: float32
-    [G, k]. Side effects: none. Exceptions: none.
-    """
-    anchors = neighbour_weights.new_ones((neighbour_weights.shape[0], 1))
-    return torch.cat([anchors, neighbour_weights], dim=1)
 
 
 def _tensors_of(

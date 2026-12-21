@@ -16,7 +16,7 @@ from typing import Any, Mapping
 import numpy as np
 import torch
 
-from src.dojos.resident.orders import DojoLoss
+from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import ChainIndices, PlannedDojo, StepDrafter
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
@@ -28,15 +28,15 @@ from src.utils.step_planning.step_planner import StepFill, StepPlanner
 
 @dataclass(frozen=True, eq=False)
 class PlanningParts:
-    """What run assembly builds for planned dojos: dojos (by name, in
-    config order), chains (each one's ChainIndices into the run's chain
-    table), planner (over the table's host forms), limits (B_max is the
-    run's budget; W_max the run's chunk width), max_segments (the most
+    """What run assembly builds for the run's dojos (the dojos themselves
+    are the trainer's: TrainerParts.dojos): chains (each dojo's
+    ChainIndices into the run's chain table, by name), planner (over the
+    table's host forms), limits (B_max is the run's budget; W_max the
+    run's chunk width), max_segments (the most
     games one planned dojo reads: a step's segments, one per game),
     vector_mods (the vector mod table's entry count), assembler (over X
     and that table)."""
 
-    dojos: Mapping[str, PlannedDojo[Any, Any]]
     chains: Mapping[str, ChainIndices]
     planner: StepPlanner
     limits: StepLimits
@@ -44,18 +44,26 @@ class PlanningParts:
     vector_mods: int
     assembler: PlannedAssembler
 
-    def drafters(self, seed: int) -> dict[str, StepDrafter[Any, Any]]:
-        """Every planned dojo's drafter under the run's seed.
+    def drafters(
+        self, dojos: Mapping[str, PlannedDojo[Any, Any]], seed: int
+    ) -> dict[str, StepDrafter[Any, Any]]:
+        """Every dojo's drafter under the run's seed, over its chain-table
+        entries.
 
-        Inputs: seed (the run's). Output: name -> StepDrafter.
-        Side effects: none. Exceptions: as PlannedDojo.drafter.
+        Inputs: dojos (the ones these parts were built for), seed (the
+            run's). Output: name -> StepDrafter.
+        Side effects: none.
+        Exceptions: ValueError for a dojo with no chain entries, or as
+            PlannedDojo.drafter.
 
         Example:
-            >>> drafters = parts.drafters(plan.seed)
+            >>> drafters = parts.drafters(dojos, plan.seed)
         """
+        missing = sorted(set(dojos) - set(self.chains))
+        if missing:
+            raise ValueError(f"no chain-table entries for dojos {missing}")
         return {
-            name: dojo.drafter(self.chains[name], seed)
-            for name, dojo in self.dojos.items()
+            name: dojo.drafter(self.chains[name], seed) for name, dojo in dojos.items()
         }
 
 

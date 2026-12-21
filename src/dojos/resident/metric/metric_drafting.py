@@ -5,7 +5,7 @@ Cursors walk example ids in use order. A TRAIN pass is drawn from a
 generator keyed by (run seed, dojo, window, pass): a permutation of the
 resident ids, or, game-balanced (the default), as many draws with
 replacement (a game uniformly among those with resident examples, then
-one of its examples), as MetricDojo's TRAIN draws were; a swapping pair
+one of its examples); a swapping pair
 shape draws each example's swap with it. A scoring pass is one
 permutation of the resident ids from the caller's generator, cut at
 pass_examples, never swapped. An example's content depends only on its
@@ -14,9 +14,8 @@ pass and position, so a rewound cursor peeks the same examples.
 A peek lays its examples out by the shape, one candidate segment per
 game in table order (example i owns rows only in its game's segment), so
 the planner keeps a prefix in cursor order; write_task numbers the kept
-examples segment by segment, as the bay holds their cards (as
-MetricDojo._order_of numbers its segments; the two stay apart until 2h,
-so the old path can check the new). A scoring cursor's window is
+examples segment by segment, as the bay holds their cards. A scoring
+cursor's window is
 SCORING_WINDOW. Its cursors are PassCursors (../pass_cursor.py), each
 pass one block (a permutation needs the whole pass).
 """
@@ -31,7 +30,6 @@ from src.dojos.resident.metric.example_inputs import GameView, card_lists
 from src.dojos.resident.metric.example_shapes import ExampleLayout, ExampleShape
 from src.dojos.resident.pass_cursor import PassCursor, PassPlan, place_generator
 from src.dojos.resident.planned_dojo import SCORING_WINDOW, ChainIndices, DrafterView
-from src.dojos.resident.resident_dojo import require_scoring_request
 from src.dojos.tensor_tables.columns import InputColumn
 from src.dojos.tensor_tables.split_tables import SplitTables
 from src.schema.game_id import GameId
@@ -221,15 +219,13 @@ class MetricDrafter:
         generator: np.random.Generator,
     ) -> "MetricCursor":
         """See StepDrafter: generator's permutation of the resident ids,
-        cut at pass_examples (as MetricDojo.scoring_orders chose them).
+        cut at pass_examples (each example at most once).
 
         Example:
-            >>> cursor = drafter.scoring_pass(view, Split.VALIDATION, 500, draws.host)
+            >>> cursor = drafter.scoring_pass(view, Split.VALIDATION, 500, generator)
         """
-        require_scoring_request(split, pass_examples)
-        ids = self._resident_ids(view, split)
-        if len(ids):
-            ids = ids[generator.permutation(len(ids))[:pass_examples]]
+        count = self._tables.splits[split].count
+        ids = view.scoring_ids(split, count, pass_examples, generator)
         plan = PassPlan.whole(PassOrder(ids, None))
         candidates_of = functools.partial(self.candidates_of, split)
         return PassCursor(plan, SCORING_WINDOW, candidates_of, ends=True)
@@ -288,7 +284,6 @@ class MetricDrafter:
         first game's, empty, when there is no example).
 
         Consumers are the cursors (bound to split).
-        Duplicates MetricDojo._game_layout's lists and layout until 2h.
         Inputs: split (the examples' split; its chain entry), parts (a
             peek's slices). Output: Candidates[MetricDraw].
         Side effects: none. Exceptions: none.
@@ -362,7 +357,7 @@ class MetricDrafter:
     def _resident_ids(self, view: DrafterView, split: Split) -> np.ndarray:
         """view's resident ids of split (every id when it is not a slice).
 
-        Private helper - consumers are the cursor builders and _pass_order.
+        Private helper - consumers are training_cursor and _pass_order.
         Inputs: view, split. Output: int64 [n], sorted. Side effects: none.
         Exceptions: none.
         """
@@ -413,7 +408,6 @@ def _balanced_ids(
     uniformly, then an id in it uniformly (vectorized).
 
     Private helper - single consumer is MetricDrafter._pass_order.
-    Duplicates MetricDojo._balanced_positions until 2h.
     Inputs: resident (sorted int64 ids), spans (int64 [G, 2], each game's
         [start, stop) as positions in resident), count, rng.
     Output: int64 [count]. Side effects: advances rng. Exceptions: none.
@@ -427,7 +421,6 @@ def _joined(parts: list[np.ndarray]) -> np.ndarray:
     """parts concatenated as int64 (empty for none).
 
     Private helper - single consumer is MetricDrafter.write_task.
-    Duplicates metric_dojo._concatenated until 2h.
     Inputs: parts. Output: int64 ndarray. Side effects: none.
     Exceptions: none.
     """

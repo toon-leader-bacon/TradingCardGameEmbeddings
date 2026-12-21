@@ -367,24 +367,6 @@ class SplitIds:
         """
         return self._tensors.of(split).ids
 
-    def drawn(
-        self, split: Split, count: int, generator: torch.Generator
-    ) -> torch.Tensor:
-        """count of split's resident ids, uniformly with replacement, on the
-        table's current tier.
-
-        Inputs: split (its table not empty: the caller's check), count
-            (>= 1), generator (on the table's device).
-        Output: int64 Tensor [count]. Side effects: advances generator.
-        Exceptions: none (an empty table fails inside torch).
-
-        Example:
-            >>> ids.drawn(Split.TRAIN, 512, draws.device).shape
-            torch.Size([512])
-        """
-        table = self.of(split)
-        return table[drawn_positions(len(table), count, generator, table.device)]
-
     def resident_ids(self, split: Split) -> np.ndarray | None:
         """See SplitTensors.resident_ids.
 
@@ -466,24 +448,6 @@ def _pinned_tuple(tensors: TensorsT, device: torch.device) -> TensorsT:
     ]
     result: TensorsT = type(tensors)._make(fields)  # type: ignore[attr-defined]
     return result
-
-
-def drawn_positions(
-    length: int, count: int, generator: torch.Generator, device: torch.device
-) -> torch.Tensor:
-    """count positions in [0, length), uniformly with replacement, on
-    device: what every source's example draw indexes its table with.
-
-    Inputs: length (>= 1: the caller's check), count (>= 1), generator
-        (on device), device.
-    Output: int64 Tensor [count]. Side effects: advances generator.
-    Exceptions: none (length 0 fails inside torch).
-
-    Example:
-        >>> drawn_positions(812, 512, draws.device, device).shape
-        torch.Size([512])
-    """
-    return torch.randint(length, (count,), generator=generator, device=device)
 
 
 def _require_split_tuples(host: Mapping[Split, tuple]) -> None:

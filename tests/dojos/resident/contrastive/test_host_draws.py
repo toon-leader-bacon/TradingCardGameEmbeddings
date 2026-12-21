@@ -1,19 +1,18 @@
 """Tests for the contrastive host draws (host_draws.py) and the positive
-sources' host halves: each numpy draw against its device form's
-distribution (numpy and torch never draw alike), the exact forms
-(padded_spans, membership) equal, example ids naming their examples,
-resident ids under a slice, and host halves that pickle."""
+sources' host halves: each random draw against its exact distribution,
+the exact forms (padded_spans, membership) by hand, example ids naming
+their examples, resident ids under a slice, and host halves that pickle."""
 
 import pickle
 from collections import Counter
+from itertools import combinations, permutations
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Mapping, Sequence
 
 import numpy as np
 import pytest
-import torch
 
-from src.dojos.resident.contrastive import distinct_draws, host_draws
+from src.dojos.resident.contrastive import host_draws
 from src.dojos.resident.contrastive.deck_positives import (
     DeckPositives,
     HostDeckMembership,
@@ -33,8 +32,8 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 from tests.dojos.resident.contrastive.contrastive_fakes import (
     DECKS,
+    OWN_TIER_ROWS,
     build_context,
-    draws,
 )
 from tests.dojos.resident.contrastive.teacher_fakes import teacher_of, views_of
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT
@@ -52,15 +51,37 @@ def _shares(keys: Iterable[tuple[int, ...]]) -> dict[tuple[int, ...], float]:
     return {key: count / total for key, count in counts.items()}
 
 
-def _assert_alike(
-    host: Iterable[tuple[int, ...]], device: Iterable[tuple[int, ...]]
+def _assert_drawn_as(
+    drawn: Iterable[tuple[int, ...]], expected: Mapping[tuple[int, ...], float]
 ) -> None:
-    """The two draws reach the same keys and their shares agree."""
-    host_shares, device_shares = _shares(host), _shares(device)
-    assert host_shares.keys() == device_shares.keys()
-    for key in host_shares:
-        gap = abs(host_shares.get(key, 0.0) - device_shares.get(key, 0.0))
-        assert gap < TOLERANCE, (key, host_shares.get(key), device_shares.get(key))
+    """The draw reaches only possible keys, and every key's share is near
+    its expected one (a rare key may go undrawn: share 0)."""
+    shares = _shares(drawn)
+    assert shares.keys() <= {key for key, share in expected.items() if share > 0}
+    for key in expected:
+        share = shares.get(key, 0.0)
+        assert abs(share - expected[key]) < TOLERANCE, (key, share, expected[key])
+
+
+def _pair_shares(
+    entries: Sequence[int], weights: Sequence[float]
+) -> dict[tuple[int, ...], float]:
+    """Each sorted pair's chance under successive sampling of two distinct
+    entries in proportion to weights."""
+    total = sum(weights)
+    result: dict[tuple[int, ...], float] = Counter()
+    for (a, wa), (b, wb) in permutations(zip(entries, weights), 2):
+        result[tuple(sorted((a, b)))] += wa / total * wb / (total - wa)
+    return dict(result)
+
+
+def _mixed(parts: Sequence[Mapping[tuple[int, ...], float]]) -> dict:
+    """The even mixture of parts (one per uniformly drawn example)."""
+    result: dict[tuple[int, ...], float] = Counter()
+    for part in parts:
+        for key, share in part.items():
+            result[key] += share / len(parts)
+    return dict(result)
 
 
 def _sets(rows: np.ndarray) -> list[tuple[int, ...]]:
@@ -84,6 +105,11 @@ def _teachers(tmp_path: Path, **knobs: bool) -> TeacherNeighbourPositives:
     return TeacherNeighbourPositives(GameId.MTG, tables, 13, 3, CPU, **settings)
 
 
+def _train_visible(deck: int) -> list[int]:
+    """deck's entries a TRAIN draw sees: its TRAIN-tier cards."""
+    return [row for row in DECKS[deck] if row in OWN_TIER_ROWS[Split.TRAIN]]
+
+
 def _uniform_ids(count: int, seed: int = 99) -> np.ndarray:
     """DRAWS example ids uniformly with replacement, as the cursor draws
     (a seed of their own: a stream shared with the block's draws would
@@ -92,19 +118,13 @@ def _uniform_ids(count: int, seed: int = 99) -> np.ndarray:
 
 
 class TestHostDraws:
-    def test_distinct_positions_are_uniform_k_subsets_like_the_device(
-        self,
-    ) -> None:
+    def test_distinct_positions_are_uniform_k_subsets(self) -> None:
         counts = np.full(DRAWS, 5, dtype=np.int64)
 
         host = host_draws.distinct_positions(counts, 2, np.random.default_rng(0))
-        device = distinct_draws.distinct_positions(
-            torch.from_numpy(counts), 2, torch.Generator().manual_seed(0)
-        )
 
         assert (host[:, 0] != host[:, 1]).all()
-        assert len(set(_sets(host))) == 10
-        _assert_alike(_sets(host), _sets(device.numpy()))
+        _assert_drawn_as(_sets(host), {pair: 0.1 for pair in combinations(range(5), 2)})
 
     def test_k_equal_to_the_count_takes_every_position(self) -> None:
         counts = np.array([3, 3], dtype=np.int64)
@@ -113,25 +133,23 @@ class TestHostDraws:
 
         assert [sorted(row) for row in positions.tolist()] == [[0, 1, 2]] * 2
 
-    def test_row_shuffles_are_uniform_permutations_like_the_device(self) -> None:
+    def test_row_shuffles_are_uniform_permutations(self) -> None:
         host = host_draws.row_shuffles(DRAWS, 3, np.random.default_rng(0))
-        device = distinct_draws.row_shuffles(
-            DRAWS, 3, torch.Generator().manual_seed(0), CPU
-        )
 
-        assert len({tuple(row) for row in host.tolist()}) == 6
-        _assert_alike(map(tuple, host.tolist()), map(tuple, device.tolist()))
+        expected = {order: 1 / 6 for order in permutations(range(3))}
+        _assert_drawn_as(map(tuple, host.tolist()), expected)
 
-    def test_padded_spans_equal_the_device_form(self) -> None:
+    def test_padded_spans_repeat_the_start_past_each_span(self) -> None:
         starts, lengths = np.array([0, 5, 9]), np.array([2, 3, 0])
 
-        host = host_draws.padded_spans(starts, lengths, 3)
-        device = distinct_draws.padded_spans(
-            torch.from_numpy(starts), torch.from_numpy(lengths), 3
-        )
+        positions, real = host_draws.padded_spans(starts, lengths, 3)
 
-        assert host[0].tolist() == device[0].tolist()
-        assert host[1].tolist() == device[1].tolist()
+        assert positions.tolist() == [[0, 1, 0], [5, 6, 7], [9, 9, 9]]
+        assert real.tolist() == [
+            [True, True, False],
+            [True, True, True],
+            [False, False, False],
+        ]
 
     def test_weighted_columns_are_distinct_real_and_proportional(self) -> None:
         weights = np.tile(np.array([4.0, 2.0, 1.0, 1.0], dtype=np.float32), (DRAWS, 1))
@@ -141,15 +159,9 @@ class TestHostDraws:
         host = host_draws.weighted_distinct_columns(
             weights, real, 2, np.random.default_rng(0)
         )
-        device = distinct_draws.weighted_distinct_columns(
-            torch.from_numpy(weights),
-            torch.from_numpy(real),
-            2,
-            torch.Generator().manual_seed(0),
-        )
 
         assert (host[:, 0] != host[:, 1]).all() and (host < 3).all()
-        _assert_alike(_sets(host), _sets(device.numpy()))
+        _assert_drawn_as(_sets(host), _pair_shares([0, 1, 2], [4.0, 2.0, 1.0]))
 
 
 class TestHostDecks:
@@ -170,7 +182,9 @@ class TestHostDecks:
         for row, deck in zip(block.rows.tolist(), block.membership_ids.tolist()):
             assert row[0] != row[1] and set(row) <= set(DECKS[deck])
 
-    def test_draws_match_the_device_draw(self, tmp_path: Path) -> None:
+    def test_draws_are_uniform_pairs_of_each_deck_visible_cards(
+        self, tmp_path: Path
+    ) -> None:
         source = _decks(tmp_path)
         host = source.host_positives()
 
@@ -179,11 +193,14 @@ class TestHostDecks:
             _uniform_ids(source.example_count(Split.TRAIN)),
             np.random.default_rng(0),
         )
-        device = source.draw(Split.TRAIN, DRAWS, draws(0)).rows
 
-        _assert_alike(_sets(block.rows), _sets(device.numpy()))
+        visible = [_train_visible(deck) for deck in host.usable[Split.TRAIN]]
+        expected = _mixed(
+            [_pair_shares(cards, [1.0] * len(cards)) for cards in visible]
+        )
+        _assert_drawn_as(_sets(block.rows), expected)
 
-    def test_keep_weighted_draws_match_the_device_draw(self, tmp_path: Path) -> None:
+    def test_keep_weighted_draws_weigh_each_card(self, tmp_path: Path) -> None:
         count = build_context(tmp_path).card_snapshots[GameId.MTG].card_count
         keep = np.where(np.arange(count) % 2 == 0, 0.02, 1.0).astype(np.float32)
         source = _decks(tmp_path, keep)
@@ -192,19 +209,23 @@ class TestHostDecks:
         block = source.host_positives().block_of(
             Split.TRAIN, ids, np.random.default_rng(0)
         )
-        device = source.draw(Split.TRAIN, DRAWS, draws(0)).rows
         uniform = (
             _decks(tmp_path)
             .host_positives()
             .block_of(Split.TRAIN, ids, np.random.default_rng(0))
         )
 
-        _assert_alike(_sets(block.rows), _sets(device.numpy()))
+        usable = source.host_positives().usable[Split.TRAIN]
+        visible = [_train_visible(deck) for deck in usable]
+        expected = _mixed(
+            [_pair_shares(c, [float(keep[r]) for r in c]) for c in visible]
+        )
+        _assert_drawn_as(_sets(block.rows), expected)
         # A negative control: the weights move the shares
         weighted, plain = _shares(_sets(block.rows)), _shares(_sets(uniform.rows))
         assert max(abs(weighted.get(k, 0.0) - v) for k, v in plain.items()) > 0.05
 
-    def test_membership_equals_the_device_form(self, tmp_path: Path) -> None:
+    def test_membership_holds_each_deck_entries(self, tmp_path: Path) -> None:
         source = _decks(tmp_path)
         membership: HostMembership = source.host_membership()
         decks = np.array([0, 1, 2, 3], dtype=np.int64)
@@ -212,8 +233,8 @@ class TestHostDecks:
 
         held = membership.holds(decks, rows)
 
-        device = source.holds(torch.from_numpy(decks), torch.from_numpy(rows))
-        assert held.tolist() == device.tolist()
+        # Every entry of the deck, hidden on TRAIN or not
+        assert held.tolist() == [[row in DECKS[d] for row in range(13)] for d in decks]
 
     def test_membership_handles_empty_decks_repeats_and_bounds(self) -> None:
         offsets = np.array([0, 0, 3, 5], dtype=np.int64)
@@ -271,7 +292,7 @@ class TestHostSelfPairs:
 
 class TestHostTeacherNeighbours:
     @pytest.mark.parametrize("weighted_draw", [False, True])
-    def test_stars_match_the_device_draw(
+    def test_stars_draw_two_neighbours_of_the_anchor(
         self, tmp_path: Path, weighted_draw: bool
     ) -> None:
         source = _teachers(tmp_path, weighted_draw=weighted_draw)
@@ -282,15 +303,24 @@ class TestHostTeacherNeighbours:
             _uniform_ids(source.example_count(Split.TRAIN)),
             np.random.default_rng(0),
         )
-        device = source.draw(Split.TRAIN, DRAWS, draws(0)).rows.numpy()
 
         # The anchor, then its neighbours as a set
         def stars(rows: np.ndarray) -> list[tuple[int, ...]]:
             return [(row[0], *sorted(row[1:])) for row in rows.tolist()]
 
+        lists = host.lists[Split.TRAIN]
+        parts = []
+        for anchor in range(len(lists.anchors)):
+            span = slice(lists.offsets[anchor], lists.offsets[anchor + 1])
+            members = lists.members[span].tolist()
+            weights = lists.weights[span] if weighted_draw else np.ones(len(members))
+            pairs = _pair_shares(members, [float(w) for w in weights])
+            parts.append(
+                {(int(lists.anchors[anchor]), *p): v for p, v in pairs.items()}
+            )
         assert host.layout is PositiveLayout.STAR
         assert all(len(set(row)) == 3 for row in block.rows.tolist())
-        _assert_alike(stars(block.rows), stars(device))
+        _assert_drawn_as(stars(block.rows), _mixed(parts))
 
     def test_weighted_positives_weigh_the_neighbours_cosines(
         self, tmp_path: Path
