@@ -104,8 +104,9 @@ class TrainingStep:
         Side effects: advances the generator; updates the model's and dojo's
             head weights and optimizer state; clears gradients; updates
             the ledger.
-        Exceptions: ValueError if the runway's step is another dojo's or
-            not requested; whatever the dojo, model or assembler raises (the caller counts
+        Exceptions: ValueError if the runway's step is another dojo's;
+            RunwayFault if it was not requested (or the runway failed);
+            whatever the dojo, model or assembler raises (the caller counts
             it with ledger.record_exception).
 
         Example:

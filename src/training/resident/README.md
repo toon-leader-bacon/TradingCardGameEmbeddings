@@ -434,15 +434,39 @@ games, decks, labels, selection)`, None when absent), and so is
   assembler).loss_of(dojo, planned, generator)` (assembled, embedded,
   `device_task`, `task_loss`).
 - `runway.py`: the runway seam. `StepRequest(phase_index, step, dojo,
-  window)`, `RunwayStep(request, planned)` and the `Runway` protocol:
-  `request(request)`, `take(step)`, `send_views(views, window)`.
-  `inline_runway.py`: `InlineRunway(parts, dojos, seed)`, its synchronous form:
-  one request held at a time, planned when taken (another step, another
-  window than the last sent, a dojo with no cursor or an ended cursor
-  refused), each step's mod seeds `SeedSequence((run seed, phase index,
-  step))`; `send_views` gives each named dojo a new TRAIN cursor at pass
-  0 of the window (refused while a request is held) and drops the
-  others'.
+  window)` (`place` = (phase index, step), the order requests are
+  planned in), `RunwayStep(request, planned)`, `RunwayCounts(taken,
+  starved, ready_plans)` (`mean_ready`), `RunwayFault` (the runway
+  itself failed: stopped, its planner thread died, or asked out of
+  order) and the `Runway` protocol: `request(request)`, `take(step)`,
+  `cancel_pending()` (drop the queue, rewind each dojo's cursor to its
+  earliest dropped plan's start; returns once the planner is idle),
+  `send_views(views, window)` (refused while a request is queued),
+  `read_counts()` and `stop()` (idempotent). A planner exception
+  belongs to its step: `take` raises it, `cancel_pending` discards it.
+- `training_cursors.py`: `TrainingCursors(parts, dojos, seed)`, what
+  both runways plan from: every dojo's drafter, and per window its TRAIN
+  cursor (`send(views, window)`: a new cursor at pass 0 for each named
+  dojo, the others dropped); `planned(request, planner)` plans the step
+  into that `DojoStepPlanner`'s bay under `SeedSequence((run seed, phase
+  index, step))` (another window than the last sent, a dojo with no
+  cursor or an ended cursor refused); `position_of(request)` and
+  `rewind(dojo, state)`.
+- `inline_runway.py`: `InlineRunway(parts, dojos, seed)`, the
+  synchronous runway: one request held at a time, planned on the
+  training thread when taken; every take counts as starved.
+- `threaded_runway.py`: `ThreadedRunway(parts, dojos, seed, depth)`: a
+  planner thread (a daemon, started at the first request) plans the
+  queued requests strictly in order into `depth + 1` bays (free ->
+  filling -> ready -> taken -> free; a taken bay is valid until the next
+  take, since the copy to the device is synchronous). Each outcome (the
+  plan or its exception) is published with its bay's state under one
+  lock, so its plans equal the inline runway's whatever the depth or
+  timing. While its thread runs the interpreter's switch interval is
+  `PLANNER_SWITCH_INTERVAL_S` (0.5 ms; restored by `stop`), so the
+  planner's numpy calls do not hold back the training thread's kernel
+  launches. A failure outside a plan halts it: every later call raises
+  `RunwayFault` from it.
 - `resident_step.py`: `TrainingStep(loss_weighting, generator,
   planned).take(dojo, optimizers, max_grad_norm, ledger, step) -> int`
   (the step's kept examples, a host int), one step: the step taken from
@@ -453,9 +477,9 @@ games, decks, labels, selection)`, None when absent), and so is
   backward, gradient clipping over the encoder and the dojo's head, and
   the fused AdamW steps with `found_inf` set from the device, so a
   non-finite step leaves every weight and optimizer state as it was. The
-  step reads no device value, but the inline runway copies the bay to the
-  device synchronously; the no-sync test is a strict expected failure
-  until pinned bays and the copy stream (`plans/step_planner.md`, step 3).
+  step reads no device value, but the bay is copied to the device
+  synchronously; the no-sync test is a strict expected failure until
+  pinned bays and the copy stream (`plans/step_planner.md`, step 3b).
   `StepOptimizers(encoder | None, heads)`.
 - `step_ledger.py`: `StepLedger`, a phase's per-dojo counters on the
   device: the log window's loss sums (good steps only), and the failure
@@ -480,13 +504,21 @@ games, decks, labels, selection)`, None when absent), and so is
   baseline floored).
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
   dojos, planning, stage, heads, head_resets, scoring=RoundScoring(),
-  selection=DietLossSelection()), TrainerSettings(log_every, sweep),
-  checkpointer, listeners).run()`. Every dojo trains through an
-  `InlineRunway` (each step requested, then taken by the step) and is
-  scored through `PlannedScoring`; the trainer numbers every training
-  window it enters, run-wide from 0 (`open_phase`'s and each decided
-  one; a sweep's re-entry does not count), and sends the runway the
-  views of the dojos the window trains. The constructor refuses a dojo
+  selection=DietLossSelection()), TrainerSettings(log_every, sweep,
+  planner_runway=2), checkpointer, listeners).run()`. Every dojo trains
+  through the runway (a `ThreadedRunway` of depth `planner_runway`, or
+  at 0 an `InlineRunway`) and is scored through `PlannedScoring`. The
+  trainer keeps the step it takes and the schedule's next
+  `planner_runway` steps requested, never past the schedule, so nothing
+  is queued at round end (sweeps, scoring and unit moves never run
+  beside a plan); the first take of each schedule is therefore starved.
+  It numbers every training window it enters, run-wide from 0
+  (`open_phase`'s and each decided one; a sweep's re-entry does not
+  count), cancels the runway's queue before entering a decided window,
+  and sends the runway the views of the dojos the window trains. Each
+  log window adds the runway's starved takes and mean ready plans. A
+  `RunwayFault` ends the run (it is not a dojo's step failure); the
+  runway stops however the run ends. The constructor refuses a dojo
   without chain-table entries (early: the runway's drafters would refuse
   it at the first window), a `head_resets` not naming exactly the dojos, a dojo built under
   another holdout, a plan name that is no dojo, a head
@@ -550,6 +582,7 @@ run:
   vram_budget_mib: 14000
   activation_reserve_mib: 2048
   extra_slots: 4                # free chunk slots per card, for mods that add chunks
+  planner_runway: 2             # optional: steps planned ahead (0: on the training thread)
 seed: 0
 eval_examples_per_dojo: 2000
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}

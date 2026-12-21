@@ -5,6 +5,8 @@ and dojo scoring through the planner."""
 from pathlib import Path
 from typing import Any
 
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -29,6 +31,11 @@ from src.training.resident.chunked_model_spec import (
 from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.inline_runway import InlineRunway
+from src.training.resident.threaded_runway import (
+    PLANNER_SWITCH_INTERVAL_S,
+    ThreadedRunway,
+)
+from src.training.resident.training_cursors import TrainingCursors
 from src.training.resident.resident_trainer import (
     ResidentTrainer,
     TrainerParts,
@@ -41,7 +48,7 @@ from src.training.resident.resident_step import (
 )
 from src.training.resident.run_assembly import RunTables, planning_parts_of
 from src.training.resident.run_chains import run_chains_of
-from src.training.resident.runway import StepRequest
+from src.training.resident.runway import RunwayFault, StepRequest
 from src.training.resident.scoring import PlannedScoring, ScoringDraws, SplitScorer
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.stage_manager import StageManager
@@ -209,11 +216,21 @@ class TestInlineRunway:
         runway, dojo = self._runway(fixture)
 
         runway.request(StepRequest(0, 5, dojo.name, 1))
-        with pytest.raises(ValueError, match="step 6 is taken but 5"):
+        with pytest.raises(RunwayFault, match="step 6 is taken but 5"):
             runway.take(6)
         runway.request(StepRequest(0, 6, dojo.name, 2))
         with pytest.raises(ValueError, match="window 2"):
             runway.take(6)
+
+    def test_a_place_before_the_last_taken_is_refused(
+        self, fixture: MetricFixture
+    ) -> None:
+        runway, dojo = self._runway(fixture)
+        runway.request(StepRequest(1, 3, dojo.name, 1))
+        runway.take(3)
+
+        with pytest.raises(RunwayFault, match="requested after"):
+            runway.request(StepRequest(0, 9, dojo.name, 1))
 
     def test_views_wait_for_the_requested_step(self, fixture: MetricFixture) -> None:
         runway, dojo = self._runway(fixture)
@@ -231,6 +248,226 @@ class TestInlineRunway:
         runway.request(StepRequest(0, 0, dojo.name, 2))
         with pytest.raises(ValueError, match="no TRAIN cursor"):
             runway.take(0)
+
+
+def _planned_ids(runway: Any, requests: list[StepRequest]) -> list[list[int]]:
+    """Each request's kept example ids, requested one at a time."""
+    result = []
+    for request in requests:
+        runway.request(request)
+        result.append(runway.take(request.step).planned.draft.example_ids.tolist())
+    return result
+
+
+def _wait_ready(runway: ThreadedRunway, plans: int) -> None:
+    """Block until plans queued steps are planned (white box: the runway's
+    lock and count), so a cancel after it drops planned steps."""
+    with runway._lock:
+        assert runway._lock.wait_for(lambda: runway._ready_count() >= plans, 10)
+
+
+class _PlannerBroke(BaseException):
+    """A failure outside any plan (not an Exception)."""
+
+
+class TestThreadedRunway:
+    def _runways(
+        self, fixture: MetricFixture, depth: int = 2
+    ) -> tuple[ThreadedRunway, InlineRunway, MetricDojo]:
+        dojo = card_dojo(fixture)
+        run = _Run(fixture, _named(dojo))
+        threaded = ThreadedRunway(run.parts, run.dojos, 0, depth)
+        inline = InlineRunway(run.parts, run.dojos, 0)
+        for runway in (threaded, inline):
+            runway.send_views({dojo.name: dojo.drafter_view()}, 1)
+        return threaded, inline, dojo
+
+    def test_plans_ahead_equal_the_inline_plans(self, fixture: MetricFixture) -> None:
+        threaded, inline, dojo = self._runways(fixture)
+        requests = [StepRequest(0, step, dojo.name, 1) for step in range(5)]
+        try:
+            # Everything requested before the first take
+            for request in requests:
+                threaded.request(request)
+            ahead = [
+                threaded.take(r.step).planned.draft.example_ids.tolist()
+                for r in requests
+            ]
+        finally:
+            threaded.stop()
+
+        assert ahead == _planned_ids(inline, requests)
+        assert len({tuple(ids) for ids in ahead}) == 5
+
+    def test_takes_are_counted(self, fixture: MetricFixture) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            for step in range(3):
+                threaded.request(StepRequest(0, step, dojo.name, 1))
+            for step in range(3):
+                threaded.take(step)
+            counts = threaded.read_counts()
+        finally:
+            threaded.stop()
+
+        assert counts.taken == 3
+        assert 0 <= counts.starved <= 3
+        assert threaded.read_counts().taken == 0
+
+    def test_places_are_ordered_by_phase_then_step(
+        self, fixture: MetricFixture
+    ) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            threaded.request(StepRequest(0, 5, dojo.name, 1))
+            threaded.request(StepRequest(1, 0, dojo.name, 1))
+            with pytest.raises(RunwayFault, match=r"\(1, 0\)"):
+                threaded.request(StepRequest(1, 0, dojo.name, 1))
+            with pytest.raises(RunwayFault, match="step 0 is taken but 5"):
+                threaded.take(0)
+        finally:
+            threaded.stop()
+
+    def test_a_failed_plan_is_raised_by_its_take_only(
+        self, fixture: MetricFixture
+    ) -> None:
+        threaded, inline, dojo = self._runways(fixture)
+        try:
+            threaded.request(StepRequest(0, 0, dojo.name, 2))
+            threaded.request(StepRequest(0, 1, dojo.name, 1))
+            with pytest.raises(ValueError, match="window 2"):
+                threaded.take(0)
+            after = threaded.take(1).planned.draft.example_ids.tolist()
+        finally:
+            threaded.stop()
+
+        assert [after] == _planned_ids(inline, [StepRequest(0, 1, dojo.name, 1)])
+
+    def test_cancelled_steps_are_planned_again_alike(
+        self, fixture: MetricFixture
+    ) -> None:
+        threaded, inline, dojo = self._runways(fixture)
+        requests = [StepRequest(0, step, dojo.name, 1) for step in range(4)]
+        try:
+            # Step 0 taken, steps 1-3 planned ahead, then dropped
+            for request in requests:
+                threaded.request(request)
+            taken = [threaded.take(0).planned.draft.example_ids.tolist()]
+            _wait_ready(threaded, 2)
+            threaded.cancel_pending()
+            with pytest.raises(RunwayFault, match="none is requested"):
+                threaded.take(1)
+            taken += _planned_ids(threaded, requests[1:])
+        finally:
+            threaded.stop()
+
+        assert taken == _planned_ids(inline, requests)
+
+    def test_each_dojo_rewinds_to_its_earliest_dropped_plan(
+        self, fixture: MetricFixture
+    ) -> None:
+        one, other = card_dojo(fixture), two_game_dojo(fixture)
+        assert one.name != other.name
+        dojos = {one.name: one, other.name: other}
+        run = _Run(fixture, dojos)
+        views = {name: dojo.drafter_view() for name, dojo in dojos.items()}
+        threaded = ThreadedRunway(run.parts, dojos, 0, 3)
+        inline = InlineRunway(run.parts, dojos, 0)
+        for runway in (threaded, inline):
+            runway.send_views(views, 1)
+        names = [one.name, other.name, one.name, other.name]
+        requests = [StepRequest(0, step, name, 1) for step, name in enumerate(names)]
+        try:
+            # Every step planned, then all dropped and planned again
+            for request in requests:
+                threaded.request(request)
+            _wait_ready(threaded, 3)
+            threaded.cancel_pending()
+            again = _planned_ids(threaded, requests)
+        finally:
+            threaded.stop()
+
+        assert again == _planned_ids(inline, requests)
+
+    def test_a_failed_earliest_plan_rewinds_alike(self, fixture: MetricFixture) -> None:
+        threaded, inline, dojo = self._runways(fixture)
+        try:
+            # Step 0 fails (another window), step 1 plans; both dropped
+            threaded.request(StepRequest(0, 0, dojo.name, 2))
+            threaded.request(StepRequest(0, 1, dojo.name, 1))
+            _wait_ready(threaded, 2)
+            threaded.cancel_pending()
+            again = _planned_ids(threaded, [StepRequest(0, 1, dojo.name, 1)])
+        finally:
+            threaded.stop()
+
+        assert again == _planned_ids(inline, [StepRequest(0, 1, dojo.name, 1)])
+
+    def test_cancelling_discards_a_failed_plan(self, fixture: MetricFixture) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            threaded.request(StepRequest(0, 0, dojo.name, 2))
+            threaded.cancel_pending()
+            threaded.request(StepRequest(0, 0, dojo.name, 1))
+            kept = threaded.take(0).planned.fill.examples_kept
+        finally:
+            threaded.stop()
+
+        assert kept == BUDGET
+
+    def test_views_wait_for_the_queue(self, fixture: MetricFixture) -> None:
+        threaded, _, dojo = self._runways(fixture)
+        try:
+            threaded.request(StepRequest(0, 0, dojo.name, 1))
+            with pytest.raises(ValueError, match="while a step is requested"):
+                threaded.send_views({dojo.name: dojo.drafter_view()}, 2)
+            threaded.cancel_pending()
+            threaded.send_views({dojo.name: dojo.drafter_view()}, 2)
+        finally:
+            threaded.stop()
+
+    def test_stop_ends_it_and_restores_the_switch_interval(
+        self, fixture: MetricFixture
+    ) -> None:
+        before = sys.getswitchinterval()
+        threaded, _, dojo = self._runways(fixture)
+        threaded.request(StepRequest(0, 0, dojo.name, 1))
+        lowered = sys.getswitchinterval()
+        threaded.stop()
+        threaded.stop()
+
+        assert lowered == pytest.approx(PLANNER_SWITCH_INTERVAL_S)
+        assert sys.getswitchinterval() == before
+        with pytest.raises(RunwayFault, match="stopped"):
+            threaded.request(StepRequest(0, 1, dojo.name, 1))
+        with pytest.raises(RunwayFault, match="stopped"):
+            threaded.take(0)
+
+    def test_a_dead_planner_halts_the_runway(
+        self, fixture: MetricFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        threaded, _, dojo = self._runways(fixture)
+
+        def broken(self: ThreadedRunway, request: StepRequest, bay: Any) -> Any:
+            raise _PlannerBroke()
+
+        monkeypatch.setattr(ThreadedRunway, "_outcome_of", broken)
+        try:
+            threaded.request(StepRequest(0, 0, dojo.name, 1))
+            with pytest.raises(RunwayFault, match="planner thread failed") as raised:
+                threaded.take(0)
+            threaded.cancel_pending()
+        finally:
+            threaded.stop()
+
+        assert isinstance(raised.value.__cause__, _PlannerBroke)
+
+    def test_depth_below_one_is_refused(self, fixture: MetricFixture) -> None:
+        dojo = card_dojo(fixture)
+        run = _Run(fixture, _named(dojo))
+
+        with pytest.raises(ValueError, match="depth is >= 1"):
+            ThreadedRunway(run.parts, run.dojos, 0, 0)
 
 
 class TestPlannedTraining:
@@ -372,44 +609,84 @@ class TestPlannedScoring:
         assert sum(step.examples for step in steps) == dojo.example_count(Split.TEST)
 
 
+def _two_phase_trainer(
+    fixture: MetricFixture, planner_runway: int
+) -> tuple[ResidentTrainer, MetricDojo]:
+    """A two-phase trainer over one card dojo, every weight seeded."""
+    torch.manual_seed(1)
+    dojo = card_dojo(fixture)
+    run = _Run(fixture, _named(dojo))
+    heads = HeadOptimizers()
+    heads.register(dojo.name, dojo.head())
+    stage = StageManager(10**9, 0, _named(dojo), heads, {}, FixedWindowSpec(), 4)
+    parts = TrainerParts(
+        model=run.model,
+        dojos=_named(dojo),
+        stage=stage,
+        heads=heads,
+        head_resets={dojo.name: NeverReset()},
+        planning=run.parts,
+    )
+    plan = TrainingPlan(
+        phases=(phase(dojo.name), phase(dojo.name, name="second")),
+        holdout=fixture.context.holdout,
+        held_out_dojos=frozenset(),
+        eval_examples_per_dojo=4,
+        seed=0,
+        faults=FaultPolicy(max_consecutive_dojo_failures=1),
+    )
+    settings = TrainerSettings(100, SweepSpec(), planner_runway)
+    return ResidentTrainer(plan, parts, settings, None, []), dojo
+
+
 class TestTrainerRun:
+    @pytest.mark.parametrize("planner_runway", [0, 2])
     def test_two_phases_train_through_the_runway_window_by_window(
-        self, fixture: MetricFixture, monkeypatch: pytest.MonkeyPatch
+        self,
+        fixture: MetricFixture,
+        monkeypatch: pytest.MonkeyPatch,
+        planner_runway: int,
     ) -> None:
-        dojo = card_dojo(fixture)
-        run = _Run(fixture, _named(dojo))
-        heads = HeadOptimizers()
-        heads.register(dojo.name, dojo.head())
-        stage = StageManager(10**9, 0, _named(dojo), heads, {}, FixedWindowSpec(), 4)
-        parts = TrainerParts(
-            model=run.model,
-            dojos=_named(dojo),
-            stage=stage,
-            heads=heads,
-            head_resets={dojo.name: NeverReset()},
-            planning=run.parts,
-        )
-        plan = TrainingPlan(
-            phases=(phase(dojo.name), phase(dojo.name, name="second")),
-            holdout=fixture.context.holdout,
-            held_out_dojos=frozenset(),
-            eval_examples_per_dojo=4,
-            seed=0,
-            faults=FaultPolicy(max_consecutive_dojo_failures=1),
-        )
+        trainer, dojo = _two_phase_trainer(fixture, planner_runway)
         windows: list[int] = []
-        send_views = InlineRunway.send_views
+        send = TrainingCursors.send
 
-        def recorded(self: InlineRunway, views: Any, window: int) -> None:
+        def recorded(self: TrainingCursors, views: Any, window: int) -> None:
             windows.append(window)
-            send_views(self, views, window)
+            send(self, views, window)
 
-        monkeypatch.setattr(InlineRunway, "send_views", recorded)
-        settings = TrainerSettings(100, SweepSpec())
+        monkeypatch.setattr(TrainingCursors, "send", recorded)
 
-        result = ResidentTrainer(plan, parts, settings, None, []).run()
+        result = trainer.run()
 
         assert result.stopped_early_reason is None
         assert result.final_report is not None
         assert dojo.name in result.final_report.per_dojo_validation_loss
         assert windows == [0, 1]
+
+    def test_threaded_and_inline_runways_train_alike(
+        self, fixture: MetricFixture
+    ) -> None:
+        losses = []
+        for planner_runway in (0, 2):
+            trainer, _ = _two_phase_trainer(fixture, planner_runway)
+            report = trainer.run().final_report
+            assert report is not None
+            losses.append(
+                {k: v.loss for k, v in report.per_dojo_validation_loss.items()}
+            )
+
+        assert losses[0] == losses[1]
+
+    def test_a_runway_fault_stops_the_run(
+        self, fixture: MetricFixture, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        trainer, _ = _two_phase_trainer(fixture, 2)
+
+        def broken(self: ThreadedRunway, request: StepRequest, bay: Any) -> Any:
+            raise _PlannerBroke()
+
+        monkeypatch.setattr(ThreadedRunway, "_outcome_of", broken)
+
+        with pytest.raises(RunwayFault, match="planner thread failed"):
+            trainer.run()

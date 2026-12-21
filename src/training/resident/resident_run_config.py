@@ -13,6 +13,7 @@ wrong are refused before anything loads.
       vram_budget_mib: 14000
       activation_reserve_mib: 2048
       extra_slots: 4              # free chunk slots per card, for mods that add chunks
+      planner_runway: 2           # optional: steps planned ahead (0: inline)
     seed: 0
     eval_examples_per_dojo: 2000
     holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
@@ -86,6 +87,7 @@ from src.training.model_spec import FeatureCacheSpec
 from src.training.plan import FaultPolicy, TrainingPlan
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
+from src.training.resident.runway import DEFAULT_PLANNER_RUNWAY
 from src.training.resident.staging_spec import StagingSpec
 from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSource, BorrowSpec
@@ -106,6 +108,8 @@ class RunSettings:
         step's activations or a round's scoring, whichever is larger (they
         never overlap); assembly refuses scoring that does not fit.
     extra_slots: free chunk slots per card for mods that add chunks (>= 0).
+    planner_runway: steps the planner thread plans ahead of the training
+        step (>= 0; 0 plans each step on the training thread; default 2).
     """
 
     run_directory: Path
@@ -115,6 +119,7 @@ class RunSettings:
     vram_budget_mib: int
     activation_reserve_mib: int
     extra_slots: int
+    planner_runway: int = DEFAULT_PLANNER_RUNWAY
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
@@ -125,6 +130,7 @@ class RunSettings:
             "vram_budget_mib": 1,
             "activation_reserve_mib": 0,
             "extra_slots": 0,
+            "planner_runway": 0,
         }
         for name, minimum in minimums.items():
             value = getattr(self, name)
@@ -427,6 +433,7 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
     vram_budget_mib = section.required("vram_budget_mib", int)
     activation_reserve_mib = section.required("activation_reserve_mib", int)
     extra_slots = section.required("extra_slots", int)
+    planner_runway = section.optional("planner_runway", int, DEFAULT_PLANNER_RUNWAY)
     section.reject_unread_keys()
     return construct_at(
         section.where,
@@ -438,6 +445,7 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
             vram_budget_mib,
             activation_reserve_mib,
             extra_slots,
+            planner_runway,
         ),
     )
 

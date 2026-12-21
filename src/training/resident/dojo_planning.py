@@ -4,10 +4,11 @@ plans one dojo step into its own bay (peek, plan, advance, write the
 task), PlannedRunner runs a planned step through the model and the
 dojo's loss, and PlanningParts is what run assembly builds for them.
 
-Training plans through the inline runway (inline_runway.py), scoring
-through its own DojoStepPlanner (its own bay), both over one
-StepPlanner. Every copy to the device is synchronous (PlannedAssembler),
-so a bay is refilled as soon as its step is assembled.
+Training plans through a runway (runway.py: inline or threaded, each
+bay a DojoStepPlanner), scoring through its own DojoStepPlanner (its
+own bay), all over one StepPlanner (it keeps no state between plans).
+Every copy to the device is synchronous (PlannedAssembler), so a bay is
+refilled as soon as its step is assembled.
 """
 
 from dataclasses import dataclass

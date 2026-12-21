@@ -166,6 +166,7 @@ class TestParses:
         config = _parse(DOCUMENT)
 
         assert config.run.step_budget == 64
+        assert config.run.planner_runway == 2
         assert config.run.vram_budget_bytes == 1000 * 2**20
         assert [spec.name for spec in config.dojos] == [
             "decks.mtg",
@@ -227,6 +228,7 @@ class TestRefuses:
                 "at least eval_examples_per_dojo",
             ),
             (_with(["run", "extra_slots"], -1), "extra_slots"),
+            (_with(["run", "planner_runway"], -1), "planner_runway"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),
             (_with(["held_out_dojos"], ["ghost"]), "ghost"),

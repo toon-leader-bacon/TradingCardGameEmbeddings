@@ -15,10 +15,16 @@ checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
 one of the dojo's failures; fault decisions are made at round end.
 
-Every dojo trains through the inline runway and is scored through the
-planner (the parts' planning). The trainer numbers every training window
-it enters, run-wide (open_phase's and every decided one), and gives the
-runway the window's dojos' views right after entering.
+Every dojo trains through the runway and is scored through the planner
+(the parts' planning). The runway is threaded (planner_runway steps
+planned ahead) or, at planner_runway 0, inline; the trainer keeps the
+round schedule's next planner_runway steps requested ahead of the one it
+takes, never past the schedule, so nothing is queued at round end. The
+trainer numbers every training window it enters, run-wide (open_phase's
+and every decided one), and gives the runway the window's dojos' views
+right after entering; before entering a decided window it cancels the
+steps requested ahead (they were drawn for the old window), and the
+schedule's redraw requests anew. The runway stops when the run ends.
 """
 
 import enum
@@ -60,7 +66,13 @@ from src.training.resident._phase_checkpoints import (
 from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.inline_runway import InlineRunway
-from src.training.resident.runway import Runway, StepRequest
+from src.training.resident.runway import (
+    DEFAULT_PLANNER_RUNWAY,
+    Runway,
+    RunwayFault,
+    StepRequest,
+)
+from src.training.resident.threaded_runway import ThreadedRunway
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 from src.training.resident.resident_records import (
     ResidentRoundRecord,
@@ -114,11 +126,14 @@ class TrainerParts:
 
 class TrainerSettings(NamedTuple):
     """log_every: steps between log lines. sweep: when sweeps run and how
-    much of each dojo they score. (B, cards per step, is the planner's
-    B_max: TrainerParts.planning.limits.)"""
+    much of each dojo they score. planner_runway: steps planned ahead of
+    the one training (>= 0; 0 plans each step on the training thread).
+    (B, cards per step, is the planner's B_max:
+    TrainerParts.planning.limits.)"""
 
     log_every: int
     sweep: SweepSpec
+    planner_runway: int = DEFAULT_PLANNER_RUNWAY
 
 
 @dataclass
@@ -228,7 +243,7 @@ class ResidentTrainer:
         generator = _training_generator(plan.seed, self._device)
         # One runway for training, scoring's own bay
         planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
-        self._runway: Runway = InlineRunway(parts.planning, parts.dojos, plan.seed)
+        self._runway = _runway_of(parts, settings.planner_runway, plan.seed)
         training = PlannedTraining(self._runway, planned_runner)
         scoring = PlannedScoring(parts.planning, parts.dojos, planned_runner, plan.seed)
         self._window_number = -1
@@ -253,7 +268,8 @@ class ResidentTrainer:
             checkpoints; notifies listeners; logs.
         Exceptions: none for step, scoring, checkpoint or listener
             failures (logged); torch.OutOfMemoryError from moving units
-            (a window change, a sweep) and KeyboardInterrupt propagate.
+            (a window change, a sweep), RunwayFault (the runway itself
+            failed) and KeyboardInterrupt propagate.
 
         Example:
             >>> result = trainer.run()
@@ -263,14 +279,19 @@ class ResidentTrainer:
         stopped_early_reason: str | None = None
         started = time.monotonic()
 
-        # Each phase in turn; a phase that saved nothing keeps the earlier best
-        for phase_index, phase in enumerate(self._plan.phases):
-            outcome = self._run_phase(self._opened_phase(phase, phase_index), started)
-            report = outcome.report or report
-            best = outcome.best or best
-            if outcome.stopped_early_reason is not None:
-                stopped_early_reason = outcome.stopped_early_reason
-                break
+        # Each phase in turn; a phase that saved nothing keeps the earlier
+        # best. The runway's planner stops however the run ends
+        try:
+            for phase_index, phase in enumerate(self._plan.phases):
+                state = self._opened_phase(phase, phase_index)
+                outcome = self._run_phase(state, started)
+                report = outcome.report or report
+                best = outcome.best or best
+                if outcome.stopped_early_reason is not None:
+                    stopped_early_reason = outcome.stopped_early_reason
+                    break
+        finally:
+            self._runway.stop()
         return TrainingResult(report, best, stopped_early_reason)
 
     def _opened_phase(self, phase: Phase, phase_index: int) -> _PhaseState:
@@ -398,7 +419,7 @@ class ResidentTrainer:
             advances the draws and schedule rng; logs.
         Exceptions: none for a failing step (counted in the ledger);
             torch.OutOfMemoryError from a window change's move;
-            KeyboardInterrupt propagates.
+            RunwayFault and KeyboardInterrupt propagate.
         """
         state.round_windows = [self._parts.stage.training_window]
         self._set_train_modes(state.phase)
@@ -444,24 +465,58 @@ class ResidentTrainer:
         Output: steps taken (>= 1).
         Side effects: as _attempted_step; may change the StageManager's
             window (appended to state.round_windows); logs.
-        Exceptions: torch.OutOfMemoryError from a window change's move.
+        Exceptions: torch.OutOfMemoryError from a window change's move;
+            RunwayFault.
         """
-        taken = 0
+        taken = requested = 0
         stage = self._parts.stage
-        for name in schedule.dojo_names:
+        names = schedule.dojo_names
+        for name in names:
+            # This step and the next planner_runway ones are requested
+            requested = self._requested_ahead(state, names, taken, requested)
             examples = self._attempted_step(state, name)
             taken += 1
             log.taken += 1
             if log.taken % self._settings.log_every == 0:
                 log.started = self._logged_window(state, log.started)
 
-            # A new window ends this schedule; the caller draws the rest
+            # A new window ends this schedule (its requests ahead cancelled);
+            # the caller draws the rest
             window = stage.record_step(name, examples)
             if window is not None:
                 self._enter_training(window)
                 self._record_window(state, window)
                 break
         return taken
+
+    def _requested_ahead(
+        self, state: _PhaseState, names: Sequence[str], taken: int, requested: int
+    ) -> int:
+        """Request names' steps from requested on, through the one
+        planner_runway steps after names[taken] (never past names).
+        Never past the schedule, so nothing is queued at round end: the
+        sweeps, scoring, candidates and unit moves there never run beside
+        a plan (scoring shares the runway's StepPlanner).
+
+        Private helper - single caller is _steps_until_window_change.
+        Inputs: state (step_attempts: names[taken]'s step), names (the
+            schedule's dojos), taken (the next step's index in names),
+            requested (names already requested: >= taken).
+        Output: names requested now (> taken).
+        Side effects: the runway's queue.
+        Exceptions: as Runway.request.
+        """
+        through = min(len(names), taken + self._settings.planner_runway + 1)
+        for index in range(requested, through):
+            self._runway.request(
+                StepRequest(
+                    state.phase_index,
+                    state.step_attempts + index - taken,
+                    names[index],
+                    self._window_number,
+                )
+            )
+        return max(requested, through)
 
     def _record_window(self, state: _PhaseState, window: TrainingWindow) -> None:
         """Record a window the StageManager entered mid-round: the round's
@@ -506,25 +561,31 @@ class ResidentTrainer:
 
     def _logged_window(self, state: _PhaseState, window_started: float) -> float:
         """Log the ledger's window: per dojo its steps, failures and mean
-        losses, and the window's seconds per step (wall clock between two
-        synchronizing reads).
+        losses, the window's seconds per step (wall clock between two
+        synchronizing reads), and the runway's starved takes and ready
+        plans.
 
         Private helper - consumers are _train_round and
             _steps_until_window_change.
         Inputs: state, window_started (time.monotonic() at the window's
             start). Output: the next window's start.
-        Side effects: one device read; logs. Exceptions: none.
+        Side effects: one device read; resets the runway's counts; logs.
+        Exceptions: none.
         """
         window = state.faults.ledger.log_window()
+        counts = self._runway.read_counts()
         now = time.monotonic()
         steps = sum(window.steps.values())
         if steps == 0:
             return now
         logger.info(
-            "[%s] %d steps, %.3f s/step",
+            "[%s] %d steps, %.3f s/step; planner starved %d of %d, %.2f plans ready",
             state.phase.name,
             steps,
             (now - window_started) / steps,
+            counts.starved,
+            counts.taken,
+            counts.mean_ready,
         )
         for name in sorted(window.steps):
             logger.info(
@@ -545,7 +606,8 @@ class ResidentTrainer:
         Inputs: state, name (the scheduled dojo).
         Output: the step's kept examples (0 when the step raised).
         Side effects: as TrainingStep.take; step counters.
-        Exceptions: none (KeyboardInterrupt propagates).
+        Exceptions: RunwayFault (the runway, not the step, failed: no
+            later step can be planned); KeyboardInterrupt propagates.
         """
         phase = state.phase
         multiplier = phase.lr_schedule.multiplier(state.step_attempts, phase.max_steps)
@@ -557,12 +619,7 @@ class ResidentTrainer:
         failure: Exception | None = None
         examples = 0
         try:
-            # The step is requested here and taken by TrainingStep
-            self._runway.request(
-                StepRequest(
-                    state.phase_index, state.step_attempts, name, self._window_number
-                )
-            )
+            # The step was requested ahead; TrainingStep takes it
             examples = self._step.take(
                 self._parts.dojos[name],
                 state.optimizers,
@@ -570,6 +627,8 @@ class ResidentTrainer:
                 state.faults.ledger,
                 state.step_attempts,
             )
+        except RunwayFault:
+            raise
         except Exception as error:
             failure = error
         # Recover outside the except block: inside it the traceback still
@@ -712,15 +771,18 @@ class ResidentTrainer:
             self._log_window(state, window)
 
     def _enter_training(self, window: TrainingWindow) -> None:
-        """Enter window in the StageManager, then number it for the runway.
+        """Cancel the runway's requests (drawn for the old window), enter
+        window in the StageManager, then number it for the runway.
 
         Private helper - consumers are _steps_until_window_change and
             _send_candidates.
         Inputs: window (one the StageManager decided). Output: none.
-        Side effects: moves units; as _number_window.
+        Side effects: the runway's queue and cursors; moves units; as
+            _number_window.
         Exceptions: torch.OutOfMemoryError from a move (the number does
             not move).
         """
+        self._runway.cancel_pending()
         self._parts.stage.enter_training(window)
         self._number_window(window)
 
@@ -897,6 +959,8 @@ def _require_consistent(
     """
     if settings.log_every < 1:
         raise ValueError(f"log_every must be >= 1, got {settings}")
+    if settings.planner_runway < 0:
+        raise ValueError(f"planner_runway must be >= 0, got {settings}")
     if set(parts.head_resets) != set(parts.dojos):
         raise ValueError(
             f"head_resets names {sorted(parts.head_resets)}, but the dojos are "
@@ -967,6 +1031,20 @@ def _require_trainable_heads(plan: TrainingPlan, parts: TrainerParts) -> None:
                 f"phase {phase.name!r} freezes the encoder, so headless dojos "
                 f"{headless} would train nothing"
             )
+
+
+def _runway_of(parts: TrainerParts, planner_runway: int, seed: int) -> Runway:
+    """The run's runway: inline at planner_runway 0, else threaded with
+    that depth.
+
+    Private helper - single caller is ResidentTrainer.__init__.
+    Inputs: parts, planner_runway (>= 0), seed (the plan's).
+    Output: Runway. Side effects: builds the dojos' drafters and bays.
+    Exceptions: as InlineRunway and ThreadedRunway.
+    """
+    if planner_runway == 0:
+        return InlineRunway(parts.planning, parts.dojos, seed)
+    return ThreadedRunway(parts.planning, parts.dojos, seed, planner_runway)
 
 
 def _training_generator(seed: int, device: torch.device) -> torch.Generator:

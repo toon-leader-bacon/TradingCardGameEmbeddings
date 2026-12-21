@@ -1004,7 +1004,34 @@ Build these only if the runway's "planner starved" numbers show a need:
      plus 2h1's (`DeckPositives`' keep weights, rename `ContrastiveOrder`
      and `PassOrder`).
 3. Threaded runway, `StepCopyStream`, window number, cancelling and
-   cursor rewind.
+   cursor rewind. The window number was built in 2h1. Carved
+   (2026-12-21):
+   - 3a (built). `ThreadedRunway` (`src/training/resident/README.md`):
+     a planner thread, `planner_runway + 1` bays (free -> filling ->
+     ready -> taken -> free), `cancel_pending` with cursor rewind,
+     `stop`, planner exceptions kept with their request, the lowered
+     switch interval, starved / ready counts in the log, and
+     `run.planner_runway` (default 2; 0 is the inline runway). As built:
+     both runways plan through `TrainingCursors`, so their plans are
+     equal (tested over two phases); requests are ordered by (phase
+     index, step); runway-level failures raise `RunwayFault`, which ends
+     the run instead of counting as a dojo failure; a taken bay is valid
+     until the next take (no `release()` yet: the copy is synchronous).
+     The trainer requests the schedule's next `planner_runway` steps,
+     never past the schedule, so nothing is queued at round end and the
+     round-end flushes this plan describes never happen; cancelling
+     happens only before entering a decided window, where `send_views`
+     replaces the cursors anyway, so in the trainer the rewind has no
+     effect (it is tested on the runway). Consequence for the log: the
+     first take of every schedule (each round, each window change) is
+     starved. Not built: the training thread's host time per step
+     (the GIL contention number in "Timing").
+   - 3b. `StepCopyStream`: pinned bays, two device step sets, the
+     non-blocking copy, `copied` / `released` events, the in-flight bay
+     state and `PlannedStep.release()`. Task data is still the drafters'
+     host draft objects, copied synchronously by `device_task`; pinned
+     task buffers per dojo come with 3b or after it, if profiling shows
+     the task copy matters.
 
 Then `packed_slots.md`.
 
