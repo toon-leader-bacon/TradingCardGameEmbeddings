@@ -4,16 +4,17 @@ The chunk mods and what runs them, over a run's X (`../chunk_inputs/`):
 mod specs from a config, built once per run against a context; the
 device mods (`ChunkMod`) and the card assembler that applies them to card
 rows of one game, giving the `ChunkBatch` the model reads; each mod's
-stage and the chains that order them; and the size mods' host forms,
-which the step planner (`../step_planning/`) runs. The model never
+stage and the chains that order them; and every mod's host form (size
+mods, pointer mods, and each vector mod's selection), which the step
+planner (`../step_planning/`) runs, with the run's vector mod table. The model never
 gathers from X and never applies mods: a dojo or the trainer asks the
 assembler for "these card rows of this game, with these mods".
 
 The top of the chunk packages: it imports `../chunk_inputs/` and
 `../step_planning/`, which never import it (`tests/utils/
 test_layering.py`). The planner knows only the host-form protocols
-(`PlannedMod`, in `step_planning/size_mods.py`); every concrete form is
-built here, next to its mod. The device mods and the card assembler are
+(`PlannedMod`, `HostPointerMod`, `HostSelection`); every concrete form
+is built here, next to its mod. The device mods and the card assembler are
 the old path, deleted once the planner's device stage replaces them
 (`plans/step_planner.md`, slice 2h); that device stage, assembly rather
 than a mod, will live here too since the vector edits run inside it.
@@ -56,7 +57,12 @@ import it.
   always chooses a `FixedKeys`' keys (one group of chance 1 per game), a
   masked-field dojo's target fields. `OneChunkByChance(chance)`: per
   card, with that chance, one of its real chunks at random (the built-in
-  game suite's extra mask).
+  game suite's extra mask). Every built selection's `planned(tables)` is
+  its host form (`planned_selections.py`; a key-group selection's is
+  widened to subtrees). `RateSelection`, `CountSelection` and
+  `FixedKeysSpec` also give `expansion_selection(tables)`
+  (`ExpansionSelectionSpec`), the unwidened form ExpandFields chooses
+  with (for fixed keys, the named keys exactly).
 - `chunk_edits.py`: `SelectedEdit(selection, edit)`, the ChunkMod, and
   its spec. Edits: `DropEdit` (weight 0), `DimEdit(low=0.25, high=0.75)`
   (weight times a draw), `MaskEdit` (the key's masked chunk; chunks the
@@ -64,7 +70,13 @@ import it.
   `KeyMeanBlend` (toward the key's centre; needs statistics) and
   `KeyScaledNoiseSpec(std=0.1)` -> `KeyScaledNoise` (Gaussian times the
   key's scale; ones without statistics or scales). Centres and scales are
-  `KeyNormalization.from_statistics(..., GLOBAL_FALLBACK)`'s buffers.
+  `KeyNormalization.from_statistics(..., GLOBAL_FALLBACK)`'s buffers;
+  `KeyMeanBlend` and `KeyScaledNoise` compare equal by spec (a run builds
+  every edit from one context), so equal specs share a vector mod table
+  entry. The pointer edits have host forms (`PointerEdit.planned_over(
+  selection, tables)`): `SelectedEdit.planned(tables)` is a stage-2
+  mod's (refused for a vector edit), `planned_selection(tables)` a
+  vector mod's selection.
 - `chunk_slot_mods.py`: `ShuffleChunks` (a random slot order per card)
   and `BorrowSpec(low=1, high=2, source=SAME_GAME)` -> `BorrowChunks`:
   per card, up to `high` free slots (weight 0, in slot order) each get a
@@ -74,7 +86,7 @@ import it.
   `AbsentKeyFill`: per card, each fixed key it has no real chunk of gets
   the key's masked chunk in a free slot at weight 1 (`added_slots` = the
   most keys of any game), so after masking every card shows the same
-  masked fields.
+  masked fields. `ShuffleChunks.planned` is `PlannedShuffle`.
 - `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods,
   base_depth=FIELD_DEPTH)` (frozen; each field holds only its stage's
   mods; `base_depth` is where a card's pointers start, which
@@ -121,14 +133,40 @@ import it.
   gets its masked chunk, in key order; a key counts as present when it or
   a descendant key is among the card's ids or the ids earlier mods add).
   Distributions match the device forms, not draws.
-- `planned_selections.py`: the selections' host forms (`HostSelection`):
-  `PlannedRateSelection(rate)`, `PlannedCountSelection(low, high)`
-  (per card a count uniform in `[low, high]`, then that many of its
-  slots at random) and `PlannedKeySelection(keys)` (per game a registry
-  mask, exact keys: no subtree widening). `RateSelection`,
-  `CountSelection` and `FixedKeysSpec` build them with `planned(tables)`
-  (`PlannedSelectionSpec`); deck key groups and widening come with stage
-  2. Distributions match the device selections, not draws.
+- `planned_selections.py`: the selections' host forms (`HostSelection`,
+  each over real slots only): `PlannedRateSelection(rate)`,
+  `PlannedCountSelection(low, high)` (per card a count uniform in
+  `[low, high]`, then that many of its real slots at random),
+  `PlannedOneChunkByChance(chance)`, `PlannedKeyGroupSelection(groups)`
+  (per card a group drawn from its game's `HostKeyGroups(cumulative,
+  targets)`; `targets_drawn` gives each chosen slot its target key, the
+  one draw `chosen` and subtree masking share) and
+  `PlannedKeySelection(keys)` (per game a registry mask, exact keys:
+  ExpandFields'). `host_key_groups_of(cumulative, members, tree)` widens
+  a game's groups from host arrays: a key under a selected key targets
+  the outermost selected key above it, an ancestor of a selected key
+  (none selected above it) targets itself, so a key deeper than a
+  card's pointers reach is hidden through the nearest ancestor the card
+  holds. Distributions match the device selections, not draws (the
+  widened groups where no key is deeper than a card's pointers, as in a
+  field run).
+- `planned_pointer_mods.py`: the stage-2 host forms (`HostPointerMod`):
+  `PlannedDrop(selection)` (weight 0), `PlannedMask(selection, masked)`
+  (each chosen slot its own key's masked chunk in the segment's game),
+  `PlannedSubtreeMask(selection, masked)` (MaskEdit under a key-group
+  selection: per card and target, the first slot under it in slot order
+  becomes the target's masked chunk and every other drops to weight 0,
+  so a masked field reveals neither its children's count nor their
+  names; at base depth 1 it equals the device mask) and
+  `PlannedShuffle()` (each card's ids and weights in a random order).
+  `run_wide_masked_ids(tables)`: each game's masked chunk per registry
+  key as run-wide ids (`NO_MASKED_CHUNK` where it has none, NO_KEY
+  included), so another game's chunk is never masked.
+- `vector_mod_table.py`: `VectorModTable(edits)`, the run's stage-3
+  edits numbered once (`len` is `V`): one entry per distinct edit,
+  whatever its selections; a chain listing one edit twice uses a second
+  entry; entries in first appearance across the chain table. Its
+  entries are today's `ChunkEdit`s until the device stage (slice 2e).
 - `expand_fields.py`: `ExpandFieldsSpec(selection, depth=AllLeaves())`
   (config `kind: expand`; its selection one with a host form) ->
   `ExpandFields(selection, depth, skipped)`, stage 1, host only: the
@@ -145,11 +183,16 @@ import it.
   ids)` are what `DojoBuildContext.dojo_chains` composes with. Expanding
   every field of a base-depth-1 card to depth k gives the card at base
   depth k + 1 slot for slot (all leaves: base depth -1).
-- `chain_planning.py`: `SizeMod`, a device mod with `planned(tables) ->
-  PlannedMod` (`BorrowChunks`, `AbsentKeyFill`, `ExpandFields`), and
-  `planned_chains_of(chains, tables)`, the run's chain table as the
-  planner's `PlannedChain`s, indexed alike; refuses stage-2 and stage-3
-  mods until their host forms land.
+- `chain_planning.py`: the protocols of device mods with host forms:
+  `SizeMod` (`planned(tables) -> PlannedMod`: `BorrowChunks`,
+  `AbsentKeyFill`, `ExpandFields`), `PointerMod` (`planned(tables) ->
+  HostPointerMod`: `ShuffleChunks`, a stage-2 `SelectedEdit`) and
+  `VectorMod` (`edit`, `planned_selection(tables)`: a stage-3
+  `SelectedEdit`). A mod's stage is its `StagedChain` field (SizeMod and
+  PointerMod look alike at runtime). `planned_chains_of(chains,
+  tables)` returns the run's chain table as the planner's
+  `PlannedChain`s, indexed alike, and the run's `VectorModTable`;
+  refuses a mod with no host form of its stage.
 
 ## How it works
 
@@ -179,7 +222,8 @@ flowchart LR
   borrowing runs before a task's mask (a borrowed chunk of a masked key
   is masked too, and a task's count-selected edit sees borrowed chunks),
   and a game suite's masks run before self-pair variants' dims. All stages still run
-  as `ChunkMod`s on the device.
+  as `ChunkMod`s on the device; the planner's host forms run beside them
+  until the trainer moves to the planner (slice 2f).
 
 ## How to run
 
@@ -202,7 +246,8 @@ chain = built_staged_chain(chains["deck_masked"], context, "deck_masked")  # ref
 batch = assembler.assemble(GameId.MTG, rows, chain.flat, generator)
 
 # The chains' host forms, for the step planner (../step_planning/)
-planned = planned_chains_of((chain,), tables)
+planned, vector_mods = planned_chains_of((chain,), tables)
+bay = StepBuffers.allocate(limits, 1, pinned=True, vector_mods=len(vector_mods))
 ```
 
 A `chunk_mods:` section (each chain in stage order):

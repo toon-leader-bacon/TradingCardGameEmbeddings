@@ -19,7 +19,6 @@ from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
-    ShuffleChunks,
 )
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
@@ -94,7 +93,9 @@ class TestAbsentKeyFill:
         run = _Run(tmp_path)
         fill = AbsentKeysSpec(_AP).built(run.context).planned(run.tables)
         masked = fill.keys[GameId.GUNDAM].masked_ids
-        cards = HostCardChunks(GameId.GUNDAM, CsrIds.empty(1), np.zeros(1, dtype=bool))
+        cards = HostCardChunks.unit_weighted(
+            GameId.GUNDAM, CsrIds.empty(1), np.zeros(1, dtype=bool)
+        )
         earlier = ModDecisions.adding(CsrIds.of_lengths(np.array([1]), masked[:1]))
 
         decisions = fill.decided(
@@ -265,19 +266,9 @@ class TestAssembly:
         run = _Run(tmp_path)
         borrow = BorrowSpec().built(run.context)
 
-        (chain,) = planned_chains_of((StagedChain(size_mods=(borrow,)),), run.tables)
+        (chain,), _ = planned_chains_of((StagedChain(size_mods=(borrow,)),), run.tables)
 
         assert len(chain.size_mods) == 1 and chain.base_depth == FIELD_DEPTH
-
-    def test_planned_chains_of_refuses_later_stages_until_2d(
-        self, tmp_path: Path
-    ) -> None:
-        run = _Run(tmp_path)
-
-        with pytest.raises(ValueError, match="slice 2d"):
-            planned_chains_of(
-                (StagedChain(pointer_mods=(ShuffleChunks(),)),), run.tables
-            )
 
 
 class TestLenders:

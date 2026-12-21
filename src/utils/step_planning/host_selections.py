@@ -1,6 +1,8 @@
-"""HostSelection: which of a segment's cards' slots a host mod touches,
-in numpy. The protocol the planner's host forms choose slots with; the
-selections themselves (rate, count, fixed keys) live in ../chunk_mods/
+"""HostSelection: which of a segment's cards' real slots (weight > 0) a
+host mod touches, in numpy. The protocol the planner's host forms choose
+slots with: stage-1 ExpandFields, every stage-2 edit and every stage-3
+vector mod. The selections themselves (rate, count, one chunk by
+chance, key groups, exact fixed keys) live in ../chunk_mods/
 (planned_selections.py), beside the device forms they match.
 """
 
@@ -13,7 +15,7 @@ from src.utils.step_planning.host_card_chunks import HostCardChunks
 
 
 class HostSelection(Protocol):
-    """Strategy: which slots of a segment's cards are chosen."""
+    """Strategy: which real slots of a segment's cards are chosen."""
 
     @property
     def draws_randomly(self) -> bool:
@@ -27,8 +29,9 @@ class HostSelection(Protocol):
         shapes: ForestShapes,
         generator: np.random.Generator,
     ) -> np.ndarray:
-        """Inputs: cards (every pointer a real slot; absent cards have
-            none), shapes (key ids by chunk), generator.
-        Output: bool [len(cards.pointers.ids)], one per slot in CSR order.
+        """Inputs: cards (absent cards have no slots), shapes (key ids by
+            chunk), generator.
+        Output: bool [len(cards.pointers.ids)], one per slot in CSR order,
+            never True on a slot of weight 0.
         Side effects: advances generator. Exceptions: none."""
         ...

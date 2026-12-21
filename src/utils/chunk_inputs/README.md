@@ -35,7 +35,11 @@ those three must never import it.
   key `NO_KEY`.
 - `key_tree.py`: `KeyTree(parents)`, the registry's keys as a forest
   (host only): `parents` (int32 `[K]`, `NO_KEY` for a top-level key),
-  `ancestors_of(key_id)` (nearest first) and `descendants_of(key_id)`.
+  `ancestors_of(key_id)` (nearest first), `descendants_of(key_id)` and
+  `subtree_mask(key_ids)` (the keys and their descendants as a registry
+  mask, one vectorized walk up the parents: the one widening of a key set
+  to its subtrees, for ExpandFields' skipped keys, AbsentKeyFill's
+  present keys and the key-group selections).
   `key_tree_of(snapshots, registry)` reads parents off the snapshots'
   chunk trees (a child chunk's key's parent is its parent chunk's key),
   never off key text; a field or whole-card run's keys are all

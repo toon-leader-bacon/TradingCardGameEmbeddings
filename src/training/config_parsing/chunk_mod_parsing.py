@@ -52,7 +52,7 @@ from src.utils.chunk_mods.chunk_selections import (
 )
 from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_selections import PlannedSelectionSpec
+from src.utils.chunk_mods.planned_selections import ExpansionSelectionSpec
 from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
@@ -165,7 +165,7 @@ def _parse_fixed_keys(section: ConfigSection) -> FixedKeysSpec:
     return FixedKeysSpec(FixedKeys.of(by_game))
 
 
-def _refuse_deck_groups(section: ConfigSection) -> PlannedSelectionSpec:
+def _refuse_deck_groups(section: ConfigSection) -> ExpansionSelectionSpec:
     """Refuse deck key groups for expand, saying why.
 
     Private helper - consumer is _EXPAND_SELECTION_PARSERS.
@@ -186,9 +186,10 @@ _SELECTION_PARSERS: dict[str, Callable[[ConfigSection], ChunkSelectionSpec]] = {
     "deck_key_groups": partial(build_flat_dataclass, DeckKeyGroupsSpec),
 }
 
-# Expand's selections: the ones with a host form
+# Expand's selections: the ones with an unwidened host form
+# (ExpansionSelectionSpec)
 _EXPAND_SELECTION_PARSERS: dict[
-    str, Callable[[ConfigSection], PlannedSelectionSpec]
+    str, Callable[[ConfigSection], ExpansionSelectionSpec]
 ] = {
     "rate": partial(build_flat_dataclass, RateSelection),
     "count": partial(build_flat_dataclass, CountSelection),

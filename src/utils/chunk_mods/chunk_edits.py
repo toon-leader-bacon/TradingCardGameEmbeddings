@@ -9,11 +9,15 @@ specs; blend and noise need the run's key statistics, so their specs
 build a separate edit holding the aligned tensors.
 
 Every edit returns a new ChunkBatch, draws only from the caller's
-generator and reads no device value.
+generator and reads no device value. The pointer edits (drop, mask) have
+host forms (PointerEdit.planned_over, planned_pointer_mods.py); a
+SelectedEdit in stage 2 plans as one, in stage 3 as its selection's host
+form plus its edit, an entry of the run's vector mod table
+(chain_planning.py).
 """
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 import torch
 
@@ -32,11 +36,23 @@ from src.utils.chunk_mods.chunk_selections import (
     ChunkSelectionSpec,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.chunk_mods.planned_pointer_mods import (
+    PlannedDrop,
+    PlannedMask,
+    PlannedSubtreeMask,
+    run_wide_masked_ids,
+)
+from src.utils.chunk_mods.planned_selections import PlannedKeyGroupSelection
+from src.utils.step_planning.host_selections import HostSelection
 from src.utils.step_planning.mod_stage import ModStage
+from src.utils.step_planning.pointer_mods import HostPointerMod
 
 
 class ChunkEdit(Protocol):
-    """Strategy: one edit of the chosen chunks of a batch."""
+    """Strategy: one edit of the chosen chunks of a batch. A vector edit
+    must compare and hash by value (its spec): the vector mod table
+    shares one entry per equal edit, so an identity-equal edit would take
+    one entry per build."""
 
     @property
     def stage(self) -> ModStage:
@@ -68,6 +84,23 @@ class ChunkEdit(Protocol):
 
 # A config edit's parameters
 ChunkEditSpec = SpecOf[ChunkEdit]
+
+
+@runtime_checkable
+class PointerEdit(Protocol):
+    """A stage-2 edit with a host form."""
+
+    def planned_over(
+        self, selection: HostSelection, tables: ChunkTables
+    ) -> HostPointerMod:
+        """Its host form editing what selection chooses (built once per
+        run).
+
+        Inputs: selection (the host form of its mod's selection), tables.
+        Output: HostPointerMod. Side effects: host reads of the tables it
+            needs. Exceptions: none.
+        """
+        ...
 
 
 @dataclass(frozen=True, eq=False)
@@ -107,6 +140,37 @@ class SelectedEdit:
         """
         chosen = self.selection.chosen(batch, game, generator)
         return self.edit.edited(batch, chosen, game, tables, generator)
+
+    def planned(self, tables: ChunkTables) -> HostPointerMod:
+        """As chain_planning.PointerMod.planned: its edit's host form over
+        its selection's.
+
+        Inputs: tables. Output: HostPointerMod.
+        Side effects: as the parts' planned. Exceptions: ValueError if its
+            edit has no stage-2 form (a vector edit plans through the
+            vector mod table instead).
+
+        Example:
+            >>> SelectedEdit(RateSelection(0.1), DropEdit()).planned(tables)
+        """
+        if not isinstance(self.edit, PointerEdit):
+            raise ValueError(
+                f"{type(self.edit).__name__} is a vector edit, not a stage-2 one"
+            )
+        return self.edit.planned_over(self.selection.planned(tables), tables)
+
+    def planned_selection(self, tables: ChunkTables) -> HostSelection:
+        """As chain_planning.VectorMod.planned_selection: its selection's
+        host form (the device edits what it chooses).
+
+        Inputs: tables. Output: HostSelection.
+        Side effects: as the selection's planned. Exceptions: ValueError as
+            the selection's planned.
+
+        Example:
+            >>> SelectedEdit(RateSelection(0.1), DimEdit()).planned_selection(tables)
+        """
+        return self.selection.planned(tables)
 
 
 @dataclass(frozen=True)
@@ -157,6 +221,16 @@ class DropEdit(BuiltAsIs):
         """
         weights = batch.weights.masked_fill(chosen, 0.0)
         return ChunkBatch(batch.vectors, weights, batch.key_ids)
+
+    def planned_over(
+        self, selection: HostSelection, tables: ChunkTables
+    ) -> PlannedDrop:
+        """As PointerEdit.planned_over.
+
+        Example:
+            >>> DropEdit().planned_over(PlannedRateSelection(0.1), tables)
+        """
+        return PlannedDrop(selection)
 
 
 @dataclass(frozen=True)
@@ -245,6 +319,24 @@ class MaskEdit(BuiltAsIs):
         # Swap the chosen maskable vectors for them
         return _with_vectors(batch, maskable, chunks.table[masked_ids].float())
 
+    def planned_over(
+        self, selection: HostSelection, tables: ChunkTables
+    ) -> PlannedMask | PlannedSubtreeMask:
+        """As PointerEdit.planned_over: subtree masking under a key-group
+        selection (a masked key hides its subtree as one chunk), a slot
+        mask under any other.
+
+        Example:
+            >>> MaskEdit().planned_over(FixedKeysSpec(keys).built(context)
+            ...     .planned(tables), tables)
+        """
+        masked = run_wide_masked_ids(tables)
+        # Only the key-group form carries targets; any other (and any
+        # future wrapper of one) masks slot by slot
+        if isinstance(selection, PlannedKeyGroupSelection):
+            return PlannedSubtreeMask(selection, masked)
+        return PlannedMask(selection, masked)
+
 
 @dataclass(frozen=True)
 class KeyMeanBlendSpec:
@@ -292,6 +384,18 @@ class KeyMeanBlend:
 
     spec: KeyMeanBlendSpec
     centres: torch.Tensor
+
+    def __eq__(self, other: object) -> bool:
+        """Equal by spec (the vector mod table's one entry per spec): a
+        run builds every edit from one context, so within a run equal
+        specs hold the same statistics.
+        Inputs: other. Output: bool. Side effects: none. Exceptions: none."""
+        return isinstance(other, KeyMeanBlend) and other.spec == self.spec
+
+    def __hash__(self) -> int:
+        """As __eq__: by spec. Inputs: none. Output: int. Side effects:
+        none. Exceptions: none."""
+        return hash((type(self), self.spec))
 
     @property
     def stage(self) -> ModStage:
@@ -376,6 +480,18 @@ class KeyScaledNoise:
 
     spec: KeyScaledNoiseSpec
     scales: torch.Tensor
+
+    def __eq__(self, other: object) -> bool:
+        """Equal by spec (the vector mod table's one entry per spec): a
+        run builds every edit from one context, so within a run equal
+        specs hold the same statistics.
+        Inputs: other. Output: bool. Side effects: none. Exceptions: none."""
+        return isinstance(other, KeyScaledNoise) and other.spec == self.spec
+
+    def __hash__(self) -> int:
+        """As __eq__: by spec. Inputs: none. Output: int. Side effects:
+        none. Exceptions: none."""
+        return hash((type(self), self.spec))
 
     @property
     def stage(self) -> ModStage:

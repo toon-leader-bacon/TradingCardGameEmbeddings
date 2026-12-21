@@ -12,7 +12,7 @@ A field or whole-card run's keys are all top-level.
 """
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Iterable, Mapping
 
 import numpy as np
 
@@ -94,6 +94,32 @@ class KeyTree:
             if key_id in self.ancestors_of(other)
         ]
         return tuple(result)
+
+    def subtree_mask(self, key_ids: Iterable[int]) -> np.ndarray:
+        """key_ids and every descendant of theirs, as a registry mask (the
+        one widening of a key set to its subtrees: ExpandFields' skipped
+        keys, AbsentKeyFill's present keys, the key-group selections).
+
+        Inputs: key_ids (registry ids; NO_KEY, not a key, selects
+            nothing). Output: bool [K].
+        Side effects: none. Exceptions: IndexError outside [0, K).
+
+        Example:
+            >>> tree.subtree_mask([attacks_id]).sum()
+            4   # attacks, attacks[*], attacks[*].cost, attacks[*].name
+        """
+        selected = np.zeros(len(self.parents), dtype=bool)
+        selected[list(key_ids)] = True
+        if len(selected):
+            selected[KeyRegistry.NO_KEY] = False
+        result = selected.copy()
+
+        # Walk every key up its ancestors at once (a loop over levels)
+        reached = self.parents.astype(np.int64)
+        while (reached != KeyRegistry.NO_KEY).any():
+            result |= selected[reached]
+            reached = self.parents[reached].astype(np.int64)
+        return result
 
 
 def key_tree_of(

@@ -23,9 +23,8 @@ from src.data_refinement.card_chunking.frontier_depth import (
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
-from src.utils.chunk_inputs.key_tree import KeyTree
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.planned_selections import PlannedSelectionSpec
+from src.utils.chunk_mods.planned_selections import ExpansionSelectionSpec
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.forest_shapes import ForestShapes
@@ -38,14 +37,15 @@ from src.utils.step_planning.size_mods import ModDecisions
 @dataclass(frozen=True)
 class ExpandFieldsSpec:
     """Which pointers to expand (rate, count or fixed keys; deck key
-    groups have no host form and are refused at parsing) and how far.
+    groups are refused at parsing, since the game suites hide those
+    fields) and how far.
 
-    selection: a selection spec with a host form.
+    selection: a selection spec with an unwidened host form.
     depth: the frontier each chosen pointer is replaced by (AllLeaves:
         every leaf below it).
     """
 
-    selection: PlannedSelectionSpec
+    selection: ExpansionSelectionSpec
     depth: FrontierDepth = AllLeaves()
 
     def built(self, context: ChunkModContext) -> "ExpandFields":
@@ -53,14 +53,16 @@ class ExpandFieldsSpec:
         skipped until a composed chain fills them in).
 
         Inputs: context. Output: ExpandFields. Side effects: none.
-        Exceptions: ValueError as the selection's planned (a fixed key the
-            run cannot mask).
+        Exceptions: ValueError as the selection's expansion_selection (a
+            fixed key the run cannot mask).
 
         Example:
             >>> ExpandFieldsSpec(RateSelection(0.5)).built(context)
         """
         return ExpandFields(
-            self.selection.planned(context.tables), self.depth, frozenset()
+            self.selection.expansion_selection(context.tables),
+            self.depth,
+            frozenset(),
         )
 
 
@@ -139,7 +141,7 @@ class ExpandFields:
             >>> expand.planned(tables).skipped.shape
         """
         return PlannedExpandFields(
-            self.selection, self.depth, _subtree_mask(tables.key_tree, self.skipped)
+            self.selection, self.depth, tables.key_tree.subtree_mask(self.skipped)
         )
 
 
@@ -189,7 +191,7 @@ class PlannedExpandFields:
         can_open = _openable(pointers.ids, shapes, self.skipped)
 
         # The selection chooses among those alone
-        eligible = HostCardChunks(cards.game, pointers.kept(can_open), cards.absent)
+        eligible = cards.kept(can_open)
         chosen = self.selection.chosen(eligible, shapes, generator)
         slots = np.flatnonzero(can_open)[chosen]
 
@@ -226,7 +228,8 @@ class PlannedExpandFields:
         frontiers = _frontiers_stopping(
             pointers.ids[opens], self.depth, shapes, self.skipped
         )
-        return HostCardChunks(
+        # Stage 1 runs before any weight changes: every id at weight 1
+        return HostCardChunks.unit_weighted(
             cards.game, _replaced(pointers, opens, frontiers), cards.absent
         )
 
@@ -258,19 +261,6 @@ def with_skipped_keys(chain: StagedChain, key_ids: frozenset[int]) -> StagedChai
         for mod in chain.size_mods
     )
     return replace(chain, size_mods=size_mods)
-
-
-def _subtree_mask(tree: KeyTree, key_ids: frozenset[int]) -> np.ndarray:
-    """key_ids and every descendant of theirs, as a registry mask.
-
-    Private helper - single consumer is ExpandFields.planned.
-    Inputs: tree, key_ids (registry ids). Output: bool [K].
-    Side effects: none. Exceptions: IndexError for an id outside [0, K).
-    """
-    result = np.zeros(len(tree.parents), dtype=bool)
-    for key_id in key_ids:
-        result[[key_id, *tree.descendants_of(key_id)]] = True
-    return result
 
 
 def _opened_slots(pointers: CsrIds, opened: CsrIds, expanded: np.ndarray) -> np.ndarray:

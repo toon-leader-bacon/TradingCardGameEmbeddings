@@ -23,6 +23,10 @@ from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.mod_stage import ModStage
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_inputs.game_chunks import GameChunks
+from src.utils.chunk_mods.planned_pointer_mods import (
+    PlannedShuffle,
+    run_wide_masked_ids,
+)
 from src.utils.chunk_mods.planned_slot_mods import (
     FillKeys,
     PlannedAbsentKeyFill,
@@ -91,6 +95,15 @@ class ShuffleChunks(BuiltAsIs):
             weights.gather(1, order),
             batch.key_ids.gather(1, order),
         )
+
+    def planned(self, tables: ChunkTables) -> PlannedShuffle:
+        """As chain_planning.PointerMod.planned.
+
+        Example:
+            >>> ShuffleChunks().planned(tables)
+            PlannedShuffle()
+        """
+        return PlannedShuffle()
 
 
 @dataclass(frozen=True)
@@ -343,15 +356,13 @@ class AbsentKeyFill:
             >>> fill.planned(tables)
         """
         result: dict[GameId, FillKeys] = {}
-        registry_size = len(tables.key_tree.parents)
+        run_masked = run_wide_masked_ids(tables)
         for game, ids in self.key_ids.items():
             keys = ids.cpu().numpy()
-            covered = np.zeros((len(keys), registry_size), dtype=bool)
-            for row, key in enumerate(keys.tolist()):
-                covered[row, [key, *tables.key_tree.descendants_of(key)]] = True
-            local = tables.chunks_of(game).masked_chunk_ids.cpu().numpy()[keys]
-            masked = (local + tables.chunk_starts[game]).astype(np.int32)
-            result[game] = FillKeys(covered, masked)
+            covered = np.stack(
+                [tables.key_tree.subtree_mask([key]) for key in keys.tolist()]
+            )
+            result[game] = FillKeys(covered, run_masked[game][keys])
         return PlannedAbsentKeyFill(MappingProxyType(result))
 
 

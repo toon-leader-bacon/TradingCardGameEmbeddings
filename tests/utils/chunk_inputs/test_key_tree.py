@@ -95,3 +95,26 @@ class TestKeyTree:
     def test_a_parent_for_no_key_is_refused(self) -> None:
         with pytest.raises(ValueError, match="NO_KEY"):
             KeyTree(np.array([1, 0], dtype=np.int32))
+
+
+class TestSubtreeMask:
+    def test_a_key_selects_itself_and_its_descendants(self, tmp_path: Path) -> None:
+        tree, registry = _tree_and_registry(tmp_path)
+        attacks = _id(registry, "attacks")
+
+        mask = tree.subtree_mask([attacks])
+
+        expected = {attacks, *tree.descendants_of(attacks)}
+        assert set(np.flatnonzero(mask).tolist()) == expected
+
+    def test_several_keys_and_none(self, tmp_path: Path) -> None:
+        tree, registry = _tree_and_registry(tmp_path)
+        keys = [_id(registry, "attacks[*].cost"), _id(registry, "hp")]
+
+        assert set(np.flatnonzero(tree.subtree_mask(keys)).tolist()) == set(keys)
+        assert not tree.subtree_mask([]).any()
+
+    def test_no_key_selects_nothing(self, tmp_path: Path) -> None:
+        tree, _ = _tree_and_registry(tmp_path)
+
+        assert not tree.subtree_mask([KeyRegistry.NO_KEY]).any()

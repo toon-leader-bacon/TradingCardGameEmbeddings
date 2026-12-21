@@ -4,8 +4,9 @@ The step planner's host side (`plans/step_planner.md`, build step 2,
 being built slice by slice): what turns "this dojo trains this step"
 into fixed-shape host buffers of chunk ids, weights and selections. So
 far: the run's forest shape tables, and the planner over them: the cut,
-base-depth pointers and stage 1 (the size-changing mods); stages 2 and 3
-come next. Host only (numpy); it reads X's
+base-depth pointers, stage 1 (the size-changing mods), stage 2 (the
+pointer mods) and stage 3's host half (each vector mod's slots); the
+device stage that gathers and edits comes next. Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,
 and never a device value but one host copy of the key ids at build.
 
@@ -67,17 +68,30 @@ protocols here (`tests/utils/test_layering.py`).
   chain_index)`: one game's cards in the given order, each its own
   example, bounds (1, None), window 0, pass 0 (round scoring and the
   final check).
-- `host_card_chunks.py`: `HostCardChunks(game, pointers, absent)`, one
-  segment's cards' current pointers (run-wide ids, an absent card has
-  none): what the planner lays out and every stage host form reads and
-  returns; `with_added(added)` puts each card's added ids after its own.
+- `host_card_chunks.py`: `HostCardChunks(game, pointers, weights,
+  absent)`, one segment's cards' current pointers (run-wide ids, an
+  absent card has none) and each slot's weight (float32, one per id; a
+  slot of weight 0 is no longer real): what the planner lays out and
+  every stage host form reads and returns. Ids and weights move
+  together: `unit_weighted(game, pointers, absent)` (stage 1's cards,
+  every weight 1), `real` (weight > 0), `with_added(added)` (each card's
+  added ids after its own, at weight 1), `kept(mask)` and
+  `with_slots(ids, weights)` (every slot replaced, each card's slot
+  count kept: stage 2's output).
 - `step_buffers.py`: `StepBuffers`, one bay's fixed-shape CPU tensors
-  (pinned when asked; `allocate(limits, max_segments, pinned)`, once per
-  bay): `chunk_ids` and `weights` `[B_max, W_max]`, `rows`, `copies`,
-  `group_ids`, `absent` `[B_max]`, `segment_bounds`, `segment_games`
-  (`game_index_of`), `segment_chains`, `segment_count`. `fill(segments,
-  kept, pad_id)` is the layout's one writer: the kept cards segment by
-  segment, each card's pointers left-aligned with weight 1, then padding
+  (pinned when asked; `allocate(limits, max_segments, pinned,
+  vector_mods=0)`, once per bay, `vector_mods` the run's vector mod
+  table entries `V`): `chunk_ids` and `weights` `[B_max, W_max]`,
+  `vector_selections` bool `[V, B_max, W_max]` (each entry's chosen
+  slots), `rows`, `copies`, `group_ids`, `absent` `[B_max]`,
+  `segment_bounds`, `segment_games` (`game_index_of`), `segment_chains`,
+  `segment_count`. `PlannedSegment(cards, vector_selections)` is one
+  kept segment after the host stages (its cards, and per vector mod its
+  entry and chosen slots). `fill(segments, kept, pad_id)` is the
+  layout's one writer: the kept cards segment by segment, each card's
+  slots left-aligned with their weights and each entry's choices in its
+  mask (segments own disjoint rows, so masks never collide; a segment
+  whose chain holds no mod for an entry is False there), then padding
   rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a
   step's groups are numbered across its segments.
 - `size_mods.py`: stage 1's two-step Strategy. `PlannedMod` (a size
@@ -93,28 +107,42 @@ protocols here (`tests/utils/test_layering.py`).
   `opening(opened, expansion)`). `written` also takes the shapes (an
   expansion writes frontiers). The forms:
   `../chunk_mods/` (`planned_slot_mods.py`, `expand_fields.py`).
-- `host_selections.py`: `HostSelection`, which slots of a segment's
-  cards a host form touches (`chosen(cards, shapes, generator)` -> bool
-  per slot; `draws_randomly`). The forms: `../chunk_mods/
-  planned_selections.py`.
+- `host_selections.py`: `HostSelection`, which real slots (weight > 0)
+  of a segment's cards a host form touches (`chosen(cards, shapes,
+  generator)` -> bool per slot, never True at weight 0;
+  `draws_randomly`): ExpandFields', every stage-2 edit's and every
+  vector mod's. The forms: `../chunk_mods/planned_selections.py`.
+- `pointer_mods.py`: `HostPointerMod`, a stage-2 mod's host form
+  (`applied_to(cards, shapes, generator)` -> new cards, each card's slot
+  count kept; `draws_randomly`). The forms: `../chunk_mods/
+  planned_pointer_mods.py`.
 - `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
   `VECTOR` (3), ordered: every mod's stage, and part of each stage
   generator's seed.
-- `step_planner.py`: `PlannedChain(base_depth, size_mods)` (one chain's
-  host form; `chunk_mods.chain_planning.planned_chains_of` builds them),
+- `step_planner.py`: `PlannedChain(base_depth, size_mods, pointer_mods,
+  vector_selections)` (one chain's host forms, each stage in chain
+  order; `vector_selections` pairs each vector mod's `HostSelection`
+  with its entry in the run's vector mod table;
+  `chunk_mods.chain_planning.planned_chains_of` builds them),
   `StepFill(examples_kept, examples_peeked, cards, slots,
-  cards_clamped)` and
+  cards_clamped)` (`slots`: real slots after stage 2) and
   `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth
-  or read depths the shapes lack, or under which a game's widest card at
-  the base depth plus the chain's most added ids passes `W_max`).
+  or read depths the shapes lack, under which a game's widest card at
+  the base depth plus the chain's most added ids passes `W_max`, or
+  that names a vector mod entry below 0 or twice).
   `plan(candidates, seeds, into)` keeps the longest example prefix whose cards
   fit `B_max` (at most `max_examples`; refused below `min_examples` when
   the peek held that many), takes each kept card's pointers at its
-  chain's base depth, runs stage 1 on them and fills the bay. Stage 1:
+  chain's base depth, runs the host stages on them and fills the bay
+  (refused when the bay holds fewer vector mod entries than the chains
+  name). Stage 1:
   every size mod decides in chain order, the width clamp refuses the
   expansions of a card that would pass `W_max` (counted in
   `cards_clamped`), every mod writes, and each written size is checked
-  against its decisions (the refund check). Each segment's stage
+  against its decisions (the refund check). Stage 2: every pointer mod
+  in chain order, each output checked to keep every card's slot count.
+  Stage 3's host half: each vector mod's selection over the cards after
+  stage 2, written into its entry's mask. Each segment's stage
   generator derives from `seeds`' entropy and spawn key plus (segment,
   stage), without spawning, so the same seeds plan the same step. The
   caller advances the cursor by `examples_kept`. At base depth 1 or 0, the planned pointers gathered

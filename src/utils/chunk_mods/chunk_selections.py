@@ -28,10 +28,14 @@ from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.planned_selections import (
     PlannedCountSelection,
+    PlannedKeyGroupSelection,
     PlannedKeySelection,
+    PlannedOneChunkByChance,
     PlannedRateSelection,
+    host_key_groups_of,
 )
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
+from src.utils.step_planning.host_selections import HostSelection
 
 # How far a game's group chances may sum from 1 (they are fractions of
 # integer weights)
@@ -55,6 +59,12 @@ class ChunkSelection(Protocol):
         Output: bool [B, C] on the batch's device, False wherever the
             weight is 0.
         Side effects: advances generator. Exceptions: none."""
+        ...
+
+    def planned(self, tables: ChunkTables) -> HostSelection:
+        """Its host form (built once per run; planned_chains_of).
+        Inputs: tables. Output: HostSelection. Side effects: host reads
+        of the tensors it holds. Exceptions: none."""
         ...
 
 
@@ -94,13 +104,23 @@ class RateSelection(BuiltAsIs):
         return (draws < self.rate) & (weights > 0)
 
     def planned(self, tables: ChunkTables) -> PlannedRateSelection:
-        """As PlannedSelectionSpec.planned.
+        """As ChunkSelection.planned.
 
         Example:
             >>> RateSelection(0.5).planned(tables)
             PlannedRateSelection(rate=0.5)
         """
         return PlannedRateSelection(self.rate)
+
+    def expansion_selection(self, tables: ChunkTables) -> PlannedRateSelection:
+        """As ExpansionSelectionSpec.expansion_selection: its planned form
+        (a rate names no key, so nothing widens).
+
+        Example:
+            >>> RateSelection(0.5).expansion_selection(tables)
+            PlannedRateSelection(rate=0.5)
+        """
+        return self.planned(tables)
 
 
 @dataclass(frozen=True)
@@ -143,13 +163,23 @@ class CountSelection(BuiltAsIs):
         return real & (ranks < counts.unsqueeze(1))
 
     def planned(self, tables: ChunkTables) -> PlannedCountSelection:
-        """As PlannedSelectionSpec.planned.
+        """As ChunkSelection.planned.
 
         Example:
             >>> CountSelection(1, 2).planned(tables)
             PlannedCountSelection(low=1, high=2)
         """
         return PlannedCountSelection(self.low, self.high)
+
+    def expansion_selection(self, tables: ChunkTables) -> PlannedCountSelection:
+        """As ExpansionSelectionSpec.expansion_selection: its planned form
+        (a count names no key, so nothing widens).
+
+        Example:
+            >>> CountSelection(1, 2).expansion_selection(tables)
+            PlannedCountSelection(low=1, high=2)
+        """
+        return self.planned(tables)
 
 
 @dataclass(frozen=True)
@@ -191,6 +221,15 @@ class OneChunkByChance(BuiltAsIs):
         )
         ranks = _random_ranks(real, generator)
         return real & hits & (ranks == 0)
+
+    def planned(self, tables: ChunkTables) -> PlannedOneChunkByChance:
+        """As ChunkSelection.planned.
+
+        Example:
+            >>> OneChunkByChance(0.5).planned(tables)
+            PlannedOneChunkByChance(chance=0.5)
+        """
+        return PlannedOneChunkByChance(self.chance)
 
 
 @dataclass(frozen=True, eq=False)
@@ -295,6 +334,26 @@ class KeyGroupSelection:
         in_group = groups.members[drawn.unsqueeze(1), batch.key_ids.long()]
         return real & in_group
 
+    def planned(self, tables: ChunkTables) -> PlannedKeyGroupSelection:
+        """As ChunkSelection.planned: each game's groups read back and
+        widened to subtrees (host_key_groups_of, the run's KeyTree).
+
+        Inputs: tables. Output: PlannedKeyGroupSelection.
+        Side effects: one host read per game. Exceptions: none.
+
+        Example:
+            >>> DeckKeyGroupsSpec().built(context).planned(tables)
+        """
+        result = {
+            game: host_key_groups_of(
+                groups.cumulative.cpu().numpy().astype(np.float64),
+                groups.members.cpu().numpy(),
+                tables.key_tree,
+            )
+            for game, groups in self.groups.items()
+        }
+        return PlannedKeyGroupSelection(MappingProxyType(result))
+
 
 @dataclass(frozen=True)
 class DeckKeyGroupsSpec:
@@ -359,14 +418,17 @@ class FixedKeysSpec:
             result[game] = GameKeyGroups(cumulative, members)
         return KeyGroupSelection(MappingProxyType(result))
 
-    def planned(self, tables: ChunkTables) -> PlannedKeySelection:
-        """As PlannedSelectionSpec.planned: per run game it names, its
-        keys' registry ids as a mask (FixedKeys.key_ids: strict).
+    def expansion_selection(self, tables: ChunkTables) -> PlannedKeySelection:
+        """As ExpansionSelectionSpec.expansion_selection: per run game it
+        names, its keys' registry ids as a mask, exactly (FixedKeys.key_ids:
+        strict). A mask's selection is the built KeyGroupSelection's
+        planned form instead, widened to subtrees.
 
         Exceptions: ValueError as FixedKeys.key_ids.
 
         Example:
-            >>> FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})).planned(tables)
+            >>> FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})
+            ...     ).expansion_selection(tables)
         """
         result: dict[GameId, np.ndarray] = {}
         for game in self.keys.games & set(tables.games):

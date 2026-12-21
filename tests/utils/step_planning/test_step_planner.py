@@ -1,6 +1,7 @@
 """Tests for StepPlanner, StepBuffers, the candidate types, StepLimits and
 FixedCardsCursor."""
 
+import dataclasses
 from pathlib import Path
 
 import numpy as np
@@ -23,6 +24,7 @@ from src.utils.step_planning.candidates import (
 )
 from src.utils.step_planning.example_cursors import CursorState, FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
+from src.utils.chunk_mods.planned_selections import PlannedRateSelection
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
@@ -145,6 +147,37 @@ class TestCut:
 
 
 class TestLayout:
+    @pytest.mark.parametrize("gundam_chain, gundam_selected", [(0, True), (1, False)])
+    def test_segments_share_an_entrys_mask_by_their_chains(
+        self, tmp_path: Path, gundam_chain: int, gundam_selected: bool
+    ) -> None:
+        snapshots = {
+            g: f.chunk_snapshot
+            for g, f in two_games(tmp_path, ChunkerKind.FIELD).items()
+        }
+        tables = ChunkTables.build(snapshots, frozen_encoder(), CPU)
+        shapes = forest_shapes_of(snapshots, tables, (FIELD_DEPTH,))
+        every = ((PlannedRateSelection(1.0), 0),)
+        chains = (
+            PlannedChain(FIELD_DEPTH, vector_selections=every),
+            PlannedChain(FIELD_DEPTH),
+        )
+        planner = StepPlanner(shapes, chains, _LIMITS)
+        bay = StepBuffers.allocate(_LIMITS, 2, pinned=False, vector_mods=1)
+        mtg = _segment([0, 1], [1, 1])
+        gundam = _segment([0, 1], [1, 1], GameId.GUNDAM)
+        gundam = dataclasses.replace(gundam, chain_index=gundam_chain)
+
+        planner.plan(
+            Candidates((mtg, gundam), ExampleBounds(1, None), None), _SEEDS, bay
+        )
+
+        real = bay.weights > 0
+        mask = bay.vector_selections[0]
+        assert torch.equal(mask[:2], real[:2])
+        assert torch.equal(mask[2:4], real[2:4] & gundam_selected)
+        assert not mask[4:].any()
+
     def test_two_segments_back_to_back(self, tmp_path: Path) -> None:
         tables, shapes, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
         bay = StepBuffers.allocate(_LIMITS, 2, pinned=False)
@@ -240,6 +273,10 @@ class TestTypes:
     def test_limits_are_refused(self, cards: int, width: int, slots: int) -> None:
         with pytest.raises(ValueError):
             StepLimits(cards, width, slots)
+
+    def test_negative_vector_mods_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="vector_mods"):
+            StepBuffers.allocate(_LIMITS, 1, pinned=False, vector_mods=-1)
 
     def test_examples_to_peek(self) -> None:
         assert StepLimits.padded(1024, 32).examples_to_peek(40) == 25
