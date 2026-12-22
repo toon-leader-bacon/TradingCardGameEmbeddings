@@ -33,7 +33,7 @@ model:
     kind: none
 feature_cache:
   ram:
-    capacity_mib: 4096
+    capacity_mib: 256
   disk:
     path: data/feature_cache/step_path_profile.sqlite
     capacity_mib: 8192
@@ -287,8 +287,8 @@ phases:
   encoder_trainable: true
   encoder_lr: 0.0003
   head_lr: 0.003
-  steps_per_round: 3000
-  max_rounds: 12
+  steps_per_round: 60000
+  max_rounds: 1
   lr_schedule:
     warmup_steps: 500
     decay: cosine

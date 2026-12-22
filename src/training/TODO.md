@@ -208,16 +208,34 @@ Folded from `plans/archive/resident_training.md` and
   If it recurs, suspect the cross-stream event wait in `SideStepCopies`
   under contention on this ROCm build before the test, since the
   trainer depends on the same wait.
-- [ ] **Make the planner thread cheap enough for a 0.5 ms switch
-  interval.** The target is a planner that keeps up, and costs the
-  training thread nothing, at `PLANNER_SWITCH_INTERVAL_S` = 0.5 ms. The
-  default is 5 ms for now: at 0.5 ms the training thread's host time
-  per step was 0.34 ms higher and wall 8% longer, and even at 1-20 ms
-  the threaded runway leaves about 1.9 ms more host time a step than
-  the inline one, with the planner late on 3-5% of takes
-  (`experiments/2026-12-22_planner_contention`). Find ways to improve
-  the planner thread's performance (less GIL-held Python per plan,
-  planning inside a ~6 ms step), then lower the interval again.
+- [ ] **Plan in a separate process: a `ProcessRunway`.** A second
+  implementation of the `Runway` protocol (beside `ThreadedRunway` and
+  `InlineRunway`) whose planner runs in its own process and fills bays
+  in shared pinned memory, so it shares no GIL with the training thread.
+  Measured without building it: a planner-only process beside an inline
+  training run cost the training thread 0.64 ms of host time per step,
+  against 1.87 ms for the planner thread, so about two thirds of the gap
+  goes away (`experiments/2026-12-22_planner_contention`, step 4). That
+  twin planned 1.6x as often as needed and held its own CUDA context, so
+  a real one should do at least as well. Design points for an architect
+  session:
+  - no CUDA context in the planner process: it plans into host memory,
+    and the training process makes the copy and owns the events;
+  - drafter views (`send_views`) and the bay states cross the process
+    boundary;
+  - start-up and shutdown, and the extra RAM a second interpreter takes.
+  Not on the critical path: the threaded runway works; this is
+  throughput.
+- [ ] **Make planning cheaper per row.** Planning costs ~2.65 ms per
+  plan plus ~2.6 us per row (B 512 / 1,024 / 2,048: 3.96 / 5.29 / 7.91
+  ms), and at B 1,024 the planner is late on 3-5% of takes. Batching
+  several plans at once only shares the first part (~3.2 ms a plan for
+  5 at a time), so the per-row path needs work: fewer and larger numpy
+  calls, vectorized or device-side mods. While the planner is a thread,
+  the switch interval stays at 5 ms (at 0.5 ms the training thread's
+  host time per step was 0.34 ms higher and wall 8% longer;
+  `experiments/2026-12-22_planner_contention`). A `ProcessRunway`
+  (above) makes the interval moot.
 - [ ] **One step for several dojos.** Today a bay serves one dojo per
   step, a deliberate first prototype; the goal is one bay shared by all
   the dojos in a step (`plans/batch_routing_vision.md`). The task

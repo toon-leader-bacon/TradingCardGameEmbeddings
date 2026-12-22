@@ -1,6 +1,6 @@
 # Planner contention: does the switch interval slow the training thread?
 
-**Status:** awaiting review (steps 2-3 in)
+**Status:** awaiting review (steps 2-4 in)
 **Dates:** 2026-12-22 -
 **Parent:** `experiments/2026-12-21_step_path_profile` Â· **Branch:** `chunk_refactor`
 
@@ -420,6 +420,29 @@ low-memory stops). A retry would shrink the planner process
 (`feature_cache.ram.capacity_mib` small: it embeds nothing) and watch
 free RAM.
 
+### 2026-12-22 17:57-18:01 · Step 4 retried with a lighter planner process; ran clean
+The human OK'd a retry (they suspect a periodic Windows service, not
+the runs, for the earlier memory use). The partial directories were
+renamed `twin_planner_stopped1/` and `twin_inline_stopped1/`. Before
+that, they showed the planner-only process finishing a 3,000-step round
+in ~14 s and then running a GPU validation pass and a checkpoint, a
+GPU load the design did not intend. Two deviations, both made before
+the retry:
+- `configs/twin_planner_input.yaml`: one round of 60,000 steps (was 12
+  rounds of 3,000), so there are no validation or checkpoint stops
+  while `twin_inline` runs; `feature_cache.ram.capacity_mib` 256 (was
+  4,096).
+- `run_twin.sh`: a watchdog logs free RAM every 3 s (`ram.csv`) and
+  stops both processes below 3 GB.
+
+Run: `twin_planner` started 17:57:34, was planning by 17:57:57, when
+`twin_inline` started. `twin_inline` ended 17:59:30 (exit 0) with the
+planner still planning, and `twin_planner` ended 18:01:45 (exit 0). Free
+RAM never dropped below 12.4 GB, so the watchdog never fired. The planner
+made 60,000 plans in ~228 s, at 3.7 ms mean (`twin_planner/profile/
+plans.csv`): ~1.6x the rate the real planner needs at one plan per
+~6 ms step. Driver log: `twin_driver.log`.
+
 ## Results
 
 All medians over steps 500-5,999 less the probe windows (4,400 steps per
@@ -523,6 +546,34 @@ ms); the morning `inline` was 4.28 ms, so no drift over the day.
 - The sampler's own cost: inline_gil 4.33 ms host against the controls'
   4.22-4.29; si5_gil 6.15 against si5's 6.19. Within noise.
 
+**Step 4: the process twin** (`results/dummies.csv`, `results/arms.csv`;
+steps 500+ less probe windows, 4,400 steps; one run). Controls are the
+mean of inline_ctl and inline_ctl2.
+
+| measure | controls | twin_inline | change |
+|---|---|---|---|
+| **host ms per step** | 4.25 | 4.89 | **+0.64 = 0.34 G** |
+| of which bwd_opt (host) | 2.29 | 2.72 | +0.42 |
+| of which fwd_loss (host) | 1.28 | 1.39 | +0.11 |
+| of which assemble | 0.28 | 0.36 | +0.08 |
+| inline planning (wait) | 3.62 | 4.03 | +0.41 |
+| GPU ms per step | 7.59 | 8.73 | +1.14 |
+| wall ms | 7.58 | 8.73 | +1.14 |
+
+- **A planner in another process costs the training thread 0.64 ms of
+  host time per step, against 1.87 ms (G) as a thread**: it removes
+  about two thirds of the gap. 0.64 ms lies between the two pre-
+  registered lines (0.47 and 1.40 ms).
+- Most of what is left is in backward and optimizer host time (+0.42 ms),
+  where the training thread launches the most kernels.
+- The GPU time per step rose 1.14 ms too, although the planner process
+  launches no GPU work while planning (`take` copies nothing). It holds
+  its own CUDA context and a 2.7 GiB resident set on the same GPU. Not
+  explained here.
+- The twin is harsher than a real process planner would be in two ways:
+  it plans ~1.6x as often, and its main thread spins on
+  take/release, so the process keeps two cores busy, not one.
+
 ## Conclusions
 
 Draft verdicts, awaiting the human's review.
@@ -587,6 +638,18 @@ Draft verdicts, awaiting the human's review.
   If flicker costs ~G, the fix is fewer GIL round trips: a planner
   process (no shared GIL), fewer and larger numpy calls per plan, or a
   free-threaded Python build later.
+- **Step 4, by its pre-registered rules: between. A process recovers
+  part of the gap, about 66% (0.64 ms left of 1.87).** The figure is
+  likely an upper bound on what a real process planner would leave: the
+  twin plans 1.6x as often, keeps a second core busy, and holds a second
+  CUDA context and resident set. It does not separate the GIL hand-off
+  account from the alternatives. It does show that most of the cost
+  comes from sharing the interpreter.
+- **Decision (the human's, per the step-back entry): record it as a
+  top-level TODO and move on.** `src/training/TODO.md` gets a
+  `ProcessRunway` behind the `Runway` protocol, with no CUDA context in
+  the planner process. No architect session now: performance is not on
+  the critical path.
 
 ## Open questions
 

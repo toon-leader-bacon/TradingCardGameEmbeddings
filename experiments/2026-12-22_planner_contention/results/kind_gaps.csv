@@ -169,3 +169,13 @@ si5_gil,odd_one_out,5.615,116,1.929
 si5_gil,self_pairs,6.503,221,2.101
 si5_gil,slice_match,6.688,145,2.201
 si5_gil,teacher,6.485,450,2.053
+twin_inline,card_in_contexts,5.267,124,0.741
+twin_inline,cross_slice,5.272,133,0.845
+twin_inline,decks,5.128,1317,0.748
+twin_inline,metric,4.304,1671,0.702
+twin_inline,misfits,5.202,91,0.817
+twin_inline,missing_card,5.384,132,0.786
+twin_inline,odd_one_out,4.472,116,0.786
+twin_inline,self_pairs,5.156,221,0.754
+twin_inline,slice_match,5.438,145,0.951
+twin_inline,teacher,5.295,450,0.863

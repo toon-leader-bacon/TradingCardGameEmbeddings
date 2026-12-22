@@ -1096,7 +1096,7 @@ time 8.5, and every step ends in lockstep with the GPU.
 Decisions: D1 build pinned task buffers (with the other two syncs
 removed in the same slice; built, 3c); D2 device pointer mods not now; D3 test
 the switch interval first (tested 2026-12-22: not the main cause; the
-default is now 5 ms, a 0.5 ms target in `src/training/TODO.md`), the
+default is now 5 ms, a planner process (`ProcessRunway`) and a cheaper per-row path are TODOs in `src/training/TODO.md`), the
 process planner if the GIL is confirmed; D4 graph capture re-measured after D1 and D3.
 
 Order: (1) remove the syncs (built, 3c); (2) the contention; (3) re-profile with
