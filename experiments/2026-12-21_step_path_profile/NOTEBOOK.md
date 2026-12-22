@@ -1,6 +1,6 @@
 # Step path profile: where a resident training step's time goes
 
-**Status:** running
+**Status:** awaiting review
 **Dates:** 2026-12-21 -
 **Parent:** none · **Branch:** chunk_refactor (code at 2fbead4)
 
@@ -259,10 +259,152 @@ to the wall gain on sync-free kinds. (4) D3's pair named (pinned vs
 pinned inline). (5) run_arms.sh recorded `date`'s exit status: fixed.
 (7) pilot outputs named. (8) the B 2,048 memory risk noted.
 
+- 2026-12-22 00:09-00:22 · main queue, 8 runs, every exit 0
+  (`data/runs/2026-12-21_step_path_profile/queue.log`; per arm
+  `<arm>/{run,profile,console.log}`), commit 964a951 (harness) on
+  2fbead4 (code). Run inline, no bench notes (~13 min in all).
+
+### 2026-12-22 00:25 · First read of the results
+What: `analysis/summarize.py` -> `results/`; window timing added to it
+(the trainer prints s/step to 1 ms only, too coarse for P6).
+Seen: below. Validation losses are identical in every arm at round 0
+(run.log), so neither the hooks nor runway depth nor pinning changes
+what is trained (determinism holds). `time.thread_time` sums are
+unusable (`train_cpu_frac` 0.5-4%: Windows does not charge these
+threads' time at this granularity); dropped from the reading.
+
 ## Results
 
-(after the main runs)
+All medians over steps 500-5,999 less the probe windows (4,400 steps
+per arm), ms per step; one run per arm, base twice. Sources:
+`results/arms.csv` (whole arm), `results/kinds.csv` and
+`results/probes.csv` (per dojo kind), `results/windows.csv` (trainer log
+windows). Noise: base vs base_rep differ by 0.08 ms in wall (8.825 vs
+8.745) and 0.10 ms in host time; per kind by <= 0.16 ms.
+
+**Where the time goes (base_b1024, whole arm).** Wall 8.83; training
+thread host 8.51 = copy enqueue 0.62 + assembly 0.63 + task copy 2.50 +
+forward and loss 2.07 + backward and optimizer 2.63 (+ the rest). The
+GPU is never behind the host (`gpu_behind_frac` 0.000): every step ends
+in lockstep. Every probe step's host time grows by about the sleep
+(28.3 ms growth for a 30.0 ms sleep): every kind syncs every step.
+
+**Syncs by kind (probes.csv).** Pinned, five kinds stop syncing
+(host growth -0.6 to 0.0 ms): decks, teacher, self_pairs, misfits,
+odd_one_out (the single-card and odd-one-out styles). Still syncing
+(growth ~29 ms): metric (mask indexing, pilot 2), and the four
+pooled-units kinds cross_slice, slice_match, missing_card,
+card_in_contexts (in `device_task`, pilot 2).
+
+**D1, pinned task copies** (sync-free kinds, pinned_b1024 vs base_b1024):
+
+| kind | base wall | pinned wall | change |
+|---|---|---|---|
+| decks | 8.788 | 6.952 | -20.9% |
+| teacher | 8.900 | 7.028 | -21.0% |
+| self_pairs | 8.917 | 6.985 | -21.7% |
+| misfits | 8.734 | 6.819 | -21.9% |
+| odd_one_out | 8.160 | 6.276 | -23.1% |
+
+Whole arm: 8.825 -> 8.306 (-5.9%), diluted by the 55% of steps that
+still sync. Task copy 2.50 -> 0.32 ms (the per-call pin included).
+
+**D2, planning time.** Uncontended (inline_b1024 wait): 3.64 ms median
+(pinned_inline 3.69). On the planner thread: 5.32 ms median, p90 6.56
+(base); B 512 3.96, B 2,048 7.91 (p90 10.29). The plan's target
+(under ~1 ms) is missed by ~3.6x. The runway kept up at B <= 1,024:
+starved 2 of 6,000 takes (base), 48 (pinned 1,024: 0.8%), 52 (B 512),
+but 287 of 6,000 at B 2,048 (4.8%), where planning nears the step time.
+
+**D3, the planner thread's cost to the training thread** (sync-free
+kinds, host time per step, pinned_b1024 vs pinned_inline_b1024):
+
+| kind | threaded | inline | change |
+|---|---|---|---|
+| decks | 6.588 | 4.353 | +51% |
+| teacher | 6.663 | 4.401 | +51% |
+| self_pairs | 6.594 | 4.370 | +51% |
+| misfits | 6.437 | 4.395 | +46% |
+| odd_one_out | 5.938 | 3.663 | +62% |
+
+Every part slows, not one: copy enqueue 0.13 -> 0.71, assembly 0.28 ->
+0.62, forward and loss 1.40 -> 2.48 (whole arm, pinned pair; base pair
+alike). Inline still loses on wall (decks 7.256 vs 6.952) because it
+pays the 3.7 ms planning in series.
+
+**D4, host vs GPU** (sync-free kinds, pinned arms; clean GPU time from
+90 decks probes per arm, every probe of these kinds clean):
+
+| B | decks host (threaded) | decks host (inline, B 1,024 only) | clean GPU | host / GPU |
+|---|---|---|---|---|
+| 512 | 6.526 | | 2.888 | 2.26 |
+| 1,024 | 6.588 | 4.353 | 4.854 (inline arm 4.971) | 1.36 (inline 0.88) |
+| 2,048 | 6.568 | | 9.604 | 0.68 |
+
+The host time does not depend on B (6.5-6.6 ms at every B): it is a
+fixed number of launches and array operations, as the plan requires.
+
+**Instrumentation overhead (P6).** Bare 8.478 ms per step (log
+windows); base 10.302 with probes, ~8.89 without (the probes add
+~28.3 ms every 20 steps, ~1.42 ms per step): the hooks cost ~0.41 ms
+per step, ~4.8%.
+
+**Against the predictions.**
+- P1: supported and larger: -21 to -23% on sync-free kinds (predicted
+  5-15%); -5.9% on the whole arm.
+- P2: planning 3.6 ms, just above the predicted 1-3 ms; the runway
+  keeps up at B <= 1,024 as predicted.
+- P3: supported and larger: +46 to +62% (predicted 10-30%).
+- P4: supported: host-bound at 512 and 1,024, GPU-bound at 2,048.
+- P5: holds at B <= 1,024 (<= 0.9%); refuted at B 2,048 (4.8%).
+- P6: just met (~4.8% against a 5% bar).
 
 ## Conclusions
 
+Draft verdicts for review (not concluded; one seed, one run per arm,
+base twice, noise <= 0.16 ms):
+
+- **D1 pinned task buffers: build.** The task copy is a full host sync
+  every step on this stack; removing it cuts the wall by ~21% on the
+  kinds left sync-free (bar: 5% and beyond noise). Fix the claim in
+  `src/utils/device_copy.py:to_device` and 3b's README ("no host sync")
+  at the same time. Pinned buffers alone are not enough: the metric
+  mask indexing (`metric_reductions.py:156`, and its backward) and the
+  pooled-units styles' task copy also sync, and together they are 55%
+  of this diet's steps.
+- **D2 device pointer mods: not now.** Uncontended planning (3.6 ms)
+  is under the step time at B <= 1,024 and the runway keeps up (<= 0.9%
+  starved). But it is 3.6x the plan's 1 ms target, and at B 2,048 it
+  nears the step (4.8% starved). Reducing planner cost becomes needed
+  once the step gets faster (the fixes above aim at ~5 ms).
+- **D3 the planner's GIL contention: real, and the largest lever
+  left.** The planner thread makes the training thread ~50% slower
+  (~2.2 ms a step). The plan's escape (a process planner behind the
+  same Runway interface) is supported; a cheaper first test is the
+  switch interval the runway lowers (`PLANNER_SWITCH_INTERVAL_S`),
+  which this experiment did not vary.
+- **D4 graph capture: worth a spike later, not first.** At B 1,024 the
+  sync-free step is host-bound threaded (1.36x) but balanced inline
+  (0.88x): with the contention gone, graphs would save little at
+  1,024; they would pay at B 512 (2.26x). Re-measure after D1 and D3.
+- **Order:** remove the syncs (D1 + metric indexing + pooled-units
+  copy), then the contention (D3), then re-profile with this harness
+  and decide D2/D4. Estimated sync-free, uncontended step at B 1,024:
+  ~max(host 4.4, GPU 4.9) ~ 5 ms, vs 8.8 ms today.
+
+Promoted to: (pending review).
+
 ## Open questions
+
+- Why does the planner thread slow every part of the training thread
+  by the same ~1.5-2x? The GIL with the lowered switch interval is the
+  likely cause; vary `PLANNER_SWITCH_INTERVAL_S` (and the default) to
+  separate it from CPU cache or core contention.
+- The pooled-units styles' sync is not flagged by sync debug mode:
+  find the call (a `torch.as_tensor(..., device=)` or another pageable
+  copy) before building D1.
+- Planning cost by mod: self_pairs and misfits (with the `dimmed` mod)
+  and metric planned slowest in pilot 1 (6.3-7.0 ms vs ~4.4); a
+  per-stage split of the planner would show where its 3.6 ms goes.
+- The 1-in-20 probes cost 1.4 ms per step; later profiles can probe
+  less once the kinds' sync status is known.

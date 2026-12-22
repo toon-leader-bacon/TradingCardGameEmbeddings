@@ -7,6 +7,7 @@ and <arm>/run/run.log for every arm present; writes:
     results/probes.csv    one row per arm x dojo kind: probe steps (clean
                           GPU time; sync detector: host growth vs sleep)
     results/log_rates.csv the trainer's own s/step and starved counts
+    results/windows.csv   per arm: median ms/step of 500-step log windows
 
 Usage (from the project root): python experiments/2026-12-21_step_path_profile/analysis/summarize.py
 """
@@ -27,7 +28,7 @@ ARMS = [
 SKIP_STEPS = 500  # the lr warm-up and the allocator's first steps
 AFTER_PROBE = 4  # the probe step and the three after it
 _LOG_LINE = re.compile(
-    r"\[resident\] (\d+) steps, ([\d.]+) s/step; planner starved (\d+) of (\d+), ([\d.]+) plans ready"
+    r"^(\S+?T\S+?)\s.*\[resident\] (\d+) steps, ([\d.]+) s/step; planner starved (\d+) of (\d+), ([\d.]+) plans ready"
 )
 
 
@@ -85,13 +86,19 @@ def _log_rates(arm: str) -> list[dict]:
     if not log.exists():
         return []
     rows = []
+    previous = None
     for line in log.read_text(encoding="utf-8").splitlines():
         match = _LOG_LINE.search(line)
         if match:
-            steps, rate, starved, taken, ready = match.groups()
+            stamp, steps, rate, starved, taken, ready = match.groups()
+            at = pd.Timestamp(stamp)
+            # Seconds since the previous window line (NaN for the first and
+            # for a window after a round boundary's validation)
+            seconds = (at - previous).total_seconds() if previous is not None else float("nan")
             rows.append({"arm": arm, "window_steps": int(steps), "s_per_step": float(rate),
-                         "starved": int(starved), "taken": int(taken),
-                         "plans_ready": float(ready)})
+                         "window_seconds": seconds, "starved": int(starved),
+                         "taken": int(taken), "plans_ready": float(ready)})
+            previous = at
     return rows
 
 
@@ -129,7 +136,16 @@ def main() -> None:
     if kinds:
         pd.concat(kinds).round(3).to_csv(RESULTS / "kinds.csv", index=False)
         pd.concat(probes).round(3).to_csv(RESULTS / "probes.csv", index=False)
-    pd.DataFrame(rates).to_csv(RESULTS / "log_rates.csv", index=False)
+    rates_frame = pd.DataFrame(rates)
+    rates_frame.to_csv(RESULTS / "log_rates.csv", index=False)
+    # Per arm: median ms per step of full 500-step windows inside a round
+    # (the probes' sleeps included for hooked arms: 1 in 20 steps)
+    full = rates_frame[rates_frame.window_steps == 500].copy()
+    full["ms_per_step"] = full.window_seconds / full.window_steps * 1e3
+    windows = full.groupby("arm").agg(
+        windows=("ms_per_step", "count"), window_ms_per_step=("ms_per_step", "median"),
+        starved=("starved", "sum"), taken=("taken", "sum"))
+    windows.round(3).to_csv(RESULTS / "windows.csv")
 
 
 if __name__ == "__main__":

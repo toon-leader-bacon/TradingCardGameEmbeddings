@@ -60,6 +60,7 @@ session, without `lab_technician`.
 | [2026-11-27_transfer_levers](2026-11-27_transfer_levers/NOTEBOOK.md) | 11-27 - | Problem + hypotheses: heads lose to the frozen mean on unseen games; is it lost information (an anchor to frozen X fixes it) or game-specific skill (more training games fix it)? Plus frozen/head blends | awaiting review | - | transfer_metrics |
 | [2026-11-27_card_granularity](2026-11-27_card_granularity/NOTEBOOK.md) | 11-27 - 11-28 | Spike (understanding): how dense are card fields, do same-meaning keys align across games, and do field / sentence / token inputs beat the whole-card mean, linearly and in trained heads, and do heads that keep fields apart past the pool do better? Which field-set encoder shape (self-attention, query pooling, both)? | awaiting review | - | transfer_levers |
 | [2026-12-19_chunk_forest_shape](2026-12-19_chunk_forest_shape/NOTEBOOK.md) | 12-19 | Problem: size the chunk forest (X rows, `W_max`, `P_max`, depth cap) from every card's JSON tree | concluded | met: W_max 32 (depth 1) / 64 (all leaves), P_max 16,384 / 32,768 at B 1,024, X 0.52 GiB, no depth cap; 13 of 18 games flat below depth 1 (forest adds 15.5% rows) | - |
+| [2026-12-21_step_path_profile](2026-12-21_step_path_profile/NOTEBOOK.md) | 12-21 - | Problem: where a planned resident step's time goes; back the pinned-task, planner, GIL and graph-capture decisions (D1-D4) with numbers | awaiting review | - | - |
 
 ### Migrated experiments
 
