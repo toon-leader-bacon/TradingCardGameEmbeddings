@@ -2,7 +2,8 @@
 (experiment 2026-12-22_planner_contention, step 2).
 
 Starts analysis/dummy_load.DummyLoad (spin: GIL only; copy: memory
-bandwidth, GIL released; none: control), then runs the parent
+bandwidth, GIL released; sort: core time in cache, GIL released; trickle:
+copy at ~1.2 GB/s; none: control), then runs the parent
 experiment's harness (experiments/2026-12-21_step_path_profile/analysis/
 profile_run.py) with the remaining arguments, then prints the dummy's
 achieved duty cycle (console.log). Meant for the inline runway
@@ -38,7 +39,8 @@ def _module(name: str, path: Path) -> object:
 def main() -> int:
     """Start the dummy, run the harness, report the dummy's duty."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--dummy", choices=("none", "spin", "copy"), required=True)
+    kinds = ("none", "spin", "copy", "sort", "trickle")
+    parser.add_argument("--dummy", choices=kinds, required=True)
     parser.add_argument("--work-ms", type=float, default=4.4)
     parser.add_argument("--idle-ms", type=float, default=1.9)
     ours, rest = parser.parse_known_args()

@@ -1,6 +1,6 @@
 # Planner contention: does the switch interval slow the training thread?
 
-**Status:** awaiting review (step 2 in)
+**Status:** awaiting review (steps 2-3 in)
 **Dates:** 2026-12-22 -
 **Parent:** `experiments/2026-12-21_step_path_profile` · **Branch:** `chunk_refactor`
 
@@ -152,8 +152,10 @@ the first run's log).
    `bash experiments/2026-12-22_planner_contention/analysis/run_arms.sh`
 3. Step 2: `bash experiments/2026-12-22_planner_contention/analysis/run_dummies.sh`
    (the dummy loads' pilot: `python .../analysis/dummy_load.py`).
-4. `python experiments/2026-12-22_planner_contention/analysis/summarize.py`
-5. Each run's recorded `run_config.yaml` is copied to `configs/<arm>.yaml`.
+4. Step 3: `bash experiments/2026-12-22_planner_contention/analysis/run_probes.sh`
+   (the GIL sampler's calibration: `python .../analysis/gil_probe.py`).
+5. `python experiments/2026-12-22_planner_contention/analysis/summarize.py`
+6. Each run's recorded `run_config.yaml` is copied to `configs/<arm>.yaml`.
    The interval is not a config key (a patched constant): the threaded
    arms' configs are identical, and each arm's interval is in its
    `run.log` ("switch interval ... s") and `console.log`.
@@ -272,6 +274,103 @@ pilot: the training thread releases the GIL far more often than a
 pure-Python loop does. The summarizer's sync-free kind set now comes
 from step-1 arms only, so step 1's tables are unchanged by step 2.
 
+### 2026-12-22 · Step 3 design: the planner's GIL share and memory traffic
+The human asked for the probe step 2 named ("build and test that probe
+now"). Same aim. Two measurements and two interpretation arms:
+- **GIL sampler** (`analysis/gil_probe.py`): a third thread sleeps a
+  random 1-3 ms in 0.5 ms timer steps and records how late it got the
+  GIL back. Held share = 1 - on-time share under load / on-time share
+  alone (on time: <= 0.05 ms late). Calibrated against a main thread
+  with irregular holds of known share (pure Python; mean holds 0.1-3
+  ms; releases are numpy copies): reads 0.00 for 0 and 1.00 for 1, and
+  within +/-0.06 of 0.25, 0.5 and 0.75, a little high (+0.06 to +0.11)
+  for mean holds >= 2 ms. Two
+  passes agree within 0.04. Two earlier versions failed calibration
+  and were replaced: fixed periods phase-locked to the load (2 ms holds
+  read 0.98), and fractional periods put 93% of alone wakes late
+  (timer rounding).
+- **Per-plan memory** (`--mem`): tracemalloc's peak traced bytes per
+  plan over the plan's start (numpy arrays included), plus the bytes of
+  the bay's buffers (written each plan) and of the plan's draft arrays.
+- **Planner-only** (`--planner-only`): `TrainingStep.take` takes the plan
+  and hands the bay straight back, so the planner thread plans flat out
+  and the training thread waits with the GIL released. The sampler then
+  measures the planner's own share.
+- Two dummy arms (step 2's wrapper, inline runway, same duty): `sort`,
+  in-place sorts of a 256 KB array (GIL released, data in the core's L2:
+  core time without DRAM traffic), and `trickle`, one 8 MB copy per
+  cycle (~1.2 GB/s average, a tenth of `copy`). Pilot: the main thread
+  keeps 0.99-1.00 of its alone throughput beside both.
+
+Arms (`analysis/run_probes.sh`): `po_gil` (planner-only, sampler),
+`po_mem` (planner-only, tracemalloc), `inline_gil` and `si5_gil` (the
+inline and threaded runways at today's 5 ms default with the sampler,
+which also checks the sampler's own cost on host_ms against
+`inline_ctl` and `si5`), `dummy_sort`, `dummy_trickle`. Cost ~12 min.
+
+Derived: the planner's GIL time per plan t_p = held(po_gil) x po_gil's
+wall per plan. Bytes per plan = peak + bay + draft (a floor for its
+traffic: each byte written once, read once or more); the planner's rate
+= bytes per plan x plans per second at the threaded rate (~1 / 6.3 ms).
+
+**Predictions (written before any run).** G = 1.87 ms; noise 0.18 ms.
+- GIL: t_p >= 0.75 G (1.4 ms). -> the planner holds the GIL long enough
+  to explain the gap: work on the planner's Python (or a process).
+- Not the GIL: t_p <= 0.25 G (0.47 ms). -> serialization is a minor
+  part; the cost is elsewhere.
+- Core sharing: gap(sort) >= 0.75 G. -> any busy second thread costs
+  this much, with or without DRAM traffic: the "hardware" is the core
+  (SMT siblings, clocks, scheduling), not bandwidth; try thread
+  affinity before any planner change.
+- Bandwidth: gap(sort) <= 0.25 G and the planner's byte rate is at or
+  above trickle's while gap(trickle) >= 0.5 G. -> DRAM traffic at the
+  planner's rate costs the training thread; cut the planner's bytes.
+- Not bandwidth: the planner's byte rate is well below trickle's and
+  gap(trickle) <= noise.
+- Several can hold at once (each is judged on its own).
+
+**Confounds:**
+- The sampler misses holds shorter than ~0.05 ms and reads long holds a
+  little high.
+- Planner-only planning runs alone, faster than beside training, so its
+  t_p is a floor for the threaded case.
+- tracemalloc slows planning and counts only what passes through the
+  traced allocators (numpy and Python, not torch's pinned bay; the bay
+  is counted from its buffers).
+- The peak is a footprint, not a traffic count: a plan that reuses a
+  buffer many times moves more bytes than its peak.
+- One run per arm.
+
+### 2026-12-22 15:36-15:49 · Step 3 queue: two wrapper bugs, one re-cut
+What: `analysis/run_probes.sh`, three passes, then `summarize.py`. Run
+inline, no bench notes.
+- Pass 1 (15:36-15:40): `po_gil`, `po_mem` and `si5_gil` completed
+  (6,000 steps each). `inline_gil` crashed at argument parsing: the
+  script put its `--set run.planner_runway=0` before the config path, so
+  the harness read the override as the config (FileNotFoundError, no
+  step taken). `dummy_sort` and `dummy_trickle` exited at once:
+  `dummy_run.py`'s `--dummy` choices did not list the new kinds. Both
+  fixed in the scripts (overrides after the config; the two kinds
+  added).
+- Pass 2 (15:40-15:45): `inline_gil`, `dummy_sort`, `dummy_trickle`
+  completed. But the GIL sampler had run for the whole process,
+  including ~25 s of setup where the main thread loads data with the
+  GIL held, so its share was not the steady steps'. The sampler now
+  timestamps each wake, and the wrapper records each
+  `TrainingStep.take`'s start (`probe/takes.csv`). The summarizer keeps
+  only wakes from take 500 to the last take. The three sampler arms
+  were renamed `*_wholerun` (kept, superseded: whole-run held shares
+  0.115 po, 0.060 inline, 0.217 si5).
+- Pass 3 (15:45-15:49): `po_gil`, `inline_gil`, `si5_gil` re-run with
+  timestamps; all 6,000 steps, exit 0.
+- Deviation: `trickle` was meant to average ~1.2 GB/s, but its idle is
+  the shared 1.9 ms (asked) rather than the rest of a 6.3 ms step. It
+  ran 8 MB per 3.0 ms cycle, so ~2.8 GB/s on average: a third of
+  `copy`, not a tenth. Kept as run; the rate is the measured one.
+- Recorded configs: `configs/{po_gil,po_mem,inline_gil,si5_gil,
+  dummy_sort,dummy_trickle}.yaml` (the probes are wrapper flags, in
+  each `console.log`).
+
 ## Results
 
 All medians over steps 500-5,999 less the probe windows (4,400 steps per
@@ -341,6 +440,40 @@ ms); the morning `inline` was 4.28 ms, so no drift over the day.
   line. Its wall rises 2.7 ms, more than its host time, because inline
   planning (the wait) slows too.
 
+**Step 3: the planner's GIL share, bytes, and two more dummies**
+(`results/gil_mem.csv`, `results/plan_mem_kinds.csv`,
+`results/dummies.csv`; steps 500+; one run per arm).
+
+| measure | value | against |
+|---|---|---|
+| planner-only: GIL held share of wall (10,652 wakes) | 0.089 | |
+| planner-only: wall per plan | 3.69 ms | |
+| **t_p, the planner's GIL time per plan** | **0.33 ms = 0.18 G** | GIL rule: >= 1.4 ms; not-GIL rule: <= 0.47 ms |
+| inline runway: GIL held per step (training + planning) | 0.119 x 7.70 = 0.92 ms | |
+| threaded runway: GIL held per step (training + planner) | 0.224 x 6.30 = 1.41 ms | |
+| bytes per plan: peak traced + bay + draft (medians) | 0.97 + 0.35 + 0.01 = 1.33 MB | |
+| **the planner's byte floor at one plan per 6.3 ms** | **0.21 GB/s** | trickle 2.8 GB/s (13x) |
+| dummy_sort gap (GIL-free, in-cache, duty 0.69) | 0.07 ms = 0.04 G | core-sharing rule: >= 1.4 ms |
+| dummy_trickle gap (~2.8 GB/s) | 0.15 ms = 0.08 G | noise 0.18 ms |
+
+- **The planner holds the GIL for about 9% of its planning time**, 0.33
+  ms of each 3.7 ms plan. The rest of its time the GIL is free, so its
+  numpy work mostly releases it, or its holds are shorter than the
+  sampler's 0.05 ms resolution.
+- **The training thread holds the GIL little too.** The inline runway's
+  0.92 ms per step covers training and planning together, against 4.3
+  ms of host time and 3.6 ms of planning. Torch's Python bindings
+  release the GIL inside each op.
+- **The planner's bytes are small and fit in cache.** The peak is 0.75-
+  0.98 MB by kind (`plan_mem_kinds.csv`); the bay is 0.35 MB at every
+  kind; drafts are 0.01-0.03 MB. That is ~0.2 GB/s at the threaded rate,
+  even if each byte were moved several times.
+- **A GIL-free thread costs nothing at the planner's duty unless it
+  streams DRAM hard.** sort: 0.07 ms; trickle at 2.8 GB/s: 0.15 ms (both
+  within noise); copy at ~8.4 GB/s (step 2): 1.55 ms.
+- The sampler's own cost: inline_gil 4.33 ms host against the controls'
+  4.22-4.29; si5_gil 6.15 against si5's 6.19. Within noise.
+
 ## Conclusions
 
 Draft verdicts, awaiting the human's review.
@@ -379,13 +512,41 @@ Draft verdicts, awaiting the human's review.
   (bytes written and read per plan, from the bay and draft sizes, or a
   copier swept down to that rate). A complementary probe: the
   fraction of each plan the planner holds the GIL.
+- **Step 3, by its pre-registered rules: none of the three mechanisms.**
+  - Not the GIL's hold time: t_p = 0.33 ms = 0.18 G <= 0.25 G.
+  - Not core sharing: gap(sort) = 0.04 G.
+  - Not bandwidth: the planner's byte floor (0.21 GB/s) is 13x below
+    trickle's 2.8 GB/s, and gap(trickle) is within noise.
+  So step 2's "Hardware" verdict was the mechanism's size, not the
+  planner's: only a thread streaming ~8 GB/s pays it.
+- **What is left (not pre-registered; for the human).** The gap is not
+  the planner holding the GIL long, and not hardware. It fits the cost
+  of passing the GIL back and forth. Both threads release and retake
+  the GIL thousands of times a step: every torch op on the training
+  side, and the planner's numpy calls. Each retake that finds the
+  other thread holding it waits for the next release, and each hand-off
+  costs a thread wake on Windows. This is the "convoy effect" of
+  frequent releasers beside a busy thread (Beazley, "Understanding the
+  Python GIL", PyCon 2010). It would also explain why the interval
+  barely matters above 1 ms: the holds are short, so the interval
+  rarely fires. Two cheap ways to separate it from the remaining
+  alternatives (CUDA driver locks from the planner's event queries, the
+  allocator):
+  - a "flicker" dummy: tiny Python work between GIL-releasing calls, at
+    the planner's duty, with no CUDA and few bytes;
+  - a dummy that only polls CUDA events at the planner's rate.
+  If flicker costs ~G, the fix is fewer GIL round trips: a planner
+  process (no shared GIL), fewer and larger numpy calls per plan, or a
+  free-threaded Python build later.
 
 ## Open questions
 
-- GIL serialization or hardware for the remaining ~1.9 ms: step 2 shows
-  that either *can* cost this much. Which one the planner actually
-  pays depends on its memory traffic and its GIL-held fraction, neither
-  measured yet.
+- The remaining ~1.9 ms: step 3 rules out long GIL holds, core sharing
+  and bandwidth. The leading candidate is the cost of GIL hand-offs
+  between two frequent releasers (not measured: the sampler cannot see
+  holds under 0.05 ms). The alternatives left are CUDA driver locks and
+  the allocator. The flicker and event-polling dummies would separate
+  them.
 - The planner now starves 3-5% at B 1,024 because steps got faster:
   whichever fixes the contention must also make planning fit inside a
   ~6 ms step (threaded p90 5.5-7.4 ms).
