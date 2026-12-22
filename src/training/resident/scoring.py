@@ -131,7 +131,8 @@ class PlannedScoring:
             PlanningParts.drafters.
 
         Example:
-            >>> PlannedScoring(parts, dojos, PlannedRunner(model, parts.assembler), plan.seed)
+            >>> runner = PlannedRunner(model, parts.assembler, staging)
+            >>> PlannedScoring(parts, dojos, runner, plan.seed)
         """
         self._dojos = dojos
         self._drafters: Mapping[str, StepDrafter[Any, Any]] = parts.drafters(

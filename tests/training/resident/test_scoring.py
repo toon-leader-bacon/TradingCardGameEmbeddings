@@ -16,6 +16,7 @@ from src.training.resident.scoring import (
     scoring_draws,
     sum_of,
 )
+from src.utils.task_staging import DirectTaskCopier
 from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.resident_fakes import (
     FakeDojo,
@@ -76,7 +77,8 @@ class TestSplitScorer:
         dojo = FakeDojo("d", model.output_dim, scoring_examples=scoring_examples)
         dojos = typed({"d": dojo})
         parts = planning_of(tmp_path, tables, dojos, budget)
-        planned = PlannedScoring(parts, dojos, PlannedRunner(model, parts.assembler), 0)
+        runner = PlannedRunner(model, parts.assembler, DirectTaskCopier(tables.device))
+        planned = PlannedScoring(parts, dojos, runner, 0)
         return SplitScorer(floor, planned), planned, dojo
 
     def test_the_loss_is_example_weighted_over_steps(self, tmp_path: Path) -> None:

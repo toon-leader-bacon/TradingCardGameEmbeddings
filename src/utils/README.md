@@ -25,6 +25,24 @@ right; `tests/utils/test_layering.py`). They import `data_refinement`,
   under the final name (a failed write keeps the old directory). The
   staging directory is the name plus `STAGING_SUFFIX` (`.tmp`). Used by
   the checkpointers and the resident dojos' `TableStore`.
+- [task_staging.py](task_staging.py): how a step's task arrays reach
+  the device with no host sync. `TaskCopier.on_device(array)` (bool,
+  int32, int64, float32; `TASK_DTYPES`) and `TaskStaging.step()`, a
+  context manager handing out one step's copier. `DirectTaskCopier(
+  device)`: a fresh contiguous copy, then a non-blocking `.to` (CPU runs
+  and tests). `PinnedTaskStager(device, slot_bytes, slots)` (CUDA only,
+  `slots >= 2`): a ring of pinned host slots, each with a device twin;
+  a step waits only for its slot's last copy (an event), packs each
+  array at a `SLOT_ALIGNMENT` (64) byte offset, copies it non-blocking
+  and returns a typed view of the device twin; a step that overflows its
+  slot or a copier used after its step is refused. A staged tensor is
+  valid for kernels queued before its slot is written again (the
+  `slots`-th later step). `task_slot_bytes(max_cards)` (128 bytes per card) and
+  `task_staging_for(device, max_cards, slots)` (pinned on CUDA, direct
+  otherwise). On this ROCm build a copy from pageable or non-contiguous
+  memory waits for the GPU (measured, `experiments/
+  2026-12-21_step_path_profile`); this module is why the step path has
+  none.
 - [chunk_inputs/](chunk_inputs/README.md): the chunked model's inputs (a
   run's X per game on the device, the key tree, key statistics
   fitting). Shared by the resident dojos and the trainer, so it sits

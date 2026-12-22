@@ -152,8 +152,11 @@ class CardReduction(ExampleReduction):
         self.example_size = dim
 
     def forward(self, embeddings: Tensor, task: MetricTask) -> Tensor:
-        """See Reduction: the real rows, [E, D]."""
-        return embeddings[task.units >= 0]
+        """See Reduction: the real rows, [E, D]: the first E rows (a card
+        example's unit is its row, units are numbered in row order and
+        padding rows, -1, come only past the kept cards), so a slice of
+        host-known size: no device read, forward or backward."""
+        return embeddings[: task.example_count]
 
 
 class PooledReduction(ExampleReduction):

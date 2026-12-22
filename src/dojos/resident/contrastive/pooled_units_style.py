@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
 import numpy as np
-import torch
 from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
@@ -28,7 +27,7 @@ from src.dojos.resident.contrastive.positive_source import HostBlock
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.device_copy import to_device
+from src.utils.task_staging import TaskCopier
 
 
 class UnitTask(NamedTuple):
@@ -137,16 +136,20 @@ class PooledUnitsStyle:
         )
 
     def device_task(
-        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
+        self,
+        order: ContrastivePassPart,
+        max_cards: int,
+        targets: Tensor | None,
+        copier: TaskCopier,
     ) -> UnitTask:
         """See ContrastiveStyle: the layout's units over the kept rows
         (padding rows are in no unit; targets unused).
 
         Example:
-            >>> style.device_task(draft.order, 1024, None).members.shape
+            >>> style.device_task(draft.order, 1024, None, copier).members.shape
             torch.Size([256, 8])
         """
-        arranged = to_device(torch.from_numpy(order.rows), self._chunks.device)
+        arranged = copier.on_device(order.rows)
         return self._layout.units_of(arranged)
 
     def task_loss(

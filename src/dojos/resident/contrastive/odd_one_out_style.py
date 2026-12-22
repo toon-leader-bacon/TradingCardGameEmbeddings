@@ -40,7 +40,7 @@ from src.dojos.resident.contrastive.positive_source import (
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.device_copy import to_device
+from src.utils.task_staging import TaskCopier
 
 # Intruder candidates tried per block row
 INTRUDER_CANDIDATES = 4
@@ -96,24 +96,25 @@ class OddOneOutStyle:
         return OddOneOutHostLayout(self._membership.host_membership(), per_group)
 
     def device_task(
-        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
+        self,
+        order: ContrastivePassPart,
+        max_cards: int,
+        targets: Tensor | None,
+        copier: TaskCopier,
     ) -> OddOneOutTask:
         """See ContrastiveStyle: the intruders' places and validity (the
         groups fill the bay's first n (k + 1) rows; targets unused).
         Raises ValueError for an order without intruders.
 
         Example:
-            >>> style.device_task(draft.order, 1024, None).width
+            >>> style.device_task(draft.order, 1024, None, copier).width
             8
         """
         if order.intruders is None:
             raise ValueError("odd one out needs an order with intruders")
-        device = self._chunks.device
         return OddOneOutTask(
-            to_device(torch.from_numpy(order.intruders.places), device),
-            to_device(
-                torch.from_numpy(order.intruders.valid.astype(np.float32)), device
-            ),
+            copier.on_device(order.intruders.places),
+            copier.on_device(order.intruders.valid.astype(np.float32)),
             int(order.rows.shape[1]),
         )
 

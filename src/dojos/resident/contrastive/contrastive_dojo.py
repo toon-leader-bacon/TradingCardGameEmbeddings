@@ -36,6 +36,7 @@ from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
+from src.utils.task_staging import TaskCopier
 
 
 class ContrastiveDojo(Generic[TaskT]):
@@ -123,15 +124,15 @@ class ContrastiveDojo(Generic[TaskT]):
         """
         return DrafterView({split: self._source.resident_ids(split) for split in Split})
 
-    def device_task(self, draft: ContrastiveDraft) -> TaskT:
+    def device_task(self, draft: ContrastiveDraft, copier: TaskCopier) -> TaskT:
         """See PlannedDojo: the style's expansion, with the source's
         teacher vectors on draft's split.
 
         Example:
-            >>> dojo.device_task(draft)
+            >>> dojo.device_task(draft, copier)
         """
         targets = self._source.device_targets(draft.split)
-        return self._style.device_task(draft.order, draft.max_cards, targets)
+        return self._style.device_task(draft.order, draft.max_cards, targets, copier)
 
     def task_loss(self, embeddings: Tensor, task: TaskT) -> DojoLoss:
         """See PlannedDojo: the style's loss at the dojo's temperature.

@@ -66,6 +66,9 @@ from tests.dojos.resident.contrastive.contrastive_fakes import (
     build_context,
 )
 from tests.dojos.tensor_tables.metric_fakes import deck_uuid
+from src.utils.task_staging import DirectTaskCopier
+
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 
 MTG = GameId.MTG
 
@@ -73,9 +76,9 @@ MTG = GameId.MTG
 class MetricFixture:
     """A build context and a writer of MTG metric files over it."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, device: torch.device = torch.device("cpu")) -> None:
         self.root = root
-        self.context: DojoBuildContext = build_context(root)
+        self.context: DojoBuildContext = build_context(root, device)
         self.cards = self.context.card_snapshots[MTG]
 
     def uuid(self, row: int) -> str:
@@ -176,7 +179,21 @@ def drafted(
 ) -> Drafted:
     """examples peeked from dojo's TRAIN cursor at window (drafter seed),
     or from a scoring pass of pass_examples on another split (draws(seed)),
-    all kept: the draft on DRAFTED_LIMITS and its device task."""
+    all kept: the draft on DRAFTED_LIMITS and its device task (copied on
+    the CPU)."""
+    candidates, draft = metric_draft(dojo, split, examples, seed, window, pass_examples)
+    return Drafted(candidates, draft, dojo.device_task(draft, _COPIES))
+
+
+def metric_draft(
+    dojo: MetricDojo,
+    split: Split,
+    examples: int,
+    seed: int = 0,
+    window: int = 0,
+    pass_examples: int = 100,
+) -> tuple[Candidates[MetricDraw], MetricDraft]:
+    """drafted's candidates and draft, no device task."""
     drafter = drafter_of(dojo, seed)
     view = dojo.drafter_view()
     if split is Split.TRAIN:
@@ -186,7 +203,7 @@ def drafted(
         cursor = drafter.scoring_pass(view, split, pass_examples, generator)
     candidates = cursor.peek(examples)
     draft = drafter.write_task(candidates, candidates.example_count, DRAFTED_LIMITS)
-    return Drafted(candidates, draft, dojo.device_task(draft))
+    return candidates, draft
 
 
 def loss_of(dojo: MetricDojo, step: Drafted) -> torch.Tensor:

@@ -1,13 +1,14 @@
-"""Small host-to-device copies that do not stall the host.
+"""Small host-to-device copies, built on the CPU, copied non-blocking.
 
 torch.tensor(values, device=cuda) and tensor.to(cuda) are blocking
-copies: the host waits for every kernel already queued before it can
-queue the next one. In a training step that is bound by kernel launches,
-each one costs a full pipeline drain. Building on the CPU and copying with
-non_blocking=True stages pageable memory without that wait: the copy
-reads the source into a staging buffer before to_device returns, so the
-source may be freed or written at once. Not so for pinned memory: a
-pinned source must stay unwritten until the copy has run.
+copies: the host waits for every kernel already queued. Copying with
+non_blocking=True avoids that wait only from pinned, contiguous memory:
+on this machine's ROCm build a copy from pageable or non-contiguous
+memory still waits for the GPU (measured, experiments/
+2026-12-21_step_path_profile), so these helpers suit setup and scoring,
+not the training step, whose task data goes through
+src/utils/task_staging.py. A pageable source may be freed or written at
+once; a pinned source must stay unwritten until the copy has run.
 """
 
 from typing import Sequence
@@ -19,7 +20,9 @@ import torch
 def host_tensor(
     values: Sequence[float | int | bool], dtype: torch.dtype, device: torch.device
 ) -> torch.Tensor:
-    """A small tensor of host values on device, without a device sync.
+    """A small tensor of host values on device, copied non-blocking
+    (from pageable memory, so it waits for the GPU on ROCm: not for the
+    training step).
 
     Inputs: values (host numbers), dtype, device.
     Output: (len(values),) tensor of dtype on device.
@@ -33,7 +36,11 @@ def host_tensor(
 
 
 def to_device(tensor: torch.Tensor, device: torch.device) -> torch.Tensor:
-    """tensor (built on the CPU) on device, without a device sync.
+    """tensor (built on the CPU) on device, copied non-blocking.
+
+    The copy waits for the device (a host sync) when tensor is pageable or
+    non-contiguous and device is a GPU, as on ROCm Windows: a planned
+    step's task data goes through src/utils/task_staging.py instead.
 
     Inputs: tensor, device.
     Output: the same values on device (tensor itself if already there).

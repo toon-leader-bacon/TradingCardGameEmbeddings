@@ -166,8 +166,8 @@ A planned dojo's TRAIN step becomes four calls:
    row bounds.
 2. The planner prices them, keeps the longest prefix within the limits,
    and runs stage 1 on the kept cards.
-3. The drafter writes its task data for the kept prefix into the bay's
-   task buffers.
+3. The drafter writes its task data for the kept prefix (a host draft;
+   `device_task` stages it through the run's pinned task slots).
 4. The cursor advances by the kept count. Examples peeked but not kept
    come first on the next step, so no drawn example is thrown away and a
    pass over the resident examples uses each one exactly once.
@@ -191,8 +191,8 @@ layout would reopen it.
 
 Built for metric dojos (slice 2f) in the form its build-order entry
 records: `drafter(chains, seed)`, `StepDrafter[DrawT, DraftT]` and
-`write_task` returning the host task data; the task buffers below are
-step 3's. Every dojo satisfies `PlannedDojo`. It replaces `ResidentDojo`'s step
+`write_task` returning the host task data, staged by `device_task`
+through the step's `TaskCopier` (3c). Every dojo satisfies `PlannedDojo`. It replaces `ResidentDojo`'s step
 interface (`train_order`, `scoring_orders`), which build step 2 deletes;
 the rest of `ResidentDojo` (what the StageManager reads: footprint,
 slices, moves) stays.
@@ -442,10 +442,12 @@ it, then the set's released event (also when the step raised). Vector
 edits' value draws come from the trainer's device generator. The device
 step sets count as fixed bytes.
 
-Not built: task buffers. Task data is each dojo's host draft, copied
-non-blocking by `device_task`; pinned task buffers per dojo (one pair
-per dojo, beside the step sets, declared as fixed bytes) only if
-profiling shows the task copy matters. The step's device views of the
+Task data is each dojo's host draft; `device_task` copies it through
+the run's `PinnedTaskStager` (3c, `src/utils/README.md`): one ring of
+`SIDE_COPY_SETS + 1` pinned slots of `task_slot_bytes(B_max)` for the
+whole run, not a buffer pair per dojo, since the metric label rows are
+read from the residency at copy time. The ring is small (128 KiB a slot
+at B 1,024) and not declared as fixed bytes. The step's device views of the
 segment arrays and rows (in place of `CardOrder` for the losses and
 styles) are not built either: nothing on the device reads them yet.
 
@@ -885,8 +887,8 @@ Build these only if the runway's "planner starved" numbers show a need:
      `src/training/resident/README.md`: `run_chains.py`,
      `dojo_planning.py`, `runway.py`, `inline_runway.py`). As built:
      `StepDrafter[DrawT, DraftT]`'s `write_task` returns the host task
-     data (`DraftT`), which `device_task` copies; fixed task buffers and
-     device ping-pong sets come with step 3. `drafter(chains, seed)`
+     data (`DraftT`), which `device_task` copies (3c: through pinned
+     task slots); device ping-pong sets came with step 3. `drafter(chains, seed)`
      takes the dojo's chain-table entries and the run's seed. A metric
      TRAIN pass is game-balanced draws with replacement by default (a
      permutation otherwise), keyed by place as the plan's passes are.
@@ -1021,9 +1023,18 @@ Build these only if the runway's "planner starved" numbers show a need:
      machine (ROCm Windows build): a side stream does not run beside the
      compute stream, so the copy never overlaps compute here; the gain is
      the host never waiting. The device step sets count as fixed bytes
-     (`DEVICE_STEP_SETS`). Not built: pinned task buffers per dojo (only
-     if profiling shows the task copy matters); the training thread's
-     host time per step (3a's open item).
+     (`DEVICE_STEP_SETS`). The training thread's host time per step
+     (3a's open item) was measured by the 2026-12-22 profile.
+   - 3c (built). Sync-free steps (D1 below): `src/utils/task_staging.py`
+     (`TaskCopier`, `TaskStaging`, `DirectTaskCopier`,
+     `PinnedTaskStager`); `PlannedDojo.device_task(draft, copier)` and
+     every style's copies through it; `PlannedRunner(model, assembler,
+     staging)` with one staging step per `loss_of`; the metric
+     `CardReduction` a host-sized slice; the pooled-units rows staged
+     contiguous by the copier. A no-sync test per dojo kind behind a GPU
+     sleep (`tests/dojos/resident/test_sync_free_tasks.py`), each shown
+     to fail with its sync put back. `to_device` is unchanged (it has
+     callers off the step path); its docstring now names the wait.
 
 Then `packed_slots.md`.
 
@@ -1083,21 +1094,21 @@ time 8.5, and every step ends in lockstep with the GPU.
   at B 512 / 1,024 / 2,048.**
 
 Decisions: D1 build pinned task buffers (with the other two syncs
-removed in the same slice); D2 device pointer mods not now; D3 test
+removed in the same slice; built, 3c); D2 device pointer mods not now; D3 test
 the switch interval first, the process planner if the GIL is
 confirmed; D4 graph capture re-measured after D1 and D3.
 
-Order: (1) remove the syncs; (2) the contention; (3) re-profile with
+Order: (1) remove the syncs (built, 3c); (2) the contention; (3) re-profile with
 the experiment's harness (`analysis/profile_run.py`), then D2 and D4.
 
-Conventions for the step path (the sync slice adds them to the
-READMEs it touches):
+Conventions for the step path (now in `src/training/resident/
+README.md`):
 
 - No host-to-device copy from pageable or non-contiguous memory: task
-  data goes through pinned, contiguous bay memory; `to_device` refuses
-  an unpinned or non-contiguous CPU tensor when the device is a GPU
-  (today its docstring claims "without a device sync"). A pinned
-  block's first allocation also waits once: allocate at run start.
+  data goes through the task staging's pinned slots, bays are pinned.
+  `to_device` stays general (callers off the step path) and its
+  docstring names the wait. A pinned block's first allocation also
+  waits once: allocate at run start.
 - No data-dependent shapes on the device: no boolean-mask indexing,
   `nonzero`, `masked_select`, `unique`, `.item()`, `.tolist()`, or
   `repeat_interleave` with tensor repeats inside a step. Sizes come
@@ -1110,6 +1121,13 @@ READMEs it touches):
 
 ## Open
 
+- Seen once, not reproduced (2026-12-22, full check.sh while another
+  test worker spun the GPU for minutes): `test_step_copies.py::
+  test_the_compute_stream_reads_the_copied_bay` read the device step's
+  old weights (4,096, not 1,536), as if the compute stream read before
+  the side-stream copy landed. 5 runs alone and 4 beside a GPU hog
+  passed. If it recurs, suspect the cross-stream event wait under
+  contention on this ROCm build before the test.
 - If profiling shows the host stage 2 too slow for the runway, pointer
   mods move to the device in a packed torch form behind the
   `HostPointerMod` seam (one implementation either way, never both).

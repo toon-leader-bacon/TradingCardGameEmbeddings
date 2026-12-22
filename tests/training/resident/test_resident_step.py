@@ -29,6 +29,7 @@ from src.training.resident.resident_step import (
 from src.training.resident.runway import Runway, RunwayStep, StepRequest
 from src.training.resident.step_copies import (
     CopiedStep,
+    SIDE_COPY_SETS,
     InlineStepCopies,
     SideStepCopies,
     StepCopies,
@@ -39,6 +40,7 @@ from src.utils.chunk_mods.device_step import DeviceStep
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.training.resident.step_ledger import StepLedger
+from src.utils.task_staging import DirectTaskCopier, task_staging_for
 from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.resident_fakes import (
     FakeDojo,
@@ -73,7 +75,8 @@ class _Steps:
         device = tables.device
         self.runway = InlineRunway(parts, typed(dojos), 0, bays_pinned_for(device))
         self.runway.send_views({n: d.drafter_view() for n, d in dojos.items()}, 0)
-        runner = PlannedRunner(model, parts.assembler)
+        staging = task_staging_for(device, parts.limits.max_cards, SIDE_COPY_SETS + 1)
+        runner = PlannedRunner(model, parts.assembler, staging)
         copies = step_copies_for(parts.limits, parts.vector_mods, device)
         self.step = TrainingStep(
             weighting, generator, PlannedTraining(self.runway, copies, runner)
@@ -283,7 +286,10 @@ class _ReadyRunner(PlannedRunner):
     what follows the bay copy."""
 
     def __init__(self, model: ChunkedCardModel, parts: PlanningParts) -> None:
-        super().__init__(model, parts.assembler)
+        super().__init__(
+            model, parts.assembler, DirectTaskCopier(parts.assembler.device)
+        )
+        self._copier = DirectTaskCopier(parts.assembler.device)
         self._embed = model
         self._assembler_of = parts.assembler
         self._ready: dict[int, tuple[Any, Any]] = {}
@@ -294,7 +300,7 @@ class _ReadyRunner(PlannedRunner):
         on_device = DeviceStep.copied_from(planned.step, self._assembler_of.device)
         batch = self._assembler_of.assembled(on_device, generator)
         draft = cast(FakeDraft, planned.draft)
-        self._ready[id(draft)] = (batch, dojo.device_task(draft))
+        self._ready[id(draft)] = (batch, dojo.device_task(draft, self._copier))
 
     def loss_of(  # type: ignore[override]
         self,
@@ -379,7 +385,10 @@ def _trained_on_gpu(root: Path, threaded: bool) -> list[torch.Tensor]:
         runway = InlineRunway(parts, typed(run.dojos), 0)
         copies = InlineStepCopies(parts.limits, parts.vector_mods, torch.device("cuda"))
     runway.send_views({n: d.drafter_view() for n, d in run.dojos.items()}, 0)
-    runner = PlannedRunner(run.model, parts.assembler)
+    staging = task_staging_for(
+        torch.device("cuda"), parts.limits.max_cards, SIDE_COPY_SETS + 1
+    )
+    runner = PlannedRunner(run.model, parts.assembler, staging)
     step = TrainingStep(None, run.generator, PlannedTraining(runway, copies, runner))
     try:
         # Threaded: every step requested ahead; inline: one at a time

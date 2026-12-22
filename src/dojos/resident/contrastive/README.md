@@ -137,7 +137,7 @@ toward evaluation: attention that ignores context wins it outright.
   gives a `HostLayout` (numpy, picklable: `rows_per_example` R, per
   example `group_sizes`, and `laid_out(block, example_ids, generator)`
   -> `ContrastivePassPart`; group styles shuffle slots and draw intruders
-  with the generator), and `device_task(order, max_cards, targets)` /
+  with the generator), and `device_task(order, max_cards, targets, copier)` /
   `task_loss(embeddings, task, temperature)` score it on the device.
   `ContrastivePassPart(example_ids, rows [n, R], weights, intruders)` is
   the host task data, example after example as the bay holds it (the
@@ -206,7 +206,8 @@ toward evaluation: attention that ignores context wins it outright.
 - `contrastive_dojo.py`: `ContrastiveDojo(name, holdout, source, style,
   chains, temperature)`, a `ResidentDojo`: `drafter(chains, seed)` (a
   `ContrastiveDrafter` over the source's `host_positives()` and the
-  style's `host_layout(k)`), `drafter_view()`, `device_task(draft)` (the
+  style's `host_layout(k)`), `drafter_view()`, `device_task(draft,
+  copier)` (the
   source's `device_targets(split)`, teacher targets or None) and
   `task_loss` at the dojo's temperature. The style must lay out the
   source's game; a dojo with no TRAIN example refuses a training cursor.

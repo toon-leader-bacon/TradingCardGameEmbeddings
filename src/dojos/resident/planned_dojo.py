@@ -31,6 +31,7 @@ from src.schema.splits import Split
 from src.utils.step_planning.candidates import Candidates, DrawT, ExampleBounds
 from src.utils.step_planning.example_cursors import ExampleCursor
 from src.utils.step_planning.step_limits import StepLimits
+from src.utils.task_staging import TaskCopier
 
 DraftT = TypeVar("DraftT")
 DraftT_co = TypeVar("DraftT_co", covariant=True)
@@ -187,12 +188,15 @@ class PlannedDojo(Protocol[TaskT, DraftT]):
         Exceptions: none."""
         ...
 
-    def device_task(self, draft: DraftT) -> TaskT:
-        """draft on the dojo's device, under its residency now (the one
-        the draft's cursor was built over).
+    def device_task(self, draft: DraftT, copier: TaskCopier) -> TaskT:
+        """draft on the dojo's device through copier, under its residency
+        now (the one the draft's cursor was built over). Every host array
+        goes through copier (no host sync when it is a stager's).
 
-        Inputs: draft (its drafter's write_task). Output: TaskT.
-        Side effects: host-to-device copies. Exceptions: none.
+        Inputs: draft (its drafter's write_task), copier (the step's).
+        Output: TaskT. Side effects: host-to-device copies.
+        Exceptions: what copier raises (TypeError for a dtype outside
+        TASK_DTYPES; ValueError for a full slot or a closed copier).
         """
         ...
 

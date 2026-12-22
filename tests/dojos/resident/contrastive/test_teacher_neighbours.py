@@ -54,6 +54,9 @@ from tests.dojos.resident.contrastive.teacher_fakes import (
     views_of,
 )
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT
+from src.utils.task_staging import DirectTaskCopier
+
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 
 # Rows each split may see as neighbours (visible tiers under HOLDOUT)
 VISIBLE = {
@@ -295,7 +298,7 @@ class TestStarLayout:
         style = SingleCardStyle(chunks, PositiveLayout.STAR, InfoNceObjective())
         weights = np.array([[1.0, 0.5, 0.25]], dtype=np.float32)
         order = ContrastivePassPart(np.arange(1), np.array([[3, 9, 10]]), weights)
-        masks: PairMasks = style.device_task(order, 4, None)
+        masks: PairMasks = style.device_task(order, 4, None, _COPIES)
         assert masks.positives[0].tolist() == [0.0, 0.5, 0.25, 0.0]
         assert masks.positives[1].tolist() == [0.5, 0.0, 0.0, 0.0]
         # neighbour-neighbour and padding pairs are ignored
@@ -306,7 +309,7 @@ class TestStarLayout:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
         order = ContrastivePassPart(np.arange(1), np.array([[3, 9, 10]]))
-        masks: PairMasks = style.device_task(order, 3, None)
+        masks: PairMasks = style.device_task(order, 3, None, _COPIES)
         assert masks.positives.tolist() == [[0, 1, 1], [1, 0, 1], [1, 1, 0]]
 
 
@@ -341,7 +344,7 @@ class TestTeacherKl:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         order = ContrastivePassPart(np.arange(2), np.array([[3, 9], [3, 10]]))
-        task: KlTask = style.device_task(order, 5, torch.ones(13, 4))
+        task: KlTask = style.device_task(order, 5, torch.ones(13, 4), _COPIES)
         assert task.targets.shape == (5, 4) and not task.targets[4].any()
         assert not bool(task.compared[0, 2])  # the same card twice
         assert bool(task.compared[0, 1]) and not bool(task.compared[0, 4])
@@ -351,7 +354,7 @@ class TestTeacherKl:
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         with pytest.raises(ValueError, match="targets"):
             style.device_task(
-                ContrastivePassPart(np.arange(1), np.array([[3, 9]])), 2, None
+                ContrastivePassPart(np.arange(1), np.array([[3, 9]])), 2, None, _COPIES
             )
 
 

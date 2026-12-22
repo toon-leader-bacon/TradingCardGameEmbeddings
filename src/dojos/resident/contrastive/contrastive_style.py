@@ -24,6 +24,7 @@ from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import TaskT
 from src.schema.game_id import GameId
 from src.schema.splits import Split
+from src.utils.task_staging import TaskCopier
 
 
 class IntruderPlaces(NamedTuple):
@@ -202,19 +203,24 @@ class ContrastiveStyle(Protocol[TaskT]):
         ...
 
     def device_task(
-        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
+        self,
+        order: ContrastivePassPart,
+        max_cards: int,
+        targets: Tensor | None,
+        copier: TaskCopier,
     ) -> TaskT:
         """The step's task on the device for order's examples, laid out
         in the bay's first n x R rows, padding up to max_cards.
 
         Inputs: order (a draft's kept examples), max_cards (B_max),
             targets (float32 [card rows, D] on the device, the source's
-            teacher vectors, or None).
+            teacher vectors, or None), copier (the step's: every host
+            array goes through it).
         Output: TaskT. Side effects: host-to-device copies.
         Exceptions: ValueError when the style needs targets and none came.
 
         Example:
-            >>> style.device_task(draft.order, 1024, None)
+            >>> style.device_task(draft.order, 1024, None, copier)
         """
         ...
 

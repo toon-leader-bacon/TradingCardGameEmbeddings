@@ -39,7 +39,7 @@ from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import TaskT
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.device_copy import to_device
+from src.utils.task_staging import TaskCopier
 
 
 class ShapeIds(NamedTuple):
@@ -99,18 +99,22 @@ class SingleCardStyle(Generic[TaskT]):
         return PlainHostLayout(per_group)
 
     def device_task(
-        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
+        self,
+        order: ContrastivePassPart,
+        max_cards: int,
+        targets: Tensor | None,
+        copier: TaskCopier,
     ) -> TaskT:
         """See ContrastiveStyle: the order's masks over the bay, padding
         rows ignored; teacher vectors gathered from targets by card row.
 
         Example:
-            >>> style.device_task(draft.order, 1024, None).positives.shape
+            >>> style.device_task(draft.order, 1024, None, copier).positives.shape
             torch.Size([1024, 1024])
         """
         groups, per_group = order.rows.shape
         padding = max_cards - groups * per_group
-        draw = _device_draw(order, targets, self._chunks.device)
+        draw = _device_draw(order, targets, copier)
 
         # Every bay row: the kept rows, then -1 for padding (never compared)
         rows = torch.cat([draw.rows.reshape(-1), draw.rows.new_full((padding,), -1)])
@@ -135,22 +139,21 @@ class SingleCardStyle(Generic[TaskT]):
 
         Private helper - single caller is device_task.
         Inputs: groups (G), per_group (k), budget (n). Output: ShapeIds
-        on the chunks' device. Side effects: fills the cache.
-        Exceptions: none.
+        on the chunks' device, built there (no host copy: a pageable one
+        waits for the GPU, and a cached tensor must not live in a task
+        slot). Side effects: fills the cache. Exceptions: none.
         """
         key = (groups, per_group, budget)
         cached = self._shape_ids.get(key)
         if cached is not None:
             return cached
         drawn = groups * per_group
-        blocks = torch.full((budget,), -1, dtype=torch.int64)
-        slots = torch.full((budget,), -1, dtype=torch.int64)
-        positions = torch.arange(drawn, dtype=torch.int64)
-        blocks[:drawn] = positions // per_group
-        slots[:drawn] = positions % per_group
-        device = self._chunks.device
+        positions = torch.arange(budget, dtype=torch.int64, device=self._chunks.device)
+        padding = torch.full_like(positions, -1)
+        is_drawn = positions < drawn
         result = ShapeIds(
-            blocks.to(device, non_blocking=True), slots.to(device, non_blocking=True)
+            torch.where(is_drawn, positions // per_group, padding),
+            torch.where(is_drawn, positions % per_group, padding),
         )
         self._shape_ids[key] = result
         return result
@@ -205,20 +208,20 @@ class _DeviceBlock(NamedTuple):
 
 
 def _device_draw(
-    order: ContrastivePassPart, targets: Tensor | None, device: torch.device
+    order: ContrastivePassPart, targets: Tensor | None, copier: TaskCopier
 ) -> _DeviceBlock:
     """order's rows and weights on the device, each row's teacher vector
     gathered from targets.
 
     Private helper - single caller is SingleCardStyle.device_task.
-    Inputs: order, targets (on device, or None), device.
+    Inputs: order, targets (on device, or None), copier (the step's).
     Output: _DeviceBlock. Side effects: host-to-device copies.
     Exceptions: none.
     """
-    rows = to_device(torch.from_numpy(order.rows), device)
+    rows = copier.on_device(order.rows)
     weights = None
     if order.weights is not None:
-        weights = to_device(torch.from_numpy(order.weights), device)
+        weights = copier.on_device(order.weights)
     gathered = None if targets is None else targets[rows]
     return _DeviceBlock(rows, weights, gathered)
 

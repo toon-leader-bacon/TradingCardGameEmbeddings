@@ -28,8 +28,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   DraftT]`: `drafter(chains, seed)` (its host half
   over `ChainIndices`, its chain-table entry per (game, split), and the
   run's seed), `drafter_view()` (`DrafterView`: per split the resident
-  example ids, None when not a slice), `device_task(draft)` (the host
-  task data on the device under the residency now) and
+  example ids, None when not a slice), `device_task(draft, copier)`
+  (the host task data on the device under the residency now, every
+  array through the step's `TaskCopier`) and
   `task_loss(embeddings, task)` (one embedding per bay row, padding
   included). `DrafterView.ids_of(split, count)` gives a split's resident
   ids (every id of the count when not a slice); `scoring_ids(split,
@@ -42,9 +43,11 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   pass_examples, generator)` (one pass, window `SCORING_WINDOW`), and
   `write_task(candidates, kept, limits)` (the kept prefix's task data,
   laid out as the bay holds its cards). Task data is a host value that
-  `device_task` copies non-blocking (`src/utils/device_copy.to_device`,
-  staged from pageable memory), so a training step needs no host sync;
-  pinned task buffers per dojo are not built.
+  `device_task` hands to the copier (`src/utils/task_staging.py`: on a
+  GPU a pinned slot of the run's ring, copied non-blocking), and no task
+  shape depends on device values, so a training step needs no host sync
+  (`tests/dojos/resident/test_sync_free_tasks.py`, one case per kind
+  behind a GPU sleep).
 - `pass_cursor.py`: the drafters' shared `ExampleCursor`.
   `PassPlan(length, block_size, block_of)`: every pass's examples, drawn
   in blocks, block `(window, pass, block)` a pure function of its place;

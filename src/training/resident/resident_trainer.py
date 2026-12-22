@@ -66,7 +66,11 @@ from src.training.resident._phase_checkpoints import (
 from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.inline_runway import InlineRunway
-from src.training.resident.step_copies import bays_pinned_for, step_copies_for
+from src.training.resident.step_copies import (
+    SIDE_COPY_SETS,
+    bays_pinned_for,
+    step_copies_for,
+)
 from src.training.resident.runway import (
     DEFAULT_PLANNER_RUNWAY,
     Runway,
@@ -94,6 +98,7 @@ from src.training.resident.scoring import PlannedScoring, SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
 from src.training.resident.staging_spec import SweepSpec
+from src.utils.task_staging import task_staging_for
 
 logger = logging.getLogger(__name__)
 _GIB = 2**30
@@ -242,8 +247,12 @@ class ResidentTrainer:
         )
         self._device = next(parts.model.parameters()).device
         generator = _training_generator(plan.seed, self._device)
-        # One runway for training, scoring's own bay
-        planned_runner = PlannedRunner(parts.model, parts.planning.assembler)
+        # One runway for training, scoring's own bay; one task stager for
+        # both (a slot per step set, plus the one being written)
+        staging = task_staging_for(
+            self._device, parts.planning.limits.max_cards, SIDE_COPY_SETS + 1
+        )
+        planned_runner = PlannedRunner(parts.model, parts.planning.assembler, staging)
         self._runway = _runway_of(
             parts, settings.planner_runway, plan.seed, self._device
         )

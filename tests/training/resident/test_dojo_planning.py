@@ -55,6 +55,7 @@ from src.training.resident.step_copies import InlineStepCopies
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
+from src.utils.task_staging import DirectTaskCopier
 from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
@@ -94,7 +95,9 @@ class _Run:
         parts = planning_parts_of(dojos, run_tables, BUDGET, 0)
         self.parts: PlanningParts = parts
         self.dojos = dojos
-        self.planned_runner = PlannedRunner(self.model, parts.assembler)
+        self.planned_runner = PlannedRunner(
+            self.model, parts.assembler, DirectTaskCopier(CPU)
+        )
 
 
 def _draws(seed: int = 0) -> ScoringDraws:

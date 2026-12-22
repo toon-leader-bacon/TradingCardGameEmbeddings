@@ -27,6 +27,7 @@ from src.utils.step_planning.example_cursors import ExampleCursor
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import StepFill, StepPlanner
+from src.utils.task_staging import TaskStaging
 
 
 @dataclass(frozen=True, eq=False)
@@ -146,15 +147,22 @@ class PlannedRunner:
     """A planned step through the model and its dojo's loss: the part a
     training step and a scoring pass share."""
 
-    def __init__(self, model: ChunkedCardModel, assembler: PlannedAssembler) -> None:
-        """Inputs: model, assembler (over the run's X and vector mod table).
+    def __init__(
+        self, model: ChunkedCardModel, assembler: PlannedAssembler, staging: TaskStaging
+    ) -> None:
+        """Inputs: model, assembler (over the run's X and vector mod table),
+            staging (the task copies: one staging step per loss_of; a
+            caller queues the step's backward before its next loss_of, so
+            the staged tensors autograd saved are read before their slot
+            is written again).
         Output: none. Side effects: none. Exceptions: none.
 
         Example:
-            >>> runner = PlannedRunner(model, parts.assembler)
+            >>> runner = PlannedRunner(model, parts.assembler, staging)
         """
         self._model = model
         self._assembler = assembler
+        self._staging = staging
 
     def loss_of(
         self,
@@ -170,8 +178,8 @@ class PlannedRunner:
         Inputs: dojo (the step's), step (its bay on the device, readable
             on the current stream), draft (its PlannedStep.draft),
             generator (the vector edits' value draws, on X's device).
-        Output: DojoLoss. Side effects: the task's host-to-device copies;
-            advances generator; autograd.
+        Output: DojoLoss. Side effects: the task's host-to-device copies
+            (one staging step); advances generator; autograd.
         Exceptions: whatever the assembler, model or dojo raises.
 
         Example:
@@ -179,4 +187,6 @@ class PlannedRunner:
         """
         batch = self._assembler.assembled(step, generator)
         embeddings = self._model(batch.batch, batch.groups)
-        return dojo.task_loss(embeddings, dojo.device_task(draft))
+        with self._staging.step() as copier:
+            task = dojo.device_task(draft, copier)
+        return dojo.task_loss(embeddings, task)

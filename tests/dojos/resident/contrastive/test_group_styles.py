@@ -46,6 +46,9 @@ from tests.dojos.resident.contrastive.contrastive_fakes import (
     contrastive_step,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU
+from src.utils.task_staging import DirectTaskCopier
+
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 
 MTG = DeckSourceId.main(GameId.MTG)
 
@@ -252,14 +255,16 @@ class TestPooledUnitsStyle:
 
         assert host.group_sizes == (2, 2) and host.rows_per_example == 4
         assert order.rows.shape == (2, 4)
-        assert style.device_task(order, 9, None).members.shape == (4, 2)
+        assert style.device_task(order, 9, None, _COPIES).members.shape == (4, 2)
 
     def test_loss_falls_when_units_match(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         layout = CardInContextsLayout()
         style = PooledUnitsStyle(chunks, layout)
         rows = np.array([[3, 9, 10], [2, 7, 8]])[:, layout.example_columns(3)]
-        task = style.device_task(ContrastivePassPart(np.arange(2), rows), 8, None)
+        task = style.device_task(
+            ContrastivePassPart(np.arange(2), rows), 8, None, _COPIES
+        )
         # Deck 0's anchor outputs point one way, deck 1's another
         embeddings = torch.zeros(8, 2)
         embeddings[[0, 2]] = torch.tensor([1.0, 0.0])
@@ -318,7 +323,7 @@ class TestOddOneOutStyle:
         style = self._style(tmp_path / "x", decks)
         block = HostBlock(np.array([[3, 9]]), membership_ids=np.array([0]))
         order = style.host_layout(2).laid_out(block, np.arange(1), _generator())
-        task = style.device_task(order, 3, None)
+        task = style.device_task(order, 3, None, _COPIES)
         loss = style.task_loss(torch.randn(3, 4), task, 0.07)
         assert float(loss.value) == 0.0 and float(loss.baseline) == 0.0
 
@@ -328,7 +333,7 @@ class TestOddOneOutStyle:
         style = self._style(tmp_path / "x", decks)
         block = HostBlock(np.array([[3, 9], [0, 1]]), membership_ids=np.array([0, 2]))
         order = style.host_layout(2).laid_out(block, np.arange(2), _generator())
-        task = style.device_task(order, 6, None)
+        task = style.device_task(order, 6, None, _COPIES)
         assert bool(task.valid.all())
         embeddings = torch.tensor([1.0, 0.0]).repeat(6, 1)
         for g, place in enumerate(task.intruders.tolist()):

@@ -436,9 +436,14 @@ games, decks, labels, selection)`, None when absent), and so is
   (peek `limits.examples_to_peek(min_rows_per_example)`, plan into its
   own bay, pinned when asked, write the kept examples' task, then advance
   past them, so a failure leaves the cursor where it was; None once a
-  pass ended) and `PlannedRunner(model, assembler).loss_of(dojo, step,
-  draft, generator)` (a bay already on the device, a `DeviceStep`:
-  assembled, embedded, `device_task`, `task_loss`). Scoring
+  pass ended) and `PlannedRunner(model, assembler, staging).loss_of(dojo,
+  step, draft, generator)` (a bay already on the device, a `DeviceStep`:
+  assembled, embedded, `device_task` through one `staging.step()`,
+  `task_loss`). The trainer's staging is `task_staging_for(device,
+  B_max, SIDE_COPY_SETS + 1)` (`src/utils/task_staging.py`): on a GPU a
+  ring of pinned slots, so a staged task stays valid while the step
+  copies hold the steps in flight; one staging step per `loss_of`, and
+  its backward runs before the next. Scoring
   (`PlannedScoring`) keeps one `DeviceStep` and copies each bay into it
   with a blocking copy on the compute stream.
 - `runway.py`: the runway seam. `StepRequest(phase_index, step, dojo,
@@ -496,7 +501,14 @@ games, decks, labels, selection)`, None when absent), and so is
   non-finite step leaves every weight and optimizer state as it was;
   then (also when the step raised) the copies' `finished`. On a GPU the
   whole step, the bay's copy and the task's included, runs with no host
-  sync (tested under `set_sync_debug_mode("error")`), and planned ahead
+  sync: tested under `set_sync_debug_mode("error")`, and per dojo kind
+  behind a GPU sleep (`tests/dojos/resident/test_sync_free_tasks.py`),
+  since sync debug misses a pageable or non-contiguous copy's wait on
+  ROCm. Step-path conventions (`plans/step_planner.md`, measured): every
+  host-to-device copy comes from pinned, contiguous memory (task arrays
+  through the staging, bays pinned at run start); no shape depends on
+  device values (no mask indexing, `nonzero`, `unique`, `item`,
+  `tolist`, tensor-count `repeat_interleave`). Planned ahead
   with side-stream copies it trains bitwise like the inline runway with
   blocking copies. `StepOptimizers(encoder | None, heads)`.
 - `step_copies.py`: how a training step's bay reaches the device

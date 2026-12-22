@@ -61,8 +61,8 @@ built (never cached).
   baseline (None for another shape). It is a `ResidentDojo`
   (`../resident_dojo.py`): `drafter(chains, seed)` (a `MetricDrafter`
   whose game views hold only each game's Unknown row and deck tables),
-  `drafter_view()`, `device_task(draft)` (label rows from the residency
-  now) and `task_loss(embeddings, task)`.
+  `drafter_view()`, `device_task(draft, copier)` (label rows from the
+  residency now, copied with the task) and `task_loss(embeddings, task)`.
 - `metric_drafting.py`: `MetricDrafter`, the metric dojo's host half;
   its cursors are `PassCursor`s (`../pass_cursor.py`, alias
   `MetricCursor`) over `MetricPassPart` passes (an example order; the name
@@ -141,7 +141,9 @@ built (never cached).
   `MetricDraft`); `LabelTensors(values, mask)`.
 - `metric_reductions.py`: `UnitPool` (mean, or attention with one
   learned query; a learned placeholder for a unit without rows) and the
-  reductions: `CardReduction`, `PooledReduction`, `PairReduction`
+  reductions: `CardReduction` (the bay's first `example_count` rows:
+  a single-card task lays one card per example from row 0, so a slice
+  sized on the host, never a mask), `PooledReduction`, `PairReduction`
   (example reductions, `[E, F]`) and `OptionsReduction` (`OptionInputs`:
   each option as `[option, context, option * context]`, or alone; the
   skip's input: the context, or a learned vector when the label can
@@ -210,5 +212,7 @@ dojo = spec.built(context)
 drafter = dojo.drafter(chain_indices, seed)
 cursor = drafter.training_cursor(dojo.drafter_view(), window)
 # The trainer's runway plans each step; then:
-loss = dojo.task_loss(embeddings, dojo.device_task(planned.draft))
+with staging.step() as copier:
+    task = dojo.device_task(planned.draft, copier)
+loss = dojo.task_loss(embeddings, task)
 ```

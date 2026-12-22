@@ -29,12 +29,14 @@ from src.schema.splits import Split
 from src.training.config_parsing.config_section import ConfigSection
 from src.training.config_parsing.resident_dojo_parsing import parse_dojo_specs
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
+from src.utils.task_staging import DirectTaskCopier
 from tests.dojos.resident.contrastive.contrastive_fakes import (
     build_context,
     contrastive_step,
     drafter_of,
 )
 
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 MTG = DeckSourceId.main(GameId.MTG)
 
 
@@ -63,7 +65,7 @@ class TestSingleCardStyle:
         # Two block rows; card 3 appears in both
         order = ContrastivePassPart(np.arange(2), np.array([[3, 9], [3, 10]]))
 
-        masks: PairMasks = style.device_task(order, 6, None)
+        masks: PairMasks = style.device_task(order, 6, None, _COPIES)
 
         assert masks.positives.shape == (6, 6)
         expected_positives = torch.zeros(6, 6)
@@ -79,7 +81,7 @@ class TestSingleCardStyle:
     def test_self_pair_copies_are_positives(self, tmp_path: Path) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         order = ContrastivePassPart(np.arange(1), np.array([[3, 3]]))
-        masks: PairMasks = style.device_task(order, 2, None)
+        masks: PairMasks = style.device_task(order, 2, None, _COPIES)
         assert masks.positives[0, 1] == 1
         assert not masks.ignored[0, 1]
 

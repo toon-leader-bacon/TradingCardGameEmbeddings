@@ -60,6 +60,9 @@ from tests.dojos.resident.contrastive.contrastive_fakes import (
 from tests.dojos.resident.contrastive.teacher_fakes import teacher_of, views_of
 from tests.dojos.tensor_tables.deck_table_fakes import HOLDOUT
 from tests.encoder_model.chunked.chunk_fakes import CPU
+from src.utils.task_staging import DirectTaskCopier
+
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 
 MTG_DECKS = DeckSourceId.main(GameId.MTG)
 CHAINS = {(GameId.MTG, split): index for index, split in enumerate(Split)}
@@ -233,7 +236,7 @@ class TestPlannedLosses:
         ids, rows = _block_rows(source, 5)
         embeddings = _embeddings(12)
 
-        task = style.device_task(ContrastivePassPart(ids, rows), 12, None)
+        task = style.device_task(ContrastivePassPart(ids, rows), 12, None, _COPIES)
 
         planned = style.task_loss(embeddings, task, 0.1)
         # Each example's two rows are positives; padding is ignored
@@ -267,7 +270,7 @@ class TestPlannedLosses:
         embeddings = _embeddings(12)
 
         task = style.device_task(
-            ContrastivePassPart(ids, block.rows, block.weights), 12, targets
+            ContrastivePassPart(ids, block.rows, block.weights), 12, targets, _COPIES
         )
 
         assert torch.isfinite(style.task_loss(embeddings, task, 0.1).value)
@@ -295,7 +298,9 @@ class TestPlannedLosses:
         budget = 3 * host.rows_per_example + 2
         embeddings = _embeddings(budget)
         arranged = rows[:, layout.example_columns(per_group)]
-        task = style.device_task(ContrastivePassPart(ids, arranged), budget, None)
+        task = style.device_task(
+            ContrastivePassPart(ids, arranged), budget, None, _COPIES
+        )
 
         planned = style.task_loss(embeddings, task, 0.1)
         assert host.group_sizes == layout.example_groups(per_group)
@@ -325,7 +330,7 @@ class TestPlannedLosses:
         for row, place, drawn in zip(order.rows.tolist(), places, block.rows.tolist()):
             rest = row[:place] + row[place + 1 :]
             assert sorted(rest) == sorted(drawn)
-        task = style.device_task(order, 200, None)
+        task = style.device_task(order, 200, None, _COPIES)
         assert task.width == 3 and task.valid.sum() == valid.sum()
 
     def test_a_lone_example_has_no_intruder(self, tmp_path: Path) -> None:

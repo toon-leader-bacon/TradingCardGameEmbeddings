@@ -16,6 +16,7 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.step_planning.example_cursors import CursorState
 from src.utils.step_planning.step_limits import StepLimits
+from src.utils.task_staging import DirectTaskCopier
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
     MetricFixture,
@@ -27,6 +28,7 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     two_game_dojo,
 )
 
+_COPIES = DirectTaskCopier(torch.device("cpu"))
 LIMITS = StepLimits.padded(16, 8)
 
 
@@ -249,7 +251,7 @@ class TestCandidatesAndTask:
         candidates = drafter.training_cursor(dojo.drafter_view(), 0).peek(4)
 
         draft = drafter.write_task(candidates, 4, LIMITS)
-        task = dojo.device_task(draft)
+        task = dojo.device_task(draft, _COPIES)
 
         assert task.label_rows.tolist() == draft.example_ids.tolist()
         assert task.units.shape == (LIMITS.max_cards,)
@@ -301,7 +303,7 @@ class TestCandidatesAndTask:
         candidates = drafter.training_cursor(dojo.drafter_view(), 0).peek(8)
 
         draft = drafter.write_task(candidates, 8, LIMITS)
-        task = dojo.device_task(draft)
+        task = dojo.device_task(draft, _COPIES)
 
         ids = draft.example_ids
         assert task.label_rows.tolist() == np.searchsorted(resident, ids).tolist()

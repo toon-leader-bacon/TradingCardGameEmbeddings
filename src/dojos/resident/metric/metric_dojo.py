@@ -47,7 +47,8 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.utils.chunk_inputs.game_chunks import GameChunks
-from src.utils.device_copy import pinned_host_tensor, to_device
+from src.utils.device_copy import pinned_host_tensor
+from src.utils.task_staging import TaskCopier
 
 # Rows (by bound) per block when card_rows_used expands a split's inputs
 _COVERAGE_BLOCK_ROWS = 1 << 22
@@ -126,7 +127,7 @@ class MetricDojo:
         the head.
 
         Example:
-            >>> dojo.task_loss(embeddings, dojo.device_task(draft)).value.shape
+            >>> dojo.task_loss(embeddings, dojo.device_task(draft, copier)).value.shape
             torch.Size([])
         """
         labels = self._labels.of(task.split)
@@ -173,26 +174,27 @@ class MetricDojo:
         """
         return DrafterView({split: self._labels.resident_ids(split) for split in Split})
 
-    def device_task(self, draft: MetricDraft) -> MetricTask:
+    def device_task(self, draft: MetricDraft, copier: TaskCopier) -> MetricTask:
         """See PlannedDojo: draft's arrays on the device, each example's
         label row from the residency now.
 
         Example:
-            >>> dojo.device_task(draft).example_count
+            >>> dojo.device_task(draft, copier).example_count
             512
         """
         swapped = draft.swapped
+        label_rows = self._labels.resident_rows(draft.split, draft.example_ids)
         return MetricTask(
             draft.split,
-            self._on_device(draft.units),
-            self._on_device(draft.unit_examples),
-            self._on_device(draft.unit_roles),
+            _int64_on_device(draft.units, copier),
+            _int64_on_device(draft.unit_examples, copier),
+            _int64_on_device(draft.unit_roles, copier),
             (
                 None
                 if swapped is None
-                else to_device(torch.as_tensor(swapped), self._device)
+                else copier.on_device(np.asarray(swapped, dtype=np.bool_))
             ),
-            self._on_device(self._labels.resident_rows(draft.split, draft.example_ids)),
+            _int64_on_device(label_rows, copier),
         )
 
     def head(self) -> nn.Module | None:
@@ -330,16 +332,15 @@ class MetricDojo:
         parts = self._games[game]
         return GameView(split, parts.chunks.unknown_row, parts.deck_tables)
 
-    def _on_device(self, values: np.ndarray) -> Tensor:
-        """int64 values on the dojo's device.
 
-        Private helper - single consumer is device_task.
-        Inputs: values. Output: int64 Tensor. Side effects: one copy.
-        Exceptions: none.
-        """
-        return to_device(
-            torch.as_tensor(np.asarray(values, dtype=np.int64)), self._device
-        )
+def _int64_on_device(values: np.ndarray, copier: TaskCopier) -> Tensor:
+    """values as int64 on the device, through copier.
+
+    Private helper - single consumer is MetricDojo.device_task.
+    Inputs: values, copier (the step's). Output: int64 Tensor.
+    Side effects: one copy. Exceptions: none.
+    """
+    return copier.on_device(np.asarray(values, dtype=np.int64))
 
 
 def _require_parts(

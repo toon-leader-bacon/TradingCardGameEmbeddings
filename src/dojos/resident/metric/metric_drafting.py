@@ -235,7 +235,8 @@ class MetricDrafter:
     ) -> MetricDraft:
         """See StepDrafter: the kept examples segment by segment, their
         units and units' examples renumbered across segments, -1 units on
-        the padding rows.
+        the padding rows. Exceptions: StepDrafter's, and ValueError for an
+        all-singleton draft whose bay row r is not unit r.
 
         Example:
             >>> draft = drafter.write_task(candidates, fill.examples_kept, limits)
@@ -267,10 +268,13 @@ class MetricDrafter:
             example_base += part.examples
             cards += part.cards
         units.append(np.full(limits.max_cards - cards, -1, dtype=np.int64))
+        all_units = _joined(units)
+        if all(layout.singletons for layout in draw.layouts):
+            _require_rows_are_units(all_units, cards)
         return MetricDraft(
             draw.split,
             _joined(result_ids),
-            _joined(units),
+            all_units,
             _joined(unit_examples),
             _joined(roles),
             None if draw.swapped is None else np.concatenate(swaps).astype(bool),
@@ -415,6 +419,22 @@ def _balanced_ids(
     filled = spans[spans[:, 1] > spans[:, 0]]
     picks = rng.integers(0, len(filled), size=count)
     return resident[rng.integers(filled[picks, 0], filled[picks, 1], dtype=np.int64)]
+
+
+def _require_rows_are_units(units: np.ndarray, cards: int) -> None:
+    """Refuse a singleton draft whose bay row r is not unit r: the card
+    reduction takes the bay's first example_count rows as the examples
+    (a host-sized slice, so no device mask), which holds only then.
+
+    Private helper - single consumer is MetricDrafter.write_task.
+    Inputs: units int64 [B_max], cards (the kept cards).
+    Output: None. Side effects: none.
+    Exceptions: ValueError when units is not 0..cards-1 then -1.
+    """
+    expected = np.full(units.shape[0], -1, dtype=np.int64)
+    expected[:cards] = np.arange(cards, dtype=np.int64)
+    if not np.array_equal(units, expected):
+        raise ValueError("a singleton metric draft must hold unit r on bay row r")
 
 
 def _joined(parts: list[np.ndarray]) -> np.ndarray:
