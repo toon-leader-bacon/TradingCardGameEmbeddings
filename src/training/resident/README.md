@@ -483,9 +483,9 @@ games, decks, labels, selection)`, None when absent), and so is
   plan or its exception) is published with its bay's state under one
   lock, so its plans equal the inline runway's whatever the depth or
   timing. While its thread runs the interpreter's switch interval is
-  `PLANNER_SWITCH_INTERVAL_S` (0.5 ms; restored by `stop`), so the
-  planner's numpy calls do not hold back the training thread's kernel
-  launches. A failure outside a plan halts it: every later call raises
+  `PLANNER_SWITCH_INTERVAL_S` (5 ms, Python's default; restored by
+  `stop`): 0.5 ms cost the training thread host time, and 1-20 ms
+  measured alike (`experiments/2026-12-22_planner_contention`). A failure outside a plan halts it: every later call raises
   `RunwayFault` from it.
 - `resident_step.py`: `TrainingStep(loss_weighting, generator,
   planned).take(dojo, optimizers, max_grad_norm, ledger, step) -> int`

@@ -19,9 +19,8 @@ cursor where the steps before it left it, under its own seeds
 (TrainingCursors), whatever the runway's depth or timing. A planner
 exception is kept with its request and raised by take; cancel_pending
 drops it with the request. While the thread runs, the interpreter's
-switch interval is lowered (and restored by stop), so the planner's
-numpy calls never hold back the training thread's kernel launches for
-long.
+switch interval is set to PLANNER_SWITCH_INTERVAL_S (and restored by
+stop).
 
 Not thread-safe for its callers: one training thread calls every
 method.
@@ -54,9 +53,11 @@ from src.utils.step_planning.example_cursors import CursorState
 logger = logging.getLogger(__name__)
 
 # Seconds between the interpreter's thread switches while the planner
-# runs (Python's default is 0.005): short, so a planner holding the GIL
-# for a numpy-heavy plan yields to the training thread within this
-PLANNER_SWITCH_INTERVAL_S = 0.0005
+# runs: Python's default. Shorter intervals cost the training thread
+# host time (0.5 ms: about +0.34 ms a step and 8% wall at B 1,024), and
+# 1-20 ms all measured alike
+# (experiments/2026-12-22_planner_contention).
+PLANNER_SWITCH_INTERVAL_S = 0.005
 
 
 class _BayState(enum.Enum):

@@ -554,9 +554,9 @@ stage-1 and stage-2 host forms return new `HostCardChunks`, since mods
 never mutate their input. Profiled on real forest shapes.
 
 The GIL: numpy calls at this size are microseconds and rarely release
-it, so the thread runway lowers the interpreter's switch interval
-(logged); otherwise the planner can hold back the training thread's
-kernel launches. Logged per log window: steps the training thread
+it. The thread runway sets the interpreter's switch interval (logged;
+5 ms, Python's default, since `experiments/2026-12-22_planner_contention`
+measured 0.5 ms as costlier and 1-20 ms alike). Logged per log window: steps the training thread
 waited for a plan ("planner starved"), mean ready plans, and the
 training thread's host time per step (GIL contention shows here),
 beside the run's hardware utilization numbers.
@@ -1095,8 +1095,9 @@ time 8.5, and every step ends in lockstep with the GPU.
 
 Decisions: D1 build pinned task buffers (with the other two syncs
 removed in the same slice; built, 3c); D2 device pointer mods not now; D3 test
-the switch interval first, the process planner if the GIL is
-confirmed; D4 graph capture re-measured after D1 and D3.
+the switch interval first (tested 2026-12-22: not the main cause; the
+default is now 5 ms, a 0.5 ms target in `src/training/TODO.md`), the
+process planner if the GIL is confirmed; D4 graph capture re-measured after D1 and D3.
 
 Order: (1) remove the syncs (built, 3c); (2) the contention; (3) re-profile with
 the experiment's harness (`analysis/profile_run.py`), then D2 and D4.

@@ -208,6 +208,16 @@ Folded from `plans/archive/resident_training.md` and
   If it recurs, suspect the cross-stream event wait in `SideStepCopies`
   under contention on this ROCm build before the test, since the
   trainer depends on the same wait.
+- [ ] **Make the planner thread cheap enough for a 0.5 ms switch
+  interval.** The target is a planner that keeps up, and costs the
+  training thread nothing, at `PLANNER_SWITCH_INTERVAL_S` = 0.5 ms. The
+  default is 5 ms for now: at 0.5 ms the training thread's host time
+  per step was 0.34 ms higher and wall 8% longer, and even at 1-20 ms
+  the threaded runway leaves about 1.9 ms more host time a step than
+  the inline one, with the planner late on 3-5% of takes
+  (`experiments/2026-12-22_planner_contention`). Find ways to improve
+  the planner thread's performance (less GIL-held Python per plan,
+  planning inside a ~6 ms step), then lower the interval again.
 - [ ] **One step for several dojos.** Today a bay serves one dojo per
   step, a deliberate first prototype; the goal is one bay shared by all
   the dojos in a step (`plans/batch_routing_vision.md`). The task

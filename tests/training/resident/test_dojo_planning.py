@@ -485,15 +485,21 @@ class TestThreadedRunway:
     def test_stop_ends_it_and_restores_the_switch_interval(
         self, fixture: MetricFixture
     ) -> None:
-        before = sys.getswitchinterval()
-        threaded, _, dojo = self._runways(fixture)
-        threaded.request(StepRequest(0, 0, dojo.name, 1))
-        lowered = sys.getswitchinterval()
-        threaded.stop()
-        threaded.stop()
+        original = sys.getswitchinterval()
+        before = PLANNER_SWITCH_INTERVAL_S * 3
+        sys.setswitchinterval(before)
+        try:
+            threaded, _, dojo = self._runways(fixture)
+            threaded.request(StepRequest(0, 0, dojo.name, 1))
+            while_running = sys.getswitchinterval()
+            threaded.stop()
+            threaded.stop()
+            after = sys.getswitchinterval()
+        finally:
+            sys.setswitchinterval(original)
 
-        assert lowered == pytest.approx(PLANNER_SWITCH_INTERVAL_S)
-        assert sys.getswitchinterval() == before
+        assert while_running == pytest.approx(PLANNER_SWITCH_INTERVAL_S)
+        assert after == pytest.approx(before)
         with pytest.raises(RunwayFault, match="stopped"):
             threaded.request(StepRequest(0, 1, dojo.name, 1))
         with pytest.raises(RunwayFault, match="stopped"):
