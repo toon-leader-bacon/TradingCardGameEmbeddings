@@ -37,6 +37,7 @@ def main() -> int:
     spec = importlib.util.spec_from_file_location("profile_run", _HARNESS)
     assert spec is not None and spec.loader is not None
     harness = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = harness  # dataclasses look their module up
     spec.loader.exec_module(harness)
     sys.argv = [str(_HARNESS), *rest]
     return int(harness.main())

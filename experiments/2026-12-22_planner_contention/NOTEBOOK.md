@@ -1,6 +1,6 @@
 # Planner contention: does the switch interval slow the training thread?
 
-**Status:** proposed
+**Status:** awaiting review
 **Dates:** 2026-12-22 -
 **Parent:** `experiments/2026-12-21_step_path_profile` · **Branch:** `chunk_refactor`
 
@@ -173,8 +173,105 @@ the inline arm's starved count not reported; the interval's home (logs,
 not configs); the planner hooks as a confound. Not added now: the
 dummy-thread arms (only if H is refuted).
 
+### 2026-12-22 09:40 · First queue: six arms crashed at import; wrapper fixed
+What: the queue's first pass (09:39-09:41). `si0p5`, `inline`, `si1`,
+`si2`, `si5`, `si20` exited 1 within seconds, before any step:
+`contention_run.py` loaded the parent harness without registering it in
+`sys.modules`, and its `@dataclass` failed (`AttributeError: 'NoneType'
+object has no attribute '__dict__'`). Fixed by registering the module
+before `exec_module` (one line in the wrapper; nothing the runs
+measure). The fix landed while the queue was still running, so the last
+arm, `si0p5_rep`, ran with it and completed (09:40:55-09:42:14, exit 0,
+6,000 steps; run.log: "switch interval 0.0005 s (was 0.0050 s)").
+Consequence for the design: the repeat ran first, not last, so it
+bounds noise but no longer detects drift over the queue. The six crashed
+arm directories (each only a console.log of the import error) were
+deleted and the queue re-run; `si0p5_rep` is skipped as existing.
+
+### 2026-12-22 09:45-09:53 · Main queue
+What: the six re-run arms, then `summarize.py`. Every arm exit 0, 6,000
+steps each (~75 s; inline ~87 s); each threaded run's log shows the
+interval asked (0.0005, 0.0010, 0.0020, 0.0050, 0.0200 s). Run inline,
+no bench notes (~15 min in all). Recorded configs in `configs/`: the
+threaded arms differ only in run directory (the interval is in the
+logs), `inline` also in `planner_runway: 0`.
+
 ## Results
+
+All medians over steps 500-5,999 less the probe windows (4,400 steps per
+arm, one run per arm, B 1,024). Tables: `results/contention.csv`,
+`results/kind_gaps.csv`, `results/arms.csv`, `results/probes.csv`,
+`results/log_rates.csv`. Noise: the 0.5 ms pair differs by 0.14 ms in
+host time (6.49 vs 6.63) and 0.14 ms in wall; the parent's per-kind
+bound was 0.18 ms, used here.
+
+**Secondary check: every kind is sync-free after 3c.** No kind's probe
+steps grow by the 1 ms rule in any arm (largest arm median growth 0.24
+ms; `probes.csv`), against 5 of 10 kinds syncing in the parent's pinned
+arm. The GPU is now sometimes behind the host (`gpu_behind_frac` 0.26-
+0.34 threaded, 0.05 inline; parent 0.0-0.05): the host runs ahead.
+Wall at today's 0.5 ms is 6.86 ms (parent: 8.83 base, 8.31 pinned
+what-if), with the same config at a different commit.
+
+| arm | interval | host ms | gap to inline | gap / gap(0.5) | wall ms | plan ms (p90) | starved |
+|---|---|---|---|---|---|---|---|
+| inline | - | 4.28 | 0 | - | 7.62 | (3.64 as wait) | (all, by construction) |
+| si0p5 | 0.5 ms | 6.49 | 2.21 | 1.00 | 6.86 | 5.37 (7.24) | 4.6% |
+| si0p5_rep | 0.5 ms | 6.63 | 2.35 | 1.06 | 6.99 | 5.44 (7.36) | 4.4% |
+| si1 | 1 ms | 6.15 | 1.87 | 0.85 | 6.31 | 4.38 (5.70) | 3.2% |
+| si2 | 2 ms | 6.14 | 1.87 | 0.84 | 6.30 | 4.35 (5.66) | 3.4% |
+| si5 | 5 ms | 6.19 | 1.91 | 0.86 | 6.34 | 4.41 (5.74) | 3.4% |
+| si20 | 20 ms | 6.09 | 1.82 | 0.82 | 6.28 | 4.30 (5.52) | 3.4% |
+
+(gap / gap(0.5) against `si0p5`; against the pair's mean, 2.28 ms, the
+1-20 ms arms are 0.80-0.84.)
+
+- **Hand-off frequency explains ~15% of the gap, all of it between 0.5
+  and 1 ms.** From 0.5 to 1 ms the gap falls 0.34 ms (beyond noise);
+  from 1 to 20 ms it moves 0.09 ms at most (within noise). The same
+  step lowers planning 5.4 -> 4.4 ms (inline planning: 3.6 ms) and wall
+  6.86 -> 6.31 ms (-8%).
+- **The rest of the gap, ~1.8-1.9 ms, does not move with the interval**,
+  in every kind alike (`kind_gaps.csv`: 1.8-2.3 ms per kind at 1-20 ms).
+- **The planner falls behind 3.2-4.6% of takes in every threaded arm**,
+  above the 1% bar, steady over the run (after-step-500 rates equal the
+  whole-run rates; worst 500-step window 19-29 starved). The parent
+  measured 0.8% at this B: steps are now faster (wall 6.3-6.9 vs 8.3
+  ms) than threaded planning's p90 (5.5-7.4 ms). The waits are short
+  (median wait 0.01-0.08 ms).
+- **Threaded still beats inline on wall** by 8-17% (6.28-6.99 vs 7.62
+  ms), though inline's host time is 1.8-2.3 ms lower: inline pays its
+  3.6 ms planning serially.
 
 ## Conclusions
 
+Draft verdicts, awaiting the human's review.
+
+- **Problem: not met.** No interval brings the gap to <= 25% of
+  gap(0.5) (best: 82%), and starved takes are 3.2-4.6% in every
+  threaded arm (bar: <= 1%).
+- **Hypothesis H (hand-off frequency): refuted as the main cause.** At
+  5 and 20 ms the gap is 86% and 82% of gap(0.5), above the 75% rule.
+  Hand-off does cost something: ~0.34 ms of host, 1 ms of planning and
+  0.55 ms of wall, all recovered by any interval >= 1 ms.
+- **By the pre-registered branch** ("H refuted"): the remaining ~1.9 ms
+  is GIL serialization (the planner holding the GIL for its Python
+  work) or shared hardware, not yet separated; the next step is the
+  dummy-thread pair (inline runway plus a pure-Python spinner at the
+  planner's duty cycle, vs a numpy copier that releases the GIL) before
+  any process-planner work.
+- **Not pre-registered, for the human's decision:** raising
+  `PLANNER_SWITCH_INTERVAL_S` from 0.5 ms to any value >= 1 ms (Python's
+  default, 5 ms, is within noise of the best) is a free -8% wall and
+  -1.2 points starved. The 0.5 ms setting was chosen to help the planner
+  keep up; this data says it does the opposite.
+- **Secondary: met.** Slice 3c removed every sync the parent found; no
+  kind syncs in a real run.
+
 ## Open questions
+
+- GIL serialization or hardware for the remaining ~1.9 ms (the
+  dummy-thread pair above).
+- The planner now starves 3-5% at B 1,024 because steps got faster:
+  whichever fixes the contention must also make planning fit inside a
+  ~6 ms step (threaded p90 5.5-7.4 ms).

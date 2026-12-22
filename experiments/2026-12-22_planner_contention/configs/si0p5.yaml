@@ -1,0 +1,307 @@
+run:
+  run_directory: data/runs/2026-12-22_planner_contention/si0p5/run
+  device: cuda
+  step_budget: 1024
+  log_every: 500
+  vram_budget_mib: 14000
+  activation_reserve_mib: 2048
+  extra_slots: 16
+  planner_runway: 2
+seed: 0
+eval_examples_per_dojo: 512
+holdout:
+  seed: 0
+  tier_ratios:
+  - 8
+  - 1
+  - 1
+  held_out_games:
+  - gwent
+model:
+  chunker: field
+  frozen:
+    text_encoder: answerdotai/ModernBERT-base
+    compute_precision: fp16
+  reader:
+    kind: mean
+  head:
+    kind: residual_mlp
+    size: 256
+    hidden_dim: 512
+    num_blocks: 3
+  context:
+    kind: none
+feature_cache:
+  ram:
+    capacity_mib: 4096
+  disk:
+    path: data/feature_cache/step_path_profile.sqlite
+    capacity_mib: 8192
+    write: all
+chunk_mods:
+  dimmed:
+  - kind: dim
+    low: 0.25
+    high: 0.75
+    select:
+      kind: count
+      low: 1
+      high: 1
+teachers:
+  ppmi:
+    games:
+    - pokemon
+    - one_piece
+    - digimon
+    - lorcana
+    method:
+      kind: ppmi_svd
+      dim: 128
+    neighbours:
+      kind: top_k
+      k: 32
+dojos:
+- name: decks.pokemon
+  kind: decks.single_card
+  game: pokemon
+  temperature: 0.0175
+  per_group: 2
+- name: missing_card.pokemon
+  kind: decks.missing_card
+  game: pokemon
+  temperature: 0.0175
+  per_group: 3
+- name: odd_one_out.pokemon
+  kind: decks.odd_one_out
+  game: pokemon
+  temperature: 0.0175
+  per_group: 3
+- name: cross_slice.pokemon
+  kind: decks.cross_slice
+  game: pokemon
+  temperature: 0.0175
+  per_group: 4
+- name: slice_match.pokemon
+  kind: decks.slice_match
+  game: pokemon
+  temperature: 0.0175
+  per_group: 4
+- name: card_in_contexts.pokemon
+  kind: decks.card_in_contexts
+  game: pokemon
+  temperature: 0.0175
+  per_group: 3
+- name: self_pairs.pokemon
+  kind: self_pairs.single_card
+  game: pokemon
+  variants: dimmed
+  temperature: 0.0175
+- name: teacher.pokemon
+  kind: teacher_neighbours.single_card
+  game: pokemon
+  teacher: ppmi
+  temperature: 0.0175
+- name: misfits.pokemon
+  kind: misfits.single_card
+  game: pokemon
+  variants: dimmed
+  temperature: 0.0175
+- name: decks.digimon
+  kind: decks.single_card
+  game: digimon
+  temperature: 0.0175
+  per_group: 2
+- name: missing_card.digimon
+  kind: decks.missing_card
+  game: digimon
+  temperature: 0.0175
+  per_group: 3
+- name: odd_one_out.digimon
+  kind: decks.odd_one_out
+  game: digimon
+  temperature: 0.0175
+  per_group: 3
+- name: cross_slice.digimon
+  kind: decks.cross_slice
+  game: digimon
+  temperature: 0.0175
+  per_group: 4
+- name: slice_match.digimon
+  kind: decks.slice_match
+  game: digimon
+  temperature: 0.0175
+  per_group: 4
+- name: card_in_contexts.digimon
+  kind: decks.card_in_contexts
+  game: digimon
+  temperature: 0.0175
+  per_group: 3
+- name: self_pairs.digimon
+  kind: self_pairs.single_card
+  game: digimon
+  variants: dimmed
+  temperature: 0.0175
+- name: teacher.digimon
+  kind: teacher_neighbours.single_card
+  game: digimon
+  teacher: ppmi
+  temperature: 0.0175
+- name: misfits.digimon
+  kind: misfits.single_card
+  game: digimon
+  variants: dimmed
+  temperature: 0.0175
+- name: decks.one_piece
+  kind: decks.single_card
+  game: one_piece
+  temperature: 0.0175
+  per_group: 2
+- name: missing_card.one_piece
+  kind: decks.missing_card
+  game: one_piece
+  temperature: 0.0175
+  per_group: 3
+- name: odd_one_out.one_piece
+  kind: decks.odd_one_out
+  game: one_piece
+  temperature: 0.0175
+  per_group: 3
+- name: cross_slice.one_piece
+  kind: decks.cross_slice
+  game: one_piece
+  temperature: 0.0175
+  per_group: 4
+- name: slice_match.one_piece
+  kind: decks.slice_match
+  game: one_piece
+  temperature: 0.0175
+  per_group: 4
+- name: card_in_contexts.one_piece
+  kind: decks.card_in_contexts
+  game: one_piece
+  temperature: 0.0175
+  per_group: 3
+- name: self_pairs.one_piece
+  kind: self_pairs.single_card
+  game: one_piece
+  variants: dimmed
+  temperature: 0.0175
+- name: teacher.one_piece
+  kind: teacher_neighbours.single_card
+  game: one_piece
+  teacher: ppmi
+  temperature: 0.0175
+- name: misfits.one_piece
+  kind: misfits.single_card
+  game: one_piece
+  variants: dimmed
+  temperature: 0.0175
+- name: decks.lorcana
+  kind: decks.single_card
+  game: lorcana
+  temperature: 0.0175
+  per_group: 2
+- name: missing_card.lorcana
+  kind: decks.missing_card
+  game: lorcana
+  temperature: 0.0175
+  per_group: 3
+- name: odd_one_out.lorcana
+  kind: decks.odd_one_out
+  game: lorcana
+  temperature: 0.0175
+  per_group: 3
+- name: cross_slice.lorcana
+  kind: decks.cross_slice
+  game: lorcana
+  temperature: 0.0175
+  per_group: 4
+- name: slice_match.lorcana
+  kind: decks.slice_match
+  game: lorcana
+  temperature: 0.0175
+  per_group: 4
+- name: card_in_contexts.lorcana
+  kind: decks.card_in_contexts
+  game: lorcana
+  temperature: 0.0175
+  per_group: 3
+- name: self_pairs.lorcana
+  kind: self_pairs.single_card
+  game: lorcana
+  variants: dimmed
+  temperature: 0.0175
+- name: teacher.lorcana
+  kind: teacher_neighbours.single_card
+  game: lorcana
+  teacher: ppmi
+  temperature: 0.0175
+- name: misfits.lorcana
+  kind: misfits.single_card
+  game: lorcana
+  variants: dimmed
+  temperature: 0.0175
+- name: metric.cross_game.rarity_tier
+  kind: cross_game.rarity_tier
+  games:
+  - pokemon
+phases:
+- name: resident
+  diet:
+    rule: table
+    table:
+    - weight: 30
+      dojos:
+      - decks.*
+      within:
+        rule: temperature
+        alpha: 0.5
+    - weight: 15
+      dojos:
+      - missing_card.*
+      - odd_one_out.*
+      - cross_slice.*
+      - slice_match.*
+      - card_in_contexts.*
+      within:
+        rule: temperature
+        alpha: 0.5
+    - weight: 5
+      dojos:
+      - self_pairs.*
+    - weight: 10
+      dojos:
+      - teacher.*
+      within:
+        rule: temperature
+        alpha: 0.5
+    - weight: 2
+      dojos:
+      - misfits.*
+    - weight: 38
+      dojos:
+      - metric.*
+      within:
+        rule: temperature
+        alpha: 0.5
+  encoder_trainable: true
+  encoder_lr: 0.0003
+  head_lr: 0.003
+  steps_per_round: 3000
+  max_rounds: 2
+  lr_schedule:
+    warmup_steps: 500
+    decay: cosine
+    min_lr_fraction: 0.1
+  saturation:
+    epsilon: 0.0
+    patience_rounds: 1000
+    reactivation_delta: 0.05
+    target_saturated_fraction: 1.0
+staging:
+  policy:
+    kind: fixed
+  sweep:
+    every_rounds: 1000
+    examples_per_dojo: 512
+  stage_ahead: true
