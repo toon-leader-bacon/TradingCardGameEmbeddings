@@ -187,6 +187,33 @@ Folded from `plans/archive/resident_training.md` and
   a fixed card list (`plans/step_planner.md`).
 - [ ] **The deck-AUC working memory** (about 0.2 GB at 512 decks) sits in
   the activation reserve rather than being counted on its own.
+- [ ] **Review `src/utils/device_copy.to_device` once the active plans
+  are finished** (step planner, packed slots, chunk forest). On this
+  ROCm build a non-blocking copy from pageable or non-contiguous memory
+  still waits for the GPU (`experiments/2026-12-21_step_path_profile`).
+  The step path no longer uses it (task data goes through
+  `src/utils/task_staging.py`, 3c), so it was left general and its docs
+  name the wait. Then decide: make it refuse such a source on a GPU, pin
+  for its callers, or retire it in favour of the staging, depending on
+  which callers are left.
+- [ ] **Watch for a stale bay read under GPU contention.** Seen once,
+  2026-12-22, during a full `check.sh` in the middle of step planner 3c:
+  `test_step_copies.py::test_the_compute_stream_reads_the_copied_bay`
+  read 4,096 instead of 1,536, as if the compute stream read the device
+  set before the side-stream copy landed. Another test worker was
+  holding the GPU in a minutes-long spin at the time (a test-helper bug,
+  since fixed). Could not reproduce it while trying to fix it: 5 runs
+  alone, 4 beside a GPU hog, and later full runs passed. Development was
+  mid-slice, so a later change may have fixed it without our knowing.
+  If it recurs, suspect the cross-stream event wait in `SideStepCopies`
+  under contention on this ROCm build before the test, since the
+  trainer depends on the same wait.
+- [ ] **One step for several dojos.** Today a bay serves one dojo per
+  step, a deliberate first prototype; the goal is one bay shared by all
+  the dojos in a step (`plans/batch_routing_vision.md`). The task
+  staging is already one run-wide ring rather than per-dojo buffers. With
+  several consumers, a slot holds every dojo's task for that step, and
+  "one staging step per `loss_of`" becomes one per training step.
 - [ ] **V2 items outside the active plans** (`plans/batch_routing_vision.md`
   is the direction):
   - a grouped live path (`ChunkedCardModel.embed_groups`), added when

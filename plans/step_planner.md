@@ -1121,13 +1121,6 @@ README.md`):
 
 ## Open
 
-- Seen once, not reproduced (2026-12-22, full check.sh while another
-  test worker spun the GPU for minutes): `test_step_copies.py::
-  test_the_compute_stream_reads_the_copied_bay` read the device step's
-  old weights (4,096, not 1,536), as if the compute stream read before
-  the side-stream copy landed. 5 runs alone and 4 beside a GPU hog
-  passed. If it recurs, suspect the cross-stream event wait under
-  contention on this ROCm build before the test.
 - If profiling shows the host stage 2 too slow for the runway, pointer
   mods move to the device in a packed torch form behind the
   `HostPointerMod` seam (one implementation either way, never both).
