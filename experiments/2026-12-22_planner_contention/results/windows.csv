@@ -1,5 +1,9 @@
 arm,windows,window_ms_per_step,starved,taken
+dummy_copy,11,11.168,6000,6000
+dummy_spin,11,24.924,6000,6000
 inline,11,9.156,6000,6000
+inline_ctl,11,8.938,6000,6000
+inline_ctl2,11,9.008,6000,6000
 si0p5,11,7.308,274,6000
 si0p5_rep,11,7.316,267,6000
 si1,11,7.142,193,6000

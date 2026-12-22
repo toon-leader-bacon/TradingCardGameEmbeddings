@@ -1,6 +1,6 @@
 # Planner contention: does the switch interval slow the training thread?
 
-**Status:** awaiting review
+**Status:** awaiting review (step 2 in)
 **Dates:** 2026-12-22 -
 **Parent:** `experiments/2026-12-21_step_path_profile` · **Branch:** `chunk_refactor`
 
@@ -150,8 +150,10 @@ the first run's log).
    for pokemon, one_piece, digimon, lorcana (parent Recipe step 1).
 2. From the project root, the ROCm venv:
    `bash experiments/2026-12-22_planner_contention/analysis/run_arms.sh`
-3. `python experiments/2026-12-22_planner_contention/analysis/summarize.py`
-4. Each run's recorded `run_config.yaml` is copied to `configs/<arm>.yaml`.
+3. Step 2: `bash experiments/2026-12-22_planner_contention/analysis/run_dummies.sh`
+   (the dummy loads' pilot: `python .../analysis/dummy_load.py`).
+4. `python experiments/2026-12-22_planner_contention/analysis/summarize.py`
+5. Each run's recorded `run_config.yaml` is copied to `configs/<arm>.yaml`.
    The interval is not a config key (a patched constant): the threaded
    arms' configs are identical, and each arm's interval is in its
    `run.log` ("switch interval ... s") and `console.log`.
@@ -195,6 +197,80 @@ interval asked (0.0005, 0.0010, 0.0020, 0.0050, 0.0200 s). Run inline,
 no bench notes (~15 min in all). Recorded configs in `configs/`: the
 threaded arms differ only in run directory (the interval is in the
 logs), `inline` also in `planner_runway: 0`.
+
+### 2026-12-22 · Human review of the draft verdicts; default raised
+The human read the draft verdicts and decided: raise
+`PLANNER_SWITCH_INTERVAL_S` to 5 ms (Python's default) for now
+(commit 811f81f), and track "find ways to improve the performance of the
+planner thread to target 0.5 ms" in `src/training/TODO.md`. Then run
+the dummy-thread pair (step 2, below). The draft verdicts stand until
+step 2 is in; the conclusion-mode critic waits for it.
+
+### 2026-12-22 · Step 2 design: dummy-thread pair
+Same aim: to separate GIL serialization from shared hardware as the
+cause of the ~1.9 ms that no interval removes. Each arm runs the inline
+runway (no planner thread), with `analysis/dummy_run.py` starting
+a dummy second thread at the planner's duty cycle (work 4.4 ms, the
+threaded plan median at >= 1 ms; idle 1.9 ms, the rest of a 6.3 ms
+step) from `analysis/dummy_load.py`:
+- `dummy_spin`: pure-Python arithmetic, so it holds the GIL and touches
+  almost no memory.
+- `dummy_copy`: `np.copyto` of 32 MB slices over two 256 MB arrays, so
+  it releases the GIL during each copy and streams DRAM (~14 GB/s
+  alone).
+- `inline_ctl` before and `inline_ctl2` after: no dummy (`--dummy none`,
+  same wrapper), today's control and a drift check against the morning
+  `inline` (4.28 ms).
+Same config, flags and B as step 1. The interval is 5 ms throughout
+(the inline runway never sets it). Cost ~6 min, < 50 MB.
+
+Pilot (`dummy_load.py` run as a script, main thread pure Python):
+beside `copy` the main thread keeps 1.00-1.02 of its alone throughput,
+and beside `spin` 0.70-0.71. So the copier releases the GIL and the
+spinner holds it. Duty fidelity is poor against a pure-Python main
+thread: idle stretches to ~10 ms, and the copier's busy time to ~13 ms,
+because each GIL re-take waits out a 5 ms interval. Sleeps alone are
+accurate (1.9 ms gives 2.0 ms). Each run prints its achieved duty to
+console.log, and the duties are compared before the gaps.
+
+**Predictions (written before any run).** G = 1.87 ms, the threaded gap
+at 1-20 ms (si1/si2). Noise = the larger of 0.18 ms and |inline_ctl -
+inline_ctl2|. The gaps are each dummy arm's host_ms less the mean of
+the two controls.
+- GIL: gap(spin) >= 0.75 G and gap(copy) <= max(noise, 0.25 G). -> GIL
+  serialization is enough to explain the gap, and hardware is not:
+  architect session for a planner that holds the GIL less (a process,
+  or GIL-releasing kernels).
+- Hardware: gap(copy) >= 0.75 G. -> shared memory bandwidth alone can
+  cost this much; a planner process would not fix it. Next: measure the
+  planner's actual memory traffic.
+- Mixed: gap(copy) between 0.25 G and 0.75 G. -> both mechanisms
+  contribute; no single fix.
+- Neither: gap(spin) < 0.75 G and gap(copy) <= 0.25 G. -> the cost is
+  specific to the planner itself, for example its CUDA calls from a
+  second thread (event queries, pinned writes) contending for driver
+  locks, or the allocator. Next: instrument those calls.
+
+**Confounds:**
+- The spinner holds the GIL for all of its work time, and the real
+  planner holds it only for its Python and small-numpy parts, so a
+  large gap(spin) shows the GIL *can* cost this much, not that it does.
+- The copier streams far more than the planner likely does, so it is
+  an upper bound on bandwidth contention. A small gap(copy) rules
+  hardware out; a large one does not rule it in for the planner.
+- Achieved duty may differ from the planner's (pilot above).
+- One run per arm.
+
+### 2026-12-22 13:41-13:50 · Step 2 queue
+What: `analysis/run_dummies.sh` (inline_ctl, dummy_spin, dummy_copy,
+inline_ctl2), then `summarize.py`. Every arm exit 0, 6,000 steps
+(~85 s each, dummy_spin 205 s). Run inline, no bench notes. Achieved
+duty (console.log): spin busy 4.42 / idle 2.28 ms per cycle (duty 0.66,
+asked 0.70); copy busy 5.63 / idle 2.25 ms (duty 0.71), 11.8 GB/s while
+busy, so ~8.4 GB/s averaged. Both are near the asked duty, unlike the
+pilot: the training thread releases the GIL far more often than a
+pure-Python loop does. The summarizer's sync-free kind set now comes
+from step-1 arms only, so step 1's tables are unchanged by step 2.
 
 ## Results
 
@@ -243,6 +319,28 @@ what-if), with the same config at a different commit.
   ms), though inline's host time is 1.8-2.3 ms lower: inline pays its
   3.6 ms planning serially.
 
+**Step 2: dummy-thread pair** (`results/dummies.csv`,
+`results/kind_gaps.csv`; inline runway, B 1,024, one run per arm).
+Controls 4.22 and 4.29 ms host (|difference| 0.07 ms, so noise = 0.18
+ms); the morning `inline` was 4.28 ms, so no drift over the day.
+
+| arm | second thread | host ms | gap to controls | gap / G | wall ms |
+|---|---|---|---|---|---|
+| inline_ctl | none | 4.22 | -0.04 | - | 7.54 |
+| inline_ctl2 | none | 4.29 | +0.04 | - | 7.63 |
+| dummy_spin | pure Python, holds the GIL | 13.41 | 9.16 | 4.9 | 25.34 |
+| dummy_copy | numpy copy, GIL released, ~8.4 GB/s | 5.81 | 1.55 | 0.83 | 10.26 |
+
+(G = 1.87 ms, the planner thread's gap at 1-20 ms.)
+
+- **A GIL-holding thread at the planner's duty costs 4.9 G**, in every
+  kind alike (9.1-9.3 ms per kind). The real planner costs 1 G, so it
+  holds the GIL for much less of its 4.4 ms than the spinner does.
+- **A GIL-releasing copier costs 0.83 G** (1.6-2.0 ms per kind, the
+  same per-kind spread as the planner's 1.8-2.3 ms), above the 0.75 G
+  line. Its wall rises 2.7 ms, more than its host time, because inline
+  planning (the wait) slows too.
+
 ## Conclusions
 
 Draft verdicts, awaiting the human's review.
@@ -267,11 +365,27 @@ Draft verdicts, awaiting the human's review.
   keep up; this data says it does the opposite.
 - **Secondary: met.** Slice 3c removed every sync the parent found; no
   kind syncs in a real run.
+- **Step 2, by its pre-registered rules: "Hardware".** gap(copy) = 0.83
+  G >= 0.75 G, so memory-bandwidth sharing alone *can* cost as much as
+  the planner does. A planner process would not remove that part. Two
+  limits on the claim:
+  - The copier streams ~8.4 GB/s on average. The planner's own traffic
+    is not measured and is likely far lower, so this shows the
+    mechanism is big enough, not that the planner uses it.
+  - The GIL is not ruled out. The spinner shows that holding it costs
+    up to 4.9 G, and no rule here measures how long the planner
+    holds it.
+  Pre-registered next step: measure the planner's memory traffic
+  (bytes written and read per plan, from the bay and draft sizes, or a
+  copier swept down to that rate). A complementary probe: the
+  fraction of each plan the planner holds the GIL.
 
 ## Open questions
 
-- GIL serialization or hardware for the remaining ~1.9 ms (the
-  dummy-thread pair above).
+- GIL serialization or hardware for the remaining ~1.9 ms: step 2 shows
+  that either *can* cost this much. Which one the planner actually
+  pays depends on its memory traffic and its GIL-held fraction, neither
+  measured yet.
 - The planner now starves 3-5% at B 1,024 because steps got faster:
   whichever fixes the contention must also make planning fit inside a
   ~6 ms step (threaded p90 5.5-7.4 ms).
