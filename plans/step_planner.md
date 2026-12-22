@@ -1057,6 +1057,54 @@ prototype's pre-chunk step; scripts were in a scratchpad, now gone):
   worth. Capture took 4-16 ms per graph.
 - Keep `step.mode` (graph or eager) a run-config choice.
 
+## Profiled (2026-12-22)
+
+`experiments/2026-12-21_step_path_profile` (B 1,024, 4 games, 37
+dojos; ms per step): the step is 8.8 wall, the training thread's host
+time 8.5, and every step ends in lockstep with the GPU.
+
+- **Every step syncs.** On ROCm Windows a non-blocking copy from
+  pageable memory waits for the stream, so `to_device` of each task's
+  host draft is a full sync (task copy 2.5 ms). Pinned (what-if), the
+  single-card and odd-one-out kinds stop syncing and their wall drops
+  ~21%. Still syncing: the metric card reduction's boolean-mask
+  indexing (`metric_reductions.py`, `embeddings[task.units >= 0]`, and
+  its backward), and the pooled-units styles (cross_slice, slice_match,
+  missing_card, card_in_contexts: a sync inside `device_task` that sync
+  debug mode does not flag; not yet located).
+- **The planner thread slows the training thread ~50%** (host 4.4 inline
+  vs 6.6 threaded on sync-free kinds); GIL suspected (the runway lowers
+  the switch interval to 0.5 ms), not shown.
+- **Planning is 3.6 ms uncontended**, 3.6x the 1 ms target; the runway
+  keeps up at B <= 1,024 (<= 0.9% starved), not at B 2,048 (4.8%).
+- **Host time is ~6.5 ms at every B; clean GPU time 2.9 / 4.9 / 9.6 ms
+  at B 512 / 1,024 / 2,048.**
+
+Decisions: D1 build pinned task buffers (with the other two syncs
+removed in the same slice); D2 device pointer mods not now; D3 test
+the switch interval first, the process planner if the GIL is
+confirmed; D4 graph capture re-measured after D1 and D3.
+
+Order: (1) remove the syncs; (2) the contention; (3) re-profile with
+the experiment's harness (`analysis/profile_run.py`), then D2 and D4.
+
+Conventions for the step path (the sync slice adds them to the
+READMEs it touches):
+
+- No host-to-device copy from pageable memory: task data goes through
+  pinned bay memory; `to_device` refuses an unpinned CPU tensor when
+  the device is a GPU (today its docstring claims "without a device
+  sync").
+- No data-dependent shapes on the device: no boolean-mask indexing,
+  `nonzero`, `masked_select`, `unique`, `.item()`, `.tolist()`, or
+  `repeat_interleave` with tensor repeats inside a step. Sizes come
+  from the host plan (it knows every count), so reductions take a
+  fixed-size slice or a planned index.
+- A no-sync test per dojo kind on the GPU: queue a GPU sleep, take one
+  planned step, and require the host to finish it well inside the
+  sleep (the experiment's probe). Sync debug mode is not enough: it
+  misses pageable copies.
+
 ## Open
 
 - If profiling shows the host stage 2 too slow for the runway, pointer
