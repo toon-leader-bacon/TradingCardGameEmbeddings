@@ -16,7 +16,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     SelfPairPositivesSpec,
 )
 from src.dojos.resident.contrastive.pair_objectives import InfoNceObjective, PairMasks
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
 from src.dojos.resident.contrastive.positive_source import PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.head_reset_policy import NeverReset, ResetOnSaturation
@@ -61,7 +61,7 @@ class TestSingleCardStyle:
     ) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
         # Two block rows; card 3 appears in both
-        order = ContrastiveOrder(np.arange(2), np.array([[3, 9], [3, 10]]))
+        order = ContrastivePassPart(np.arange(2), np.array([[3, 9], [3, 10]]))
 
         masks: PairMasks = style.device_task(order, 6, None)
 
@@ -78,7 +78,7 @@ class TestSingleCardStyle:
 
     def test_self_pair_copies_are_positives(self, tmp_path: Path) -> None:
         style = _clique_style(build_context(tmp_path).tables.chunks_of(GameId.MTG))
-        order = ContrastiveOrder(np.arange(1), np.array([[3, 3]]))
+        order = ContrastivePassPart(np.arange(1), np.array([[3, 3]]))
         masks: PairMasks = style.device_task(order, 2, None)
         assert masks.positives[0, 1] == 1
         assert not masks.ignored[0, 1]

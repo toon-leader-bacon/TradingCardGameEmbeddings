@@ -48,7 +48,7 @@ _EMPTY = np.zeros(0, dtype=np.int64)
 _EMPTY.flags.writeable = False
 
 
-class PassOrder(NamedTuple):
+class MetricPassPart(NamedTuple):
     """One pass's examples in use order (satisfies PassPart): ids (int64
     [n]) and swapped (bool [n], or None when the shape never swaps or the
     pass is scored)."""
@@ -61,40 +61,40 @@ class PassOrder(NamedTuple):
         """See PassPart: n.
 
         Example:
-            >>> PassOrder(np.arange(3), None).example_count
+            >>> MetricPassPart(np.arange(3), None).example_count
             3
         """
         return len(self.ids)
 
-    def sliced(self, start: int, stop: int) -> "PassOrder":
+    def sliced(self, start: int, stop: int) -> "MetricPassPart":
         """See PassPart.
 
         Example:
-            >>> PassOrder(np.arange(3), None).sliced(1, 3).ids
+            >>> MetricPassPart(np.arange(3), None).sliced(1, 3).ids
             array([1, 2])
         """
         swapped = None if self.swapped is None else self.swapped[start:stop]
-        return PassOrder(self.ids[start:stop], swapped)
+        return MetricPassPart(self.ids[start:stop], swapped)
 
     @classmethod
-    def joined(cls, parts: Sequence["PassOrder"]) -> "PassOrder":
+    def joined(cls, parts: Sequence["MetricPassPart"]) -> "MetricPassPart":
         """parts' examples in order (swaps kept when every part has them;
         a cursor's parts all have them or none do).
-        Inputs: parts. Output: PassOrder. Side effects: none.
+        Inputs: parts. Output: MetricPassPart. Side effects: none.
         Exceptions: none.
 
         Example:
-            >>> PassOrder.joined([order.sliced(0, 1), order.sliced(1, 3)])
+            >>> MetricPassPart.joined([order.sliced(0, 1), order.sliced(1, 3)])
         """
         ids = _joined([part.ids for part in parts])
         swapped = None
         if parts and all(part.swapped is not None for part in parts):
             swaps = [part.swapped for part in parts if part.swapped is not None]
             swapped = np.concatenate(swaps).astype(bool)
-        return PassOrder(ids, swapped)
+        return MetricPassPart(ids, swapped)
 
 
-MetricCursor = PassCursor[PassOrder, "MetricDraw"]
+MetricCursor = PassCursor[MetricPassPart, "MetricDraw"]
 
 
 @dataclass(frozen=True, eq=False)
@@ -226,7 +226,7 @@ class MetricDrafter:
         """
         count = self._tables.splits[split].count
         ids = view.scoring_ids(split, count, pass_examples, generator)
-        plan = PassPlan.whole(PassOrder(ids, None))
+        plan = PassPlan.whole(MetricPassPart(ids, None))
         candidates_of = functools.partial(self.candidates_of, split)
         return PassCursor(plan, SCORING_WINDOW, candidates_of, ends=True)
 
@@ -277,7 +277,7 @@ class MetricDrafter:
         )
 
     def candidates_of(
-        self, split: Split, parts: Sequence[PassOrder]
+        self, split: Split, parts: Sequence[MetricPassPart]
     ) -> Candidates[MetricDraw]:
         """parts' examples, in order, laid out as candidate segments, one
         per table game holding some of them (at least one segment: the
@@ -289,7 +289,7 @@ class MetricDrafter:
         Side effects: none. Exceptions: none.
         """
         table = self._tables.splits[split]
-        ids, swapped = PassOrder.joined(parts)
+        ids, swapped = MetricPassPart.joined(parts)
         count = len(ids)
         segments: list[CandidateSegment] = []
         layouts: list[ExampleLayout] = []
@@ -333,13 +333,13 @@ class MetricDrafter:
 
     def _pass_order(
         self, view: DrafterView, window: int, pass_index: int, block_index: int
-    ) -> PassOrder:
+    ) -> MetricPassPart:
         """TRAIN pass pass_index of window over view's resident ids (its
         one block).
 
         Private helper - single consumer is training_cursor's PassPlan.
         Inputs: view, window, pass_index, block_index (always 0).
-        Output: PassOrder. Side effects: none. Exceptions: none.
+        Output: MetricPassPart. Side effects: none. Exceptions: none.
         """
         rng = place_generator(self._seed, self._name, window, pass_index)
         resident = self._resident_ids(view, Split.TRAIN)
@@ -352,7 +352,7 @@ class MetricDrafter:
         swapped = None
         if self._shape.flip is not None:
             swapped = rng.random(len(ids)) < 0.5
-        return PassOrder(ids, swapped)
+        return MetricPassPart(ids, swapped)
 
     def _resident_ids(self, view: DrafterView, split: Split) -> np.ndarray:
         """view's resident ids of split (every id when it is not a slice).

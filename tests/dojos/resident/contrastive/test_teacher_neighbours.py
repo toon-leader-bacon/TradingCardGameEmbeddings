@@ -26,7 +26,7 @@ from src.dojos.resident.contrastive.pair_objectives import (
     PairMasks,
     TeacherKlObjective,
 )
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
 from src.dojos.resident.contrastive.positive_source import HostBlock, PositiveLayout
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
 from src.dojos.resident.contrastive.teacher_neighbour_positives import (
@@ -294,7 +294,7 @@ class TestStarLayout:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, InfoNceObjective())
         weights = np.array([[1.0, 0.5, 0.25]], dtype=np.float32)
-        order = ContrastiveOrder(np.arange(1), np.array([[3, 9, 10]]), weights)
+        order = ContrastivePassPart(np.arange(1), np.array([[3, 9, 10]]), weights)
         masks: PairMasks = style.device_task(order, 4, None)
         assert masks.positives[0].tolist() == [0.0, 0.5, 0.25, 0.0]
         assert masks.positives[1].tolist() == [0.5, 0.0, 0.0, 0.0]
@@ -305,7 +305,7 @@ class TestStarLayout:
     def test_cliques_keep_every_pair_positive(self, tmp_path: Path) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.CLIQUE, InfoNceObjective())
-        order = ContrastiveOrder(np.arange(1), np.array([[3, 9, 10]]))
+        order = ContrastivePassPart(np.arange(1), np.array([[3, 9, 10]]))
         masks: PairMasks = style.device_task(order, 3, None)
         assert masks.positives.tolist() == [[0, 1, 1], [1, 0, 1], [1, 1, 0]]
 
@@ -340,7 +340,7 @@ class TestTeacherKl:
     ) -> None:
         chunks = build_context(tmp_path).tables.chunks_of(GameId.MTG)
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
-        order = ContrastiveOrder(np.arange(2), np.array([[3, 9], [3, 10]]))
+        order = ContrastivePassPart(np.arange(2), np.array([[3, 9], [3, 10]]))
         task: KlTask = style.device_task(order, 5, torch.ones(13, 4))
         assert task.targets.shape == (5, 4) and not task.targets[4].any()
         assert not bool(task.compared[0, 2])  # the same card twice
@@ -351,7 +351,7 @@ class TestTeacherKl:
         style = SingleCardStyle(chunks, PositiveLayout.STAR, TeacherKlObjective())
         with pytest.raises(ValueError, match="targets"):
             style.device_task(
-                ContrastiveOrder(np.arange(1), np.array([[3, 9]])), 2, None
+                ContrastivePassPart(np.arange(1), np.array([[3, 9]])), 2, None
             )
 
 

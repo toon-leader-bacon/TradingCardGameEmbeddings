@@ -3,13 +3,13 @@ from its chunk snapshot; and the run's KeyRegistry, built from every
 game's snapshot.
 
 X is a table of the game's distinct chunk vectors plus a zero pad row,
-each card row's chunk ids padded with the pad row (base depth 1), and
-each card row's root id (base depth 0; the pad row when the chunker's
-trees have no root). Both card layouts are interim device copies until
-the step planner writes every step's ids (plans/step_planner.md). Snapshot key ids
-are local; GameChunks holds registry ids, mapped by key text. X has a
-row for every card snapshot row whatever its tier: visibility is the
-consumer's job.
+with each chunk's key and each key's masked chunk on the device, and
+each card row's whole tree on the host (card_forest, what key
+statistics are fitted over). A card's pointers at any base depth are
+the step planner's (ForestShapes, built from the snapshots), so X holds
+no per-card layout on the device. Snapshot key ids are local;
+GameChunks holds registry ids, mapped by key text. X has a row for every
+card snapshot row whatever its tier: visibility is the consumer's job.
 
 A run builds X against the registry of its own games, so every key has
 an id. Scoring a trained model builds X against the model's registry
@@ -45,15 +45,10 @@ class GameChunks:
 
     game: whose. stamp: the chunk snapshot it was built from.
     table: CHUNK_VECTOR_DTYPE [N + 1, d]; row N (pad_row) is zeros.
-    card_chunks: int32 [n, C_max], card snapshot row -> its chunk ids,
-        padded with pad_row (C_max >= 1): base depth 1.
-    card_roots: int32 [n], card snapshot row -> its tree's root chunk id
-        (pad_row for the Unknown row and when the chunker's trees have no
-        root, holds_roots): base depth 0.
-    card_forest: int32 [n, F_max], card snapshot row -> every node of its
-        tree (its root, then each level; a rootless tree's top nodes),
-        padded with pad_row (F_max >= 1): what key statistics are fitted
-        over. A field or whole-card run's is card_chunks.
+    card_forest: host numpy int32 [n, F_max] (read-only), card snapshot
+        row -> every node of its tree (its root, then each level; a
+        rootless tree's top nodes), padded with pad_row (F_max >= 1):
+        what key statistics are fitted over. Its rows are the card rows.
     chunk_key_ids: int32 [N + 1], chunk id -> registry id (NO_KEY for a
         whole-card chunk and the pad row).
     masked_chunk_ids: int32 [K] (K = the registry's length), registry id
@@ -66,38 +61,27 @@ class GameChunks:
     game: GameId
     stamp: ChunkSnapshotStamp
     table: torch.Tensor
-    card_chunks: torch.Tensor
-    card_roots: torch.Tensor
-    card_forest: torch.Tensor
+    card_forest: np.ndarray
     chunk_key_ids: torch.Tensor
     masked_chunk_ids: torch.Tensor
     unknown_row: int
 
     def __post_init__(self) -> None:
         """Refuse parts that disagree (metadata only: no device read):
-        dtypes, a 2-D table, card_chunks [n, C_max >= 1], card_roots [n],
-        chunk_key_ids one per table row, every part on the table's device,
-        unknown_row a card row.
+        dtypes, a 2-D table, card_forest int32 [n, F_max >= 1] on the host,
+        chunk_key_ids one per table row, every device part on the table's
+        device, unknown_row a card row.
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming every disagreement.
         """
-        table, card_chunks = self.table, self.card_chunks
+        table, forest = self.table, self.card_forest
         problems: list[str] = []
         if table.dim() != 2 or table.dtype != CHUNK_VECTOR_DTYPE:
             problems.append(f"table is {table.dtype} {tuple(table.shape)}")
-        # The card layouts: one row per card, at least one slot each
-        cards, forest = card_chunks.shape[0], self.card_forest
-        card_shaped = {
-            "card_chunks": card_chunks.dim() == 2 and card_chunks.shape[1] >= 1,
-            "card_roots": self.card_roots.shape == (cards,),
-            "card_forest": forest.dim() == 2 and forest.shape[:1] == (cards,),
-        }
-        problems.extend(
-            f"{name} is {tuple(getattr(self, name).shape)} for {cards} card rows"
-            for name, fits in card_shaped.items()
-            if not fits
-        )
+        # The card trees: one row per card, at least one slot each
+        if forest.dtype != np.int32 or forest.ndim != 2 or forest.shape[1] < 1:
+            problems.append(f"card_forest is {forest.dtype} {forest.shape}")
         if self.chunk_key_ids.shape != (table.shape[0],):
             problems.append(
                 f"chunk_key_ids is {tuple(self.chunk_key_ids.shape)} for "
@@ -108,10 +92,10 @@ class GameChunks:
                 continue
             if part.dtype != torch.int32 or part.device != table.device:
                 problems.append(f"{name} is {part.dtype} on {part.device}")
-        if not 0 <= self.unknown_row < card_chunks.shape[0]:
+        if not 0 <= self.unknown_row < forest.shape[0]:
             problems.append(
                 f"unknown_row {self.unknown_row} is not one of "
-                f"{card_chunks.shape[0]} card rows"
+                f"{forest.shape[0]} card rows"
             )
         if problems:
             raise ValueError(
@@ -120,7 +104,7 @@ class GameChunks:
 
     @property
     def pad_row(self) -> int:
-        """N: the table's zero row, which pads card_chunks. Inputs: none.
+        """N: the table's zero row, which pads card_forest. Inputs: none.
         Output: int. Side effects: none. Exceptions: none."""
         return int(self.table.shape[0]) - 1
 
@@ -134,13 +118,10 @@ class GameChunks:
 
         Example:
             >>> sorted(chunks.device_parts)
-            ['card_chunks', 'card_forest', 'card_roots', 'chunk_key_ids', ...]
+            ['chunk_key_ids', 'masked_chunk_ids', 'table']
         """
         return {
             "table": self.table,
-            "card_chunks": self.card_chunks,
-            "card_roots": self.card_roots,
-            "card_forest": self.card_forest,
             "chunk_key_ids": self.chunk_key_ids,
             "masked_chunk_ids": self.masked_chunk_ids,
         }
@@ -155,9 +136,9 @@ class GameChunks:
 
     @property
     def card_count(self) -> int:
-        """n, the card snapshot's rows. Inputs: none. Output: int.
-        Side effects: none. Exceptions: none."""
-        return int(self.card_chunks.shape[0])
+        """n, the card snapshot's rows (card_forest's). Inputs: none.
+        Output: int. Side effects: none. Exceptions: none."""
+        return int(self.card_forest.shape[0])
 
     @property
     def device(self) -> torch.device:
@@ -210,7 +191,7 @@ def build_game_chunks(
         frozen chunk encoder), registry (the run's, or a trained model's:
         every key of the game, or none, whose keys are then NO_KEY),
         device (where X goes).
-    Output: GameChunks on device.
+    Output: GameChunks on device (card_forest on the host).
     Side effects: runs the frozen stages on texts the encoder's cache
         lacks; the cache stores them durably.
     Exceptions: ValueError if registry holds some of the game's keys but
@@ -230,14 +211,9 @@ def build_game_chunks(
     table = torch.cat([vectors, pad])
     pad_row = snapshot.chunk_count
 
-    # Card rows (base depths 1 and 0), chunk keys and masked chunks, in
-    # registry ids
-    card_chunks = _padded_card_chunks(
-        snapshot.card_offsets, snapshot.card_chunk_ids, pad_row
-    )
-    roots = snapshot.card_root_ids
-    card_roots = np.where(roots == NO_ROOT_CHUNK_ID, pad_row, roots).astype(np.int32)
+    # Card trees (host), chunk keys and masked chunks, in registry ids
     card_forest = _padded_card_chunks(*_card_forest_csr(snapshot), pad_row)
+    card_forest.flags.writeable = False
     chunk_key_ids = _chunk_registry_ids(
         snapshot.chunk_key_ids, registry_ids_of_local_keys
     )
@@ -248,9 +224,7 @@ def build_game_chunks(
         game=snapshot.source_game,
         stamp=snapshot.stamp,
         table=table,
-        card_chunks=torch.from_numpy(card_chunks).to(device),
-        card_roots=torch.from_numpy(card_roots).to(device),
-        card_forest=torch.from_numpy(card_forest).to(device),
+        card_forest=card_forest,
         chunk_key_ids=torch.from_numpy(chunk_key_ids).to(device),
         masked_chunk_ids=torch.from_numpy(masked_chunk_ids).to(device),
         unknown_row=snapshot.card_snapshot.unknown_index,
@@ -291,8 +265,7 @@ def _padded_card_chunks(
     filled with pad_row past each card's ids (vectorized, no Python loop
     over cards).
 
-    Private helper - consumer is build_game_chunks (card_chunks and
-    card_forest).
+    Private helper - single consumer is build_game_chunks (card_forest).
     Inputs: card_offsets (int [n + 1]), card_chunk_ids int32, pad_row.
     Output: int32 [n, C_max]. Side effects: none. Exceptions: none.
     """

@@ -81,7 +81,7 @@ def planning_of(
         frozen_encoder(),
         tables,
     )
-    return planning_parts_of(dojos, run, StepLimits.of_tables(max_cards, tables, 0))
+    return planning_parts_of(dojos, run, max_cards, 0)
 
 
 def phase(*names: str, **changes: Any) -> Phase:

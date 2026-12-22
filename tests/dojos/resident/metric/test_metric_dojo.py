@@ -26,8 +26,8 @@ from src.dojos.tensor_tables.columns import (
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.utils.chunk_mods.planned_pointer_mods import PlannedSubtreeMask
-from src.utils.chunk_mods.planned_slot_mods import PlannedAbsentKeyFill
+from src.utils.chunk_mods.pointer_mod_forms import SubtreeMask
+from src.utils.chunk_mods.slot_mod_forms import AbsentKeyFill
 from tests.dojos.resident.contrastive.contrastive_fakes import OWN_TIER_ROWS
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
@@ -361,8 +361,8 @@ class TestMaskedFields:
         test_chain = chains.chain_for(MTG, Split.TEST)
         (fill,) = test_chain.size_mods
         (mask,) = test_chain.pointer_mods
-        assert isinstance(fill, PlannedAbsentKeyFill)
-        assert isinstance(mask, PlannedSubtreeMask) and not test_chain.vector_mods
+        assert isinstance(fill, AbsentKeyFill)
+        assert isinstance(mask, SubtreeMask) and not test_chain.vector_mods
         assert chains.chain_for(MTG, Split.VALIDATION) == test_chain
 
     def test_a_key_the_run_lacks_refuses_the_dojo(self, fixture: MetricFixture) -> None:

@@ -23,6 +23,7 @@ from src.data_refinement.snapshots.build import build_card_snapshot
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.data_refinement.snapshots.chunk_snapshot_build import build_chunk_snapshot
+from src.data_refinement.snapshots.columns import NO_ROOT_CHUNK_ID
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -101,24 +102,35 @@ def two_games_context(
 
 
 def canonical_batch(
-    tables: ChunkTables, game: GameId, rows: torch.Tensor, depth: FrontierDepth
+    tables: ChunkTables,
+    snapshot: ChunkSnapshot,
+    rows: torch.Tensor,
+    depth: FrontierDepth,
 ) -> ChunkBatch:
-    """rows' cards with no mods, gathered straight from game's X: their
-    chunk ids at base depth (FIELD_DEPTH: card_chunks; ROOT_DEPTH:
-    card_roots, one slot), weight 1 per real chunk and 0 per pad, float32
-    vectors and registry key ids. What the planned path must give for
-    the canonical cards.
+    """rows' cards with no mods, gathered straight from the chunk
+    snapshot and its game's X: their chunk ids at base depth (FIELD_DEPTH:
+    the snapshot's card chunks, padded with the pad row; ROOT_DEPTH: each
+    card's root, one slot, the pad row without one), weight 1 per real
+    chunk and 0 per pad, float32 vectors and registry key ids. What the
+    planned path must give for the canonical cards, read apart from the
+    planner's ForestShapes.
 
-    Inputs: tables, game, rows (int64 [B] on the tables' device), depth
-        (ROOT_DEPTH or FIELD_DEPTH).
+    Inputs: tables, snapshot (one game's, the one its X was built from),
+        rows (int64 [B]), depth (ROOT_DEPTH or FIELD_DEPTH).
     Output: ChunkBatch [B, C, d].
     """
-    chunks = tables.chunks_of(game)
+    chunks = tables.chunks_of(snapshot.source_game)
+    pad = chunks.pad_row
     if depth == FIELD_DEPTH:
-        ids = chunks.card_chunks[rows].long()
+        offsets = snapshot.card_offsets
+        lists = [snapshot.card_chunk_ids[offsets[r] : offsets[r + 1]] for r in rows]
+        width = max(1, max(len(ids) for ids in lists))
+        padded = [list(ids) + [pad] * (width - len(ids)) for ids in lists]
     else:
         assert depth == ROOT_DEPTH, depth
-        ids = chunks.card_roots[rows].long().unsqueeze(1)
+        roots = snapshot.card_root_ids[rows.numpy()]
+        padded = [[pad if root == NO_ROOT_CHUNK_ID else root] for root in roots]
+    ids = torch.tensor(padded, dtype=torch.long, device=chunks.device)
     return ChunkBatch(
         vectors=chunks.table[ids].float(),
         weights=(ids != chunks.pad_row).float(),
@@ -144,7 +156,7 @@ class FakeSelection:
 
 @dataclass(frozen=True)
 class FakeSizeMod:
-    """A PlannedMod fake (never run) adding up to added ids per card."""
+    """A SizeMod fake (never run) adding up to added ids per card."""
 
     label: str = ""
     added: int = 0

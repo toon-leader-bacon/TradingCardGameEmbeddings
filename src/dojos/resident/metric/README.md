@@ -65,7 +65,7 @@ built (never cached).
   now) and `task_loss(embeddings, task)`.
 - `metric_drafting.py`: `MetricDrafter`, the metric dojo's host half;
   its cursors are `PassCursor`s (`../pass_cursor.py`, alias
-  `MetricCursor`) over `PassOrder` passes (an example order; the name
+  `MetricCursor`) over `MetricPassPart` passes (an example order; the name
   predates the step planner), one block per pass. A TRAIN
   pass is drawn from `place_generator(run seed, dojo name, window, pass)`: game-balanced (the default), as
   many draws with replacement as resident ids, a game uniformly then

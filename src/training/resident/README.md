@@ -23,7 +23,8 @@ round loop.
     reader, head, context, canonical_depth=FIELD_DEPTH)`: the model's
     identity. `canonical_depth` is the base depth the canonical readers
     read cards at (the live `embed`, round scoring, the final check, the
-    evaluation module); depth 0 under the field chunker is refused. The feature cache is
+    evaluation module); any base depth (-1, all leaves, included), but
+    depth 0 under the field chunker is refused. The feature cache is
     not part of it (a runtime setting, passed beside it), nor the
     `KeyRegistry` (derived from the run's chunk snapshots).
   - `build_frozen_chunk_encoder(spec, device, feature_cache=None)`: the
@@ -68,8 +69,8 @@ round loop.
   row order (repeats allowed); refuses no row or `embed_rows < 1`. Each
   model call sees the bay's `embed_rows` rows, padding rows included
   (absent, their own groups). How round scoring and the final check read
-  their cards; equal to the assembled cards' embeddings at base depths 1
-  and 0. `BatchEmbedder`: what it runs blocks through, one float row per
+  their cards; equal to the assembled cards' embeddings at every base
+  depth (0, 1, 2, 3 and all leaves tested). `BatchEmbedder`: what it runs blocks through, one float row per
   card (the model, or a final check control).
 - `head_optimizers.py`: `HeadOptimizers`, one fused AdamW per dojo head
   by dojo name (fused, so a non-finite step can be skipped on the device
@@ -394,12 +395,14 @@ games, decks, labels, selection)`, None when absent), and so is
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec or built under another holdout, builds the
-  dojos' planning parts (`planning_parts_of(dojos, run_tables, limits)`:
-  the chain table `run_chains.py`, the host forms and vector mod table,
-  the forest shapes at the table's base depths, a `StepPlanner` and a
-  `PlannedAssembler`; `limits` is `StepLimits.of_tables(step_budget,
-  tables, extra_slots)`: `B_max` the step budget, `W_max` the widest
-  game's chunk width plus `extra_slots`, so every step has one shape; a
+  dojos' planning parts (`planning_parts_of(dojos, run_tables,
+  max_cards, extra_slots)`: the chain table `run_chains.py`, the host
+  forms and vector mod table, the forest shapes at the table's base
+  depths, the limits over them, a `StepPlanner` and a
+  `PlannedAssembler`; the limits are `StepLimits.of_shapes(step_budget,
+  shapes, extra_slots)`: `B_max` the step budget, `W_max` the widest card
+  at any of the run's base depths plus `extra_slots`, so every step has
+  one shape; a
   run with no dojo, a dojo whose example can take more rows than
   `B_max`, and a chain that can widen a card past `W_max` (the
   planner's `ChainTooWideError`, reraised naming the dojos, games and
@@ -632,7 +635,7 @@ dojos:
     kind: decks.single_card     # a RESIDENT_DOJO_KINDS kind (step 5)
     augmentation: jittered      # optional: a chunk_mods chain, TRAIN only
     shared_augmentations: off   # optional: this dojo takes neither shared suite
-    base_depth: 1               # optional: 1 (fields) or 0 (whole card: vector mods only; not under chunker field)
+    base_depth: 1               # optional: 1 (fields), 0 (whole card; not under chunker field), k > 1, or -1 (all leaves)
     head_reset: {kind: every_rounds, every: 5}   # optional: never | on_saturation
     game: mtg                   # ...and the kind's own keys
 held_out_dojos: []              # optional: scored every round, never trained

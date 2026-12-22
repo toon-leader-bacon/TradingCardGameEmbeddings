@@ -29,7 +29,7 @@ from src.utils.chunk_mods.chunk_edits import MaskEdit, SelectedEditSpec
 from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_selections import (
     DeckKeyGroupsSpec,
-    OneChunkByChance,
+    OneChunkByChanceSpec,
 )
 from src.utils.chunk_mods.deck_masks import DECK_MASKS
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, StagedChain
@@ -57,7 +57,7 @@ def builtin_game_suite_specs(game: GameId) -> tuple[ChunkModSpec, ...]:
         return ()
     return (
         SelectedEditSpec(DeckKeyGroupsSpec(frozenset({game})), MaskEdit()),
-        SelectedEditSpec(OneChunkByChance(EXTRA_MASK_CHANCE), MaskEdit()),
+        SelectedEditSpec(OneChunkByChanceSpec(EXTRA_MASK_CHANCE), MaskEdit()),
     )
 
 

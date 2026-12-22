@@ -13,13 +13,14 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
     Levels,
 )
+from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chain_planning import planned_chains_of
-from src.utils.chunk_mods.expand_fields import PlannedExpandFields
-from src.utils.chunk_mods.planned_selections import PlannedRateSelection
+from src.utils.chunk_mods.expand_fields import ExpandFields
+from src.utils.chunk_mods.selection_forms import RateSelection
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
@@ -48,7 +49,7 @@ NESTED_CARDS = [
 ]
 TREE_DEPTHS: tuple[FrontierDepth, ...] = (FIELD_DEPTH, Levels(2), AllLeaves())
 TREE_LIMITS = StepLimits.padded(16, 16)
-EVERY_SLOT = PlannedRateSelection(1.0)
+EVERY_SLOT = RateSelection(1.0)
 
 
 class TreeRun:
@@ -64,6 +65,7 @@ class TreeRun:
         else:
             files = two_games(root, kind)
         snapshots = {g: f.chunk_snapshot for g, f in files.items()}
+        self.chunk_snapshots: dict[GameId, ChunkSnapshot] = snapshots
         depths = TREE_DEPTHS if kind is ChunkerKind.TREE else (FIELD_DEPTH,)
         self.tables: ChunkTables = ChunkTables.build(snapshots, frozen_encoder(), CPU)
         self.shapes: ForestShapes = forest_shapes_of(snapshots, self.tables, depths)
@@ -82,9 +84,9 @@ class TreeRun:
         depth: FrontierDepth = AllLeaves(),
         selection: HostSelection = EVERY_SLOT,
         skipped: frozenset[int] = frozenset(),
-    ) -> PlannedExpandFields:
+    ) -> ExpandFields:
         mask = self.tables.key_tree.subtree_mask(skipped)
-        return PlannedExpandFields(selection, depth, mask)
+        return ExpandFields(selection, depth, mask)
 
     def planned(
         self,

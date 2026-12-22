@@ -11,7 +11,9 @@ import pytest
 from src.data_refinement.card_chunking.frontier_depth import (
     FIELD_DEPTH,
     ROOT_DEPTH,
+    AllLeaves,
     FrontierDepth,
+    Levels,
 )
 
 from src.dojos.resident.dojo_building import DojoBuildContext
@@ -217,6 +219,17 @@ class TestBaseDepths:
         assert config.dojos[1].base_depth == ROOT_DEPTH
         assert config.model.canonical_depth == ROOT_DEPTH
 
+    @pytest.mark.parametrize("value, depth", [(2, Levels(2)), (-1, AllLeaves())])
+    def test_a_tree_run_may_read_deeper(self, value: int, depth: FrontierDepth) -> None:
+        document = _with(["model", "chunker"], "tree")
+        document["dojos"][1]["base_depth"] = value
+        document["model"]["canonical_depth"] = value
+
+        config = _parse(document)
+
+        assert config.dojos[1].base_depth == depth
+        assert config.model.canonical_depth == depth
+
 
 class TestRefuses:
     @pytest.mark.parametrize(
@@ -253,14 +266,6 @@ class TestRefuses:
             ),
             (_with(["dojos", 1, "base_depth"], 0), "'decks.gundam'.*no root"),
             (_with(["model", "canonical_depth"], 0), "canonical_depth.*no root"),
-            (
-                _with(["dojos", 1, "base_depth"], 2),
-                "'decks.gundam'.*not tested end to end",
-            ),
-            (
-                _with(["dojos", 1, "base_depth"], -1),
-                "'decks.gundam'.*not tested end to end",
-            ),
             (_with(["dojos", 1, "base_depth"], -3), "base_depth"),
         ],
     )

@@ -111,6 +111,19 @@ class ForestShapes:
         Exceptions: none."""
         return int(self.frontier_sizes.shape[1]) - 1
 
+    def widest_card(self, depth: FrontierDepth) -> int:
+        """The most pointers any card of the run holds at base depth
+        (at least 1).
+
+        Inputs: depth (one of card_pointers'). Output: int >= 1.
+        Side effects: none. Exceptions: KeyError for a depth not held.
+
+        Example:
+            >>> shapes.widest_card(FIELD_DEPTH)
+            11
+        """
+        return max(int(self.card_pointers[depth].lengths.max(initial=0)), 1)
+
     @cached_property
     def card_counts(self) -> Mapping[GameId, int]:
         """Each game's card snapshot rows (from the card starts and the run's

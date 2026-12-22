@@ -39,7 +39,6 @@ from src.teacher.teacher_cache import Teacher
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.expand_fields import expansions_in, with_skipped_keys
-from src.utils.chunk_mods.fixed_keys import FixedKeys
 from src.utils.chunk_mods.shared_suites import NO_SHARED_SUITES, SharedSuites
 from src.utils.chunk_mods.staged_chain import (
     EMPTY_CHAIN,
@@ -107,35 +106,31 @@ class DojoBuildContext:
             self.holdout,
         )
 
-    def dojo_chains(
-        self,
-        spec: "ResidentDojoSpec",
-        task: StagedChain,
-        masked_keys: FixedKeys | None = None,
-    ) -> DojoChains:
+    def dojo_chains(self, spec: "ResidentDojoSpec", task: StagedChain) -> DojoChains:
         """A dojo's chains: task on every split; on TRAIN, per game it
         reads, task then its augmentation chain (if it names one), and,
         when it takes them, that game's suite and the every-card suite,
         composed stage by stage; every chain at the dojo's base depth.
-        A TRAIN chain's expansion skips the task's fixed-key masked
-        keys (masked_keys), whose subtrees collapse to one masked chunk
-        anyway. Whether the chains fit W_max is checked when the run's
-        planner is built (StepPlanner).
+        A TRAIN chain's expansion skips the keys the task masks whole on
+        every card (task.certainly_masked_keys: a masked-field dojo's
+        fields), whose subtrees collapse to one masked chunk anyway. Only
+        the task is read: augmentation and suite masks are random per
+        card, so they never close an expansion. Whether the chains fit
+        W_max is checked when the run's planner is built (StepPlanner).
 
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and
-            staged, at FIELD_DEPTH), masked_keys (the keys task masks by
-            fixed keys, a masked-field dojo's; None for none). Any mod may
-            run at base depth 0: the step planner opens pointers as the
-            tree allows.
+            staged, at FIELD_DEPTH). Any mod may run at base depth 0: the
+            step planner opens pointers as the tree allows.
         Output: DojoChains.
         Side effects: none.
-        Exceptions: ValueError as named_chain or FixedKeys.key_ids, for a
-            task holding an expansion (task chains run on every split,
-            and validation and scoring read at the base depth), for a
-            TRAIN chain whose sources hold two (naming them), for a
-            masked-field dojo at ROOT_DEPTH (its fields' nearest held
-            ancestor is the root, so the mask would hide the whole card).
+        Exceptions: ValueError as named_chain, for a task holding an
+            expansion (task chains run on every split, and validation and
+            scoring read at the base depth), for a TRAIN chain whose
+            sources hold two (naming them), for a dojo at ROOT_DEPTH whose
+            task certainly masks a key in one of its games (the key's
+            nearest held ancestor is the root, so the mask would hide the
+            whole card on every example; a random task mask is allowed).
 
         Example:
             >>> chains = context.dojo_chains(spec, EMPTY_CHAIN)  # jittered
@@ -143,6 +138,11 @@ class DojoBuildContext:
             (shuffle, deck mask, extra mask)
         """
         result: dict[GameId, StagedChain] = {}
+        skipped = {game: task.certainly_masked_keys(game) for game in spec.games}
+
+        # Validate: a certain mask at the root would hide the whole card
+        if spec.base_depth == ROOT_DEPTH:
+            _require_unmasked_at_root(spec.name, [g for g in spec.games if skipped[g]])
 
         # The dojo's own augmentation, built once
         own = EMPTY_CHAIN
@@ -162,14 +162,9 @@ class DojoBuildContext:
             )
             _require_one_expansion(spec.name, sources)
             train = task.then(own).then(suites.game_suite(game)).then(suites.every_card)
-            if masked_keys is not None and game in masked_keys.games:
-                ids = masked_keys.key_ids(self.tables, game).tolist()
-                train = with_skipped_keys(train, frozenset(ids), self.tables.key_tree)
+            if skipped[game]:
+                train = with_skipped_keys(train, skipped[game], self.tables.key_tree)
             result[game] = train.at_depth(spec.base_depth)
-
-        # Validate: a mask at the root would hide the whole card
-        if spec.base_depth == ROOT_DEPTH:
-            _require_unmasked_at_root(spec.name, masked_keys)
         return DojoChains(task.at_depth(spec.base_depth), MappingProxyType(result))
 
     def built_chain(self, dojo: str, specs: tuple[ChunkModSpec, ...]) -> StagedChain:
@@ -330,16 +325,19 @@ def _require_one_expansion(
         )
 
 
-def _require_unmasked_at_root(dojo: str, masked_keys: FixedKeys | None) -> None:
-    """Raise for a masked-field dojo at base depth 0.
+def _require_unmasked_at_root(dojo: str, masked_games: list[GameId]) -> None:
+    """Raise for a dojo at base depth 0 whose task masks a key on every
+    card of some game.
 
     Private helper - single consumer is DojoBuildContext.dojo_chains.
-    Inputs: dojo (its name), masked_keys. Output: none. Side effects: none.
-    Exceptions: ValueError naming the dojo.
+    Inputs: dojo (its name), masked_games (the dojo's games its task
+        certainly masks a key in). Output: none. Side effects: none.
+    Exceptions: ValueError naming the dojo and the games.
     """
-    if masked_keys is not None:
+    if masked_games:
+        games = ", ".join(game.value for game in masked_games)
         raise ValueError(
-            f"dojo {dojo!r} masks fields but reads whole cards (base depth 0), "
-            "where the mask would hide the whole card; give it base depth 1 or "
-            "deeper"
+            f"dojo {dojo!r} masks fields ({games}) but reads whole cards (base "
+            "depth 0), where the mask would hide the whole card; give it base "
+            "depth 1 or deeper"
         )

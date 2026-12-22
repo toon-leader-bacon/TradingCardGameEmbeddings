@@ -33,26 +33,26 @@ from src.utils.chunk_mods.chunk_edits import (
 )
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_selections import (
-    CountSelection,
+    CountSelectionSpec,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
-    RateSelection,
+    RateSelectionSpec,
     key_group_selection_of,
 )
 from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
-    ShuffleChunks,
+    ShuffleChunksSpec,
 )
 from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.utils.chunk_mods.fixed_keys import FixedKeys, top_level_keys
-from src.utils.chunk_mods.planned_pointer_mods import PlannedDrop, PlannedMask
-from src.utils.chunk_mods.planned_selections import (
-    PlannedCountSelection,
-    PlannedRateSelection,
+from src.utils.chunk_mods.pointer_mod_forms import DropChunks, MaskChunks
+from src.utils.chunk_mods.selection_forms import (
+    CountSelection,
+    RateSelection,
 )
-from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.slot_mod_forms import BorrowChunks
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_mods.vector_mods import VectorMod
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
@@ -64,7 +64,7 @@ from tests.utils.chunk_inputs.chunk_input_fakes import (
 
 # Gundam held out; MTG's twelve cards split over the three tiers
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
-_EVERY = PlannedRateSelection(1.0)
+_EVERY = RateSelection(1.0)
 
 
 class _Run:
@@ -89,7 +89,8 @@ class _Run:
 
     def batch(self, game: GameId = GameId.MTG) -> ChunkBatch:
         rows = torch.arange(self.tables.chunks_of(game).card_count)
-        return canonical_batch(self.tables, game, rows, FIELD_DEPTH)
+        snapshot = self.files[game].chunk_snapshot
+        return canonical_batch(self.tables, snapshot, rows, FIELD_DEPTH)
 
     def key_id(self, key: str, game: GameId = GameId.MTG) -> int:
         return self.tables.registry.id_of(game, key)
@@ -133,31 +134,31 @@ class TestSelectionSpecs:
     def test_rate_and_count_build_their_host_forms(self, tmp_path: Path) -> None:
         context = _Run(tmp_path).context
 
-        assert RateSelection(0.5).built(context) == PlannedRateSelection(0.5)
-        assert CountSelection(1, 2).built(context) == PlannedCountSelection(1, 2)
+        assert RateSelectionSpec(0.5).built(context) == RateSelection(0.5)
+        assert CountSelectionSpec(1, 2).built(context) == CountSelection(1, 2)
 
     def test_a_rate_outside_0_1_is_refused(self) -> None:
         with pytest.raises(ValueError, match="rate"):
-            RateSelection(1.5)
+            RateSelectionSpec(1.5)
 
     def test_low_above_high_is_refused(self) -> None:
         with pytest.raises(ValueError, match="low <= high"):
-            CountSelection(3, 2)
+            CountSelectionSpec(3, 2)
 
     @pytest.mark.parametrize(
         "selection, expected",
         [
-            (RateSelection(0.0), False),
-            (RateSelection(1.0), False),
-            (RateSelection(0.5), True),
-            (CountSelection(0, 0), False),
-            (CountSelection(1, 1), True),
+            (RateSelectionSpec(0.0), False),
+            (RateSelectionSpec(1.0), False),
+            (RateSelectionSpec(0.5), True),
+            (CountSelectionSpec(0, 0), False),
+            (CountSelectionSpec(1, 1), True),
         ],
     )
     def test_randomness(
         self,
         tmp_path: Path,
-        selection: RateSelection | CountSelection,
+        selection: RateSelectionSpec | CountSelectionSpec,
         expected: bool,
     ) -> None:
         assert selection.built(_Run(tmp_path).context).draws_randomly is expected
@@ -273,27 +274,27 @@ class TestPointerEdits:
 
         assert chain.vector_mods == chain.size_mods == ()
         (mod,) = chain.pointer_mods
-        assert isinstance(mod, PlannedDrop) and mod.selection == _EVERY
+        assert isinstance(mod, DropChunks) and mod.selection == _EVERY
 
     def test_mask_under_a_slot_selection_is_a_slot_mask(self, tmp_path: Path) -> None:
         context = _Run(tmp_path).context
 
         (mod,) = MaskEdit().staged_over(_EVERY, context).pointer_mods
 
-        assert isinstance(mod, PlannedMask) and mod.selection == _EVERY
+        assert isinstance(mod, MaskChunks) and mod.selection == _EVERY
 
     @pytest.mark.parametrize(
         "selection, expected",
         [
-            (RateSelection(1.0), False),
-            (RateSelection(0.5), True),
-            (CountSelection(0, 0), False),
+            (RateSelectionSpec(1.0), False),
+            (RateSelectionSpec(0.5), True),
+            (CountSelectionSpec(0, 0), False),
         ],
     )
     def test_a_pointer_edit_is_random_as_its_selection(
         self,
         tmp_path: Path,
-        selection: RateSelection | CountSelection,
+        selection: RateSelectionSpec | CountSelectionSpec,
         expected: bool,
     ) -> None:
         context = _Run(tmp_path).context
@@ -323,10 +324,10 @@ class TestVectorEdits:
         context = _Run(tmp_path).context
         dim = DimEdit()
 
-        mod = _vector_mod(SelectedEditSpec(RateSelection(0.5), dim).staged(context))
+        mod = _vector_mod(SelectedEditSpec(RateSelectionSpec(0.5), dim).staged(context))
 
         assert mod.edit is dim
-        assert mod.selection == PlannedRateSelection(0.5)
+        assert mod.selection == RateSelection(0.5)
 
     def test_blend_at_1_is_the_key_mean(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
@@ -408,17 +409,17 @@ class TestVectorEdits:
     @pytest.mark.parametrize(
         "selection, edit, expected",
         [
-            (RateSelection(0.0), DimEdit(), True),
-            (RateSelection(1.0), DimEdit(0.5, 0.5), False),
-            (RateSelection(1.0), KeyMeanBlendSpec(1.0, 1.0), False),
-            (RateSelection(1.0), KeyMeanBlendSpec(0.0, 1.0), True),
-            (RateSelection(1.0), KeyScaledNoiseSpec(0.1), True),
+            (RateSelectionSpec(0.0), DimEdit(), True),
+            (RateSelectionSpec(1.0), DimEdit(0.5, 0.5), False),
+            (RateSelectionSpec(1.0), KeyMeanBlendSpec(1.0, 1.0), False),
+            (RateSelectionSpec(1.0), KeyMeanBlendSpec(0.0, 1.0), True),
+            (RateSelectionSpec(1.0), KeyScaledNoiseSpec(0.1), True),
         ],
     )
     def test_a_vector_mod_is_random_if_either_part_is(
         self,
         tmp_path: Path,
-        selection: RateSelection,
+        selection: RateSelectionSpec,
         edit: DimEdit | KeyMeanBlendSpec | KeyScaledNoiseSpec,
         expected: bool,
     ) -> None:
@@ -429,14 +430,14 @@ class TestVectorEdits:
 
 class TestSlotModSpecs:
     def test_shuffle_draws_randomly(self, tmp_path: Path) -> None:
-        assert ShuffleChunks().staged(_Run(tmp_path).context).draws_randomly
+        assert ShuffleChunksSpec().staged(_Run(tmp_path).context).draws_randomly
 
     def test_borrow_builds_its_host_form(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
 
         (borrow,) = BorrowSpec(1, 3).staged(run.context).size_mods
 
-        assert isinstance(borrow, PlannedBorrow)
+        assert isinstance(borrow, BorrowChunks)
         assert (borrow.low, borrow.high) == (1, 3)
         assert borrow.max_added(GameId.MTG) == 3
         assert borrow.draws_randomly
@@ -450,7 +451,7 @@ class TestSlotModSpecs:
             BorrowSpec(1, 1, BorrowSource.ANY_GAME).staged(run.context).size_mods
         )
 
-        assert isinstance(borrow, PlannedBorrow)
+        assert isinstance(borrow, BorrowChunks)
         assert dict(borrow.lenders) == {
             GameId.MTG: (GameId.MTG,),
             GameId.GUNDAM: (GameId.MTG,),

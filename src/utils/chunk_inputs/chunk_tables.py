@@ -253,27 +253,27 @@ class ChunkTables:
 
     def train_rows_of(
         self, card_snapshots: Mapping[GameId, CardSnapshot], holdout: HoldoutSpec
-    ) -> dict[GameId, torch.Tensor]:
+    ) -> dict[GameId, np.ndarray]:
         """Each training game's TRAIN-tier card rows (the tables' games less
         holdout's held-out games): the only rows key statistics are fitted
         on and chunks are borrowed from.
 
         Inputs: card_snapshots (at least each training game's, the ones
             its X was built from); holdout.
-        Output: dict game -> int64 rows on the tables' device (possibly
-            empty), in the tables' game order.
+        Output: dict game -> host int64 rows (possibly empty), in the
+            tables' game order.
         Side effects: none (one holdout.tier_of per card).
         Exceptions: ValueError if no game is a training game, or a
             training game's card snapshot is missing or not its X's.
 
         Example:
             >>> tables.train_rows_of(card_snapshots, holdout)[GameId.MTG].shape
-            torch.Size([27733])
+            (27733,)
         """
         games = [game for game in self.games if game not in holdout.held_out_games]
         if not games:
             raise ValueError("every game of the tables is held out")
-        result: dict[GameId, torch.Tensor] = {}
+        result: dict[GameId, np.ndarray] = {}
         for game in games:
             card_snapshot = card_snapshots.get(game)
             if card_snapshot is None:
@@ -283,7 +283,7 @@ class ChunkTables:
                     f"{game.value}'s card snapshot is not the one its X used"
                 )
             rows = np.flatnonzero(card_snapshot.tier_mask(holdout, _TRAIN_TIER))
-            result[game] = torch.from_numpy(rows).to(self.device)
+            result[game] = rows.astype(np.int64)
         return result
 
 

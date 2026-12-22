@@ -368,7 +368,7 @@ def _require_scored_sets(sets: Sequence[GameScoringSet], tables: ChunkTables) ->
             )
         if scoring_set.scored_rows.numel() == 0:
             raise ValueError(f"{game.value}'s scoring set scores no row")
-        x_rows = tables.chunks_of(game).card_chunks.shape[0]
+        x_rows = tables.chunks_of(game).card_count
         if x_rows != scoring_set.rows.key.row_count:
             raise ValueError(
                 f"{game.value}'s scoring set has {scoring_set.rows.key.row_count} rows, "

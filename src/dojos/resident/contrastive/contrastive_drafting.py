@@ -26,7 +26,7 @@ import numpy as np
 
 from src.dojos.resident.contrastive.contrastive_style import (
     ContrastiveDraft,
-    ContrastiveOrder,
+    ContrastivePassPart,
     ContrastivePeek,
     HostLayout,
 )
@@ -50,7 +50,7 @@ TRAINING_BLOCK_EXAMPLES = 4096
 
 CONTRASTIVE_BOUNDS = ExampleBounds(1, None)
 
-ContrastiveCursor = PassCursor[ContrastiveOrder, ContrastivePeek]
+ContrastiveCursor = PassCursor[ContrastivePassPart, ContrastivePeek]
 
 
 class ContrastiveDrafter:
@@ -177,7 +177,7 @@ class ContrastiveDrafter:
         )
 
     def candidates_of(
-        self, split: Split, parts: Sequence[ContrastiveOrder]
+        self, split: Split, parts: Sequence[ContrastivePassPart]
     ) -> Candidates[ContrastivePeek]:
         """parts' examples as one segment of the game, each example R rows
         in the layout's groups (no row absent; copies 1).
@@ -186,7 +186,7 @@ class ContrastiveDrafter:
         Inputs: split, parts (a peek's slices, at least one).
         Output: Candidates. Side effects: none. Exceptions: none.
         """
-        order = ContrastiveOrder.joined(parts)
+        order = ContrastivePassPart.joined(parts)
         count, width = order.rows.shape
         segment = CandidateSegment(
             game=self._positives.game,
@@ -203,14 +203,14 @@ class ContrastiveDrafter:
 
     def _training_block(
         self, resident: np.ndarray, window: int, pass_index: int, block_index: int
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """One TRAIN block: its ids uniformly with replacement from
         resident, then their block rows and layout, all from the place's
         generator.
 
         Private helper - single consumer is the training PassPlan.
         Inputs: resident (TRAIN's ids), window, pass_index, block_index.
-        Output: ContrastiveOrder. Side effects: none (a pure function of
+        Output: ContrastivePassPart. Side effects: none (a pure function of
         its place). Exceptions: none.
         """
         generator = place_generator(
@@ -221,11 +221,11 @@ class ContrastiveDrafter:
 
     def _laid_out(
         self, split: Split, ids: np.ndarray, generator: np.random.Generator
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """ids' block rows from the source, laid out by the style.
 
         Private helper - consumers are scoring_pass and _training_block.
-        Inputs: split, ids, generator. Output: ContrastiveOrder.
+        Inputs: split, ids, generator. Output: ContrastivePassPart.
         Side effects: advances generator. Exceptions: none.
         """
         block = self._positives.block_of(split, ids, generator)

@@ -19,22 +19,22 @@ from src.data_refinement.card_chunking.frontier_depth import (
 from src.schema.game_id import GameId
 from src.utils.chunk_mods.chunk_slot_mods import AbsentKeysSpec, BorrowSpec
 from src.utils.chunk_mods.chunk_selections import (
-    CountSelection,
+    CountSelectionSpec,
     FixedKeysSpec,
-    RateSelection,
+    RateSelectionSpec,
 )
 from src.utils.chunk_mods.expand_fields import (
     ExpandFieldsSpec,
-    PlannedExpandFields,
+    ExpandFields,
     expansions_in,
     with_skipped_keys,
 )
 from src.utils.chunk_mods.staged_chain import StagedChain
-from src.utils.step_planning.size_mods import PlannedMod
+from src.utils.step_planning.size_mods import SizeMod
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_selections import (
-    PlannedCountSelection,
-    PlannedRateSelection,
+from src.utils.chunk_mods.selection_forms import (
+    CountSelection,
+    RateSelection,
 )
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.host_card_chunks import HostCardChunks
@@ -44,9 +44,7 @@ from tests.utils.chunk_inputs.chunk_input_fakes import FakeSizeMod
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun, base_cards
 
 
-def _size_form(
-    spec: AbsentKeysSpec | BorrowSpec, context: ChunkModContext
-) -> PlannedMod:
+def _size_form(spec: AbsentKeysSpec | BorrowSpec, context: ChunkModContext) -> SizeMod:
     """spec's one stage-1 form."""
     (result,) = spec.staged(context).size_mods
     return result
@@ -125,7 +123,7 @@ class TestSkipping:
 class TestDecisions:
     def test_count_opens_that_many_openable_pointers(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
-        expand = run.expand(Levels(1), PlannedCountSelection(1, 1))
+        expand = run.expand(Levels(1), CountSelection(1, 1))
         cards = base_cards(run, GameId.POKEMON)
 
         decisions = expand.decided(cards, (), run.shapes, np.random.default_rng(0))
@@ -223,19 +221,19 @@ class TestWithAnAddingMod:
 class TestMod:
     def test_depth_zero_is_refused(self) -> None:
         with pytest.raises(ValueError, match="depth -1"):
-            ExpandFieldsSpec(RateSelection(1.0), Levels(0))
+            ExpandFieldsSpec(RateSelectionSpec(1.0), Levels(0))
 
     def test_the_spec_builds_its_form_skipping_nothing(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
 
         (mod,) = (
-            ExpandFieldsSpec(RateSelection(0.5), Levels(2))
+            ExpandFieldsSpec(RateSelectionSpec(0.5), Levels(2))
             .staged(run.context)
             .size_mods
         )
 
-        assert isinstance(mod, PlannedExpandFields)
-        assert mod.selection == PlannedRateSelection(0.5)
+        assert isinstance(mod, ExpandFields)
+        assert mod.selection == RateSelection(0.5)
         assert mod.depth == Levels(2)
         assert not mod.skipped.any()
 
@@ -252,7 +250,7 @@ class TestMod:
     def test_it_draws_as_its_selection(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
 
-        assert run.expand(selection=PlannedRateSelection(0.5)).draws_randomly
+        assert run.expand(selection=RateSelection(0.5)).draws_randomly
         assert not run.expand().draws_randomly
 
 
@@ -293,7 +291,7 @@ class TestSelections:
         cards = self.base_cards([10] * 1000)
 
         chosen = (
-            RateSelection(0.3)
+            RateSelectionSpec(0.3)
             .built(run.context)
             .chosen(cards, run.shapes, np.random.default_rng(0))
         )
@@ -305,7 +303,7 @@ class TestSelections:
         cards = self.base_cards([1, 3, 5, 0] * 500)
 
         chosen = (
-            CountSelection(2, 3)
+            CountSelectionSpec(2, 3)
             .built(run.context)
             .chosen(cards, run.shapes, np.random.default_rng(0))
         )

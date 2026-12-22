@@ -1,5 +1,5 @@
 """The host forms of the device's chunk slot mods that change a card's
-size: PlannedBorrow (BorrowSpec) and PlannedAbsentKeyFill
+size: BorrowChunks (BorrowSpec) and AbsentKeyFill
 (AbsentKeysSpec). Each draws on numpy from the caller's generator.
 """
 
@@ -17,7 +17,7 @@ from src.utils.step_planning.size_mods import ModDecisions
 
 
 @dataclass(frozen=True, eq=False)
-class PlannedBorrow:
+class BorrowChunks:
     """Borrowing (BorrowSpec's form): per present card, a count uniform in
     [low, high]; per borrowed slot, a lending game (of its lenders,
     uniformly), a card of its lending rows and
@@ -50,16 +50,16 @@ class PlannedBorrow:
 
     @property
     def draws_randomly(self) -> bool:
-        """As PlannedMod: always (the lent chunks are drawn)."""
+        """As SizeMod: always (the lent chunks are drawn)."""
         return True
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
-        """As PlannedMod: lent chunks are depth-1 nodes."""
+        """As SizeMod: lent chunks are depth-1 nodes."""
         return frozenset({FIELD_DEPTH})
 
     def max_added(self, game: GameId) -> int:
-        """As PlannedMod: high."""
+        """As SizeMod: high."""
         return self.high
 
     def decided(
@@ -69,7 +69,7 @@ class PlannedBorrow:
         shapes: ForestShapes,
         generator: np.random.Generator,
     ) -> ModDecisions:
-        """As PlannedMod.decided: the lent ids, drawn now (counts are drawn
+        """As SizeMod.decided: the lent ids, drawn now (counts are drawn
         for every card, absent ones zeroed, so a card's draw does not
         depend on its neighbours' absence).
 
@@ -108,13 +108,13 @@ class PlannedBorrow:
         expanded: np.ndarray,
         shapes: ForestShapes,
     ) -> HostCardChunks:
-        """As PlannedMod.written: the lent ids after each card's own."""
+        """As SizeMod.written: the lent ids after each card's own."""
         return cards.with_added(decisions.added)
 
 
 @dataclass(frozen=True)
 class FillKeys:
-    """One game's fixed keys for PlannedAbsentKeyFill, in key order.
+    """One game's fixed keys for AbsentKeyFill, in key order.
 
     covered: bool [n, K]: [j, k] when registry key k is the game's fixed
         key j or one of its descendants.
@@ -143,7 +143,7 @@ class FillKeys:
 
 
 @dataclass(frozen=True, eq=False)
-class PlannedAbsentKeyFill:
+class AbsentKeyFill:
     """The absent key fill (AbsentKeysSpec's form): per present card, each fixed key of its
     game that it lacks gets the key's masked chunk, in key order. A key
     counts as present when the key or one of its descendant keys is on
@@ -157,16 +157,16 @@ class PlannedAbsentKeyFill:
 
     @property
     def draws_randomly(self) -> bool:
-        """As PlannedMod: never (a fixed fill)."""
+        """As SizeMod: never (a fixed fill)."""
         return False
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
-        """As PlannedMod: none."""
+        """As SizeMod: none."""
         return frozenset()
 
     def max_added(self, game: GameId) -> int:
-        """As PlannedMod: game's fixed key count."""
+        """As SizeMod: game's fixed key count."""
         keys = self.keys.get(game)
         return 0 if keys is None else len(keys.masked_ids)
 
@@ -177,7 +177,7 @@ class PlannedAbsentKeyFill:
         shapes: ForestShapes,
         generator: np.random.Generator,
     ) -> ModDecisions:
-        """As PlannedMod.decided: a fixed edit (no draws).
+        """As SizeMod.decided: a fixed edit (no draws).
 
         Example:
             >>> fill.decided(cards, (), shapes, generator).added.ids
@@ -209,7 +209,7 @@ class PlannedAbsentKeyFill:
         expanded: np.ndarray,
         shapes: ForestShapes,
     ) -> HostCardChunks:
-        """As PlannedMod.written: the masked chunks after each card's own."""
+        """As SizeMod.written: the masked chunks after each card's own."""
         return cards.with_added(decisions.added)
 
 
@@ -223,7 +223,7 @@ def _lent_ids(
     """count draws of a random card of rows, then one of its depth-1
     chunks (run-wide id; -1 for a card with none).
 
-    Private helper - single consumer is PlannedBorrow.decided.
+    Private helper - single consumer is BorrowChunks.decided.
     Inputs: shapes, game, rows (non-empty), count, generator.
     Output: int64 [count]. Side effects: advances generator.
     Exceptions: none.

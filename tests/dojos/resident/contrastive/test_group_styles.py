@@ -24,7 +24,7 @@ from src.dojos.resident.contrastive.group_layouts import (
     MissingCardLayout,
     SliceMatchLayout,
 )
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
 from src.dojos.resident.contrastive.host_draws import shuffled_rows
 from src.dojos.resident.contrastive.odd_one_out_style import OddOneOutStyle
 from src.dojos.resident.contrastive.pooled_units_style import (
@@ -259,7 +259,7 @@ class TestPooledUnitsStyle:
         layout = CardInContextsLayout()
         style = PooledUnitsStyle(chunks, layout)
         rows = np.array([[3, 9, 10], [2, 7, 8]])[:, layout.example_columns(3)]
-        task = style.device_task(ContrastiveOrder(np.arange(2), rows), 8, None)
+        task = style.device_task(ContrastivePassPart(np.arange(2), rows), 8, None)
         # Deck 0's anchor outputs point one way, deck 1's another
         embeddings = torch.zeros(8, 2)
         embeddings[[0, 2]] = torch.tensor([1.0, 0.0])

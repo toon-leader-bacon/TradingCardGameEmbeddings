@@ -18,9 +18,10 @@ each entry's card's keep weight (staple_frequencies.py), over the
 prefix padded to the split's longest usable one (at most 292 entries
 across the 2026-12 deck snapshots: MTG; most games under 70). The
 Unknown sentinel is never visible, so never drawn. The source's own
-tables (the usable deck ids and keep weights) still move with the
-StageManager. HostDeckMembership is the membership test on the host: a binary search
-of each deck's card rows, sorted once (a fixed number of array
+table (the usable deck ids) still moves with the StageManager; the keep
+weights stay on the host, where the draw reads them. HostDeckMembership
+is the membership test on the host: a binary search of each deck's card
+rows, sorted once (a fixed number of array
 operations whatever the longest deck), built on first request since
 only odd one out asks.
 """
@@ -109,16 +110,13 @@ class DeckPositives:
             keep=keep_weights,
         )
         self._membership: HostDeckMembership | None = None
-        keep = (
-            None if keep_weights is None else pinned_host_tensor(keep_weights, device)
-        )
         self._tensors = SplitTensors(
             {
-                split: _DeckTensors(pinned_host_tensor(decks, device), keep)
+                split: _DeckTensors(pinned_host_tensor(decks, device))
                 for split, decks in usable.items()
             },
             device,
-            # A slice is a set of usable deck ids; keep is per card (whole)
+            # A slice is a set of usable deck ids
             RowSlicer(frozenset({"decks"})),
         )
 
@@ -470,12 +468,9 @@ def _covered_rows(
 
 
 class _DeckTensors(NamedTuple):
-    """One split's own tables: usable deck ids (int64 [n]) and the keep
-    weights (float32 [card rows], one pinned host tensor shared by every
-    split; each split's part copies it to the device) or None."""
+    """One split's own table: usable deck ids (int64 [n])."""
 
     decks: torch.Tensor
-    keep: torch.Tensor | None
 
 
 def _require_keep_weights(keep_weights: np.ndarray | None, card_count: int) -> None:

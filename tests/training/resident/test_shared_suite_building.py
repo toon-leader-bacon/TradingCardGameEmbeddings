@@ -17,14 +17,14 @@ from src.training.resident.shared_suite_building import shared_suites_of
 from src.utils.chunk_mods import chunk_selections
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, ChunkModSpec
-from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunksSpec
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games_context
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
 _CHAINS: dict[str, tuple[ChunkModSpec, ...]] = {
-    "shuffled": (ShuffleChunks(),),
+    "shuffled": (ShuffleChunksSpec(),),
     "borrowing": (BorrowSpec(1, 2),),
-    "unordered": (ShuffleChunks(), BorrowSpec(1, 2)),
+    "unordered": (ShuffleChunksSpec(), BorrowSpec(1, 2)),
 }
 
 

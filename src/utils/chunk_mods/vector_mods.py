@@ -60,7 +60,7 @@ class VectorMod:
         Inputs: none. Output: bool. Side effects: none. Exceptions: none.
 
         Example:
-            >>> VectorMod(PlannedRateSelection(0.1), DimEdit()).draws_randomly
+            >>> VectorMod(RateSelection(0.1), DimEdit()).draws_randomly
             True
         """
         return self.selection.draws_randomly or self.edit.draws_randomly

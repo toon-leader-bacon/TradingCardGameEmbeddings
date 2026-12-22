@@ -27,8 +27,9 @@ from src.schema.splits import Split
 from src.training.dojo_recipes.card_shelf import CardShelf
 from src.training.resident import run_assembly
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.chunk_selections import RateSelection
-from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
+from src.utils.chunk_mods.chunk_edits import MaskEdit, SelectedEditSpec
+from src.utils.chunk_mods.chunk_selections import FixedKeysSpec, RateSelectionSpec
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunksSpec
 from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec, expansions_in
 from src.dojos.resident.contrastive.contrastive_specs import (
     ContrastiveDojoSpec,
@@ -58,7 +59,10 @@ from tests.utils.chunk_inputs.chunk_input_fakes import fake_vector_mod, two_game
 # The fake model's embedding width (metric heads read it)
 EMBEDDING_DIM = 8
 _MTG = frozenset({GameId.MTG})
-_EXPAND = ExpandFieldsSpec(RateSelection(0.5))
+_EXPAND = ExpandFieldsSpec(RateSelectionSpec(0.5))
+_RARITY_MASK = SelectedEditSpec(
+    FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})), MaskEdit()
+)
 
 
 def _with_suites(context: DojoBuildContext) -> DojoBuildContext:
@@ -68,7 +72,7 @@ def _with_suites(context: DojoBuildContext) -> DojoBuildContext:
         built_staged_chain((BorrowSpec(1, 1),), context.mod_context, "every"),
         {
             GameId.MTG: built_staged_chain(
-                (ShuffleChunks(),), context.mod_context, "mtg"
+                (ShuffleChunksSpec(),), context.mod_context, "mtg"
             )
         },
     )
@@ -91,6 +95,15 @@ def _chains(context: DojoBuildContext, spec: _ChainSpec) -> DojoChains:
     return context.dojo_chains(spec, EMPTY_CHAIN)  # type: ignore[arg-type]
 
 
+def _masked_task(
+    context: DojoBuildContext, keys: FixedKeys | None = None
+) -> StagedChain:
+    """A masked-field task chain over keys (default: MTG's rarity)."""
+    keys = keys or FixedKeys.of({GameId.MTG: ["rarity"]})
+    spec = SelectedEditSpec(FixedKeysSpec(keys), MaskEdit())
+    return built_staged_chain((spec,), context.mod_context, "task")
+
+
 def _mod_count(chain: StagedChain) -> int:
     """chain's mods over its three stages."""
     return len(chain.size_mods) + len(chain.pointer_mods) + len(chain.vector_mods)
@@ -109,10 +122,11 @@ def _context(tmp_path: Path) -> DojoBuildContext:
         HOLDOUT,
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
         {
-            "shuffled": (ShuffleChunks(),),
+            "shuffled": (ShuffleChunksSpec(),),
             "borrowing": (BorrowSpec(1, 2),),
-            "unordered": (ShuffleChunks(), BorrowSpec(1, 2)),
+            "unordered": (ShuffleChunksSpec(), BorrowSpec(1, 2)),
             "expanding": (_EXPAND,),
+            "expanding_masked": (_EXPAND, _RARITY_MASK),
         },
         DeckTables(CardShelf(tmp_path / "splits"), snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
@@ -179,7 +193,7 @@ class TestDojoChains:
 
     def test_chunk_mods_run_at_root_depth(self, tmp_path: Path) -> None:
         context = _context(tmp_path)
-        task = built_staged_chain((ShuffleChunks(),), context.mod_context, "task")
+        task = built_staged_chain((ShuffleChunksSpec(),), context.mod_context, "task")
         spec = _ChainSpec("borrowing", base_depth=ROOT_DEPTH)
 
         chains = context.dojo_chains(spec, task)  # type: ignore[arg-type]
@@ -188,11 +202,26 @@ class TestDojoChains:
 
     def test_a_masked_field_dojo_is_refused_at_root_depth(self, tmp_path: Path) -> None:
         context = _context(tmp_path)
-        keys = FixedKeys.of({GameId.MTG: ["rarity"]})
         spec = _ChainSpec(base_depth=ROOT_DEPTH)
 
-        with pytest.raises(ValueError, match="'d' masks fields.*base depth 0"):
-            context.dojo_chains(spec, EMPTY_CHAIN, keys)  # type: ignore[arg-type]
+        with pytest.raises(
+            ValueError, match="'d' masks fields \\(mtg\\).*base depth 0"
+        ):
+            context.dojo_chains(spec, _masked_task(context))  # type: ignore[arg-type]
+
+    def test_a_random_task_mask_is_allowed_at_root_depth(self, tmp_path: Path) -> None:
+        context = _context(tmp_path)
+        task = built_staged_chain(
+            (SelectedEditSpec(RateSelectionSpec(0.5), MaskEdit()),),
+            context.mod_context,
+            "random",
+        )
+
+        chains = context.dojo_chains(
+            _ChainSpec(base_depth=ROOT_DEPTH), task  # type: ignore[arg-type]
+        )
+
+        assert chains.chain_for(GameId.MTG, Split.TRAIN).pointer_mods
 
     def test_the_shared_suites_join_a_dojo_that_takes_them(
         self, tmp_path: Path
@@ -210,14 +239,34 @@ class TestDojoChains:
         context = _context(tmp_path)
         keys = FixedKeys.of({GameId.MTG: ["rarity"]})
 
-        chains = context.dojo_chains(
-            _ChainSpec("expanding"), EMPTY_CHAIN, keys  # type: ignore[arg-type]
-        )
+        task = _masked_task(context, keys)
+
+        chains = context.dojo_chains(_ChainSpec("expanding"), task)  # type: ignore[arg-type]
 
         (expand,) = expansions_in(chains.chain_for(GameId.MTG, Split.TRAIN))
         rarity = context.tables.registry.id_of(GameId.MTG, "rarity")
         expected = context.tables.key_tree.subtree_mask({rarity})
         assert expand.skipped.tolist() == expected.tolist()
+
+    def test_an_augmentations_certain_mask_closes_no_expansion(
+        self, tmp_path: Path
+    ) -> None:
+        # Only the task is read: an augmentation's mask never skips keys
+        context = _context(tmp_path)
+
+        chains = _chains(context, _ChainSpec("expanding_masked"))
+
+        (expand,) = expansions_in(chains.chain_for(GameId.MTG, Split.TRAIN))
+        assert not expand.skipped.any()
+
+    def test_an_augmentations_certain_mask_is_allowed_at_root_depth(
+        self, tmp_path: Path
+    ) -> None:
+        context = _context(tmp_path)
+
+        chains = _chains(context, _ChainSpec("expanding_masked", base_depth=ROOT_DEPTH))
+
+        assert chains.chain_for(GameId.MTG, Split.TRAIN).pointer_mods
 
     def test_two_expansions_are_refused_naming_their_sources(
         self, tmp_path: Path
@@ -309,9 +358,6 @@ def test_fixed_bytes_count_x_the_model_its_training_state_and_the_reserve(
         for c in tables.games.values()
         for t in (
             c.table,
-            c.card_chunks,
-            c.card_roots,
-            c.card_forest,
             c.chunk_key_ids,
             c.masked_chunk_ids,
         )

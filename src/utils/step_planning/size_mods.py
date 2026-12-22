@@ -1,5 +1,5 @@
 """Stage 1 on the host: the two-step Strategy every size-changing mod's
-host form follows (PlannedMod: decide, then write), its decisions
+host form follows (SizeMod: decide, then write), its decisions
 (ModDecisions). The forms themselves live in ../chunk_mods/.
 
 The planner decides every mod of a chain in turn on the kept cards, then
@@ -84,7 +84,7 @@ class ModDecisions:
         return cls(CsrIds.empty(opened.row_count), expansion, opened)
 
 
-class PlannedMod(Protocol):
+class SizeMod(Protocol):
     """A size-changing mod's host form."""
 
     @property

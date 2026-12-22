@@ -49,7 +49,10 @@ class TestEmbedded:
 
         with torch.no_grad():
             embedded = reader.embedded(model, game, rows)
-            batch = canonical_batch(reader.tables, game, torch.from_numpy(rows), depth)
+            snapshot = two_games(tmp_path, kind)[game].chunk_snapshot
+            batch = canonical_batch(
+                reader.tables, snapshot, torch.from_numpy(rows), depth
+            )
             expected = model(batch, CardGroups.singletons(len(rows), CPU)).float()
 
         assert embedded.shape == expected.shape

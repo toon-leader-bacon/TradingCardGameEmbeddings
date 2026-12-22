@@ -25,7 +25,7 @@ from src.dojos.tensor_tables.table_store import TableStore
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunks
+from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunksSpec
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.candidates import Candidates
 from src.utils.step_planning.step_limits import StepLimits
@@ -63,7 +63,7 @@ def build_context(tmp_path: Path) -> DojoBuildContext:
         RegressionLossKind.MSE,
         HOLDOUT,
         ChunkModContext.of(tables, snapshots, HOLDOUT, None),
-        {"jitter": (ShuffleChunks(),), "plain": ()},
+        {"jitter": (ShuffleChunksSpec(),), "plain": ()},
         DeckTables(shelf, snapshots, HOLDOUT, CPU),
         TableStore(tmp_path / "tables"),
         EMBEDDING_DIM,

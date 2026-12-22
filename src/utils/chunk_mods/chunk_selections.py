@@ -2,7 +2,7 @@
 touches, as a config names it. A rate per slot, a count per card, one
 slot by chance, or a key group per card drawn from its game's
 deck-defining key groups (deck_masks.py, deck_key_groups_for) or fixed
-(FixedKeysSpec). Each builds its host form (planned_selections.py) for
+(FixedKeysSpec). Each builds its host form (selection_forms.py) for
 one run; a key-group selection's is widened to subtrees.
 """
 
@@ -20,16 +20,16 @@ from src.utils.chunk_inputs.key_tree import KeyTree
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.deck_masks import deck_key_groups_for
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_selections import (
+from src.utils.chunk_mods.form_protocols import ChunkSelection
+from src.utils.chunk_mods.selection_forms import (
+    CountSelection,
+    ExactKeySelection,
     HostKeyGroups,
-    PlannedCountSelection,
-    PlannedKeyGroupSelection,
-    PlannedKeySelection,
-    PlannedOneChunkByChance,
-    PlannedRateSelection,
+    KeyGroupSelection,
+    OneChunkByChance,
+    RateSelection,
     host_key_groups_of,
 )
-from src.utils.step_planning.host_selections import HostSelection
 
 # How far a game's group chances may sum from 1 (they are fractions of
 # integer weights)
@@ -40,15 +40,15 @@ class SelectionSpec(Protocol):
     """Factory Method: a config's `select:` entry -> its host form for one
     run."""
 
-    def built(self, context: ChunkModContext) -> HostSelection:
-        """Inputs: context. Output: HostSelection. Side effects: none
+    def built(self, context: ChunkModContext) -> ChunkSelection:
+        """Inputs: context. Output: ChunkSelection. Side effects: none
         beyond host reads. Exceptions: ValueError if it cannot select in
         the context's run."""
         ...
 
 
 @dataclass(frozen=True)
-class RateSelection:
+class RateSelectionSpec:
     """Each real slot independently, with chance rate (in [0, 1])."""
 
     rate: float
@@ -59,28 +59,28 @@ class RateSelection:
         if not 0.0 <= self.rate <= 1.0:
             raise ValueError(f"rate must be in [0, 1], got {self.rate}")
 
-    def built(self, context: ChunkModContext) -> PlannedRateSelection:
+    def built(self, context: ChunkModContext) -> RateSelection:
         """As SelectionSpec.built.
 
         Example:
-            >>> RateSelection(0.5).built(context)
-            PlannedRateSelection(rate=0.5)
+            >>> RateSelectionSpec(0.5).built(context)
+            RateSelection(rate=0.5)
         """
-        return PlannedRateSelection(self.rate)
+        return RateSelection(self.rate)
 
-    def expansion_selection(self, tables: ChunkTables) -> PlannedRateSelection:
+    def expansion_selection(self, tables: ChunkTables) -> RateSelection:
         """As ExpansionSelectionSpec.expansion_selection: its host form (a
         rate names no key, so nothing widens).
 
         Example:
-            >>> RateSelection(0.5).expansion_selection(tables)
-            PlannedRateSelection(rate=0.5)
+            >>> RateSelectionSpec(0.5).expansion_selection(tables)
+            RateSelection(rate=0.5)
         """
-        return PlannedRateSelection(self.rate)
+        return RateSelection(self.rate)
 
 
 @dataclass(frozen=True)
-class CountSelection:
+class CountSelectionSpec:
     """Per card, a count drawn uniformly from [low, high], then that many
     of its real slots at random (all of them when it has fewer)."""
 
@@ -93,28 +93,28 @@ class CountSelection:
         if not 0 <= self.low <= self.high:
             raise ValueError(f"need 0 <= low <= high, got {self.low}, {self.high}")
 
-    def built(self, context: ChunkModContext) -> PlannedCountSelection:
+    def built(self, context: ChunkModContext) -> CountSelection:
         """As SelectionSpec.built.
 
         Example:
-            >>> CountSelection(1, 2).built(context)
-            PlannedCountSelection(low=1, high=2)
+            >>> CountSelectionSpec(1, 2).built(context)
+            CountSelection(low=1, high=2)
         """
-        return PlannedCountSelection(self.low, self.high)
+        return CountSelection(self.low, self.high)
 
-    def expansion_selection(self, tables: ChunkTables) -> PlannedCountSelection:
+    def expansion_selection(self, tables: ChunkTables) -> CountSelection:
         """As ExpansionSelectionSpec.expansion_selection: its host form (a
         count names no key, so nothing widens).
 
         Example:
-            >>> CountSelection(1, 2).expansion_selection(tables)
-            PlannedCountSelection(low=1, high=2)
+            >>> CountSelectionSpec(1, 2).expansion_selection(tables)
+            CountSelection(low=1, high=2)
         """
-        return PlannedCountSelection(self.low, self.high)
+        return CountSelection(self.low, self.high)
 
 
 @dataclass(frozen=True)
-class OneChunkByChance:
+class OneChunkByChanceSpec:
     """Per card, with probability chance, one of its real slots at
     random; otherwise none. The built-in game suite's "one more random
     key masked" (shared_suites.py)."""
@@ -127,14 +127,14 @@ class OneChunkByChance:
         if not 0.0 <= self.chance <= 1.0:
             raise ValueError(f"chance must be in [0, 1], got {self.chance}")
 
-    def built(self, context: ChunkModContext) -> PlannedOneChunkByChance:
+    def built(self, context: ChunkModContext) -> OneChunkByChance:
         """As SelectionSpec.built.
 
         Example:
-            >>> OneChunkByChance(0.5).built(context)
-            PlannedOneChunkByChance(chance=0.5)
+            >>> OneChunkByChanceSpec(0.5).built(context)
+            OneChunkByChance(chance=0.5)
         """
-        return PlannedOneChunkByChance(self.chance)
+        return OneChunkByChance(self.chance)
 
 
 @dataclass(frozen=True)
@@ -149,7 +149,7 @@ class DeckKeyGroupsSpec:
 
     games: frozenset[GameId] | None = None
 
-    def built(self, context: ChunkModContext) -> PlannedKeyGroupSelection:
+    def built(self, context: ChunkModContext) -> KeyGroupSelection:
         """As SelectionSpec.built: the tables' games (those in games, when
         given), widened to subtrees.
 
@@ -173,7 +173,7 @@ class FixedKeysSpec:
 
     keys: FixedKeys
 
-    def built(self, context: ChunkModContext) -> PlannedKeyGroupSelection:
+    def built(self, context: ChunkModContext) -> KeyGroupSelection:
         """As SelectionSpec.built: per run game it names, one certain group
         of its keys' ids (FixedKeys.key_ids: strict), widened to subtrees.
 
@@ -190,9 +190,9 @@ class FixedKeysSpec:
             members = np.zeros((1, len(tables.registry)), dtype=bool)
             members[0, self.keys.key_ids(tables, game)] = True
             result[game] = host_key_groups_of(np.ones(1), members, tables.key_tree)
-        return PlannedKeyGroupSelection(MappingProxyType(result))
+        return KeyGroupSelection(MappingProxyType(result))
 
-    def expansion_selection(self, tables: ChunkTables) -> PlannedKeySelection:
+    def expansion_selection(self, tables: ChunkTables) -> ExactKeySelection:
         """As ExpansionSelectionSpec.expansion_selection: per run game it
         names, its keys' registry ids as a mask, exactly (FixedKeys.key_ids:
         strict). A mask's selection is built instead, widened to subtrees.
@@ -208,14 +208,14 @@ class FixedKeysSpec:
             keys = np.zeros(len(tables.registry), dtype=bool)
             keys[self.keys.key_ids(tables, game)] = True
             result[game] = keys
-        return PlannedKeySelection(MappingProxyType(result))
+        return ExactKeySelection(MappingProxyType(result))
 
 
 def key_group_selection_of(
     registry: KeyRegistry,
     tree: KeyTree,
     groups_by_game: Mapping[GameId, Mapping[frozenset[str], float]],
-) -> PlannedKeyGroupSelection:
+) -> KeyGroupSelection:
     """Key groups by name -> their host form over registry ids, each game's
     groups widened to subtrees (host_key_groups_of).
 
@@ -223,7 +223,7 @@ def key_group_selection_of(
         group -> its chance; a game's chances are >= 0 and sum to 1
         within 1e-6; the empty group is "no chunk"; a game with {} has no
         groups, so it chooses nothing).
-    Output: PlannedKeyGroupSelection.
+    Output: KeyGroupSelection.
     Side effects: none.
     Exceptions: ValueError naming the game if its chances are negative
         or do not sum to 1, or a non-empty group names none of the keys
@@ -242,7 +242,7 @@ def key_group_selection_of(
         if groups:
             cumulative, members = _game_key_groups(registry, game, groups)
             result[game] = host_key_groups_of(cumulative, members, tree)
-    return PlannedKeyGroupSelection(MappingProxyType(result))
+    return KeyGroupSelection(MappingProxyType(result))
 
 
 def _game_key_groups(

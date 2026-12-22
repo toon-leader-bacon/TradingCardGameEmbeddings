@@ -2,8 +2,9 @@
 
 import dataclasses
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
+import numpy as np
 import pytest
 import torch
 
@@ -71,21 +72,20 @@ class TestBuildGameChunks:
         chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
 
         assert chunks.unknown_row == snapshot.card_snapshot.unknown_index
-        unknown_chunks = chunks.card_chunks[chunks.unknown_row]
-        assert bool((unknown_chunks == chunks.pad_row).all())
+        unknown_nodes = chunks.card_forest[chunks.unknown_row]
+        assert bool((unknown_nodes == chunks.pad_row).all())
 
-    def test_card_rows_are_the_snapshots_padded(self, tmp_path: Path) -> None:
+    def test_the_card_trees_stay_on_the_host_read_only(self, tmp_path: Path) -> None:
         snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
         registry = key_registry_of({GameId.GUNDAM: snapshot})
 
         chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
 
-        assert chunks.card_chunks.shape == (snapshot.card_count, 3)  # Zaku has 3 fields
-        for row in range(snapshot.card_count):
-            start, end = snapshot.card_offsets[row], snapshot.card_offsets[row + 1]
-            real = [int(i) for i in snapshot.card_chunk_ids[start:end]]
-            padded = chunks.card_chunks[row].tolist()
-            assert padded == real + [chunks.pad_row] * (3 - len(real))
+        assert isinstance(chunks.card_forest, np.ndarray)
+        assert not chunks.card_forest.flags.writeable
+        assert chunks.card_forest.shape == (snapshot.card_count, 3)  # Zaku: 3 fields
+        assert chunks.card_count == snapshot.card_count
+        assert "card_forest" not in chunks.device_parts
 
     def test_keys_and_masked_chunks_are_in_registry_ids(self, tmp_path: Path) -> None:
         snapshot = two_games(tmp_path)[GameId.GUNDAM].chunk_snapshot
@@ -115,7 +115,7 @@ class TestBuildGameChunks:
 
         chunks = build_game_chunks(snapshot, frozen_encoder(), registry, CPU)
 
-        assert chunks.card_chunks.shape[1] == 1
+        assert chunks.card_forest.shape[1] == 1
         assert torch.equal(chunks.chunk_key_ids, torch.zeros_like(chunks.chunk_key_ids))
 
     def test_a_registry_holding_some_of_a_games_keys_is_refused(
@@ -284,14 +284,17 @@ class TestCardForest:
     def test_a_field_or_whole_card_forest_is_its_chunks(
         self, tmp_path: Path, kind: ChunkerKind
     ) -> None:
+        files = two_games(tmp_path, kind)
         tables = ChunkTables.build(
-            {g: f.chunk_snapshot for g, f in two_games(tmp_path, kind).items()},
-            frozen_encoder(),
-            CPU,
+            {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
         )
 
-        for chunks in tables.games.values():
-            assert torch.equal(chunks.card_forest, chunks.card_chunks)
+        for game, chunks in tables.games.items():
+            snapshot = files[game].chunk_snapshot
+            offsets, ids = snapshot.card_offsets, snapshot.card_chunk_ids
+            for row in range(chunks.card_count):
+                nodes = [int(c) for c in chunks.card_forest[row] if c != chunks.pad_row]
+                assert nodes == ids[offsets[row] : offsets[row + 1]].tolist()
 
     def test_the_tables_hold_the_key_tree(self, tmp_path: Path) -> None:
         files = game_files(tmp_path, GameId.POKEMON, _NESTED_CARDS, ChunkerKind.TREE)
@@ -317,19 +320,18 @@ class TestGameChunksRefuses:
         "field, change, message",
         [
             ("table", lambda t: t.float(), "table is"),
-            ("card_chunks", lambda t: t[:, :0], "card_chunks is"),
             ("chunk_key_ids", lambda t: t[:-1], "chunk_key_ids is"),
             ("masked_chunk_ids", lambda t: t.long(), "masked_chunk_ids is"),
-            ("card_chunks", lambda t: t.to("meta"), "card_chunks is"),
-            ("card_roots", lambda t: t[:-1], "card_roots is"),
-            ("card_forest", lambda t: t[:-1], "card_forest is"),
+            ("chunk_key_ids", lambda t: t.to("meta"), "chunk_key_ids is"),
+            ("card_forest", lambda a: a[:, :0], "card_forest is"),
+            ("card_forest", lambda a: a.astype(np.int64), "card_forest is"),
         ],
     )
     def test_parts_that_disagree(
         self,
         tmp_path: Path,
         field: str,
-        change: Callable[[torch.Tensor], torch.Tensor],
+        change: Callable[[Any], Any],
         message: str,
     ) -> None:
         chunks = self._parts(tmp_path)

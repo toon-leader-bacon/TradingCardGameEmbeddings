@@ -29,7 +29,7 @@ from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
 from src.dojos.resident.contrastive.contrastive_style import (
-    ContrastiveOrder,
+    ContrastivePassPart,
     IntruderPlaces,
 )
 from src.dojos.resident.contrastive.positive_source import (
@@ -96,7 +96,7 @@ class OddOneOutStyle:
         return OddOneOutHostLayout(self._membership.host_membership(), per_group)
 
     def device_task(
-        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
     ) -> OddOneOutTask:
         """See ContrastiveStyle: the intruders' places and validity (the
         groups fill the bay's first n (k + 1) rows; targets unused).
@@ -170,7 +170,7 @@ class OddOneOutHostLayout:
 
     def laid_out(
         self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """See HostLayout: each example's intruder (the first of
         INTRUDER_CANDIDATES random entries of other examples of the block
         its deck does not hold), shuffled into its group. Raises
@@ -190,7 +190,7 @@ class OddOneOutHostLayout:
         members = np.concatenate([block.rows, intruders[:, None]], axis=1)
         shuffled, order = host_draws.shuffled_rows(members, generator)
         places = np.argmax(order == self.per_group, axis=1).astype(np.int64)
-        return ContrastiveOrder(
+        return ContrastivePassPart(
             example_ids, shuffled, intruders=IntruderPlaces(places, valid)
         )
 

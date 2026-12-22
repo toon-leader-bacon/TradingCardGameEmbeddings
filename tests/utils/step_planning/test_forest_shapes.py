@@ -115,7 +115,7 @@ class TestCardPointers:
                 tree = tree_chunker.chunk_tree_of(game_file.binder.get_by_uuid(uuid))
                 assert _texts_of(files, tables, ids) == _expected_texts(tree, depth)
 
-    def test_base_depth_1_is_today_s_card_chunks_in_run_wide_ids(
+    def test_base_depth_1_is_the_snapshots_card_chunks_in_run_wide_ids(
         self, tmp_path: Path
     ) -> None:
         for kind in (ChunkerKind.FIELD, ChunkerKind.TREE):
@@ -127,18 +127,17 @@ class TestCardPointers:
             for game, chunks in tables.games.items():
                 cards = shapes.cards_of(game, np.arange(chunks.card_count))
                 pointers = shapes.pointers_at(FIELD_DEPTH, cards)
-                padded = chunks.card_chunks.numpy()
+                offsets, ids = (
+                    snapshots[game].card_offsets,
+                    snapshots[game].card_chunk_ids,
+                )
                 expected = [
-                    [
-                        int(c) + tables.chunk_starts[game]
-                        for c in row
-                        if c != chunks.pad_row
-                    ]
-                    for row in padded
+                    [int(c) + tables.chunk_starts[game] for c in ids[start:stop]]
+                    for start, stop in zip(offsets[:-1], offsets[1:])
                 ]
                 got = [
                     pointers.ids[pointers.offsets[r] : pointers.offsets[r + 1]].tolist()
-                    for r in range(len(padded))
+                    for r in range(chunks.card_count)
                 ]
                 assert got == expected
 

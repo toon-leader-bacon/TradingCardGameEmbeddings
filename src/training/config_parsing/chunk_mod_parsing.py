@@ -45,18 +45,18 @@ from src.data_refinement.card_chunking.frontier_depth import (
 from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_selections import (
     SelectionSpec,
-    CountSelection,
+    CountSelectionSpec,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
-    RateSelection,
+    RateSelectionSpec,
 )
 from src.utils.chunk_mods.expand_fields import ExpandFieldsSpec
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_selections import ExpansionSelectionSpec
+from src.utils.chunk_mods.selection_forms import ExpansionSelectionSpec
 from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
-    ShuffleChunks,
+    ShuffleChunksSpec,
 )
 from src.training.config_parsing.config_section import (
     ConfigSection,
@@ -181,8 +181,8 @@ def _refuse_deck_groups(section: ConfigSection) -> ExpansionSelectionSpec:
 
 # Each selection kind's parser, by its config name (flat dataclasses)
 _SELECTION_PARSERS: dict[str, Callable[[ConfigSection], SelectionSpec]] = {
-    "rate": partial(build_flat_dataclass, RateSelection),
-    "count": partial(build_flat_dataclass, CountSelection),
+    "rate": partial(build_flat_dataclass, RateSelectionSpec),
+    "count": partial(build_flat_dataclass, CountSelectionSpec),
     "deck_key_groups": partial(build_flat_dataclass, DeckKeyGroupsSpec),
 }
 
@@ -191,8 +191,8 @@ _SELECTION_PARSERS: dict[str, Callable[[ConfigSection], SelectionSpec]] = {
 _EXPAND_SELECTION_PARSERS: dict[
     str, Callable[[ConfigSection], ExpansionSelectionSpec]
 ] = {
-    "rate": partial(build_flat_dataclass, RateSelection),
-    "count": partial(build_flat_dataclass, CountSelection),
+    "rate": partial(build_flat_dataclass, RateSelectionSpec),
+    "count": partial(build_flat_dataclass, CountSelectionSpec),
     "fixed_keys": _parse_fixed_keys,
     "deck_key_groups": _refuse_deck_groups,
 }
@@ -205,6 +205,6 @@ _MOD_PARSERS: dict[str, Callable[[ConfigSection], ChunkModSpec]] = {
     "blend": partial(_selected, edit=KeyMeanBlendSpec),
     "noise": partial(_selected, edit=KeyScaledNoiseSpec),
     "borrow": _parse_borrow,
-    "shuffle": partial(build_flat_dataclass, ShuffleChunks),
+    "shuffle": partial(build_flat_dataclass, ShuffleChunksSpec),
     "expand": _parse_expand,
 }

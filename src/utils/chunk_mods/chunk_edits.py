@@ -6,7 +6,7 @@ dim (weight times a draw in [low, high]), blend with the key mean (the
 vector moves toward its key's mean by a draw in [low, high]) and noise
 (Gaussian, relative to the key's scale). Each places its built form over
 its selection's host form (ChunkEditSpec.staged_over): drop and mask are
-stage-2 host forms (planned_pointer_mods.py); dim, blend and noise are
+stage-2 host forms (pointer_mod_forms.py); dim, blend and noise are
 stage-3 VectorMods, the host choosing the slots and the edit's device
 form (a VectorEdit, vector_mods.py) editing them inside the planner's
 device stage (planned_assembly.py). Blend and noise need the run's key
@@ -28,13 +28,8 @@ from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.utils.chunk_mods.chunk_draws import uniform_between
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_selections import SelectionSpec
-from src.utils.chunk_mods.planned_pointer_mods import (
-    PlannedDrop,
-    PlannedMask,
-    PlannedSubtreeMask,
-    run_wide_masked_ids,
-)
-from src.utils.chunk_mods.planned_selections import PlannedKeyGroupSelection
+from src.utils.chunk_mods.form_protocols import ChunkSelection
+from src.utils.chunk_mods.pointer_mod_forms import DropChunks, run_wide_masked_ids
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_mods.vector_mods import VectorEdit, VectorMod
 from src.utils.step_planning.host_selections import HostSelection
@@ -45,7 +40,7 @@ class ChunkEditSpec(Protocol):
     -> its built form over a selection, for one run."""
 
     def staged_over(
-        self, selection: HostSelection, context: ChunkModContext
+        self, selection: ChunkSelection, context: ChunkModContext
     ) -> StagedChain:
         """Its form built for one run, editing what selection chooses, as a
         one-mod chain at FIELD_DEPTH: a pointer edit in pointer_mods, a
@@ -73,7 +68,7 @@ class SelectedEditSpec:
 
         Example:
             >>> SelectedEditSpec(DeckKeyGroupsSpec(), MaskEdit()).staged(context)
-            StagedChain(pointer_mods=(PlannedSubtreeMask(...),))
+            StagedChain(pointer_mods=(SubtreeMask(...),))
         """
         return self.edit.staged_over(self.selection.built(context), context)
 
@@ -85,7 +80,7 @@ def vector_chain_of(selection: HostSelection, edit: VectorEdit) -> StagedChain:
     Exceptions: none.
 
     Example:
-        >>> vector_chain_of(PlannedRateSelection(0.1), DimEdit()).vector_mods
+        >>> vector_chain_of(RateSelection(0.1), DimEdit()).vector_mods
         (VectorMod(...),)
     """
     return StagedChain(vector_mods=(VectorMod(selection, edit),))
@@ -101,10 +96,10 @@ class DropEdit:
         """As ChunkEditSpec.staged_over.
 
         Example:
-            >>> DropEdit().staged_over(PlannedRateSelection(0.1), context)
-            StagedChain(pointer_mods=(PlannedDrop(...),))
+            >>> DropEdit().staged_over(RateSelection(0.1), context)
+            StagedChain(pointer_mods=(DropChunks(...),))
         """
-        return StagedChain(pointer_mods=(PlannedDrop(selection),))
+        return StagedChain(pointer_mods=(DropChunks(selection),))
 
 
 @dataclass(frozen=True)
@@ -115,21 +110,19 @@ class MaskEdit:
     """
 
     def staged_over(
-        self, selection: HostSelection, context: ChunkModContext
+        self, selection: ChunkSelection, context: ChunkModContext
     ) -> StagedChain:
-        """As ChunkEditSpec.staged_over: subtree masking under a key-group
+        """As ChunkEditSpec.staged_over: the selection's own mask
+        (ChunkSelection.mask_over): subtree masking under a key-group
         selection (a masked key hides its subtree as one chunk), a slot
         mask under any other.
 
         Example:
             >>> MaskEdit().staged_over(DeckKeyGroupsSpec().built(context), context)
-            StagedChain(pointer_mods=(PlannedSubtreeMask(...),))
+            StagedChain(pointer_mods=(SubtreeMask(...),))
         """
         masked = run_wide_masked_ids(context.tables)
-        # Only the key-group form carries targets; any other masks slot by slot
-        if isinstance(selection, PlannedKeyGroupSelection):
-            return StagedChain(pointer_mods=(PlannedSubtreeMask(selection, masked),))
-        return StagedChain(pointer_mods=(PlannedMask(selection, masked),))
+        return StagedChain(pointer_mods=(selection.mask_over(masked),))
 
 
 @dataclass(frozen=True)
@@ -159,7 +152,7 @@ class DimEdit:
         """As ChunkEditSpec.staged_over: itself over selection.
 
         Example:
-            >>> DimEdit().staged_over(PlannedRateSelection(0.1), context).vector_mods
+            >>> DimEdit().staged_over(RateSelection(0.1), context).vector_mods
             (VectorMod(...),)
         """
         return vector_chain_of(selection, self)

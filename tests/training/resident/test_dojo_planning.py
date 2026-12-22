@@ -55,7 +55,6 @@ from src.training.resident.step_copies import InlineStepCopies
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
-from src.utils.step_planning.step_limits import StepLimits
 from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MTG,
@@ -92,8 +91,7 @@ class _Run:
         self.model: ChunkedCardModel = build_chunked_model(
             spec, frozen_encoder(), tables.registry, None, CPU
         ).eval()
-        limits = StepLimits.of_tables(BUDGET, tables, 0)
-        parts = planning_parts_of(dojos, run_tables, limits)
+        parts = planning_parts_of(dojos, run_tables, BUDGET, 0)
         self.parts: PlanningParts = parts
         self.dojos = dojos
         self.planned_runner = PlannedRunner(self.model, parts.assembler)
@@ -157,7 +155,7 @@ class TestRunChains:
         run_tables = RunTables({}, {}, frozen_encoder(), tables)
 
         with pytest.raises(ValueError, match="at least one dojo"):
-            planning_parts_of({}, run_tables, StepLimits.padded(4, 4))
+            planning_parts_of({}, run_tables, 4, 0)
 
     def test_an_example_wider_than_the_budget_is_refused(
         self, fixture: MetricFixture
@@ -166,10 +164,8 @@ class TestRunChains:
         tables = fixture.context.tables
         snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
         run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
-        limits = StepLimits.of_tables(2, tables, 0)
-
         with pytest.raises(ValueError, match="card rows, more than run.step_budget"):
-            planning_parts_of(_named(dojo), run_tables, limits)
+            planning_parts_of(_named(dojo), run_tables, 2, 0)
 
     def test_a_chain_wider_than_the_extra_slots_is_refused(
         self, fixture: MetricFixture
@@ -182,9 +178,7 @@ class TestRunChains:
         run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
 
         with pytest.raises(ValueError, match="dojo .card_value.mtg.*run.extra_slots"):
-            planning_parts_of(
-                _named(dojo), run_tables, StepLimits.of_tables(BUDGET, tables, 0)
-            )
+            planning_parts_of(_named(dojo), run_tables, BUDGET, 0)
 
 
 class TestInlineRunway:

@@ -15,14 +15,13 @@ those three must never import it.
 ## Files
 
 - `game_chunks.py`: `GameChunks`, one game's X: `table` (fp16 `[N + 1,
-  d]`, row `pad_row` = N zeros), `card_chunks` (int32 `[n, C_max]`, card
-  snapshot row -> chunk ids, padded with `pad_row`: base depth 1),
-  `card_roots` (int32 `[n]`, each card's root id, `pad_row` for none:
-  base depth 0; `holds_roots`, from the chunker, says whether it has
-  any; both card layouts are interim device copies until the step
-  planner), `card_forest` (int32 `[n, F_max]`, every node of each
-  card's tree: what key statistics are fitted over; a field or
-  whole-card run's is `card_chunks`), `chunk_key_ids`
+  d]`, row `pad_row` = N zeros), `card_forest` (host numpy int32 `[n,
+  F_max]`, read-only, every node of each card's tree padded with
+  `pad_row`: what key statistics are fitted over; its rows are the card
+  rows, `card_count`; a card's pointers at any base depth are the step
+  planner's `ForestShapes`, so X keeps no per-card layout on the device;
+  `holds_roots`, from the chunker, says whether trees have roots),
+  `chunk_key_ids`
   (int32 `[N + 1]`, registry ids; `NO_KEY` for whole-card chunks and the
   pad) and `masked_chunk_ids` (int32 `[K]`, registry id -> the game's
   masked chunk, `pad_row` where it lacks the key) and `unknown_row` (the
@@ -65,8 +64,9 @@ those three must never import it.
   holdout, scale_floor)` and `statistics_stamp_of(tables, holdout,
   games)`. The fit covers the TRAIN-tier cards (`CardSnapshot.tier_mask`)
   of the tables' games less the holdout's held-out games, over every
-  node of each card's tree (`card_forest`, so a deeper key has its own
-  moments): per key, the mean of its chunk vectors (a chunk counts once
+  node of each card's tree (`card_forest`, counted on the host, so a
+  deeper key has its own moments; the rows from `ChunkTables.train_rows_of`,
+  host int64): per key, the mean of its chunk vectors (a chunk counts once
   per card holding it), and
   with a `scale_floor` the floored per-dimension deviation as its scale;
   the global mean and scale over every chunk. The stamp is derived, never

@@ -318,7 +318,7 @@ segment.
 Package placement (built 2026-12-20, `src/utils/README.md`): the chunk
 packages are layered one way, `chunk_inputs` <- `step_planning` <-
 `chunk_mods`, pinned by `tests/utils/test_layering.py`. `step_planning`
-holds the planner and every protocol it calls (`PlannedMod`,
+holds the planner and every protocol it calls (`SizeMod`,
 `HostPointerMod`, `HostSelection`); `chunk_mods` holds every concrete
 host form, `VectorEdit` and its device forms (they take a `ChunkBatch`),
 and builds the planned chains.
@@ -329,7 +329,7 @@ class PlannedChain:
     """One chain-table entry's host forms (from its StagedChain, by
     chunk_mods' planned_chains_of)."""
     base_depth: FrontierDepth
-    size_mods: tuple[PlannedMod, ...]
+    size_mods: tuple[SizeMod, ...]
     pointer_mods: tuple[HostPointerMod, ...]
     vector_selections: tuple[tuple[HostSelection, int], ...]  # each vector mod's selection
                                                               # and its vector mod table index
@@ -362,7 +362,7 @@ class StepPlanner:
 # base depth the run uses -> every card's pointers), in place of the
 # card_roots / card_fields / card_leaves sketched here, and unknown_cards
 # (each game's Unknown row, always absent). The lending rows live in
-# PlannedBorrow (slice 2c), so ForestShapes stays shape data only.
+# BorrowChunks (slice 2c), so ForestShapes stays shape data only.
 
 class StepBuffers:
     """One bay's step part: fixed-shape arrays in one pinned block."""
@@ -383,7 +383,7 @@ Key ids are not stored: they are `chunk_key_ids[chunk_ids]`. `CsrIds` and `StepF
 examples kept and drawn, cards clamped) are skeleton detail.
 
 **Stage 1 on the host.** Built (slice 2c, `src/utils/step_planning/
-README.md`, `src/utils/chunk_mods/README.md`): `PlannedMod` (decide,
+README.md`, `src/utils/chunk_mods/README.md`): `SizeMod` (decide,
 then write), `ModDecisions(added, expansion)`, `SizeMod.planned(tables)`
 and `planned_chains_of`, host forms of BorrowChunks and AbsentKeyFill, the width clamp, the refund check and per-segment
 stage generators. As built, stage 1 runs on the kept cards after the
@@ -748,7 +748,7 @@ ids, so a chunk borrowed from another game stays unmasked, as today).
 Built (slices 2d and 2h2, `src/utils/chunk_mods/README.md`): every mod
 exists only as its host form. A spec's `staged(context) -> StagedChain`
 (`ChunkModContext` holds host arrays) places its forms in their stage
-fields: `PlannedMod` (stage 1), `HostPointerMod` (stage 2) and
+fields: `SizeMod` (stage 1), `HostPointerMod` (stage 2) and
 `VectorMod(selection, edit)` (stage 3, a `HostSelection` and its device
 `VectorEdit`). A selected edit dispatches twice: `SelectedEditSpec`
 builds the selection, then the edit's `staged_over(selection, context)`
@@ -766,7 +766,7 @@ task, skipping the task's fixed-key masked keys, which `dojo_chains`
 takes from the dojo (`masked_keys`): only a masked-field dojo's task
 holds a fixed-key mask, and once built a fixed-key and a deck-group
 selection look alike. Now that `StagedChain` holds host forms, the
-fixed-key mask is a `PlannedSubtreeMask` over a selection built from
+fixed-key mask is a `SubtreeMask` over a selection built from
 `FixedKeysSpec`, so inspecting the composed chain may replace the
 parameter (follow-up). Subtree masking (built, slice 2d)
 keeps the mask correct at whatever depth the expansion left. The run's
@@ -774,8 +774,8 @@ chain table holds composed chains, one per (dojo, segment game, split).
 
 ### Subtree masking
 
-Built (slice 2d, `src/utils/chunk_mods/README.md`: `planned_selections.py`,
-`planned_pointer_mods.py`; `KeyTree.subtree_mask`). Remaining:
+Built (slice 2d, `src/utils/chunk_mods/README.md`: `selection_forms.py`,
+`pointer_mod_forms.py`; `KeyTree.subtree_mask`). Remaining:
 
 - `MaskedFields` in a tree run masks each label's own wildcard path (not
   its top-level key, as `of_paths` collapses it today), so a dojo that
@@ -956,10 +956,7 @@ Build these only if the runway's "planner starved" numbers show a need:
      with step 3); a passing GPU test guards everything after the copy
      (model, loss, backward, clip, optimizers, ledger). `MetricTask`
      no longer copies the example ids (they stay in `MetricDraft`).
-     Follow-ups: trim the sources' device tables that only the host now
-     reads (first: `DeckPositives`' per-split keep weights, which count
-     against the VRAM budget); rename `ContrastiveOrder` and `PassOrder`
-     (pre-planner names).
+     Follow-ups: see 2h3.
    - 2h2 (built). The chunk mods are host forms only ("Host mod
      forms"): specs build them directly, `StagedChain` holds them, and
      the device mods, the torch selections and `CardAssembler` are
@@ -969,18 +966,26 @@ Build these only if the runway's "planner starved" numbers show a need:
      resident-matches-live tests run through the planner and
      `PlannedAssembler`; host draw tests check exact distributions; the
      test reference for canonical cards is `canonical_batch` (gathered
-     straight from `card_chunks`/`card_roots`). Follow-ups: replace
-     `dojo_chains`' `masked_keys` by inspecting the composed chain; drop
-     the "Planned" prefix now that each form is the only one;
-     `card_chunks`, `card_roots` and `card_forest` leave the device (only
-     the host reads them); lift the base depth 0/1 guard
-     (`_require_served_depths`) once deeper depths are tested end to end;
-     `MaskEdit.staged_over` still picks subtree versus slot mask by an
-     `isinstance` on the selection (fold into the `masked_keys` item);
-     `ChunkModContext.of` reads `train_rows_of`'s device rows back to the
-     host once (a host-returning variant would skip the round trip);
-     plus 2h1's (`DeckPositives`' keep weights, rename `ContrastiveOrder`
-     and `PassOrder`).
+     straight from the chunk snapshot).
+   - 2h3 (built, 2026-12-21). The 2h1 and 2h2 follow-ups
+     (`src/utils/chunk_mods/README.md`, `src/utils/chunk_inputs/README.md`,
+     `src/dojos/resident/README.md`, `src/training/resident/README.md`):
+     the mod forms lost "Planned" (the clashing specs gained "Spec");
+     `ContrastivePassPart`, `MetricPassPart`, `SizeMod`; a dojo's
+     expansion skips what its task chain certainly masks
+     (`ChunkPointerMod.certainly_masked_keys`, a selection's
+     `mask_over` in place of `MaskEdit`'s `isinstance`); X keeps no card
+     layout on the device (`card_chunks` and `card_roots` deleted,
+     `card_forest` on the host); `train_rows_of` returns host rows;
+     `DeckPositives`' keep weights stay on the host; the base-depth
+     guard is lifted (only depth 0 without roots is refused), after
+     `StepLimits.of_shapes` sized `W_max` at every base depth (the old
+     rule read depth 1's width and refused deeper runs). As built: the
+     root refusal is narrower (a certain task mask in one of the dojo's
+     games, not any masked-field dojo). Open: the other sources' device
+     tables (teacher neighbour lists, the usable deck ids) are now read
+     only for staging bookkeeping (`resident_ids`, slicing); whether a
+     source should hold any device table is a StageManager question.
 3. Threaded runway, `StepCopies`, window number, cancelling and
    cursor rewind. The window number was built in 2h1. Carved
    (2026-12-21):

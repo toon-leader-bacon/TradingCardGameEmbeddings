@@ -19,29 +19,31 @@ from src.data_refinement.card_chunking.frontier_depth import (
 from src.schema.game_id import GameId
 from src.utils.chunk_mods.chunk_edits import DropEdit, MaskEdit, SelectedEditSpec
 from src.utils.chunk_mods.chunk_selections import (
-    CountSelection,
+    CountSelectionSpec,
     FixedKeysSpec,
-    OneChunkByChance,
-    RateSelection,
+    OneChunkByChanceSpec,
+    RateSelectionSpec,
     SelectionSpec,
     key_group_selection_of,
 )
-from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunks
+from src.utils.chunk_mods.chunk_slot_mods import ShuffleChunksSpec
+from src.utils.chunk_mods.expand_fields import expansions_in, with_skipped_keys
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_pointer_mods import (
+from src.utils.chunk_mods.pointer_mod_forms import (
     NO_MASKED_CHUNK,
-    PlannedMask,
-    PlannedShuffle,
-    PlannedSubtreeMask,
+    MaskChunks,
+    ShuffleChunks,
+    SubtreeMask,
     run_wide_masked_ids,
 )
-from src.utils.chunk_mods.planned_selections import (
+from src.utils.chunk_mods.selection_forms import (
     HostKeyGroups,
-    PlannedKeyGroupSelection,
-    PlannedRateSelection,
+    KeyGroupSelection,
+    RateSelection,
     host_key_groups_of,
 )
 from src.utils.chunk_mods.staged_chain import ChunkModSpec, StagedChain
+from src.utils.chunk_mods.form_protocols import ChunkPointerMod
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.pointer_mods import HostPointerMod
@@ -96,16 +98,16 @@ class _CountChances:
 
     def __call__(self, real: int, chosen: int) -> float:
         selection = self.selection
-        if isinstance(selection, RateSelection):
+        if isinstance(selection, RateSelectionSpec):
             rate = selection.rate
             if chosen > real:
                 return 0.0
             return comb(real, chosen) * rate**chosen * (1 - rate) ** (real - chosen)
-        if isinstance(selection, CountSelection):
+        if isinstance(selection, CountSelectionSpec):
             counts = range(selection.low, selection.high + 1)
             hits = sum(1 for count in counts if min(count, real) == chosen)
             return hits / len(counts)
-        assert isinstance(selection, OneChunkByChance)
+        assert isinstance(selection, OneChunkByChanceSpec)
         if real == 0:
             return float(chosen == 0)
         return {0: 1 - selection.chance, 1: selection.chance}.get(chosen, 0.0)
@@ -133,7 +135,7 @@ class TestSelectionDistributions:
 
     @pytest.mark.parametrize(
         "selection",
-        [RateSelection(0.3), CountSelection(1, 2), OneChunkByChance(0.4)],
+        [RateSelectionSpec(0.3), CountSelectionSpec(1, 2), OneChunkByChanceSpec(0.4)],
         ids=["rate", "count", "one_by_chance"],
     )
     def test_counts_follow_the_selection(
@@ -172,7 +174,7 @@ class TestSelectionDistributions:
             assert chosen[real_of_key].mean() == pytest.approx(chance, abs=_TOLERANCE)
 
     def test_a_game_without_groups_chooses_nothing(self, field_run: TreeRun) -> None:
-        selection = PlannedKeyGroupSelection({})
+        selection = KeyGroupSelection({})
         cards = _cards(field_run, GameId.MTG)
 
         chosen = selection.chosen(cards, field_run.shapes, np.random.default_rng(0))
@@ -183,7 +185,9 @@ class TestSelectionDistributions:
 class TestPointerModDistributions:
     def test_drop_zeroes_its_selections_slots(self, field_run: TreeRun) -> None:
         cards = _cards(field_run, GameId.MTG)
-        mod = _pointer_form(SelectedEditSpec(RateSelection(0.5), DropEdit()), field_run)
+        mod = _pointer_form(
+            SelectedEditSpec(RateSelectionSpec(0.5), DropEdit()), field_run
+        )
 
         dropped = mod.applied_to(cards, field_run.shapes, np.random.default_rng(0))
 
@@ -194,7 +198,7 @@ class TestPointerModDistributions:
 
     def test_shuffle_permutes_each_card_uniformly(self, field_run: TreeRun) -> None:
         cards = _cards(field_run, GameId.MTG)
-        shuffle = _pointer_form(ShuffleChunks(), field_run)
+        shuffle = _pointer_form(ShuffleChunksSpec(), field_run)
 
         shuffled = shuffle.applied_to(cards, field_run.shapes, np.random.default_rng(0))
 
@@ -215,20 +219,22 @@ class TestPointerModDistributions:
         assert stays.mean() == pytest.approx(same_as_first.mean(), abs=0.03)
 
     def test_shuffle_is_its_own_form(self, field_run: TreeRun) -> None:
-        assert _pointer_form(ShuffleChunks(), field_run) == PlannedShuffle()
+        assert _pointer_form(ShuffleChunksSpec(), field_run) == ShuffleChunks()
 
 
 class TestMask:
     def test_mask_under_a_slot_selection_is_a_slot_mask(
         self, field_run: TreeRun
     ) -> None:
-        mod = _pointer_form(SelectedEditSpec(RateSelection(1.0), MaskEdit()), field_run)
+        mod = _pointer_form(
+            SelectedEditSpec(RateSelectionSpec(1.0), MaskEdit()), field_run
+        )
 
-        assert isinstance(mod, PlannedMask)
+        assert isinstance(mod, MaskChunks)
 
     def test_another_games_chunk_stays_unmasked(self, field_run: TreeRun) -> None:
         masked = run_wide_masked_ids(field_run.tables)
-        mod = PlannedMask(PlannedRateSelection(1.0), masked)
+        mod = MaskChunks(RateSelection(1.0), masked)
         start = field_run.tables.chunk_starts[GameId.GUNDAM]
         cards = HostCardChunks.unit_weighted(
             GameId.MTG,
@@ -249,7 +255,7 @@ class TestMask:
     ) -> None:
         keys = FixedKeys.of({GameId.GUNDAM: ["ap", "cost"]})
         mask = SelectedEditSpec(FixedKeysSpec(keys), MaskEdit())
-        assert isinstance(_pointer_form(mask, field_run), PlannedSubtreeMask)
+        assert isinstance(_pointer_form(mask, field_run), SubtreeMask)
         masked = run_wide_masked_ids(field_run.tables)[GameId.GUNDAM]
         key_ids = field_run.tables.run_chunk_key_ids
 
@@ -345,8 +351,162 @@ class TestSubtreeMask:
 class TestHostKeyGroups:
     def test_refuses_chances_not_ending_at_one(self) -> None:
         with pytest.raises(ValueError, match="not 1"):
-            HostKeyGroups(np.array([0.5]), np.zeros((1, 3), dtype=np.int32))
+            HostKeyGroups(
+                np.array([0.5]),
+                np.zeros((1, 3), dtype=np.int32),
+                np.zeros((1, 3), dtype=bool),
+            )
 
     def test_refuses_mismatched_shapes(self) -> None:
         with pytest.raises(ValueError, match="key groups need"):
-            HostKeyGroups(np.array([1.0]), np.zeros((2, 3), dtype=np.int32))
+            HostKeyGroups(
+                np.array([1.0]),
+                np.zeros((2, 3), dtype=np.int32),
+                np.zeros((2, 3), dtype=bool),
+            )
+
+    def test_refuses_heads_of_another_shape(self) -> None:
+        with pytest.raises(ValueError, match="key groups need"):
+            HostKeyGroups(
+                np.array([1.0]),
+                np.zeros((1, 3), dtype=np.int32),
+                np.zeros((1, 2), dtype=bool),
+            )
+
+    def test_heads_are_the_outermost_selected_keys(self, tree_run: TreeRun) -> None:
+        key_id = tree_run.key_id
+        members = np.zeros((1, len(tree_run.tables.registry)), dtype=bool)
+        for key in ("attacks[*]", "attacks[*].cost", "hp"):
+            members[0, key_id(GameId.POKEMON, key)] = True
+
+        groups = host_key_groups_of(np.ones(1), members, tree_run.tables.key_tree)
+
+        # Not attacks (an uncovered ancestor), not cost (under attacks[*])
+        heads = set(np.flatnonzero(groups.heads[0]).tolist())
+        assert heads == {
+            key_id(GameId.POKEMON, "attacks[*]"),
+            key_id(GameId.POKEMON, "hp"),
+        }
+
+
+def _key_groups(
+    run: TreeRun, chances: list[float], keys: list[list[str]]
+) -> KeyGroupSelection:
+    """Pokemon key groups of keys, with cumulative chances."""
+    members = np.zeros((len(keys), len(run.tables.registry)), dtype=bool)
+    for group, names in enumerate(keys):
+        for name in names:
+            members[group, run.key_id(GameId.POKEMON, name)] = True
+    groups = host_key_groups_of(np.array(chances), members, run.tables.key_tree)
+    return KeyGroupSelection({GameId.POKEMON: groups})
+
+
+def _fixed_mask(run: TreeRun, keys: list[str]) -> ChunkPointerMod:
+    """The masked-field task's one form over Pokemon keys."""
+    spec = SelectedEditSpec(
+        FixedKeysSpec(FixedKeys.of({GameId.POKEMON: keys})), MaskEdit()
+    )
+    (result,) = spec.staged(run.context).pointer_mods
+    return result
+
+
+class TestCertainMasks:
+    """Pika: name, attacks (Zap: name, cost; Tail: name), hp."""
+
+    def test_mask_over_a_slot_selection_is_a_slot_mask(self, tree_run: TreeRun) -> None:
+        masked = run_wide_masked_ids(tree_run.tables)
+
+        assert isinstance(RateSelection(0.5).mask_over(masked), MaskChunks)
+
+    def test_mask_over_key_groups_is_a_subtree_mask(self, tree_run: TreeRun) -> None:
+        masked = run_wide_masked_ids(tree_run.tables)
+        selection = _key_groups(tree_run, [1.0], [["hp"]])
+
+        assert isinstance(selection.mask_over(masked), SubtreeMask)
+
+    def test_a_fixed_key_mask_certainly_masks_its_heads(
+        self, tree_run: TreeRun
+    ) -> None:
+        mod = _fixed_mask(tree_run, ["attacks[*].cost", "hp"])
+
+        assert mod.certainly_masked_keys(GameId.POKEMON) == {
+            tree_run.key_id(GameId.POKEMON, "attacks[*].cost"),
+            tree_run.key_id(GameId.POKEMON, "hp"),
+        }
+        assert mod.certainly_masked_keys(GameId.GUNDAM) == frozenset()
+
+    def test_one_certain_key_group_masks_its_heads(self, tree_run: TreeRun) -> None:
+        selection = _key_groups(tree_run, [1.0], [["hp"]])
+
+        assert selection.certain_heads(GameId.POKEMON) == {
+            tree_run.key_id(GameId.POKEMON, "hp")
+        }
+
+    def test_several_key_groups_mask_nothing_for_certain(
+        self, tree_run: TreeRun
+    ) -> None:
+        selection = _key_groups(tree_run, [0.5, 1.0], [["hp"], ["hp", "name"]])
+
+        assert selection.certain_heads(GameId.POKEMON) == frozenset()
+
+    def test_an_empty_certain_group_masks_nothing(self, tree_run: TreeRun) -> None:
+        selection = _key_groups(tree_run, [1.0], [[]])
+
+        assert selection.certain_heads(GameId.POKEMON) == frozenset()
+
+    def test_slot_masks_drops_and_shuffles_mask_nothing_for_certain(
+        self, tree_run: TreeRun
+    ) -> None:
+        masked = run_wide_masked_ids(tree_run.tables)
+        chain = StagedChain(
+            pointer_mods=(
+                MaskChunks(RateSelection(1.0), masked),
+                _pointer_form(
+                    SelectedEditSpec(RateSelectionSpec(1.0), DropEdit()), tree_run
+                ),
+                ShuffleChunks(),
+            )
+        )
+
+        assert chain.certainly_masked_keys(GameId.POKEMON) == frozenset()
+
+    def test_a_chain_unions_its_mods(self, tree_run: TreeRun) -> None:
+        chain = StagedChain(
+            pointer_mods=(
+                _fixed_mask(tree_run, ["hp"]),
+                _fixed_mask(tree_run, ["name"]),
+            )
+        )
+
+        assert chain.certainly_masked_keys(GameId.POKEMON) == {
+            tree_run.key_id(GameId.POKEMON, "hp"),
+            tree_run.key_id(GameId.POKEMON, "name"),
+        }
+
+    @pytest.mark.parametrize("depth", [FIELD_DEPTH, Levels(2)])
+    def test_a_nested_masked_key_opens_its_ancestors_around_it(
+        self, tree_run: TreeRun, depth: FrontierDepth
+    ) -> None:
+        mask = _fixed_mask(tree_run, ["attacks[*].cost"])
+        task = StagedChain(pointer_mods=(mask,))
+        skipped = task.certainly_masked_keys(GameId.POKEMON)
+        chain = with_skipped_keys(
+            StagedChain(size_mods=(tree_run.expand(),)).then(task),
+            skipped,
+            tree_run.tables.key_tree,
+        )
+
+        # Only cost's subtree is skipped: attacks and attacks[*] still open
+        (expand,) = expansions_in(chain)
+        cost = tree_run.key_id(GameId.POKEMON, "attacks[*].cost")
+        expected = tree_run.tables.key_tree.subtree_mask({cost})
+        assert expand.skipped.tolist() == expected.tolist()
+        bay, _ = tree_run.planned(
+            GameId.POKEMON,
+            (PlannedChain(depth, size_mods=chain.size_mods, pointer_mods=(mask,)),),
+        )
+        row = tree_run.row_with(GameId.POKEMON, "attacks")
+        names = ["name", "attacks[*].name", "attacks[*].cost", "attacks[*].name", "hp"]
+        assert tree_run.keys_in(bay, row) == [
+            tree_run.key_id(GameId.POKEMON, key) for key in names
+        ]

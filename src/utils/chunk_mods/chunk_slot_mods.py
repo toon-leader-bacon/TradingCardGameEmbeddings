@@ -1,8 +1,8 @@
-"""Chunk mod specs that move chunks between slots: ShuffleChunks (a
+"""Chunk mod specs that move chunks between slots: ShuffleChunksSpec (a
 random order per card), BorrowSpec (each card's added slots filled with
 chunks of random TRAIN-tier cards) and AbsentKeysSpec (a masked chunk
 for each fixed key a card lacks). Each places its host form
-(planned_pointer_mods.py, planned_slot_mods.py) in a chain.
+(pointer_mod_forms.py, slot_mod_forms.py) in a chain.
 
 Readers ignore chunk order, so a shuffle changes nothing for them; it
 exists for order-sensitive readers and to test that invariance.
@@ -18,14 +18,14 @@ import numpy as np
 from src.schema.game_id import GameId
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_pointer_mods import (
-    PlannedShuffle,
+from src.utils.chunk_mods.pointer_mod_forms import (
+    ShuffleChunks,
     run_wide_masked_ids,
 )
-from src.utils.chunk_mods.planned_slot_mods import (
+from src.utils.chunk_mods.slot_mod_forms import (
     FillKeys,
-    PlannedAbsentKeyFill,
-    PlannedBorrow,
+    AbsentKeyFill,
+    BorrowChunks,
 )
 from src.utils.chunk_mods.staged_chain import StagedChain
 
@@ -43,17 +43,17 @@ class BorrowSource(StrEnum):
 
 
 @dataclass(frozen=True)
-class ShuffleChunks:
+class ShuffleChunksSpec:
     """Each card's chunk slots in a random order (stage 2)."""
 
     def staged(self, context: ChunkModContext) -> StagedChain:
         """As ChunkModSpec.staged.
 
         Example:
-            >>> ShuffleChunks().staged(context).pointer_mods
-            (PlannedShuffle(),)
+            >>> ShuffleChunksSpec().staged(context).pointer_mods
+            (ShuffleChunks(),)
         """
-        return StagedChain(pointer_mods=(PlannedShuffle(),))
+        return StagedChain(pointer_mods=(ShuffleChunks(),))
 
 
 @dataclass(frozen=True)
@@ -94,7 +94,7 @@ class BorrowSpec:
         return ()
 
     def staged(self, context: ChunkModContext) -> StagedChain:
-        """As ChunkModSpec.staged: PlannedBorrow over the context's lending
+        """As ChunkModSpec.staged: BorrowChunks over the context's lending
         rows, each run game's lenders (lenders_of; a game that lends
         nothing left out).
 
@@ -102,7 +102,7 @@ class BorrowSpec:
 
         Example:
             >>> BorrowSpec(1, 2, BorrowSource.ANY_GAME).staged(context).size_mods
-            (PlannedBorrow(...),)
+            (BorrowChunks(...),)
         """
         rows = context.lending_rows
         if not rows:
@@ -110,7 +110,7 @@ class BorrowSpec:
         lenders = {
             game: self.lenders_of(game, rows.keys()) for game in context.tables.games
         }
-        borrow = PlannedBorrow(
+        borrow = BorrowChunks(
             self.low,
             self.high,
             MappingProxyType({g: found for g, found in lenders.items() if found}),
@@ -129,7 +129,7 @@ class AbsentKeysSpec:
     keys: FixedKeys
 
     def staged(self, context: ChunkModContext) -> StagedChain:
-        """As ChunkModSpec.staged: PlannedAbsentKeyFill, per run game among
+        """As ChunkModSpec.staged: AbsentKeyFill, per run game among
         keys, each key's subtree in the registry (KeyTree) and its masked
         chunk as a run-wide id (FixedKeys.key_ids: strict).
 
@@ -149,4 +149,4 @@ class AbsentKeysSpec:
                 [tables.key_tree.subtree_mask([key]) for key in keys.tolist()]
             )
             result[game] = FillKeys(covered, run_masked[game][keys])
-        return StagedChain(size_mods=(PlannedAbsentKeyFill(MappingProxyType(result)),))
+        return StagedChain(size_mods=(AbsentKeyFill(MappingProxyType(result)),))

@@ -17,14 +17,14 @@ from src.utils.chunk_mods.chunk_edits import (
     KeyScaledNoiseSpec,
     SelectedEditSpec,
 )
-from src.utils.chunk_mods.chunk_selections import CountSelection, RateSelection
-from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunks
-from src.utils.chunk_mods.planned_pointer_mods import PlannedDrop, PlannedShuffle
-from src.utils.chunk_mods.planned_selections import (
-    PlannedCountSelection,
-    PlannedRateSelection,
+from src.utils.chunk_mods.chunk_selections import CountSelectionSpec, RateSelectionSpec
+from src.utils.chunk_mods.chunk_slot_mods import BorrowSpec, ShuffleChunksSpec
+from src.utils.chunk_mods.pointer_mod_forms import DropChunks, ShuffleChunks
+from src.utils.chunk_mods.selection_forms import (
+    CountSelection,
+    RateSelection,
 )
-from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.slot_mod_forms import BorrowChunks
 from src.utils.chunk_mods.staged_chain import StagedChain, built_staged_chain
 from src.utils.chunk_mods.vector_mods import VectorMod
 from src.utils.step_planning.forest_shapes import ForestShapes
@@ -33,7 +33,7 @@ from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.utils.chunk_mods.tree_run_fakes import TREE_LIMITS, TreeRun
 
-_DIM = VectorMod(PlannedRateSelection(0.5), DimEdit())
+_DIM = VectorMod(RateSelection(0.5), DimEdit())
 
 
 @pytest.fixture
@@ -45,18 +45,18 @@ class TestHostForms:
     def test_each_stage_gets_its_host_forms(self, run: TreeRun) -> None:
         specs = (
             BorrowSpec(),
-            ShuffleChunks(),
-            SelectedEditSpec(RateSelection(0.1), DropEdit()),
-            SelectedEditSpec(CountSelection(1, 1), DimEdit()),
+            ShuffleChunksSpec(),
+            SelectedEditSpec(RateSelectionSpec(0.1), DropEdit()),
+            SelectedEditSpec(CountSelectionSpec(1, 1), DimEdit()),
         )
         chain = built_staged_chain(specs, run.context, "test")
 
         (planned,), table = planned_chains_of((chain,))
 
-        assert isinstance(planned.size_mods[0], PlannedBorrow)
-        assert isinstance(planned.pointer_mods[0], PlannedShuffle)
-        assert isinstance(planned.pointer_mods[1], PlannedDrop)
-        assert planned.vector_selections == ((PlannedCountSelection(1, 1), 0),)
+        assert isinstance(planned.size_mods[0], BorrowChunks)
+        assert isinstance(planned.pointer_mods[0], ShuffleChunks)
+        assert isinstance(planned.pointer_mods[1], DropChunks)
+        assert planned.vector_selections == ((CountSelection(1, 1), 0),)
         assert table.edits == (DimEdit(),)
 
     def test_the_chain_keeps_its_base_depth(self, run: TreeRun) -> None:
@@ -69,9 +69,7 @@ class TestVectorModTable:
     def test_equal_edits_across_chains_share_an_entry(self, run: TreeRun) -> None:
         chains = (
             StagedChain(vector_mods=(_DIM,)),
-            StagedChain(
-                vector_mods=(VectorMod(PlannedCountSelection(1, 1), DimEdit()),)
-            ),
+            StagedChain(vector_mods=(VectorMod(CountSelection(1, 1), DimEdit()),)),
         )
 
         planned, table = planned_chains_of(chains)
@@ -97,7 +95,7 @@ class TestVectorModTable:
         self, run: TreeRun
     ) -> None:
         # Each dojo builds its augmentation chain anew: equal specs, one entry
-        spec = SelectedEditSpec(RateSelection(0.5), KeyScaledNoiseSpec(0.2))
+        spec = SelectedEditSpec(RateSelectionSpec(0.5), KeyScaledNoiseSpec(0.2))
         chains = tuple(spec.staged(run.context) for _ in range(2))
 
         _, table = planned_chains_of(chains)
@@ -107,7 +105,7 @@ class TestVectorModTable:
     def test_different_edits_take_entries_in_first_appearance_order(
         self, run: TreeRun
     ) -> None:
-        noise = SelectedEditSpec(RateSelection(0.5), KeyScaledNoiseSpec())
+        noise = SelectedEditSpec(RateSelectionSpec(0.5), KeyScaledNoiseSpec())
         noise_chain = noise.staged(run.context)
         chains = (noise_chain, StagedChain(vector_mods=(_DIM,)))
 
@@ -137,11 +135,11 @@ class TestPlannerStages:
         self, run: TreeRun
     ) -> None:
         (drop,) = (
-            SelectedEditSpec(RateSelection(1.0), DropEdit())
+            SelectedEditSpec(RateSelectionSpec(1.0), DropEdit())
             .staged(run.context)
             .pointer_mods
         )
-        keep_all = PlannedRateSelection(1.0)
+        keep_all = RateSelection(1.0)
         chains = (
             PlannedChain(FIELD_DEPTH, vector_selections=((keep_all, 1),)),
             PlannedChain(
@@ -166,9 +164,7 @@ class TestPlannerStages:
             run.planned(GameId.MTG, (chain,))
 
     def test_buffers_with_too_few_entries_are_refused(self, run: TreeRun) -> None:
-        chain = PlannedChain(
-            FIELD_DEPTH, vector_selections=((PlannedRateSelection(1.0), 2),)
-        )
+        chain = PlannedChain(FIELD_DEPTH, vector_selections=((RateSelection(1.0), 2),))
 
         with pytest.raises(ValueError, match="3 vector mod entries"):
             run.planned(GameId.MTG, (chain,), vector_mods=2)
@@ -177,7 +173,7 @@ class TestPlannerStages:
     def test_a_chain_naming_an_entry_badly_is_refused(
         self, run: TreeRun, entries: tuple[int, ...]
     ) -> None:
-        selections = tuple((PlannedRateSelection(1.0), e) for e in entries)
+        selections = tuple((RateSelection(1.0), e) for e in entries)
         chain = PlannedChain(FIELD_DEPTH, vector_selections=selections)
 
         with pytest.raises(ValueError, match="vector mod entry"):
@@ -185,11 +181,11 @@ class TestPlannerStages:
 
     def test_stages_draw_from_their_own_generators(self, run: TreeRun) -> None:
         # Adding a stage-2 draw leaves the stage-3 draw as it was
-        half = PlannedRateSelection(0.5)
+        half = RateSelection(0.5)
         plain = PlannedChain(FIELD_DEPTH, vector_selections=((half, 0),))
         shuffled = PlannedChain(
             FIELD_DEPTH,
-            pointer_mods=(PlannedShuffle(),),
+            pointer_mods=(ShuffleChunks(),),
             vector_selections=((half, 0),),
         )
         limits = StepLimits.padded(16, 16)

@@ -46,7 +46,7 @@ def _train_vectors(
     chunks = tables.chunks_of(GameId.MTG)
     key_id = tables.registry.id_of(GameId.MTG, key)
     rows = np.flatnonzero(snapshot.tier_mask(_HOLDOUT, frozenset({CardTier.TRAIN})))
-    ids = chunks.card_chunks[torch.from_numpy(rows)].reshape(-1).long()
+    ids = torch.from_numpy(chunks.card_forest[rows].reshape(-1)).long()
     ids = ids[chunks.chunk_key_ids[ids].long() == key_id]
     return chunks.table[ids].double()
 
@@ -180,7 +180,7 @@ class TestGlobalMoments:
         chunks = tables.chunks_of(GameId.MTG)
         rows = np.flatnonzero(snapshot.tier_mask(_HOLDOUT, frozenset({CardTier.TRAIN})))
         vectors = chunks.table[
-            chunks.card_chunks[torch.from_numpy(rows), 0].long()
+            torch.from_numpy(chunks.card_forest[rows, 0]).long()
         ].double()
         assert statistics.means == {}
         assert torch.allclose(
@@ -217,7 +217,7 @@ class TestForest:
         chunks = tables.chunks_of(GameId.MTG)
         key_id = tables.registry.id_of(GameId.MTG, "faces.front")
         rows = np.flatnonzero(snapshot.tier_mask(_HOLDOUT, frozenset({CardTier.TRAIN})))
-        ids = chunks.card_forest[torch.from_numpy(rows)].reshape(-1).long()
+        ids = torch.from_numpy(chunks.card_forest[rows].reshape(-1)).long()
         ids = ids[chunks.chunk_key_ids[ids].long() == key_id]
         expected = chunks.table[ids].double().mean(dim=0).float()
         assert torch.allclose(statistics.means[(GameId.MTG, "faces.front")], expected)

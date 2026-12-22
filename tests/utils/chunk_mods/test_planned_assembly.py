@@ -13,7 +13,9 @@ from src.data_refinement.card_chunking.chunkers import chunker_of
 from src.data_refinement.card_chunking.frontier_depth import (
     FIELD_DEPTH,
     ROOT_DEPTH,
+    AllLeaves,
     FrontierDepth,
+    Levels,
 )
 from src.encoder_model.chunked.chunk_readers import QueryChunkReader
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
@@ -29,7 +31,7 @@ from src.utils.chunk_mods.planned_assembly import (
     PlannedBatch,
     _padded_group_ids,
 )
-from src.utils.chunk_mods.planned_selections import PlannedRateSelection
+from src.utils.chunk_mods.selection_forms import RateSelection
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN, StagedChain
 from src.utils.chunk_mods.vector_mods import VectorMod, VectorModTable
 from src.utils.step_planning.example_cursors import FixedCardsCursor
@@ -39,8 +41,13 @@ from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.encoder_model.fakes import HIDDEN
-from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
-from tests.utils.chunk_mods.tree_run_fakes import TreeRun
+from tests.utils.chunk_inputs.chunk_input_fakes import (
+    GUNDAM_CARDS,
+    canonical_batch,
+    game_files,
+    two_games,
+)
+from tests.utils.chunk_mods.tree_run_fakes import NESTED_CARDS, TreeRun
 
 _LIMITS = StepLimits.padded(8, 8)
 
@@ -71,7 +78,9 @@ class TestPlannedAssembler:
         planned = PlannedAssembler(run.tables, table).assembled(
             DeviceStep.copied_from(bay, CPU), torch.Generator()
         )
-        batch = canonical_batch(run.tables, GameId.MTG, rows, FIELD_DEPTH)
+        batch = canonical_batch(
+            run.tables, run.chunk_snapshots[GameId.MTG], rows, FIELD_DEPTH
+        )
 
         width = batch.weights.shape[1]
         assert planned.batch.vectors.shape == (8, 8, batch.vectors.shape[2])
@@ -96,7 +105,7 @@ class TestPlannedAssembler:
         assert groups.copies.tolist() == [1.0] * 8
 
     def test_each_entry_is_edited_under_its_mask(self, run: TreeRun) -> None:
-        dim = VectorMod(PlannedRateSelection(0.5), DimEdit(0.5, 0.5))
+        dim = VectorMod(RateSelection(0.5), DimEdit(0.5, 0.5))
         bay, table, _ = _planned_bay(run, StagedChain(vector_mods=(dim,)))
         plain_bay, plain_table, _ = _planned_bay(run, EMPTY_CHAIN)
 
@@ -163,7 +172,7 @@ def _planned_cards(
     planner's path for a reader."""
     snapshots = {g: f.chunk_snapshot for g, f in files.items()}
     shapes = forest_shapes_of(snapshots, tables, {depth})
-    limits = StepLimits.of_tables(len(rows), tables, 0)
+    limits = StepLimits.of_shapes(len(rows), shapes, 0)
     planner = StepPlanner(shapes, (PlannedChain(depth),), limits)
     bay = StepBuffers.allocate(limits, 1, pinned=False)
     cursor = FixedCardsCursor(game, np.array(rows), 0)
@@ -210,6 +219,33 @@ class TestResidentMatchesLive:
 
         planned = _planned_cards(tables, files, GameId.GUNDAM, rows, depth)
 
+        live = model.embed(cards)  # type: ignore[arg-type]
+        embedded = model(planned.batch, planned.groups)[: len(rows)]
+        assert torch.allclose(embedded, live, atol=1e-5)
+
+    @pytest.mark.parametrize("depth", [Levels(2), Levels(3), AllLeaves()])
+    def test_nested_cards_embed_as_the_live_path_does_at_deeper_depths(
+        self, tmp_path: Path, depth: FrontierDepth
+    ) -> None:
+        # Pika's attacks open item by item, then into each attack's fields
+        kind = ChunkerKind.TREE
+        files = {
+            GameId.GUNDAM: game_files(tmp_path, GameId.GUNDAM, GUNDAM_CARDS, kind),
+            GameId.POKEMON: game_files(tmp_path, GameId.POKEMON, NESTED_CARDS, kind),
+        }
+        tables = ChunkTables.build(
+            {g: f.chunk_snapshot for g, f in files.items()}, frozen_encoder(), CPU
+        )
+        model = _model(kind, tables, depth)
+        game_files_ = files[GameId.POKEMON]
+        snapshot = game_files_.card_snapshot
+        rows = [r for r in range(snapshot.card_count) if r != snapshot.unknown_index]
+        cards = [game_files_.binder.get_by_uuid(snapshot.card_uuids[r]) for r in rows]
+
+        planned = _planned_cards(tables, files, GameId.POKEMON, rows, depth)
+
+        # Deeper than the fields: more slots than at depth 1
+        assert int(planned.batch.weights.sum()) > 2 + 3
         live = model.embed(cards)  # type: ignore[arg-type]
         embedded = model(planned.batch, planned.groups)[: len(rows)]
         assert torch.allclose(embedded, live, atol=1e-5)

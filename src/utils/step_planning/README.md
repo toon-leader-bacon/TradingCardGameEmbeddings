@@ -52,8 +52,12 @@ protocols here (`tests/utils/test_layering.py`).
   0.25 s.
 - `step_limits.py`: `StepLimits(max_cards, max_width, max_slots)`
   (`B_max`, `W_max`, `P_max`; the padded layout needs `P_max = B_max x
-  W_max`, `StepLimits.padded(cards, width)`), and `examples_to_peek(
-  min_rows_per_example)`: `B_max // min_rows`, at least 1.
+  W_max`, `StepLimits.padded(cards, width)`; `StepLimits.of_shapes(
+  max_cards, shapes, extra_slots)`, a run's: `W_max` the widest card at
+  any of its base depths, `ForestShapes.widest_card(depth)`, plus
+  `extra_slots`, so one deep dojo widens every step until packed slots),
+  and `examples_to_peek(min_rows_per_example)`: `B_max // min_rows`, at
+  least 1.
 - `candidates.py`: `ExampleBounds(min_examples, max_examples)` (None: as
   many as fit), `CandidateSegment(game, rows, absent, example_offsets,
   group_sizes, copies, chain_index)` (one game's candidate cards under one
@@ -94,7 +98,7 @@ protocols here (`tests/utils/test_layering.py`).
   whose chain holds no mod for an entry is False there), then padding
   rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a
   step's groups are numbered across its segments.
-- `size_mods.py`: stage 1's two-step Strategy. `PlannedMod` (a size
+- `size_mods.py`: stage 1's two-step Strategy. `SizeMod` (a size
   mod's host form): `decided(cards, earlier, shapes, generator) ->
   ModDecisions` draws its choices for every kept card, seeing the
   chain's earlier decisions; `written(cards, decisions, expanded)`
@@ -106,16 +110,16 @@ protocols here (`tests/utils/test_layering.py`).
   because every stage-1 mod only appends; `adding(added)`,
   `opening(opened, expansion)`). `written` also takes the shapes (an
   expansion writes frontiers). The forms:
-  `../chunk_mods/` (`planned_slot_mods.py`, `expand_fields.py`).
+  `../chunk_mods/` (`slot_mod_forms.py`, `expand_fields.py`).
 - `host_selections.py`: `HostSelection`, which real slots (weight > 0)
   of a segment's cards a host form touches (`chosen(cards, shapes,
   generator)` -> bool per slot, never True at weight 0;
   `draws_randomly`): ExpandFields', every stage-2 edit's and every
-  vector mod's. The forms: `../chunk_mods/planned_selections.py`.
+  vector mod's. The forms: `../chunk_mods/selection_forms.py`.
 - `pointer_mods.py`: `HostPointerMod`, a stage-2 mod's host form
   (`applied_to(cards, shapes, generator)` -> new cards, each card's slot
   count kept; `draws_randomly`). The forms: `../chunk_mods/
-  planned_pointer_mods.py`.
+  pointer_mod_forms.py`.
 - `mod_stage.py`: `ModStage`, `SIZE_CHANGING` (1), `POINTER` (2),
   `VECTOR` (3), ordered: every mod's stage, and part of each stage
   generator's seed.
@@ -148,7 +152,7 @@ protocols here (`tests/utils/test_layering.py`).
   generator derives from `seeds`' entropy and spawn key plus (segment,
   stage), without spawning, so the same seeds plan the same step. The
   caller advances the cursor by `examples_kept`. At base depth 1 or 0, the planned pointers gathered
-  from the run table are the card's `card_chunks` (or `card_roots`)
+  from the run table are the snapshot's card chunks (or roots)
   gathered from X slot for slot (tested for the field, tree and
-  whole-card chunkers).
+  whole-card chunkers); deeper base depths embed as the live path does.
 

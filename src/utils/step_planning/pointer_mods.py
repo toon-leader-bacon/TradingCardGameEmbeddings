@@ -1,7 +1,7 @@
 """HostPointerMod: a stage-2 mod's host form, the protocol the step
 planner runs after stage 1 and the cut. It edits ids and weights and
 keeps each card's slots; the forms (mask, drop, subtree mask, shuffle)
-live in ../chunk_mods/ (planned_pointer_mods.py), beside their device
+live in ../chunk_mods/ (pointer_mod_forms.py), beside their device
 mods.
 """
 

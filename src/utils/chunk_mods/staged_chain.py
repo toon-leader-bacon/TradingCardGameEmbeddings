@@ -18,11 +18,12 @@ from src.data_refinement.card_chunking.frontier_depth import (
     FrontierDepth,
     depth_value_of,
 )
+from src.schema.game_id import GameId
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
+from src.utils.chunk_mods.form_protocols import ChunkPointerMod
 from src.utils.chunk_mods.vector_mods import VectorMod
 from src.utils.step_planning.mod_stage import ModStage
-from src.utils.step_planning.pointer_mods import HostPointerMod
-from src.utils.step_planning.size_mods import PlannedMod
+from src.utils.step_planning.size_mods import SizeMod
 
 
 @dataclass(frozen=True)
@@ -39,8 +40,8 @@ class StagedChain:
         canonical readers use the model's canonical depth.
     """
 
-    size_mods: tuple[PlannedMod, ...] = ()
-    pointer_mods: tuple[HostPointerMod, ...] = ()
+    size_mods: tuple[SizeMod, ...] = ()
+    pointer_mods: tuple[ChunkPointerMod, ...] = ()
     vector_mods: tuple[VectorMod, ...] = ()
     base_depth: FrontierDepth = FIELD_DEPTH
 
@@ -84,6 +85,24 @@ class StagedChain:
         """
         held = self._held_stages()
         return held[-1] if held else None
+
+    def certainly_masked_keys(self, game: GameId) -> frozenset[int]:
+        """Registry ids whose subtree some stage-2 mod of this chain
+        masks whole on every card of game (the union of its pointer mods'
+        certainly_masked_keys): what an expansion run with it should leave
+        closed.
+
+        Inputs: game. Output: frozenset of registry ids.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> masked_field_task.certainly_masked_keys(GameId.MTG)
+            frozenset({7})
+        """
+        result: frozenset[int] = frozenset()
+        for mod in self.pointer_mods:
+            result |= mod.certainly_masked_keys(game)
+        return result
 
     def then(self, other: "StagedChain") -> "StagedChain":
         """This chain composed with other, stage by stage: this chain's
@@ -176,7 +195,7 @@ def built_staged_chain(
 
     Example:
         >>> built_staged_chain(chains["jittered"], context, "suite").size_mods
-        (PlannedBorrow(...),)
+        (BorrowChunks(...),)
     """
     result = EMPTY_CHAIN
     latest = ModStage.SIZE_CHANGING

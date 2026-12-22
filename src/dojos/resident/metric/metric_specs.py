@@ -87,12 +87,7 @@ class MetricDojoSpec:
         """
         # The chains first: a bad chain fails before any data is read
         task = context.built_chain(self.name, self.recipe.task_specs())
-        masked = self.recipe.masked
-        chains = context.dojo_chains(
-            self,
-            task,
-            masked.keys if masked is not None else None,
-        )
+        chains = context.dojo_chains(self, task)
         declaration = self.recipe.declaration
 
         # Its tables (stored), restricted to its games

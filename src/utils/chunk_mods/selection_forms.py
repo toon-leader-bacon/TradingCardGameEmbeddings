@@ -1,11 +1,13 @@
 """The host forms of the chunk selections (HostSelection,
-../step_planning/host_selections.py): PlannedRateSelection,
-PlannedCountSelection, PlannedOneChunkByChance, PlannedKeyGroupSelection
+../step_planning/host_selections.py): RateSelection,
+CountSelection, OneChunkByChance, KeyGroupSelection
 (key groups, deck groups and fixed keys alike, widened to subtrees) and
-PlannedKeySelection (fixed keys exactly, the form ExpandFields takes:
+ExactKeySelection (fixed keys exactly, the form ExpandFields takes:
 ExpansionSelectionSpec). Each chooses among real slots (weight > 0) and
 draws on numpy from the caller's generator. The specs that build them
-are in chunk_selections.py.
+are in chunk_selections.py. All but ExactKeySelection are
+ChunkSelections (form_protocols.py): each builds the stage-2 mask over
+itself (mask_over), a slot mask or, for key groups, a subtree mask.
 
 Subtree widening (plans/step_planner.md, "Subtree masking"): a selected
 key selects its whole subtree, and an ancestor of a selected key is
@@ -25,6 +27,8 @@ from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_inputs.key_tree import KeyTree
+from src.utils.chunk_mods.form_protocols import ChunkPointerMod
+from src.utils.chunk_mods.pointer_mod_forms import MaskChunks, SubtreeMask
 from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.host_selections import HostSelection
@@ -45,11 +49,11 @@ class ExpansionSelectionSpec(Protocol):
 
 
 @dataclass(frozen=True)
-class PlannedRateSelection:
-    """Each real slot independently, with chance rate (RateSelection's
+class RateSelection:
+    """Each real slot independently, with chance rate (RateSelectionSpec's
     form).
 
-    rate: in [0, 1] (RateSelection checks it).
+    rate: in [0, 1] (RateSelectionSpec checks it).
     """
 
     rate: float
@@ -68,19 +72,23 @@ class PlannedRateSelection:
         """As HostSelection.chosen (one draw per slot, real or not).
 
         Example:
-            >>> PlannedRateSelection(0.5).chosen(cards, shapes, generator).mean()
+            >>> RateSelection(0.5).chosen(cards, shapes, generator).mean()
         """
         draws = generator.random(len(cards.pointers.ids))
         return (draws < self.rate) & cards.real
 
+    def mask_over(self, masked: Mapping[GameId, np.ndarray]) -> ChunkPointerMod:
+        """As ChunkSelection: slot by slot (slot_mask_over)."""
+        return slot_mask_over(self, masked)
+
 
 @dataclass(frozen=True)
-class PlannedCountSelection:
+class CountSelection:
     """Per card, a count uniform in [low, high], then that many of its
-    real slots at random, all of them when it has fewer (CountSelection's
+    real slots at random, all of them when it has fewer (CountSelectionSpec's
     form; drawn for every card, absent ones included).
 
-    low, high: 0 <= low <= high (CountSelection checks them).
+    low, high: 0 <= low <= high (CountSelectionSpec checks them).
     """
 
     low: int
@@ -102,7 +110,7 @@ class PlannedCountSelection:
         the card's count.
 
         Example:
-            >>> PlannedCountSelection(1, 1).chosen(cards, shapes, generator).sum()
+            >>> CountSelection(1, 1).chosen(cards, shapes, generator).sum()
         """
         pointers, real = cards.pointers, cards.real
         owners = pointers.owners()
@@ -110,13 +118,17 @@ class PlannedCountSelection:
         ranks = _random_ranks(owners, pointers.offsets, real, generator)
         return real & (ranks < counts[owners])
 
+    def mask_over(self, masked: Mapping[GameId, np.ndarray]) -> ChunkPointerMod:
+        """As ChunkSelection: slot by slot (slot_mask_over)."""
+        return slot_mask_over(self, masked)
+
 
 @dataclass(frozen=True)
-class PlannedOneChunkByChance:
+class OneChunkByChance:
     """Per card, with probability chance, one of its real slots at
-    random; otherwise none (OneChunkByChance's form).
+    random; otherwise none (OneChunkByChanceSpec's form).
 
-    chance: in [0, 1] (OneChunkByChance checks it).
+    chance: in [0, 1] (OneChunkByChanceSpec checks it).
     """
 
     chance: float
@@ -136,7 +148,7 @@ class PlannedOneChunkByChance:
         lowest-ranked real slot where it hit.
 
         Example:
-            >>> PlannedOneChunkByChance(1.0).chosen(cards, shapes, generator).sum()
+            >>> OneChunkByChance(1.0).chosen(cards, shapes, generator).sum()
         """
         pointers, real = cards.pointers, cards.real
         owners = pointers.owners()
@@ -146,19 +158,30 @@ class PlannedOneChunkByChance:
         ranks = _random_ranks(owners, pointers.offsets, real, generator)
         return real & hits[owners] & (ranks == 0)
 
+    def mask_over(self, masked: Mapping[GameId, np.ndarray]) -> ChunkPointerMod:
+        """As ChunkSelection: slot by slot (slot_mask_over)."""
+        return slot_mask_over(self, masked)
+
 
 @dataclass(frozen=True, eq=False)
 class HostKeyGroups:
-    """One game's key groups, widened.
+    """One game's key groups, widened. Built by host_key_groups_of, the one
+    place targets and heads are derived together (__post_init__ checks
+    their shapes, not that they agree).
 
     cumulative: float64 [G], the groups' cumulative chances (last 1.0),
         groups sorted by key names (key_group_selection_of).
     targets: int32 [G, K]: for group g and a slot's key k, the key the
         slot is chosen under (subtree widening), NO_KEY when not chosen.
+    heads: bool [G, K]: each group's outermost selected keys (a selected
+        key under no other selected key), the keys whose subtrees it
+        masks whole. Not derivable from targets, where an uncovered
+        ancestor of a selected key targets itself too.
     """
 
     cumulative: np.ndarray
     targets: np.ndarray
+    heads: np.ndarray
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
@@ -172,18 +195,21 @@ class HostKeyGroups:
             or targets.dtype != np.int32
             or targets.ndim != 2
             or targets.shape[0] != len(cumulative)
+            or self.heads.dtype != np.bool_
+            or self.heads.shape != targets.shape
         ):
             raise ValueError(
-                f"key groups need float64 [G >= 1] chances and int32 [G, K] "
-                f"targets, got {cumulative.dtype} {cumulative.shape} and "
-                f"{targets.dtype} {targets.shape}"
+                f"key groups need float64 [G >= 1] chances, int32 [G, K] "
+                f"targets and bool [G, K] heads, got {cumulative.dtype} "
+                f"{cumulative.shape}, {targets.dtype} {targets.shape} and "
+                f"{self.heads.dtype} {self.heads.shape}"
             )
         if cumulative[-1] != 1.0:
             raise ValueError(f"the last cumulative chance is {cumulative[-1]}, not 1")
 
 
 @dataclass(frozen=True, eq=False)
-class PlannedKeyGroupSelection:
+class KeyGroupSelection:
     """Per card, one key group drawn from its game's groups; the chosen
     slots are its real slots with a target in the group (widened to
     subtrees). A game without groups has nothing chosen.
@@ -242,6 +268,30 @@ class PlannedKeyGroupSelection:
         result = groups.targets[drawn[owners], keys]
         return np.where(cards.real, result, KeyRegistry.NO_KEY).astype(np.int32)
 
+    def certain_heads(self, game: GameId) -> frozenset[int]:
+        """The outermost selected keys every card of game draws: its one
+        group's heads when the game has exactly one group (chance 1);
+        empty for several groups (the draw varies), for a game it holds no
+        groups for, and for a single group that selects nothing.
+
+        Inputs: game. Output: frozenset of registry ids.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> FixedKeysSpec(FixedKeys.of({GameId.MTG: ["rarity"]})
+            ...     ).built(context).certain_heads(GameId.MTG)
+            frozenset({7})
+        """
+        groups = self.groups.get(game)
+        if groups is None or len(groups.cumulative) != 1:
+            return frozenset()
+        return frozenset(int(key) for key in np.flatnonzero(groups.heads[0]))
+
+    def mask_over(self, masked: Mapping[GameId, np.ndarray]) -> ChunkPointerMod:
+        """As ChunkSelection: a subtree mask (a masked key hides its
+        subtree as one chunk)."""
+        return SubtreeMask(self, masked)
+
 
 def host_key_groups_of(
     cumulative: np.ndarray, members: np.ndarray, tree: KeyTree
@@ -263,11 +313,16 @@ def host_key_groups_of(
     # Each group's targets (a loop over groups, never over cards)
     for group, selected in enumerate(members):
         result[group] = _group_targets(np.flatnonzero(selected), tree)
-    return HostKeyGroups(np.asarray(cumulative, dtype=np.float64), result)
+
+    # Heads: the selected keys that are their own target (one under
+    # another selected key targets that key instead); NO_KEY never
+    heads = members & (result == np.arange(members.shape[1], dtype=np.int32))
+    heads[:, KeyRegistry.NO_KEY] = False
+    return HostKeyGroups(np.asarray(cumulative, dtype=np.float64), result, heads)
 
 
 @dataclass(frozen=True, eq=False)
-class PlannedKeySelection:
+class ExactKeySelection:
     """Per game, the real slots whose key is one of its fixed keys,
     exactly (FixedKeysSpec.expansion_selection: the form ExpandFields takes, which
     opens the selected keys themselves; unwidened, a descendant key is
@@ -301,6 +356,22 @@ class PlannedKeySelection:
         return keys[shapes.chunk_key_ids[ids]] & cards.real
 
 
+def slot_mask_over(
+    selection: HostSelection, masked: Mapping[GameId, np.ndarray]
+) -> ChunkPointerMod:
+    """The slot-wise mask over selection: the one mask_over body every
+    selection of slots shares.
+
+    Inputs: selection, masked (run_wide_masked_ids).
+    Output: MaskChunks. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> slot_mask_over(RateSelection(0.1), masked)
+        MaskChunks(...)
+    """
+    return MaskChunks(selection, masked)
+
+
 def _group_targets(selected: np.ndarray, tree: KeyTree) -> np.ndarray:
     """One group's targets: every key under a selected key targets the
     outermost selected key above it (or itself); every ancestor of a
@@ -330,7 +401,7 @@ def _drawn_groups(
 ) -> np.ndarray:
     """A group index per card, by inverse CDF (searchsorted).
 
-    Private helper - single consumer is PlannedKeyGroupSelection.targets_drawn.
+    Private helper - single consumer is KeyGroupSelection.targets_drawn.
     Inputs: cumulative (float64 [G]), cards, generator.
     Output: int64 [cards] in [0, G). Side effects: advances generator.
     Exceptions: none.
@@ -349,8 +420,8 @@ def _random_ranks(
     """Each slot's rank (0 first) in a random order of its card's real
     slots, the card's other slots ranked after them.
 
-    Private helper - consumers are PlannedCountSelection.chosen and
-    PlannedOneChunkByChance.chosen.
+    Private helper - consumers are CountSelection.chosen and
+    OneChunkByChance.chosen.
     Inputs: owners (int64 [slots], each slot's card, non-decreasing),
         offsets (int64 [cards + 1]), real (bool [slots]), generator.
     Output: int64 [slots]. Side effects: advances generator.

@@ -53,7 +53,8 @@ toward evaluation: attention that ignores context wins it outright.
   and `SplitIds`, the sources' per-split tables. Each
   source's tables slice by split (`move_to(..., slices)`): decks slice
   their usable deck ids (positions in that list; the shared `DeckTable`
-  and the per-card keep weights stay whole), self pairs and misfits
+  stays whole; the per-card keep weights never leave the host, where the
+  draw reads them), self pairs and misfits
   their anchor rows, teacher neighbours a set of anchors with their
   lists (`NeighbourSlicer`: offsets rebuilt, per-card targets whole).
 - `host_draws.py`: the host draws per block row, from a numpy Generator:
@@ -135,10 +136,10 @@ toward evaluation: attention that ignores context wins it outright.
   a style's loss reads exactly what its layout built: `host_layout(k)`
   gives a `HostLayout` (numpy, picklable: `rows_per_example` R, per
   example `group_sizes`, and `laid_out(block, example_ids, generator)`
-  -> `ContrastiveOrder`; group styles shuffle slots and draw intruders
+  -> `ContrastivePassPart`; group styles shuffle slots and draw intruders
   with the generator), and `device_task(order, max_cards, targets)` /
   `task_loss(embeddings, task, temperature)` score it on the device.
-  `ContrastiveOrder(example_ids, rows [n, R], weights, intruders)` is
+  `ContrastivePassPart(example_ids, rows [n, R], weights, intruders)` is
   the host task data, example after example as the bay holds it (the
   name predates the step planner); `intruders` is odd one out's
   `IntruderPlaces(places, valid)`.

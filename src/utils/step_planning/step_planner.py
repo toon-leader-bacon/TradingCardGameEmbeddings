@@ -23,7 +23,7 @@ from src.utils.step_planning.mod_stage import ModStage
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.host_selections import HostSelection
 from src.utils.step_planning.pointer_mods import HostPointerMod
-from src.utils.step_planning.size_mods import ModDecisions, PlannedMod
+from src.utils.step_planning.size_mods import ModDecisions, SizeMod
 from src.utils.step_planning.step_buffers import PlannedSegment, StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
@@ -54,7 +54,7 @@ class PlannedChain:
     """
 
     base_depth: FrontierDepth
-    size_mods: tuple[PlannedMod, ...] = ()
+    size_mods: tuple[SizeMod, ...] = ()
     pointer_mods: tuple[HostPointerMod, ...] = ()
     vector_selections: tuple[tuple[HostSelection, int], ...] = ()
 
@@ -426,7 +426,7 @@ def _sizes_after(
 def _require_size(
     cards: HostCardChunks,
     expected: np.ndarray,
-    mod: PlannedMod | HostPointerMod,
+    mod: SizeMod | HostPointerMod,
     source: str,
 ) -> None:
     """The refund check: refuse when a mod's written sizes are not the

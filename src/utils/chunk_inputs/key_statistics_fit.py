@@ -19,6 +19,7 @@ count.
 
 from typing import Iterable, Mapping, NamedTuple
 
+import numpy as np
 import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
@@ -109,7 +110,7 @@ def fit_key_statistics(
 
 
 def _key_moments(
-    tables: ChunkTables, train_rows: Mapping[GameId, torch.Tensor]
+    tables: ChunkTables, train_rows: Mapping[GameId, np.ndarray]
 ) -> _KeyMoments:
     """Per registry id, the sum and square-sum of its chunk vectors and
     their count, over train_rows' cards (pad chunks excluded), in float64,
@@ -131,9 +132,10 @@ def _key_moments(
     # counts), then every chunk's weighted moments, accumulated by key
     for game, rows in train_rows.items():
         chunks = tables.chunks_of(game)
-        held = chunks.card_forest[rows].reshape(-1).long()
-        uses = torch.bincount(held, minlength=chunks.pad_row + 1).double()
-        uses[chunks.pad_row] = 0.0
+        held = chunks.card_forest[rows].reshape(-1)
+        counted = np.bincount(held, minlength=chunks.pad_row + 1).astype(np.float64)
+        counted[chunks.pad_row] = 0.0
+        uses = torch.from_numpy(counted).to(device)
         keys = chunks.chunk_key_ids.long()
         vectors = chunks.table.double()
         weighted = vectors * uses.unsqueeze(1)

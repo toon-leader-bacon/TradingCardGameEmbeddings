@@ -3,7 +3,7 @@ frontier depth levels down (or every leaf below them), so a dojo trained
 at a coarse base depth sees some fields finely. It runs through the step
 planner.
 
-ExpandFieldsSpec (config `kind: expand`) -> PlannedExpandFields (built
+ExpandFieldsSpec (config `kind: expand`) -> ExpandFields (built
 once per run, holding its host selection). A composed chain holds at most
 one, which never expands inside a key the chain's fixed-key masks select
 (with_skipped_keys, filled in by DojoBuildContext.dojo_chains).
@@ -21,7 +21,7 @@ from src.data_refinement.card_chunking.frontier_depth import (
 from src.schema.game_id import GameId
 from src.utils.chunk_inputs.key_tree import KeyTree
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
-from src.utils.chunk_mods.planned_selections import ExpansionSelectionSpec
+from src.utils.chunk_mods.selection_forms import ExpansionSelectionSpec
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.forest_shapes import ForestShapes
@@ -52,7 +52,7 @@ class ExpandFieldsSpec:
             raise ValueError("an expansion needs depth -1 (every leaf) or >= 1")
 
     def staged(self, context: ChunkModContext) -> StagedChain:
-        """As ChunkModSpec.staged: PlannedExpandFields over the run's
+        """As ChunkModSpec.staged: ExpandFields over the run's
         tables, expanding everywhere (no keys skipped until a composed
         chain fills them in).
 
@@ -60,11 +60,11 @@ class ExpandFieldsSpec:
             fixed key the run cannot mask).
 
         Example:
-            >>> ExpandFieldsSpec(RateSelection(0.5)).staged(context).size_mods
-            (PlannedExpandFields(...),)
+            >>> ExpandFieldsSpec(RateSelectionSpec(0.5)).staged(context).size_mods
+            (ExpandFields(...),)
         """
         tables = context.tables
-        expand = PlannedExpandFields(
+        expand = ExpandFields(
             self.selection.expansion_selection(tables),
             self.depth,
             np.zeros(len(tables.registry), dtype=bool),
@@ -73,7 +73,7 @@ class ExpandFieldsSpec:
 
 
 @dataclass(frozen=True, eq=False)
-class PlannedExpandFields:
+class ExpandFields:
     """ExpandFields, the stage-1 form. Among each card's own pointers that can
     open (not a leaf, key not skipped), the selection chooses; each chosen
     pointer is replaced by its frontier at depth, in slot order, where a
@@ -93,19 +93,19 @@ class PlannedExpandFields:
 
     @property
     def draws_randomly(self) -> bool:
-        """As PlannedMod: its selection's."""
+        """As SizeMod: its selection's."""
         return self.selection.draws_randomly
 
     @property
     def depths_read(self) -> frozenset[FrontierDepth]:
-        """As PlannedMod: none (it reads each chunk's next level)."""
+        """As SizeMod: none (it reads each chunk's next level)."""
         return frozenset()
 
-    def skipping(self, skipped: np.ndarray) -> "PlannedExpandFields":
+    def skipping(self, skipped: np.ndarray) -> "ExpandFields":
         """This form, also skipping the keys of skipped (a new value).
 
         Inputs: skipped (bool [K], already widened to subtrees).
-        Output: PlannedExpandFields. Side effects: none. Exceptions: none.
+        Output: ExpandFields. Side effects: none. Exceptions: none.
 
         Example:
             >>> expand.skipping(tables.key_tree.subtree_mask({attacks_id})).skipped
@@ -113,7 +113,7 @@ class PlannedExpandFields:
         return replace(self, skipped=self.skipped | skipped)
 
     def max_added(self, game: GameId) -> int:
-        """As PlannedMod: 0 (expansions are clamped, not counted)."""
+        """As SizeMod: 0 (expansions are clamped, not counted)."""
         return 0
 
     def decided(
@@ -123,7 +123,7 @@ class PlannedExpandFields:
         shapes: ForestShapes,
         generator: np.random.Generator,
     ) -> ModDecisions:
-        """As PlannedMod.decided: the pointers it opens and each card's
+        """As SizeMod.decided: the pointers it opens and each card's
         net slots (frontier size - 1 per opened pointer).
 
         Example:
@@ -160,7 +160,7 @@ class PlannedExpandFields:
         expanded: np.ndarray,
         shapes: ForestShapes,
     ) -> HostCardChunks:
-        """As PlannedMod.written: each opened pointer of an expanded card
+        """As SizeMod.written: each opened pointer of an expanded card
         replaced by its frontier (the same walk as decided), every other
         id kept, in order.
 
@@ -178,7 +178,7 @@ class PlannedExpandFields:
         )
 
 
-def expansions_in(chain: StagedChain) -> tuple[PlannedExpandFields, ...]:
+def expansions_in(chain: StagedChain) -> tuple[ExpandFields, ...]:
     """chain's expansions, in chain order.
 
     Inputs: chain. Output: tuple. Side effects: none. Exceptions: none.
@@ -187,7 +187,7 @@ def expansions_in(chain: StagedChain) -> tuple[PlannedExpandFields, ...]:
         >>> len(expansions_in(train))
         1
     """
-    return tuple(mod for mod in chain.size_mods if isinstance(mod, PlannedExpandFields))
+    return tuple(mod for mod in chain.size_mods if isinstance(mod, ExpandFields))
 
 
 def with_skipped_keys(
@@ -205,7 +205,7 @@ def with_skipped_keys(
     """
     skipped = tree.subtree_mask(key_ids)
     size_mods = tuple(
-        mod.skipping(skipped) if isinstance(mod, PlannedExpandFields) else mod
+        mod.skipping(skipped) if isinstance(mod, ExpandFields) else mod
         for mod in chain.size_mods
     )
     return replace(chain, size_mods=size_mods)
@@ -214,7 +214,7 @@ def with_skipped_keys(
 def _opened_slots(pointers: CsrIds, opened: CsrIds, expanded: np.ndarray) -> np.ndarray:
     """Which slots of pointers are opened and on an expanded card.
 
-    Private helper - single consumer is PlannedExpandFields.written.
+    Private helper - single consumer is ExpandFields.written.
     Inputs: pointers (the cards now), opened (positions per card, among
         each card's first ids), expanded (bool [cards]).
     Output: bool [len(pointers.ids)]. Side effects: none.
@@ -231,7 +231,7 @@ def _openable(ids: np.ndarray, shapes: ForestShapes, skipped: np.ndarray) -> np.
     """Which ids can open: not a leaf (a leaf's next level is itself) and
     of a key not skipped.
 
-    Private helper - single consumer is PlannedExpandFields.decided.
+    Private helper - single consumer is ExpandFields.decided.
     Inputs: ids (run-wide), shapes, skipped (bool [K]).
     Output: bool [len(ids)]. Side effects: none. Exceptions: none.
     """
@@ -248,7 +248,7 @@ def _frontiers_stopping(
     key standing as a leaf: a level loop (ForestShapes.levels_to levels),
     every unstopped id at once replaced by its next level.
 
-    Private helper - consumers are PlannedExpandFields.decided and written.
+    Private helper - consumers are ExpandFields.decided and written.
     Inputs: ids (run-wide), depth, shapes, skipped (bool [K]).
     Output: CsrIds of len(ids) rows. Side effects: none. Exceptions: none.
     """
@@ -265,7 +265,7 @@ def _replaced(rows: CsrIds, opens: np.ndarray, replacements: CsrIds) -> CsrIds:
     """rows with each open id replaced by its row of replacements (in
     open-id order), every other id kept, rows kept.
 
-    Private helper - consumers are PlannedExpandFields.written and
+    Private helper - consumers are ExpandFields.written and
     _frontiers_stopping.
     Inputs: rows, opens (bool [len(rows.ids)]), replacements (one row per
         open id).

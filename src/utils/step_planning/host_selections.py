@@ -3,7 +3,7 @@ host mod touches, in numpy. The protocol the planner's host forms choose
 slots with: stage-1 ExpandFields, every stage-2 edit and every stage-3
 vector mod. The selections themselves (rate, count, one chunk by
 chance, key groups, exact fixed keys) live in ../chunk_mods/
-(planned_selections.py), built by their specs (chunk_selections.py).
+(selection_forms.py), built by their specs (chunk_selections.py).
 """
 
 from typing import Protocol

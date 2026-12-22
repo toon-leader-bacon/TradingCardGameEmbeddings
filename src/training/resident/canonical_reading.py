@@ -27,7 +27,7 @@ from src.utils.chunk_mods.device_step import DeviceStep
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from src.utils.step_planning.example_cursors import FixedCardsCursor
-from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
+from src.utils.step_planning.forest_shapes import forest_shapes_of
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import StepPlanner
@@ -76,7 +76,7 @@ class CanonicalCardReader:
 
         # One empty chain at depth, a bay as wide as its widest card
         chains, vector_mods = planned_chains_of((EMPTY_CHAIN.at_depth(depth),))
-        limits = StepLimits.padded(embed_rows, _widest_card(shapes, depth))
+        limits = StepLimits.of_shapes(embed_rows, shapes, 0)
         self._tables = tables
         self._limits = limits
         self._planner = StepPlanner(shapes, chains, limits)
@@ -141,13 +141,3 @@ class CanonicalCardReader:
             planned = self._assembler.assembled(on_device, self._generator)
             blocks.append(model(planned.batch, planned.groups)[: fill.cards].float())
         return torch.cat(blocks)
-
-
-def _widest_card(shapes: ForestShapes, depth: FrontierDepth) -> int:
-    """The most pointers any card of the run holds at depth (at least 1).
-
-    Private helper - single consumer is CanonicalCardReader.__init__.
-    Inputs: shapes (holding depth), depth. Output: int >= 1.
-    Side effects: none. Exceptions: none.
-    """
-    return max(int(shapes.card_pointers[depth].lengths.max(initial=0)), 1)

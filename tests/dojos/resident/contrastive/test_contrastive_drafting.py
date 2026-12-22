@@ -22,7 +22,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     DeckPositivesSpec,
 )
 from src.dojos.resident.contrastive.contrastive_style import (
-    ContrastiveOrder,
+    ContrastivePassPart,
     ContrastivePeek,
 )
 from src.dojos.resident.contrastive.deck_positives import DeckPositives
@@ -90,12 +90,12 @@ def _drafter(dojo: ContrastiveDojo[Any], seed: int = 0) -> ContrastiveDrafter:
     return dojo.drafter(CHAINS, seed)
 
 
-def _peek(dojo: ContrastiveDojo[Any], window: int, count: int) -> ContrastiveOrder:
+def _peek(dojo: ContrastiveDojo[Any], window: int, count: int) -> ContrastivePassPart:
     cursor = _drafter(dojo).training_cursor(dojo.drafter_view(), window)
     return _order(cursor.peek(count))
 
 
-def _order(candidates: Candidates[ContrastivePeek]) -> ContrastiveOrder:
+def _order(candidates: Candidates[ContrastivePeek]) -> ContrastivePassPart:
     return candidates.draw.order
 
 
@@ -233,7 +233,7 @@ class TestPlannedLosses:
         ids, rows = _block_rows(source, 5)
         embeddings = _embeddings(12)
 
-        task = style.device_task(ContrastiveOrder(ids, rows), 12, None)
+        task = style.device_task(ContrastivePassPart(ids, rows), 12, None)
 
         planned = style.task_loss(embeddings, task, 0.1)
         # Each example's two rows are positives; padding is ignored
@@ -267,7 +267,7 @@ class TestPlannedLosses:
         embeddings = _embeddings(12)
 
         task = style.device_task(
-            ContrastiveOrder(ids, block.rows, block.weights), 12, targets
+            ContrastivePassPart(ids, block.rows, block.weights), 12, targets
         )
 
         assert torch.isfinite(style.task_loss(embeddings, task, 0.1).value)
@@ -295,7 +295,7 @@ class TestPlannedLosses:
         budget = 3 * host.rows_per_example + 2
         embeddings = _embeddings(budget)
         arranged = rows[:, layout.example_columns(per_group)]
-        task = style.device_task(ContrastiveOrder(ids, arranged), budget, None)
+        task = style.device_task(ContrastivePassPart(ids, arranged), budget, None)
 
         planned = style.task_loss(embeddings, task, 0.1)
         assert host.group_sizes == layout.example_groups(per_group)

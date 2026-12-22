@@ -21,7 +21,7 @@ import torch
 from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
 from src.dojos.resident.contrastive.positive_source import HostBlock
@@ -137,7 +137,7 @@ class PooledUnitsStyle:
         )
 
     def device_task(
-        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
     ) -> UnitTask:
         """See ContrastiveStyle: the layout's units over the kept rows
         (padding rows are in no unit; targets unused).
@@ -222,7 +222,7 @@ class PooledHostLayout:
 
     def laid_out(
         self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """See HostLayout: a uniform shuffle of every block row, then the
         arrangement (a deck source's block carries no weights).
 
@@ -231,4 +231,4 @@ class PooledHostLayout:
             (128, 3)
         """
         shuffled, _ = host_draws.shuffled_rows(block.rows, generator)
-        return ContrastiveOrder(example_ids, shuffled[:, self.columns])
+        return ContrastivePassPart(example_ids, shuffled[:, self.columns])

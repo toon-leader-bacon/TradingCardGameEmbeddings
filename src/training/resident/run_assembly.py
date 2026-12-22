@@ -435,8 +435,9 @@ def _covered_rows(
     """
     result: dict[GameId, dict[Split, np.ndarray]] = {}
     for game, chunks in tables.games.items():
-        rows = chunks.card_chunks.shape[0]
-        result[game] = {split: np.zeros(rows, dtype=bool) for split in Split}
+        result[game] = {
+            split: np.zeros(chunks.card_count, dtype=bool) for split in Split
+        }
     for dojo in dojos.values():
         for split in Split:
             for game, used in dojo.card_rows_used(split).items():
@@ -481,9 +482,7 @@ def _trainer_parts(
     # checked now rather than mid-run
     tables = run_tables.tables
     planning = planning_parts_of(
-        dojos,
-        run_tables,
-        StepLimits.of_tables(config.run.step_budget, tables, config.run.extra_slots),
+        dojos, run_tables, config.run.step_budget, config.run.extra_slots
     )
     fixed = fixed_bytes_of(
         tables,
@@ -523,14 +522,17 @@ def _trainer_parts(
 def planning_parts_of(
     dojos: Mapping[str, ResidentDojo[Any, Any]],
     run_tables: RunTables,
-    limits: StepLimits,
+    max_cards: int,
+    extra_slots: int,
 ) -> PlanningParts:
     """The planner parts of dojos: their chain table, the forest shapes at
-    its base depths, the planner and the device stage over X.
+    its base depths, the step limits over them (StepLimits.of_shapes: W_max
+    the widest card at any base depth plus extra_slots), the planner and
+    the device stage over X.
 
     Inputs: dojos (every built dojo, in config order; at least one),
-        run_tables, limits (StepLimits.of_tables: B_max the run's step
-        budget, W_max the widest card plus run.extra_slots).
+        run_tables, max_cards (B_max, the run's step budget), extra_slots
+        (run.extra_slots, >= 0).
     Output: PlanningParts.
     Side effects: builds the forest shapes (host) and the host forms.
     Exceptions: ValueError for no dojo, a dojo whose examples can take
@@ -538,7 +540,7 @@ def planning_parts_of(
         W_max).
 
     Example:
-        >>> parts = planning_parts_of(dojos, run_tables, StepLimits.padded(1024, 40))
+        >>> parts = planning_parts_of(dojos, run_tables, 1024, 4)
     """
     if not dojos:
         raise ValueError("a run plans at least one dojo")
@@ -549,6 +551,7 @@ def planning_parts_of(
     shapes = forest_shapes_of(
         run_tables.chunk_snapshots, run_tables.tables, run_chains.base_depths
     )
+    limits = StepLimits.of_shapes(max_cards, shapes, extra_slots)
     result = PlanningParts(
         chains=run_chains.indices,
         planner=_planner_of(shapes, chains, limits, run_chains),

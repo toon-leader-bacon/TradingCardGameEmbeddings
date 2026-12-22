@@ -31,7 +31,7 @@ step.
   (per vector, by key id); `CardGroups(group_ids [B], copies [B])`; the
   `ContextStage` on `[B, D]`; `ChunkedCardModel.forward(batch, groups)`
   and `embed(cards)` (the isolated view).
-- `src/utils/chunk_mods/` (README): `RateSelection`, `CountSelection`,
+- `src/utils/chunk_mods/` (README): `RateSelectionSpec`, `CountSelectionSpec`,
   `KeyGroupSelection` / `DeckKeyGroupsSpec`, `FixedKeysSpec`;
   `KeyMeanBlend`, `KeyScaledNoise` (the edits whose device forms stay
   as `VectorEdit`s).
@@ -45,7 +45,7 @@ step.
   `StepPlanner.plan(candidates, seeds, into) -> StepFill` (one child
   generator per host stage, spawned from `seeds`);
   `HostCardChunks(offsets, chunk_ids, weights, games, absent)` (host
-  CSR); `PlannedMod.decided / written`; `HostPointerMod`,
+  CSR); `SizeMod.decided / written`; `HostPointerMod`,
   `HostSelection`, the vector mod table and `VectorEdit`; `StepBuffers`
   (`chunk_ids`, `weights` `[B_max, W_max]`, `vector_selections [V,
   B_max, W_max]`, rows, copies, group ids, absent, segment arrays); the

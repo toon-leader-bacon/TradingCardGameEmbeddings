@@ -28,7 +28,7 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.contrastive_style import ContrastiveOrder
+from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
 from src.dojos.resident.contrastive.pair_objectives import (
     LaidOutRows,
     PairMasks,
@@ -99,7 +99,7 @@ class SingleCardStyle(Generic[TaskT]):
         return PlainHostLayout(per_group)
 
     def device_task(
-        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
     ) -> TaskT:
         """See ContrastiveStyle: the order's masks over the bay, padding
         rows ignored; teacher vectors gathered from targets by card row.
@@ -185,14 +185,14 @@ class PlainHostLayout:
 
     def laid_out(
         self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """See HostLayout: the block's rows and weights; draws nothing.
 
         Example:
             >>> PlainHostLayout(2).laid_out(block, ids, rng).rows is block.rows
             True
         """
-        return ContrastiveOrder(example_ids, block.rows, block.weights)
+        return ContrastivePassPart(example_ids, block.rows, block.weights)
 
 
 class _DeviceBlock(NamedTuple):
@@ -205,7 +205,7 @@ class _DeviceBlock(NamedTuple):
 
 
 def _device_draw(
-    order: ContrastiveOrder, targets: Tensor | None, device: torch.device
+    order: ContrastivePassPart, targets: Tensor | None, device: torch.device
 ) -> _DeviceBlock:
     """order's rows and weights on the device, each row's teacher vector
     gathered from targets.

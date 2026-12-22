@@ -7,7 +7,7 @@ card alone; the group styles embed slices together
 A style has two halves. Its host half (HostLayout,
 host data only) lays each example out on the host, example by example:
 its rows_per_example card rows in a fixed group shape, drawn with the
-cursor's generator (shuffles, intruders) as a ContrastiveOrder. Its
+cursor's generator (shuffles, intruders) as a ContrastivePassPart. Its
 device half (device_task, task_loss) expands the kept examples' compact
 order into the step's task on the device: masks and units are derived
 from the rows and the layout, never shipped.
@@ -36,7 +36,7 @@ class IntruderPlaces(NamedTuple):
 
 
 @dataclass(frozen=True, eq=False)
-class ContrastiveOrder:
+class ContrastivePassPart:
     """Laid-out examples on the host, example-major (satisfies PassPart).
 
     example_ids: int64 [n], the source's example ids.
@@ -63,7 +63,7 @@ class ContrastiveOrder:
         """
         return len(self.example_ids)
 
-    def sliced(self, start: int, stop: int) -> "ContrastiveOrder":
+    def sliced(self, start: int, stop: int) -> "ContrastivePassPart":
         """See PassPart: examples [start, stop), every field alike.
 
         Example:
@@ -76,7 +76,7 @@ class ContrastiveOrder:
             intruders = IntruderPlaces(
                 self.intruders.places[taken], self.intruders.valid[taken]
             )
-        return ContrastiveOrder(
+        return ContrastivePassPart(
             self.example_ids[taken],
             self.rows[taken],
             None if self.weights is None else self.weights[taken],
@@ -84,17 +84,17 @@ class ContrastiveOrder:
         )
 
     @classmethod
-    def joined(cls, parts: Sequence["ContrastiveOrder"]) -> "ContrastiveOrder":
+    def joined(cls, parts: Sequence["ContrastivePassPart"]) -> "ContrastivePassPart":
         """parts' examples in order (at least one part: a cursor's peek
         always has one; every part of one layout, so their optional fields
         agree).
 
-        Inputs: parts. Output: ContrastiveOrder. Side effects: none.
+        Inputs: parts. Output: ContrastivePassPart. Side effects: none.
         Exceptions: ValueError for no part, or parts whose optional
             fields disagree.
 
         Example:
-            >>> ContrastiveOrder.joined([order.sliced(0, 2), order.sliced(2, 4)])
+            >>> ContrastivePassPart.joined([order.sliced(0, 2), order.sliced(2, 4)])
         """
         # Validate inputs: one part at least, one layout's fields
         if not parts:
@@ -113,7 +113,7 @@ class ContrastiveOrder:
                 np.concatenate([p.places for p in places]),
                 np.concatenate([p.valid for p in places]),
             )
-        return ContrastiveOrder(
+        return ContrastivePassPart(
             np.concatenate([part.example_ids for part in parts]),
             np.concatenate([part.rows for part in parts]),
             np.concatenate(weights) if weights else None,
@@ -126,7 +126,7 @@ class ContrastivePeek(NamedTuple):
     of split."""
 
     split: Split
-    order: ContrastiveOrder
+    order: ContrastivePassPart
 
 
 @dataclass(frozen=True, eq=False)
@@ -135,7 +135,7 @@ class ContrastiveDraft:
     out (the bay's first kept x R rows, then padding to max_cards)."""
 
     split: Split
-    order: ContrastiveOrder
+    order: ContrastivePassPart
     max_cards: int
 
 
@@ -157,12 +157,12 @@ class HostLayout(Protocol):
 
     def laid_out(
         self, block: HostBlock, example_ids: np.ndarray, generator: np.random.Generator
-    ) -> ContrastiveOrder:
+    ) -> ContrastivePassPart:
         """block's examples laid out.
 
         Inputs: block (one block row per example id), example_ids (int64
             [n]), generator (the block's: shuffles and intruders).
-        Output: ContrastiveOrder with rows [n, R].
+        Output: ContrastivePassPart with rows [n, R].
         Side effects: advances generator. Exceptions: none.
 
         Example:
@@ -202,7 +202,7 @@ class ContrastiveStyle(Protocol[TaskT]):
         ...
 
     def device_task(
-        self, order: ContrastiveOrder, max_cards: int, targets: Tensor | None
+        self, order: ContrastivePassPart, max_cards: int, targets: Tensor | None
     ) -> TaskT:
         """The step's task on the device for order's examples, laid out
         in the bay's first n x R rows, padding up to max_cards.

@@ -23,7 +23,7 @@ from src.utils.step_planning.candidates import (
 )
 from src.utils.step_planning.example_cursors import CursorState, FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
-from src.utils.chunk_mods.planned_selections import PlannedRateSelection
+from src.utils.chunk_mods.selection_forms import RateSelection
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
@@ -76,12 +76,14 @@ class TestAcceptance:
         self, tmp_path: Path, kind: ChunkerKind, depth: FrontierDepth
     ) -> None:
         tables, _, planner = _run(tmp_path, kind, (depth,))
+        files = two_games(tmp_path, kind)
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
 
         for game, chunks in tables.games.items():
             rows = np.arange(chunks.card_count)
             fill = planner.plan(FixedCardsCursor(game, rows, 0).peek(32), _SEEDS, bay)
-            batch = canonical_batch(tables, game, torch.from_numpy(rows), depth)
+            snapshot = files[game].chunk_snapshot
+            batch = canonical_batch(tables, snapshot, torch.from_numpy(rows), depth)
 
             n, width = batch.weights.shape
             ids = bay.chunk_ids[:n].long()
@@ -152,7 +154,7 @@ class TestLayout:
         }
         tables = ChunkTables.build(snapshots, frozen_encoder(), CPU)
         shapes = forest_shapes_of(snapshots, tables, (FIELD_DEPTH,))
-        every = ((PlannedRateSelection(1.0), 0),)
+        every = ((RateSelection(1.0), 0),)
         chains = (
             PlannedChain(FIELD_DEPTH, vector_selections=every),
             PlannedChain(FIELD_DEPTH),

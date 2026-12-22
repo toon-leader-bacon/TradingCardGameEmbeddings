@@ -1,5 +1,5 @@
 """Tests for the stages: StagedChain and then, built_staged_chain (stage
-order kept, refused out of order), OneChunkByChance, the built-in game
+order kept, refused out of order), OneChunkByChanceSpec, the built-in game
 suites, and the reorders stage-by-stage composition brings, planned
 through the step planner."""
 
@@ -16,25 +16,25 @@ from src.utils.chunk_mods import chunk_selections
 from src.utils.chunk_mods.chunk_edits import DimEdit, MaskEdit, SelectedEditSpec
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.chunk_selections import (
-    CountSelection,
+    CountSelectionSpec,
     DeckKeyGroupsSpec,
     FixedKeysSpec,
-    OneChunkByChance,
-    RateSelection,
+    OneChunkByChanceSpec,
+    RateSelectionSpec,
 )
 from src.utils.chunk_mods.chunk_slot_mods import (
     AbsentKeysSpec,
     BorrowSource,
     BorrowSpec,
-    ShuffleChunks,
+    ShuffleChunksSpec,
 )
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_pointer_mods import (
-    PlannedShuffle,
+from src.utils.chunk_mods.pointer_mod_forms import (
+    ShuffleChunks,
     run_wide_masked_ids,
 )
-from src.utils.chunk_mods.planned_selections import PlannedOneChunkByChance
-from src.utils.chunk_mods.planned_slot_mods import PlannedBorrow
+from src.utils.chunk_mods.selection_forms import OneChunkByChance
+from src.utils.chunk_mods.slot_mod_forms import BorrowChunks
 from src.utils.chunk_mods.shared_suites import (
     EXTRA_MASK_CHANCE,
     NO_SHARED_SUITES,
@@ -149,19 +149,19 @@ class TestStagedChain:
 
 class TestBuiltStagedChain:
     def test_an_ordered_chain_keeps_its_order(self, run: TreeRun) -> None:
-        specs = (BorrowSpec(1, 1), ShuffleChunks(), ShuffleChunks())
+        specs = (BorrowSpec(1, 1), ShuffleChunksSpec(), ShuffleChunksSpec())
 
         chain = built_staged_chain(specs, run.context, "test")
 
-        assert isinstance(chain.size_mods[0], PlannedBorrow)
-        assert chain.pointer_mods == (PlannedShuffle(), PlannedShuffle())
+        assert isinstance(chain.size_mods[0], BorrowChunks)
+        assert chain.pointer_mods == (ShuffleChunks(), ShuffleChunks())
         assert chain.vector_mods == ()
 
     def test_no_specs_is_the_empty_chain(self, run: TreeRun) -> None:
         assert built_staged_chain((), run.context, "test") == EMPTY_CHAIN
 
     def test_an_out_of_order_chain_is_refused_not_reordered(self, run: TreeRun) -> None:
-        specs = (ShuffleChunks(), BorrowSpec(1, 1))
+        specs = (ShuffleChunksSpec(), BorrowSpec(1, 1))
 
         with pytest.raises(
             ValueError,
@@ -172,46 +172,50 @@ class TestBuiltStagedChain:
 
     def test_a_failing_spec_is_named_by_index(self, run: TreeRun) -> None:
         with pytest.raises(ValueError, match="dojo 'd': chunk mod 1: no such key"):
-            built_staged_chain((ShuffleChunks(), _Refuses()), run.context, "dojo 'd'")
+            built_staged_chain(
+                (ShuffleChunksSpec(), _Refuses()), run.context, "dojo 'd'"
+            )
 
     def test_a_spec_building_nothing_is_skipped(self, run: TreeRun) -> None:
-        specs = (ShuffleChunks(), _BuildsNothing(), BorrowSpec(1, 1))
+        specs = (ShuffleChunksSpec(), _BuildsNothing(), BorrowSpec(1, 1))
 
         # The empty spec neither passes nor blocks the order check
         assert built_staged_chain(specs[:2], run.context, "test").pointer_mods == (
-            PlannedShuffle(),
+            ShuffleChunks(),
         )
         with pytest.raises(ValueError, match="chunk mod 2"):
             built_staged_chain(specs, run.context, "test")
 
     def test_a_spec_may_build_several_stages(self, run: TreeRun) -> None:
-        chain = built_staged_chain((ShuffleChunks(), _BuildsTwo()), run.context, "test")
+        chain = built_staged_chain(
+            (ShuffleChunksSpec(), _BuildsTwo()), run.context, "test"
+        )
 
-        assert chain.pointer_mods == (PlannedShuffle(), _POINTER)
+        assert chain.pointer_mods == (ShuffleChunks(), _POINTER)
         assert chain.vector_mods == (_VECTOR,)
         with pytest.raises(ValueError, match="stage POINTER.* follows a VECTOR"):
-            built_staged_chain((_BuildsTwo(), ShuffleChunks()), run.context, "test")
+            built_staged_chain((_BuildsTwo(), ShuffleChunksSpec()), run.context, "test")
 
 
 class TestOneChunkByChance:
     @pytest.mark.parametrize("chance", [-0.1, 1.5])
     def test_a_chance_outside_0_1_is_refused(self, chance: float) -> None:
         with pytest.raises(ValueError, match="chance"):
-            OneChunkByChance(chance)
+            OneChunkByChanceSpec(chance)
 
     def test_it_builds_its_host_form(self, run: TreeRun) -> None:
-        built = OneChunkByChance(0.25).built(run.context)
+        built = OneChunkByChanceSpec(0.25).built(run.context)
 
-        assert built == PlannedOneChunkByChance(0.25)
+        assert built == OneChunkByChance(0.25)
         assert built.draws_randomly
-        assert not OneChunkByChance(0.0).built(run.context).draws_randomly
+        assert not OneChunkByChanceSpec(0.0).built(run.context).draws_randomly
 
 
 class TestBuiltinGameSuites:
     def test_a_deck_masked_game_masks_its_groups_then_one_more(self) -> None:
         assert builtin_game_suite_specs(GameId.MTG) == (
             SelectedEditSpec(DeckKeyGroupsSpec(frozenset({GameId.MTG})), MaskEdit()),
-            SelectedEditSpec(OneChunkByChance(EXTRA_MASK_CHANCE), MaskEdit()),
+            SelectedEditSpec(OneChunkByChanceSpec(EXTRA_MASK_CHANCE), MaskEdit()),
         )
 
     def test_a_game_without_deck_masks_has_none(self) -> None:
@@ -273,10 +277,10 @@ class TestCompositionReorders:
         # Self-pair variants that dim, plus a game suite's masks: the
         # masks plan first, the dims edit after them
         variants = built_staged_chain(
-            (SelectedEditSpec(RateSelection(0.5), DimEdit()),), run.context, "test"
+            (SelectedEditSpec(RateSelectionSpec(0.5), DimEdit()),), run.context, "test"
         )
         suite = built_staged_chain(
-            (SelectedEditSpec(RateSelection(0.5), MaskEdit()),), run.context, "test"
+            (SelectedEditSpec(RateSelectionSpec(0.5), MaskEdit()),), run.context, "test"
         )
 
         chain = variants.then(suite)
@@ -306,7 +310,7 @@ class TestCompositionReorders:
 
     def test_a_count_selected_edit_sees_the_borrowed_chunks(self, run: TreeRun) -> None:
         dim_every_chunk = built_staged_chain(
-            (SelectedEditSpec(CountSelection(9, 9), DimEdit(0.5, 0.5)),),
+            (SelectedEditSpec(CountSelectionSpec(9, 9), DimEdit(0.5, 0.5)),),
             run.context,
             "test",
         )

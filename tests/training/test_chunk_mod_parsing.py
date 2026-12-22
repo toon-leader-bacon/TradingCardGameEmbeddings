@@ -14,14 +14,14 @@ from src.utils.chunk_mods.chunk_edits import (
     SelectedEditSpec,
 )
 from src.utils.chunk_mods.chunk_selections import (
-    CountSelection,
+    CountSelectionSpec,
     DeckKeyGroupsSpec,
-    RateSelection,
+    RateSelectionSpec,
 )
 from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSource,
     BorrowSpec,
-    ShuffleChunks,
+    ShuffleChunksSpec,
 )
 from src.data_refinement.card_chunking.frontier_depth import AllLeaves, Levels
 from src.schema.game_id import GameId
@@ -55,14 +55,14 @@ class TestParse:
 
         assert chains["deck_masked"] == (
             SelectedEditSpec(DeckKeyGroupsSpec(), MaskEdit()),
-            SelectedEditSpec(RateSelection(0.1), DropEdit()),
+            SelectedEditSpec(RateSelectionSpec(0.1), DropEdit()),
         )
         assert chains["jittered"] == (
             BorrowSpec(1, 2, BorrowSource.SAME_GAME),
-            ShuffleChunks(),
-            SelectedEditSpec(CountSelection(1, 2), DimEdit(0.25, 0.75)),
-            SelectedEditSpec(RateSelection(0.1), KeyMeanBlendSpec(0.0, 1.0)),
-            SelectedEditSpec(RateSelection(0.2), KeyScaledNoiseSpec(0.1)),
+            ShuffleChunksSpec(),
+            SelectedEditSpec(CountSelectionSpec(1, 2), DimEdit(0.25, 0.75)),
+            SelectedEditSpec(RateSelectionSpec(0.1), KeyMeanBlendSpec(0.0, 1.0)),
+            SelectedEditSpec(RateSelectionSpec(0.2), KeyScaledNoiseSpec(0.1)),
         )
         assert chains["canonical"] == ()
 
@@ -77,7 +77,7 @@ class TestParse:
         )
 
         assert chains["c"] == (
-            SelectedEditSpec(RateSelection(1.0), DimEdit()),
+            SelectedEditSpec(RateSelectionSpec(1.0), DimEdit()),
             BorrowSpec(source=BorrowSource.ANY_GAME),
         )
 
@@ -100,11 +100,11 @@ class TestParse:
         )
 
         assert chains["c"] == (
-            ExpandFieldsSpec(RateSelection(0.3), AllLeaves()),
+            ExpandFieldsSpec(RateSelectionSpec(0.3), AllLeaves()),
             ExpandFieldsSpec(
                 FixedKeysSpec(FixedKeys.of({GameId.MTG: ["cost"]})), Levels(2)
             ),
-            ExpandFieldsSpec(CountSelection(1, 2), AllLeaves()),
+            ExpandFieldsSpec(CountSelectionSpec(1, 2), AllLeaves()),
         )
 
     def test_an_empty_section_has_no_chains(self) -> None:

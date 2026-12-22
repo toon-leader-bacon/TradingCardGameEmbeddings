@@ -1,5 +1,5 @@
 """Tests for stage 1 on the host: planned_chains_of, the size mods' host
-forms (PlannedBorrow, PlannedAbsentKeyFill) against their exact rules and
+forms (BorrowChunks, AbsentKeyFill) against their exact rules and
 distributions, the width clamp and the refund check."""
 
 from dataclasses import dataclass
@@ -20,14 +20,14 @@ from src.utils.chunk_mods.chunk_slot_mods import (
     BorrowSpec,
 )
 from src.utils.chunk_mods.fixed_keys import FixedKeys
-from src.utils.chunk_mods.planned_pointer_mods import run_wide_masked_ids
-from src.utils.chunk_mods.planned_slot_mods import PlannedAbsentKeyFill, PlannedBorrow
+from src.utils.chunk_mods.pointer_mod_forms import run_wide_masked_ids
+from src.utils.chunk_mods.slot_mod_forms import AbsentKeyFill, BorrowChunks
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.step_planning.csr_ids import CsrIds
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.step_planning.host_card_chunks import HostCardChunks
-from src.utils.step_planning.size_mods import ModDecisions, PlannedMod
+from src.utils.step_planning.size_mods import ModDecisions, SizeMod
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import (
@@ -53,7 +53,7 @@ class _Run:
             snapshots, self.tables, (FIELD_DEPTH,)
         )
 
-    def planner(self, *mods: PlannedMod, limits: StepLimits = _LIMITS) -> StepPlanner:
+    def planner(self, *mods: SizeMod, limits: StepLimits = _LIMITS) -> StepPlanner:
         return StepPlanner(self.shapes, (PlannedChain(FIELD_DEPTH, mods),), limits)
 
     def plan(
@@ -65,9 +65,7 @@ class _Run:
         return bay
 
 
-def _size_form(
-    spec: BorrowSpec | AbsentKeysSpec, context: ChunkModContext
-) -> PlannedMod:
+def _size_form(spec: BorrowSpec | AbsentKeysSpec, context: ChunkModContext) -> SizeMod:
     """spec's one stage-1 form."""
     (result,) = spec.staged(context).size_mods
     return result
@@ -109,7 +107,7 @@ class TestAbsentKeyFill:
     def test_an_earlier_mods_added_key_counts_as_present(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         fill = _size_form(AbsentKeysSpec(_AP), run.context)
-        assert isinstance(fill, PlannedAbsentKeyFill)
+        assert isinstance(fill, AbsentKeyFill)
         masked = fill.keys[GameId.GUNDAM].masked_ids
         cards = HostCardChunks.unit_weighted(
             GameId.GUNDAM, CsrIds.empty(1), np.zeros(1, dtype=bool)
@@ -308,4 +306,4 @@ class TestLenders:
         rows = {GameId.MTG: np.arange(3)}
 
         with pytest.raises(ValueError, match=match):
-            PlannedBorrow(low, 2, lenders, rows)
+            BorrowChunks(low, 2, lenders, rows)

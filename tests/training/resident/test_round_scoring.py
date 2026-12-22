@@ -504,7 +504,9 @@ class TestGameEmbeddingScorer:
         with torch.no_grad():
             blocks = [
                 model(
-                    canonical_batch(tables, GameId.MTG, rows, FIELD_DEPTH),
+                    canonical_batch(
+                        tables, files[GameId.MTG].chunk_snapshot, rows, FIELD_DEPTH
+                    ),
                     CardGroups.singletons(len(rows), torch.device("cpu")),
                 ).float()
                 for rows in torch.arange(cards.card_count).split(5)

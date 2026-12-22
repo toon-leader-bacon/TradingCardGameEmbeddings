@@ -53,7 +53,7 @@ class ChunkModContext:
         Inputs: tables, card_snapshots (at least each training game's),
             holdout, statistics (None: the run has none).
         Output: ChunkModContext.
-        Side effects: one host read of each training game's rows.
+        Side effects: none.
         Exceptions: ValueError if statistics do not fit the run
             (KeyStatisticsStamp.require_fits), or as
             ChunkTables.train_rows_of.
@@ -68,9 +68,5 @@ class ChunkModContext:
 
         # Lending rows: training games with at least one TRAIN-tier row
         train_rows = tables.train_rows_of(card_snapshots, holdout)
-        lending = {
-            game: rows.cpu().numpy()
-            for game, rows in train_rows.items()
-            if rows.numel()
-        }
+        lending = {game: rows for game, rows in train_rows.items() if len(rows)}
         return cls(tables, statistics, MappingProxyType(lending))

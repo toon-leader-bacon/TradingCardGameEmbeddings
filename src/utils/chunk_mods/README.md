@@ -11,7 +11,7 @@ the host forms; the model never gathers from X and never applies mods.
 The top of the chunk packages: it imports `../chunk_inputs/` and
 `../step_planning/`, which never import it (`tests/utils/
 test_layering.py`). The planner knows only the host-form protocols
-(`PlannedMod`, `HostPointerMod`, `HostSelection`); every concrete form
+(`SizeMod`, `HostPointerMod`, `HostSelection`); every concrete form
 is built here, next to its spec. The device stage (`planned_assembly.py`),
 assembly rather than a mod, lives here too since the vector edits run
 inside it. Imports `data_refinement`, `encoder_model` and `schema`,
@@ -24,11 +24,20 @@ which must never import it.
   run's key statistics (checked with `require_fits`; may be None) and
   `lending_rows` (each training game's TRAIN-tier rows as int64 numpy,
   from `ChunkTables.train_rows_of`).
+- `form_protocols.py`: the chunk mods' own contracts over the planner's.
+  `ChunkPointerMod` (a `HostPointerMod` plus `certainly_masked_keys(game)`:
+  the registry ids whose whole subtree it masks on every card of the
+  game, whatever it draws; only a subtree mask over one certain key group
+  has any) and `ChunkSelection` (a `HostSelection` plus `mask_over(masked)`:
+  the stage-2 mask over itself, a slot mask or, for key groups, a subtree
+  mask). The planner never sees them.
 - `staged_chain.py`: `StagedChain(size_mods, pointer_mods, vector_mods,
   base_depth=FIELD_DEPTH)` (frozen; each field holds only its stage's
-  forms: `PlannedMod`s, `HostPointerMod`s, `VectorMod`s; `base_depth` is
+  forms: `SizeMod`s, `ChunkPointerMod`s, `VectorMod`s; `base_depth` is
   where a card's pointers start, and the run's chain table plans each
-  chain at its own), with `draws_randomly`, `first_stage` and
+  chain at its own), with `draws_randomly`, `certainly_masked_keys(game)`
+  (the union of its pointer mods': what `DojoBuildContext.dojo_chains`
+  reads from a task chain), `first_stage` and
   `last_stage` (None for an empty chain), `then(other)` (stage by stage:
   both chains' stage 1, then both chains' stage 2, then stage 3; refuses
   two base depths) and `at_depth(depth)`. `EMPTY_CHAIN`. `ChunkModSpec`
@@ -40,8 +49,8 @@ which must never import it.
   the latest stage so far is refused, never reordered. Errors read
   `"<where>: chunk mod <index>: ..."`.
 - `chunk_selections.py`: which real slots (weight > 0) an edit touches.
-  `SelectionSpec` (`built(context) -> HostSelection`): `RateSelection(rate)`
-  per slot; `CountSelection(low, high)` per card; `OneChunkByChance(chance)`
+  `SelectionSpec` (`built(context) -> ChunkSelection`): `RateSelectionSpec(rate)`
+  per slot; `CountSelectionSpec(low, high)` per card; `OneChunkByChanceSpec(chance)`
   (per card, with that chance, one of its real slots at random: the
   built-in game suite's extra mask); `DeckKeyGroupsSpec(games=None)`, one
   of `deck_key_groups_for`'s (`deck_masks.py`) key groups per card drawn
@@ -49,19 +58,19 @@ which must never import it.
   other games' cards choose nothing); `FixedKeysSpec(keys)`, a `FixedKeys`'
   keys always (one group of chance 1 per game), a masked-field dojo's
   target fields. `key_group_selection_of(registry, tree, groups_by_game)`
-  builds a `PlannedKeyGroupSelection`, groups widened to subtrees; a
+  builds a `KeyGroupSelection`, groups widened to subtrees; a
   non-empty group naming none of its game's keys is refused (so deck
-  groups refuse a whole-card run). `RateSelection`, `CountSelection` and
+  groups refuse a whole-card run). `RateSelectionSpec`, `CountSelectionSpec` and
   `FixedKeysSpec` also give `expansion_selection(tables)`, the unwidened
   form ExpandFields chooses with (for fixed keys, the named keys exactly).
 - `chunk_edits.py`: `SelectedEditSpec(selection, edit)`, a selection and
   an edit as one config mod: `staged(context)` builds the selection and
   hands it to the edit's `staged_over(selection, context)` (the
   `ChunkEditSpec` protocol), which places the edit's form in its stage.
-  Pointer edits (stage 2): `DropEdit` -> `PlannedDrop` (weight 0) and
-  `MaskEdit` -> `PlannedSubtreeMask` under a key-group selection, else
-  `PlannedMask` (the key's masked chunk; chunks the game cannot mask are
-  left alone). Vector edits (stage 3, `vector_chain_of(selection, edit)`):
+  Pointer edits (stage 2): `DropEdit` -> `DropChunks` (weight 0) and
+  `MaskEdit` -> the selection's own `mask_over`: `SubtreeMask` under a
+  key-group selection, else `MaskChunks` (the key's masked chunk; chunks
+  the game cannot mask are left alone). Vector edits (stage 3, `vector_chain_of(selection, edit)`):
   `DimEdit(low=0.25, high=0.75)` (weight times a draw),
   `KeyMeanBlendSpec(low=0, high=1)` -> `KeyMeanBlend` (toward the key's
   centre; needs statistics) and `KeyScaledNoiseSpec(std=0.1)` ->
@@ -74,24 +83,24 @@ which must never import it.
   specs share a vector mod table entry. Selections and edits say whether
   they `draws_randomly` (a rate of 0 or 1, a count of 0, a game with one
   key group, drop, mask, and a dim or blend with low == high do not).
-- `chunk_slot_mods.py`: `ShuffleChunks` -> `PlannedShuffle` (stage 2, a
+- `chunk_slot_mods.py`: `ShuffleChunksSpec` -> `ShuffleChunks` (stage 2, a
   random slot order per card); `BorrowSpec(low=1, high=2,
-  source=SAME_GAME)` -> `PlannedBorrow` (stage 1; `lenders_of` is its
+  source=SAME_GAME)` -> `BorrowChunks` (stage 1; `lenders_of` is its
   lending rule; refused when no game has TRAIN-tier cards); and
-  `AbsentKeysSpec(keys)` -> `PlannedAbsentKeyFill` (stage 1), so after
+  `AbsentKeysSpec(keys)` -> `AbsentKeyFill` (stage 1), so after
   masking every card shows the same masked fields.
-- `planned_slot_mods.py`: the size mods' host forms. `PlannedBorrow(low,
+- `slot_mod_forms.py`: the size mods' host forms. `BorrowChunks(low,
   high, lenders, lending_rows)`: per card a count uniform in `[low,
   high]`, each slot a lender from `lenders` (`SAME_GAME`: the card's own
   game; `ANY_GAME`: every lending game), a card of its lending rows and
   one of its depth-1 chunks, at weight 1; a card with no chunk lends
-  nothing; a game with no lenders is refused. `PlannedAbsentKeyFill(keys)`:
+  nothing; a game with no lenders is refused. `AbsentKeyFill(keys)`:
   `FillKeys(covered, masked_ids)` per game; each fixed key a card lacks
   gets its masked chunk after the card's own ids, in key order, at weight
   1; a key counts as present when it or a descendant key is among the
   card's ids or the ids earlier mods add.
 - `expand_fields.py`: `ExpandFieldsSpec(selection, depth=AllLeaves())`
-  (config `kind: expand`; refuses depth 0) -> `PlannedExpandFields(
+  (config `kind: expand`; refuses depth 0) -> `ExpandFields(
   selection, depth, skipped)`, stage 1, `skipped` a registry mask of keys
   it never opens. `skipping(mask)` returns a form skipping both masks.
   It chooses among each card's own pointers that can open (not a leaf,
@@ -104,29 +113,37 @@ which must never import it.
   dojo_chains` composes with. Expanding every field of a base-depth-1
   card to depth k gives the card at base depth k + 1 slot for slot (all
   leaves: base depth -1).
-- `planned_selections.py`: the selections' host forms (`HostSelection`,
-  each over real slots only): `PlannedRateSelection(rate)`,
-  `PlannedCountSelection(low, high)` (per card a count uniform in
+- `selection_forms.py`: the selections' host forms (`HostSelection`,
+  each over real slots only): `RateSelection(rate)`,
+  `CountSelection(low, high)` (per card a count uniform in
   `[low, high]`, then that many of its real slots at random),
-  `PlannedOneChunkByChance(chance)`, `PlannedKeyGroupSelection(groups)`
+  `OneChunkByChance(chance)`, `KeyGroupSelection(groups)`
   (per card a group drawn from its game's `HostKeyGroups(cumulative,
-  targets)`; `targets_drawn` gives each chosen slot its target key, the
-  one draw `chosen` and subtree masking share) and
-  `PlannedKeySelection(keys)` (per game a registry mask, exact keys:
-  ExpandFields'). `host_key_groups_of(cumulative, members, tree)` widens
+  targets, heads)`; `targets_drawn` gives each chosen slot its target key,
+  the one draw `chosen` and subtree masking share; `certain_heads(game)`
+  is its one group's heads when the game has exactly one group, else
+  empty) and `ExactKeySelection(keys)` (per game a registry mask, exact
+  keys: ExpandFields'). All but `ExactKeySelection` are
+  `ChunkSelection`s: the three slot-wise ones share `slot_mask_over`
+  (a `MaskChunks`), `KeyGroupSelection` gives a `SubtreeMask`.
+  `host_key_groups_of(cumulative, members, tree)` widens
   a game's groups: a key under a selected key targets the outermost
   selected key above it, an ancestor of a selected key (none selected
   above it) targets itself, so a key deeper than a card's pointers reach
-  is hidden through the nearest ancestor the card holds.
-- `planned_pointer_mods.py`: the stage-2 host forms (`HostPointerMod`):
-  `PlannedDrop(selection)` (weight 0), `PlannedMask(selection, masked)`
+  is hidden through the nearest ancestor the card holds; `heads` are each
+  group's outermost selected keys (a selected key under no other).
+- `pointer_mod_forms.py`: the stage-2 host forms (`ChunkPointerMod`;
+  `SubtreeMask` takes its selection through `SubtreeTargets`, so this file
+  imports no selection form):
+  `DropChunks(selection)` (weight 0), `MaskChunks(selection, masked)`
   (each chosen slot its own key's masked chunk in the segment's game),
-  `PlannedSubtreeMask(selection, masked)` (per card and target, the first
+  `SubtreeMask(selection, masked)` (per card and target, the first
   slot under it in slot order becomes the target's masked chunk and every
   other drops to weight 0, so a masked field reveals neither its
   children's count nor their names; at base depth 1 it swaps each chosen
-  key's chunk in place) and `PlannedShuffle()` (each card's ids and
-  weights in a random order). `run_wide_masked_ids(tables)`: each game's
+  key's chunk in place; its `certainly_masked_keys` are its selection's
+  `certain_heads`) and `ShuffleChunks()` (each card's ids and
+  weights in a random order); the others certainly mask nothing. `run_wide_masked_ids(tables)`: each game's
   masked chunk per registry key as run-wide ids (`NO_MASKED_CHUNK` where
   it has none, NO_KEY included), so another game's chunk is never masked.
 - `vector_mods.py`: `VectorEdit` (the protocol above), `VectorMod(
