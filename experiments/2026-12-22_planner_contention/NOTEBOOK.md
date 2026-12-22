@@ -371,6 +371,55 @@ inline, no bench notes.
   dummy_sort,dummy_trickle}.yaml` (the probes are wrapper flags, in
   each `console.log`).
 
+### 2026-12-22 · Step back with the human; step 4 design: the process twin
+The human asked whether to move the planner to a process instead of a
+thread, and whether planning several batches at once could bring the
+amortized plan time near 0.5 ms. From the parent's threaded plan times
+at B 512 / 1,024 / 2,048 (3.96 / 5.29 / 7.91 ms; `../2026-12-21_step_
+path_profile/results/arms.csv`), planning is ~2.65 ms per plan plus
+~2.6 us per row: batching 5 plans shares only the first part (~3.2 ms
+a plan at B 1,024), so 0.5 ms needs a cheaper per-row path. The human
+chose to test the process idea now and, if it holds, record it as a
+top-level TODO (no architect session now: performance is not on the
+critical path).
+
+Design: `analysis/run_twin.sh`. `twin_planner` is a planner-only run
+(step 3's `--planner-only`, `configs/twin_planner_input.yaml`: the base
+config at 12 rounds, so it outlasts the training run) in its own
+process, planning flat out (duty ~1, above the real planner's ~0.7).
+Once it is planning, `twin_inline` runs an inline training run beside
+it (no planner thread), with the same flags as the controls. This is
+the process design without building it: a planner sharing the machine
+but not the interpreter.
+
+**Predictions (written before the run).** Gap = twin_inline's host_ms
+less the mean of inline_ctl and inline_ctl2 (4.25 ms); G = 1.87 ms;
+noise 0.18 ms.
+- A process recovers the gap: gap <= 0.25 G (0.47 ms). -> TODO: a
+  `ProcessRunway` behind the `Runway` protocol.
+- A process does not help: gap >= 0.75 G (1.40 ms). -> the cost is
+  machine-wide; no TODO for a process.
+- Between: a process recovers part; record the share.
+
+Confounds: the twin plans flat out, harder than the real planner; it
+holds its own CUDA context (planner-only takes copy nothing, so it
+launches almost no GPU work); one run.
+
+### 2026-12-22 16:10-16:12 · Step 4 run stopped: low memory
+What: `run_twin.sh` started `twin_planner` at 16:10:44. It was planning
+by 16:11:10, when `twin_inline` started. At about 16:11:30, while
+`twin_inline` was still loading (the text encoder) and `twin_planner`
+was in its first round, Claude Code stopped the job because the system
+was critically low on memory. Both processes ended, and no
+`twin_inline` step was taken. Afterwards 18.9 of 31.9 GB was free.
+Not a code failure: two full runs, each with its data, encoder and
+4 GiB RAM feature cache, do not fit beside the rest of the machine's
+load. Partial directories `twin_planner/` and `twin_inline/` were left
+in place. Not retried without the human's OK (the project's rule for
+low-memory stops). A retry would shrink the planner process
+(`feature_cache.ram.capacity_mib` small: it embeds nothing) and watch
+free RAM.
+
 ## Results
 
 All medians over steps 500-5,999 less the probe windows (4,400 steps per

@@ -11,7 +11,7 @@ arms.csv, kinds.csv, probes.csv, log_rates.csv and windows.csv, then adds:
     results/gil_mem.csv     step 3: per probe arm, the GIL sampler's held
                             share and lateness, plans, bytes per plan
     results/plan_mem_kinds.csv  step 3: bytes per plan by dojo kind
-    results/dummies.csv     steps 2-3: per inline-runway arm (controls and
+    results/dummies.csv     steps 2-4: per inline-runway arm (controls and
                             dummies), host_ms, wall_ms, its gap to the
                             mean of the two controls, and the dummy's
                             achieved duty from console.log
@@ -37,8 +37,9 @@ STEP1 = ["inline", "si0p5", "si0p5_rep", "si1", "si2", "si5", "si20"]
 STEP2 = ["inline_ctl", "dummy_spin", "dummy_copy", "inline_ctl2"]
 STEP3_DUMMIES = ["dummy_sort", "dummy_trickle"]
 STEP3_PROBES = ["po_gil", "po_mem", "inline_gil", "si5_gil"]
-ARMS = [*STEP1, *STEP2, *STEP3_DUMMIES, *STEP3_PROBES]
-_INLINE_RUNWAY = {"inline", *STEP2, *STEP3_DUMMIES, "inline_gil"}
+STEP4 = ["twin_inline"]  # beside a planner-only process (twin_planner, not summarized)
+ARMS = [*STEP1, *STEP2, *STEP3_DUMMIES, *STEP3_PROBES, *STEP4]
+_INLINE_RUNWAY = {"inline", *STEP2, *STEP3_DUMMIES, "inline_gil", *STEP4}
 _ON_TIME_MS = 0.05  # as analysis/gil_probe.py
 _SKIP_STEPS = 500  # as the parent summarizer's steady steps
 _INTERVAL = re.compile(r"switch interval ([\d.]+) s")
@@ -106,7 +107,7 @@ def main() -> None:
     inline_kinds = kinds[kinds.arm == "inline"].set_index("kind").host_ms
     kinds["host_gap_to_inline_ms"] = kinds.host_ms - kinds.kind.map(inline_kinds)
     kinds.round(3).to_csv(RESULTS / "kind_gaps.csv", index=False)
-    _write_dummies(frame[(frame.group == "all") & frame.arm.isin([*STEP2, *STEP3_DUMMIES])])
+    _write_dummies(frame[(frame.group == "all") & frame.arm.isin([*STEP2, *STEP3_DUMMIES, *STEP4])])
     _write_probes(frame[frame.group == "all"].set_index("arm"))
 
 
