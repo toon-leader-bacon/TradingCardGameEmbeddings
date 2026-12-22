@@ -1070,8 +1070,10 @@ time 8.5, and every step ends in lockstep with the GPU.
   ~21%. Still syncing: the metric card reduction's boolean-mask
   indexing (`metric_reductions.py`, `embeddings[task.units >= 0]`, and
   its backward), and the pooled-units styles (cross_slice, slice_match,
-  missing_card, card_in_contexts: a sync inside `device_task` that sync
-  debug mode does not flag; not yet located).
+  missing_card, card_in_contexts): their task rows are a
+  non-contiguous view, and a non-contiguous source syncs even pinned
+  (37 ms behind a GPU sleep vs 0.04 ms contiguous; the experiment's
+  addendum).
 - **The planner thread slows the training thread ~50%** (host 4.4 inline
   vs 6.6 threaded on sync-free kinds); GIL suspected (the runway lowers
   the switch interval to 0.5 ms), not shown.
@@ -1091,10 +1093,11 @@ the experiment's harness (`analysis/profile_run.py`), then D2 and D4.
 Conventions for the step path (the sync slice adds them to the
 READMEs it touches):
 
-- No host-to-device copy from pageable memory: task data goes through
-  pinned bay memory; `to_device` refuses an unpinned CPU tensor when
-  the device is a GPU (today its docstring claims "without a device
-  sync").
+- No host-to-device copy from pageable or non-contiguous memory: task
+  data goes through pinned, contiguous bay memory; `to_device` refuses
+  an unpinned or non-contiguous CPU tensor when the device is a GPU
+  (today its docstring claims "without a device sync"). A pinned
+  block's first allocation also waits once: allocate at run start.
 - No data-dependent shapes on the device: no boolean-mask indexing,
   `nonzero`, `masked_select`, `unique`, `.item()`, `.tolist()`, or
   `repeat_interleave` with tensor repeats inside a step. Sizes come

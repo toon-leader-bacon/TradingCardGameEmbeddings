@@ -435,3 +435,22 @@ not this notebook); `experiments/README.md` row verdict.
   per-stage split of the planner would show where its 3.6 ms goes.
 - The 1-in-20 probes cost 1.4 ms per step; later profiles can probe
   less once the kinds' sync status is known.
+
+## Addendum 2026-12-22 · the pooled-units sync located
+
+What: after concluding, a scratch run of the harness with extra timers
+(probes every 5 steps, `--sleep-ms 120`, 600 steps; log
+`data/runs/2026-12-21_step_path_profile/find_sync.log`) and two
+standalone probes.
+Seen: the layouts' `units_of` and mask helpers do not sync (0.15-0.29
+ms behind a 40 ms GPU sleep). The sync is the task copy itself:
+`PooledUnitsStyle.device_task`'s `to_device(torch.from_numpy(order.rows))`
+gets a non-contiguous view ((256, 4) and (341, 3) int64, contiguous
+False), and a non-contiguous pinned tensor's non-blocking copy waits
+for the GPU (37 ms behind the sleep; the same values made contiguous:
+0.04 ms). The pinned what-if pinned the view but kept it
+non-contiguous, so these kinds kept syncing. A new pinned block's
+first allocation also waits once (16 ms), then the cache serves it.
+Correction to Results ("in `device_task`, not yet located"): located;
+the conventions in `plans/step_planner.md` now require contiguous
+sources.
