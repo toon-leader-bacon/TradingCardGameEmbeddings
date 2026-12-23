@@ -161,7 +161,7 @@ which must never import it.
   pointer mods as they are, each vector mod as its selection and table
   entry), and the run's `VectorModTable`.
 - `device_step.py`: `DeviceStep`, a bay's arrays on the device (chunk
-  ids, weights, the vector mod masks, group ids, copies; the segment
+  ids, weights, card offsets, the vector mod masks, group ids, copies; the segment
   arrays, rows and absent stay on the host), allocated once
   (`allocate(limits, vector_mods, device)`) and overwritten per step
   (`copy_from(bay, non_blocking)`; a bay of other limits or entry count
@@ -172,9 +172,10 @@ which must never import it.
   `PlannedBatch(batch, groups)` from a `DeviceStep` (no host copy, no
   device read): one gather from the run table (`run_table[chunk_ids]`,
   key ids `run_chunk_key_ids[chunk_ids]`), then each vector mod table
-  entry's edit under its mask, in table order. Every bay row is a card,
-  padding rows included (absent, weight 0, each its own group, numbered
-  on the device), so the batch is `[B_max, W_max]`; refuses a step of
+  entry's edit under its mask, in table order. Every bay card is a card
+  of the batch, padding cards included (absent, owning no slot, each its
+  own group, numbered on the device), and every bay slot a slot of it, so
+  the batch is `B_max` cards over `P_max` packed slots; refuses a step of
   another table's entry count. The batch's weights and copies are views
   of the `DeviceStep`: valid only for its step. Planned canonical cards embed as the
   chunked model's live path does (tested at base depths 1 and 0).

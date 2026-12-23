@@ -280,13 +280,7 @@ def _require_pinned(bay: StepBuffers) -> None:
     Private helper - single consumer is SideStepCopies.copied.
     Inputs: bay. Output: none. Side effects: none. Exceptions: ValueError.
     """
-    held = (
-        bay.chunk_ids,
-        bay.weights,
-        bay.vector_selections,
-        bay.group_ids,
-        bay.copies,
-    )
+    held = DeviceStep.copied_arrays_of(bay)
     # An empty field (no vector mods) copies nothing and is never pinned
     if not all(array.numel() == 0 or array.is_pinned() for array in held):
         raise ValueError("a non-blocking step copy needs a pinned bay")

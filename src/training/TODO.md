@@ -214,6 +214,13 @@ Folded from `plans/archive/resident_training.md` and
   another side-stream copy read before its wait; it passed 3/3 alone and
   the file passed 8/8. Two sightings in different tests now point at the
   wait under full-suite load, not at either test.
+  Seen a third time 2026-12-23 (packed slots step 1, which adds
+  `card_offsets` to the copied fields but leaves the streams and events
+  alone): the first test again, in two of three full runs (one a plain
+  `pytest -n 8`, one `check.sh`). It passed 15/15 alone, its file and
+  the resident training files passed under `-n 8`, and
+  `test_side_copies_train_like_blocking_copies` passed. Three sightings
+  in a week make this worth a look before the next long GPU run.
 - [ ] **Plan in a separate process: a `ProcessRunway`.** A second
   implementation of the `Runway` protocol (beside `ThreadedRunway` and
   `InlineRunway`) whose planner runs in its own process and fills bays

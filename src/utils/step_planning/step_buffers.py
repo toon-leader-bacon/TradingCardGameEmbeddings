@@ -6,14 +6,20 @@ stage can copy it non-blocking field by field; fill() writes through
 numpy views. Buffers are allocated once per bay, never per step; fill()
 overwrites every field.
 
-Row layout: the kept cards segment by segment (segment s holds rows
-[segment_bounds[s], segment_bounds[s + 1])), then padding rows to B_max
-(absent, weight 0, row -1, group -1, copies 1). Only the first
+Card layout: the kept cards segment by segment (segment s holds cards
+[segment_bounds[s], segment_bounds[s + 1])), then padding cards to B_max
+(absent, row -1, group -1, copies 1, no slot). Only the first
 segment_count segments are real: a reader masks by it (the bounds after
 the last real one are B_max, their game and chain -1).
 
-Each vector mod entry's mask holds its segments' chosen slots (segments
-own disjoint rows, so masks never collide); a slot of a segment whose
+Slot layout (packed, plans/packed_slots.md Part 2): card i owns slots
+[card_offsets[i], card_offsets[i + 1]), card after card with no gap, in
+each card's pointer order; slots past the last real card's are padding
+(the pad id, weight 0) to P_max, and every padding card's range is
+empty at card_offsets[B_max].
+
+Each vector mod entry's mask holds its segments' chosen slots (cards own
+disjoint slots, so masks never collide); a slot of a segment whose
 chain holds no mod for an entry is False there.
 
 fill() must not run on a bay while a non-blocking copy from it is in
@@ -50,10 +56,11 @@ class StepBuffers:
 
     limits: the planner's. max_segments: S_max. vector_mods: V, the
         run's vector mod table entries.
-    chunk_ids: int32 [B_max, W_max], run-wide ids, the pad id where empty.
-    weights: float32 [B_max, W_max]: each slot's weight after stage 2, 0
-        where empty.
-    vector_selections: bool [V, B_max, W_max]: each entry's chosen slots.
+    chunk_ids: int32 [P_max], run-wide ids, the pad id where empty.
+    weights: float32 [P_max]: each slot's weight after stage 2, 0 where
+        empty.
+    card_offsets: int32 [B_max + 1]: card i's slots.
+    vector_selections: bool [V, P_max]: each entry's chosen slots.
     rows: int64 [B_max]: card snapshot rows, -1 for padding rows.
     copies: float32 [B_max]. group_ids: int32 [B_max], -1 padding.
     absent: bool [B_max]: Unknown, drafter padding and padding rows.
@@ -67,6 +74,7 @@ class StepBuffers:
     vector_mods: int
     chunk_ids: torch.Tensor
     weights: torch.Tensor
+    card_offsets: torch.Tensor
     vector_selections: torch.Tensor
     rows: torch.Tensor
     copies: torch.Tensor
@@ -100,7 +108,7 @@ class StepBuffers:
             raise ValueError(f"a step holds >= 1 segment, got {max_segments}")
         if vector_mods < 0:
             raise ValueError(f"vector_mods must be >= 0, got {vector_mods}")
-        cards, width = limits.max_cards, limits.max_width
+        cards, slots = limits.max_cards, limits.max_slots
 
         def empty(shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
             return torch.empty(shape, dtype=dtype, pin_memory=pinned)
@@ -109,9 +117,10 @@ class StepBuffers:
             limits=limits,
             max_segments=max_segments,
             vector_mods=vector_mods,
-            chunk_ids=empty((cards, width), torch.int32),
-            weights=empty((cards, width), torch.float32),
-            vector_selections=empty((vector_mods, cards, width), torch.bool),
+            chunk_ids=empty((slots,), torch.int32),
+            weights=empty((slots,), torch.float32),
+            card_offsets=empty((cards + 1,), torch.int32),
+            vector_selections=empty((vector_mods, slots), torch.bool),
             rows=empty((cards,), torch.int64),
             copies=empty((cards,), torch.float32),
             group_ids=empty((cards,), torch.int32),
@@ -128,27 +137,31 @@ class StepBuffers:
         kept: list[PlannedSegment],
         pad_id: int,
     ) -> None:
-        """Write the kept cards segment by segment, then padding rows: chunk
-        ids padded to W_max (vectorized), weights, the vector mod masks,
-        rows, copies, group ids, absent and the segment arrays.
+        """Write the kept cards segment by segment, then padding cards:
+        each segment's slots packed after the last (its pointers' ids and
+        weights as they lie, vectorized), the card offsets, the vector mod
+        masks, rows, copies, group ids, absent and the segment arrays.
 
         Inputs: segments (the kept prefixes, CandidateSegment.prefix),
             kept (each one's planned cards and selections, index for index;
             every card within W_max, every entry below V), pad_id.
         Output: none. Side effects: overwrites every array.
         Exceptions: ValueError if segments and kept differ, the cards pass
-            B_max or S_max, a card passes W_max, or an entry is not below V.
+            B_max or S_max, the slots pass P_max, a card passes W_max, or
+            an entry is not below V.
 
         Example:
             >>> bay.fill(kept_segments, planned, shapes.pad_id)
         """
         self._require_fits(segments, kept)
         chunk_ids, weights = self.chunk_ids.numpy(), self.weights.numpy()
+        card_offsets = self.card_offsets.numpy()
         selections = self.vector_selections.numpy()
         rows, copies = self.rows.numpy(), self.copies.numpy()
         groups, absent = self.group_ids.numpy(), self.absent.numpy()
 
-        # Padding everywhere first, then each segment's kept cards over it
+        # Padding everywhere first, then each segment's cards and slots
+        # over it: card_bounds and slot_bounds are the running starts
         chunk_ids.fill(pad_id)
         weights.fill(0.0)
         selections.fill(False)
@@ -156,35 +169,47 @@ class StepBuffers:
         copies.fill(1.0)
         groups.fill(-1)
         absent.fill(True)
-        bounds = np.concatenate([[0], np.cumsum([k.cards.card_count for k in kept])])
+        card_bounds = _running_starts([k.cards.card_count for k in kept])
+        slot_bounds = _running_starts([len(k.cards.pointers.ids) for k in kept])
         first_group = 0
-        for segment, planned, start in zip(segments, kept, bounds):
+        for segment, planned, card_start, slot_start in zip(
+            segments, kept, card_bounds, slot_bounds
+        ):
             cards_kept = planned.cards
-            stop = start + cards_kept.card_count
+            card_stop = card_start + cards_kept.card_count
+            slot_stop = slot_start + len(cards_kept.pointers.ids)
 
-            # Its slots: ids, weights, then each vector mod entry's choice
-            card_rows, columns = _slot_positions(cards_kept, int(start))
-            chunk_ids[card_rows, columns] = cards_kept.pointers.ids
-            weights[card_rows, columns] = cards_kept.weights
+            # Its slots: ids, weights, then each vector mod entry's choice,
+            # one slice each
+            chunk_ids[slot_start:slot_stop] = cards_kept.pointers.ids
+            weights[slot_start:slot_stop] = cards_kept.weights
             for entry, chosen in planned.vector_selections:
-                selections[entry, card_rows[chosen], columns[chosen]] = True
+                selections[entry, slot_start:slot_stop] = chosen
+
+            # Its card offsets: its pointers' offsets shifted by slot_start
+            card_offsets[card_start:card_stop] = (
+                slot_start + cards_kept.pointers.offsets[:-1]
+            )
 
             # Its card arrays
-            rows[start:stop] = segment.rows
-            absent[start:stop] = cards_kept.absent
+            rows[card_start:card_stop] = segment.rows
+            absent[card_start:card_stop] = cards_kept.absent
             if segment.copies is not None:
-                copies[start:stop] = segment.copies
+                copies[card_start:card_stop] = segment.copies
             group_count = len(segment.group_sizes)
-            groups[start:stop] = first_group + np.repeat(
+            groups[card_start:card_stop] = first_group + np.repeat(
                 np.arange(group_count), segment.group_sizes
             )
             first_group += group_count
+
+        # Every padding card's range is empty at the last real slot
+        card_offsets[card_bounds[-1] :] = slot_bounds[-1]
 
         # The segment arrays: real segments, then unused ones
         self.segment_count.numpy()[0] = len(kept)
         segment_bounds = self.segment_bounds.numpy()
         segment_bounds.fill(self.limits.max_cards)
-        segment_bounds[: len(kept) + 1] = bounds
+        segment_bounds[: len(kept) + 1] = card_bounds
         games, chains = self.segment_games.numpy(), self.segment_chains.numpy()
         games.fill(-1)
         chains.fill(-1)
@@ -194,9 +219,10 @@ class StepBuffers:
     def _require_fits(
         self, segments: tuple[CandidateSegment, ...], kept: list[PlannedSegment]
     ) -> None:
-        """Refuse kept not matching segments, cards past B_max or S_max, a
-        card past W_max, or a vector mod entry not below V (or a selection
-        not one bool per slot).
+        """Refuse kept not matching segments, cards past B_max or S_max,
+        slots past P_max, a card past W_max, or a vector mod entry not below
+        V (or a selection not one bool per slot). (P_max is implied by W_max
+        while P_max = B_max x W_max; packed_slots.md's budget drops W_max.)
 
         Private helper - single consumer is fill. Inputs: segments, kept.
         Output: none. Side effects: none. Exceptions: ValueError.
@@ -211,6 +237,11 @@ class StepBuffers:
             raise ValueError(
                 f"{cards} cards in {len(kept)} segments pass the buffers' "
                 f"{self.limits.max_cards} cards in {self.max_segments} segments"
+            )
+        slots = sum(len(k.cards.pointers.ids) for k in kept)
+        if slots > self.limits.max_slots:
+            raise ValueError(
+                f"{slots} slots pass the buffers' P_max {self.limits.max_slots}"
             )
         for planned in kept:
             lengths = planned.cards.pointers.lengths
@@ -234,16 +265,14 @@ class StepBuffers:
                     )
 
 
-def _slot_positions(cards: HostCardChunks, start: int) -> tuple[np.ndarray, np.ndarray]:
-    """Each slot's (row, column) in the step arrays, the cards
-    left-aligned from row start (vectorized, no loop over cards).
+def _running_starts(counts: list[int]) -> np.ndarray:
+    """0 then the running totals of counts: each part's start, the last
+    entry the total.
 
     Private helper - single consumer is StepBuffers.fill.
-    Inputs: cards (every card within the width, checked by _require_fits),
-        start. Output: (rows int64 [slots], columns int64 [slots]).
+    Inputs: counts. Output: int64 [len(counts) + 1].
     Side effects: none. Exceptions: none.
     """
-    pointers = cards.pointers
-    owners = pointers.owners()
-    columns = np.arange(len(owners)) - pointers.offsets[:-1][owners]
-    return start + owners, columns
+    result = np.zeros(len(counts) + 1, dtype=np.int64)
+    np.cumsum(counts, out=result[1:])
+    return result

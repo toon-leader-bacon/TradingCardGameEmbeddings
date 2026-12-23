@@ -5,10 +5,12 @@ gather from the run table (X[chunk_ids], key ids
 chunk_key_ids[chunk_ids]), then the run's vector mod table applied in
 table order, each edit over the whole batch under its entry's mask.
 
-Every bay row is a card of the batch, padding rows included (absent,
-every weight 0), so the shape is the bay's [B_max, W_max] whatever the
-step kept; each padding row is its own group. No vector edit raises a
-weight from 0 (VectorEdit), so absent cards stay absent with no guard.
+Every bay card is a card of the batch, padding cards included (absent,
+owning no slot), and every bay slot a slot of it, padding slots
+included (weight 0, owned by no card), so the shapes are the bay's
+[B_max] cards over [P_max] packed slots whatever the step kept; each
+padding card is its own group. No vector edit raises a weight from 0
+(VectorEdit), so absent cards stay absent with no guard.
 
 Assembly makes no copy from the host and reads no device value, so it
 queues behind whatever copied the set (the step copy stream's event).
@@ -30,8 +32,8 @@ from src.utils.chunk_mods.device_step import DeviceStep
 
 @dataclass(frozen=True, eq=False)
 class PlannedBatch:
-    """One planned step on the device: batch (ChunkBatch [B_max, W_max,
-    d]) and groups (CardGroups [B_max]). batch.weights and groups.copies
+    """One planned step on the device: batch (ChunkBatch of B_max cards
+    over P_max slots) and groups (CardGroups [B_max]). batch.weights and groups.copies
     are views of the DeviceStep it was assembled from: valid only for
     that step (until its StepCopies.finished); keep a copy, never the
     view."""
@@ -87,6 +89,7 @@ class PlannedAssembler:
             self._tables.run_table[ids].float(),
             step.weights,
             self._tables.run_chunk_key_ids[ids],
+            step.card_offsets,
         )
 
         # Each vector mod entry in table order, under its mask

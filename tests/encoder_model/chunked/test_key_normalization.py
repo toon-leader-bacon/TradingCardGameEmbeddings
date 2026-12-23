@@ -5,13 +5,13 @@ import dataclasses
 import pytest
 import torch
 
-from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.encoder_model.chunked.key_normalization import KeyNormalization
 from src.encoder_model.chunked.key_registry import KeyRegistry
 from src.encoder_model.chunked.key_statistics import UnseenKeyPolicy
 from src.schema.game_id import GameId
 from tests.encoder_model.chunked.chunk_fakes import chunk_snapshot_stamp, statistics
 from tests.encoder_model.fakes import HIDDEN
+from tests.encoder_model.chunked.chunk_batch_fakes import packed
 
 _COST = (GameId.MTG, "cost")
 _NAME = (GameId.MTG, "name")
@@ -131,19 +131,19 @@ class TestForward:
             torch.stack([_filled(1), _filled(2), _filled(4)]),
         )
         vectors = torch.stack([_filled(3), _filled(6)]).unsqueeze(0)  # 1 card, 2 chunks
-        batch = ChunkBatch(
+        batch = packed(
             vectors, torch.ones(1, 2), torch.tensor([[1, 2]], dtype=torch.int32)
         )
 
         normalized = normalization(batch)
 
-        assert torch.equal(normalized.vectors[0, 0], _filled(1))  # (3 - 1) / 2
-        assert torch.equal(normalized.vectors[0, 1], _filled(1))  # (6 - 2) / 4
+        assert torch.equal(normalized.vectors[0], _filled(1))  # (3 - 1) / 2
+        assert torch.equal(normalized.vectors[1], _filled(1))  # (6 - 2) / 4
         assert normalized.weights is batch.weights
 
     def test_another_width_is_refused(self) -> None:
         normalization = KeyNormalization(torch.zeros(2, HIDDEN), torch.ones(2, HIDDEN))
-        batch = ChunkBatch(
+        batch = packed(
             torch.zeros(1, 1, HIDDEN + 1),
             torch.ones(1, 1),
             torch.zeros(1, 1, dtype=torch.int32),

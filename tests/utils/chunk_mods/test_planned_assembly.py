@@ -82,15 +82,15 @@ class TestPlannedAssembler:
             run.tables, run.chunk_snapshots[GameId.MTG], rows, FIELD_DEPTH
         )
 
-        width = batch.weights.shape[1]
-        assert planned.batch.vectors.shape == (8, 8, batch.vectors.shape[2])
-        assert torch.equal(planned.batch.weights[:cards, :width], batch.weights)
-        assert torch.equal(planned.batch.vectors[:cards, :width], batch.vectors)
-        real = batch.weights > 0
-        assert torch.equal(
-            planned.batch.key_ids[:cards, :width][real], batch.key_ids[real]
-        )
-        assert not planned.batch.weights[cards:].any()
+        slots = batch.slot_count
+        assert planned.batch.vectors.shape == (64, batch.width)
+        assert planned.batch.card_count == 8
+        assert torch.equal(planned.batch.card_offsets[: cards + 1], batch.card_offsets)
+        assert torch.equal(planned.batch.weights[:slots], batch.weights)
+        assert torch.equal(planned.batch.vectors[:slots], batch.vectors)
+        assert torch.equal(planned.batch.key_ids[:slots], batch.key_ids)
+        assert not planned.batch.weights[slots:].any()
+        assert (planned.batch.slot_cards[slots:] == 8).all()
 
     def test_padding_rows_are_their_own_groups(self, run: TreeRun) -> None:
         bay, table, cards = _planned_bay(run, EMPTY_CHAIN)

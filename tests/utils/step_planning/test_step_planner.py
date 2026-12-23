@@ -59,6 +59,11 @@ def _segment(
     )
 
 
+def _slots(bay: StepBuffers, first: int, stop: int) -> slice:
+    """The packed slots of cards [first, stop)."""
+    return slice(int(bay.card_offsets[first]), int(bay.card_offsets[stop]))
+
+
 class TestAcceptance:
     """The planned pointers, gathered from the run table, are the
     canonical cards gathered straight from X, slot for slot."""
@@ -85,13 +90,15 @@ class TestAcceptance:
             snapshot = files[game].chunk_snapshot
             batch = canonical_batch(tables, snapshot, torch.from_numpy(rows), depth)
 
-            n, width = batch.weights.shape
-            ids = bay.chunk_ids[:n].long()
+            n, slots = batch.card_count, batch.slot_count
+            ids = bay.chunk_ids[:slots].long()
             assert fill.examples_kept == n
-            assert torch.equal(tables.run_table[ids][:, :width].float(), batch.vectors)
-            assert torch.equal(bay.weights[:n, :width], batch.weights)
-            assert torch.equal(tables.run_chunk_key_ids[ids][:, :width], batch.key_ids)
-            assert not bay.weights[:n, width:].any()
+            assert torch.equal(bay.card_offsets[: n + 1], batch.card_offsets)
+            assert torch.equal(tables.run_table[ids].float(), batch.vectors)
+            assert torch.equal(bay.weights[:slots], batch.weights)
+            assert torch.equal(tables.run_chunk_key_ids[ids], batch.key_ids)
+            assert not bay.weights[slots:].any()
+            assert (bay.card_offsets[n:] == slots).all()
 
 
 class TestCut:
@@ -171,9 +178,11 @@ class TestLayout:
 
         real = bay.weights > 0
         mask = bay.vector_selections[0]
-        assert torch.equal(mask[:2], real[:2])
-        assert torch.equal(mask[2:4], real[2:4] & gundam_selected)
-        assert not mask[4:].any()
+        mtg_slots, gundam_slots = _slots(bay, 0, 2), _slots(bay, 2, 4)
+        rest = slice(gundam_slots.stop, None)
+        assert torch.equal(mask[mtg_slots], real[mtg_slots])
+        assert torch.equal(mask[gundam_slots], real[gundam_slots] & gundam_selected)
+        assert not mask[rest].any()
 
     def test_two_segments_back_to_back(self, tmp_path: Path) -> None:
         tables, shapes, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
@@ -202,11 +211,13 @@ class TestLayout:
         assert bay.group_ids[:6].tolist() == [0, 0, 1, 2, 3, 3]
         assert bay.copies[:6].tolist() == [1, 1, 1, 1, 2, 3]
         assert bay.absent[:6].tolist() == [False] * 4 + [True, False]
-        assert not bay.weights[4].any()
-        assert (bay.chunk_ids[4] == shapes.pad_id).all()
+        assert bay.card_offsets[4] == bay.card_offsets[5]  # absent: no slot
         gundam_start = tables.chunk_starts[GameId.GUNDAM]
-        real = bay.chunk_ids[3][bay.weights[3] > 0]
+        third = _slots(bay, 3, 4)
+        real = bay.chunk_ids[third][bay.weights[third] > 0]
         assert (real >= gundam_start).all()
+        assert (bay.chunk_ids[_slots(bay, 0, 3)] < gundam_start).all()
+        assert (bay.chunk_ids[_slots(bay, 6, 6).stop :] == shapes.pad_id).all()
 
     def test_a_smaller_step_leaves_no_trace_of_a_larger_one(
         self, tmp_path: Path
@@ -222,7 +233,10 @@ class TestLayout:
         )
 
         assert bay.absent[3:].all() and (bay.rows[3:] == -1).all()
-        assert not bay.weights[3:].any() and (bay.chunk_ids[3:] == shapes.pad_id).all()
+        end = _slots(bay, 0, 3).stop
+        assert (bay.card_offsets[3:] == end).all()
+        assert not bay.weights[end:].any()
+        assert (bay.chunk_ids[end:] == shapes.pad_id).all()
         assert bay.segment_bounds[:2].tolist() == [0, 3]
 
     @pytest.mark.parametrize("row", [-1, 13])  # 12 cards and the Unknown row

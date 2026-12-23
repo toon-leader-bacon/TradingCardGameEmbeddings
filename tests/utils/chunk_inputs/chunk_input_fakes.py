@@ -108,33 +108,41 @@ def canonical_batch(
     depth: FrontierDepth,
 ) -> ChunkBatch:
     """rows' cards with no mods, gathered straight from the chunk
-    snapshot and its game's X: their chunk ids at base depth (FIELD_DEPTH:
-    the snapshot's card chunks, padded with the pad row; ROOT_DEPTH: each
-    card's root, one slot, the pad row without one), weight 1 per real
-    chunk and 0 per pad, float32 vectors and registry key ids. What the
+    snapshot and its game's X, packed with no padding: their chunk ids at
+    base depth (FIELD_DEPTH: the snapshot's card chunks; ROOT_DEPTH: each
+    card's root, one slot, no slot without one), weight 1 each, float32
+    vectors and registry key ids. What the
     planned path must give for the canonical cards, read apart from the
     planner's ForestShapes.
 
     Inputs: tables, snapshot (one game's, the one its X was built from),
         rows (int64 [B]), depth (ROOT_DEPTH or FIELD_DEPTH).
-    Output: ChunkBatch [B, C, d].
+    Output: ChunkBatch of B cards.
     """
     chunks = tables.chunks_of(snapshot.source_game)
     pad = chunks.pad_row
     if depth == FIELD_DEPTH:
         offsets = snapshot.card_offsets
-        lists = [snapshot.card_chunk_ids[offsets[r] : offsets[r + 1]] for r in rows]
-        width = max(1, max(len(ids) for ids in lists))
-        padded = [list(ids) + [pad] * (width - len(ids)) for ids in lists]
+        lists = [
+            [int(i) for i in snapshot.card_chunk_ids[offsets[r] : offsets[r + 1]]]
+            for r in rows
+        ]
     else:
         assert depth == ROOT_DEPTH, depth
         roots = snapshot.card_root_ids[rows.numpy()]
-        padded = [[pad if root == NO_ROOT_CHUNK_ID else root] for root in roots]
-    ids = torch.tensor(padded, dtype=torch.long, device=chunks.device)
+        lists = [[] if root == NO_ROOT_CHUNK_ID else [int(root)] for root in roots]
+    assert all(pad not in ids for ids in lists)
+    ids = torch.tensor(
+        [i for card_ids in lists for i in card_ids],
+        dtype=torch.long,
+        device=chunks.device,
+    )
+    counts = torch.tensor([0] + [len(card_ids) for card_ids in lists])
     return ChunkBatch(
         vectors=chunks.table[ids].float(),
-        weights=(ids != chunks.pad_row).float(),
+        weights=torch.ones(len(ids), dtype=torch.float32, device=chunks.device),
         key_ids=chunks.chunk_key_ids[ids],
+        card_offsets=torch.cumsum(counts, 0, dtype=torch.int32).to(chunks.device),
     )
 
 

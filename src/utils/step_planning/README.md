@@ -51,8 +51,9 @@ protocols here (`tests/utils/test_layering.py`).
   (refused otherwise); over the 18 binders' tree snapshots it takes about
   0.25 s.
 - `step_limits.py`: `StepLimits(max_cards, max_width, max_slots)`
-  (`B_max`, `W_max`, `P_max`; the padded layout needs `P_max = B_max x
-  W_max`, `StepLimits.padded(cards, width)`; `StepLimits.of_shapes(
+  (`B_max`, `W_max`, `P_max`; the slots are packed, but until the slot
+  budget `P_max = B_max x W_max` is still required, room for every card
+  at full width, `StepLimits.padded(cards, width)`; `StepLimits.of_shapes(
   max_cards, shapes, extra_slots)`, a run's: `W_max` the widest card at
   any of its base depths, `ForestShapes.widest_card(depth)`, plus
   `extra_slots`, so one deep dojo widens every step until packed slots),
@@ -85,15 +86,18 @@ protocols here (`tests/utils/test_layering.py`).
 - `step_buffers.py`: `StepBuffers`, one bay's fixed-shape CPU tensors
   (pinned when asked; `allocate(limits, max_segments, pinned,
   vector_mods=0)`, once per bay, `vector_mods` the run's vector mod
-  table entries `V`): `chunk_ids` and `weights` `[B_max, W_max]`,
-  `vector_selections` bool `[V, B_max, W_max]` (each entry's chosen
-  slots), `rows`, `copies`, `group_ids`, `absent` `[B_max]`,
+  table entries `V`), in the packed slot layout: `chunk_ids` and
+  `weights` `[P_max]`, `card_offsets` int32 `[B_max + 1]` (card i owns
+  slots `[card_offsets[i], card_offsets[i + 1])`), `vector_selections`
+  bool `[V, P_max]` (each entry's chosen slots), `rows`, `copies`, `group_ids`, `absent` `[B_max]`,
   `segment_bounds`, `segment_games` (`game_index_of`), `segment_chains`,
   `segment_count`. `PlannedSegment(cards, vector_selections)` is one
   kept segment after the host stages (its cards, and per vector mod its
   entry and chosen slots). `fill(segments, kept, pad_id)` is the
-  layout's one writer: the kept cards segment by segment, each card's
-  slots left-aligned with their weights and each entry's choices in its
+  layout's one writer: the kept cards segment by segment, their slots
+  packed card after card with no gap (each segment's pointers copied as
+  one slice), padding slots (the pad id, weight 0) after the last real
+  card and every padding card's range empty there, with their weights and each entry's choices in its
   mask (segments own disjoint rows, so masks never collide; a segment
   whose chain holds no mod for an entry is False there), then padding
   rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a

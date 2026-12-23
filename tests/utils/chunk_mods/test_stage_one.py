@@ -36,6 +36,7 @@ from src.utils.step_planning.step_planner import (
     StepPlanner,
 )
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games, two_games_context
+from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
 _LIMITS = StepLimits.padded(32, 16)
@@ -94,15 +95,17 @@ class TestAbsentKeyFill:
         # Each present card: its own ids first, then each fixed key it
         # lacks as the key's masked chunk, in key order, all at weight 1
         for row in range(len(rows)):
-            own = base.chunk_ids[row][base.weights[row] > 0].tolist()
+            own = padded_ids(base)[row][padded_weights(base)[row] > 0].tolist()
             if bay.absent[row]:
-                assert not (bay.weights[row] > 0).any()
+                assert not (padded_weights(bay)[row] > 0).any()
                 continue
             held = set(run.tables.run_chunk_key_ids[own].tolist())
             added = [int(masked[k]) for k in keys if k not in held]
-            real = bay.weights[row] > 0
-            assert bay.chunk_ids[row][real].tolist() == own + added
-            assert torch.equal(bay.weights[row][real], torch.ones(int(real.sum())))
+            real = padded_weights(bay)[row] > 0
+            assert padded_ids(bay)[row][real].tolist() == own + added
+            assert torch.equal(
+                padded_weights(bay)[row][real], torch.ones(int(real.sum()))
+            )
 
     def test_an_earlier_mods_added_key_counts_as_present(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
@@ -128,16 +131,16 @@ class TestAbsentKeyFill:
         plain = run.plan(run.planner(), GameId.MTG, rows)
         filled = run.plan(run.planner(fill), GameId.MTG, rows)
 
-        assert torch.equal(plain.chunk_ids, filled.chunk_ids)
+        assert torch.equal(padded_ids(plain), padded_ids(filled))
 
 
 class TestBorrow:
     def _lent(self, run: _Run, bay: StepBuffers, base: StepBuffers) -> torch.Tensor:
         """The ids each card gained: its row past its base pointers."""
-        counts = (base.weights > 0).sum(dim=1)
-        columns = torch.arange(bay.weights.shape[1])
-        gained = (columns >= counts[:, None]) & (bay.weights > 0)
-        return bay.chunk_ids[gained].long()
+        counts = (padded_weights(base) > 0).sum(dim=1)
+        columns = torch.arange(padded_weights(bay).shape[1])
+        gained = (columns >= counts[:, None]) & (padded_weights(bay) > 0)
+        return padded_ids(bay)[gained].long()
 
     def test_counts_and_lenders_follow_the_spec(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
@@ -148,7 +151,9 @@ class TestBorrow:
         base = run.plan(run.planner(), GameId.GUNDAM, rows)
         bay = run.plan(run.planner(borrow), GameId.GUNDAM, rows)
 
-        gained = (bay.weights > 0).sum(dim=1) - (base.weights > 0).sum(dim=1)
+        gained = (padded_weights(bay) > 0).sum(dim=1) - (padded_weights(base) > 0).sum(
+            dim=1
+        )
         assert ((gained >= 0) & (gained <= 3)).all()
         assert gained[unknown] == 0 and bay.absent[unknown]
         lending = run.context.lending_rows[GameId.MTG]
@@ -168,7 +173,9 @@ class TestBorrow:
 
         # Every lending card has a chunk, so each count in [0, 4] lends fully
         present = ~bay.absent[: len(rows)].numpy()
-        gained = ((bay.weights > 0).sum(dim=1) - (base.weights > 0).sum(dim=1)).numpy()
+        gained = (
+            (padded_weights(bay) > 0).sum(dim=1) - (padded_weights(base) > 0).sum(dim=1)
+        ).numpy()
         shares = np.bincount(gained[: len(rows)][present], minlength=5) / present.sum()
         assert np.allclose(shares, 0.2, atol=0.03)
 
@@ -249,7 +256,9 @@ class TestClampAndRefund:
             bay,
         )
 
-        widths = (bay.weights[:2] > 0).sum(dim=1) - (base.weights[:2] > 0).sum(dim=1)
+        widths = (padded_weights(bay)[:2] > 0).sum(dim=1) - (
+            padded_weights(base)[:2] > 0
+        ).sum(dim=1)
         assert fill.cards_clamped == 1
         assert widths.tolist() == [0, 1]
 

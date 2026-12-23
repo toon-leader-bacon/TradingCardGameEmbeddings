@@ -1,7 +1,9 @@
 """StepLimits: the fixed limits of one planned step.
 
-Under the padded layout (this version) the GPU sees [B_max, W_max]
-buffers, so P_max must be B_max x W_max; packed_slots.md makes it bind.
+The GPU sees packed [P_max] slot buffers (StepBuffers), but until the
+slot budget (packed_slots.md, build step 2) a card is still capped at
+W_max and P_max must be B_max x W_max ("padded" limits: room for every
+card at full width); the budget makes P_max bind and drops W_max.
 """
 
 from dataclasses import dataclass

@@ -15,7 +15,6 @@ import torch
 
 from src.data_refinement.snapshots.chunk_snapshot import ChunkSnapshot
 from src.encoder_model.chunked.card_groups import CardGroups
-from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.evaluation.device_scoring.deck_auc import DeckAucView
 from src.evaluation.device_scoring.deck_sampling import EvaluationDeckSpec
 from src.schema.game_id import GameId
@@ -63,6 +62,7 @@ from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.model_fakes import model_spec
 from tests.training.resident.resident_fakes import chunked_model, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.encoder_model.chunked.chunk_batch_fakes import packed
 
 # Gundam held out at TEST, Gwent at VALIDATION
 HOLDOUT = HoldoutSpec(
@@ -339,7 +339,7 @@ class TestFrozenMean:
             [[[1.0, 0.0], [3.0, 2.0], [9.0, 9.0]], [[5.0, 5.0], [7.0, 7.0], [0.0, 0.0]]]
         )
         weights = torch.tensor([[1.0, 1.0, 0.0], [0.0, 0.0, 0.0]])
-        batch = ChunkBatch(vectors, weights, torch.zeros((2, 3), dtype=torch.int32))
+        batch = packed(vectors, weights, torch.zeros((2, 3), dtype=torch.int32))
 
         embedded = FrozenMeanEmbedder()(batch, CardGroups.singletons(2, CPU))
 

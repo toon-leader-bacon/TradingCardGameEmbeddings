@@ -25,6 +25,7 @@ import torch
 
 from src.encoder_model.chunked.card_groups import CardGroups
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
+from src.encoder_model.chunked.chunk_readers import MeanChunkReader
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.model_spec import FeatureCacheSpec
 from src.training.resident.chunked_checkpoint import (
@@ -56,7 +57,7 @@ class FrozenMeanEmbedder:
     normalization, nothing trained: the text encoder alone."""
 
     def __call__(self, batch: ChunkBatch, groups: CardGroups) -> torch.Tensor:
-        """Inputs: batch (vectors [B, C, d], weights [B, C]); groups
+        """Inputs: batch (packed: vectors [P, d], weights [P]); groups
             (unused: each card is embedded alone).
         Output: float32 [B, d]; a card whose weights are all 0 is a zero
             row. Side effects: device work. Exceptions: none.
@@ -65,10 +66,8 @@ class FrozenMeanEmbedder:
             >>> FrozenMeanEmbedder()(batch, groups).shape
             torch.Size([1024, 768])
         """
-        weights = batch.weights.unsqueeze(2)
-        total = (batch.vectors * weights).sum(dim=1)
-        count = batch.weights.sum(dim=1, keepdim=True)
-        return total / torch.clamp(count, min=torch.finfo(total.dtype).tiny)
+        # The untrained mean reader itself, so the baseline cannot drift
+        return MeanChunkReader(batch.width)(batch)
 
 
 class FinalEncoderKind(ABC):

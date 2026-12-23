@@ -31,6 +31,7 @@ def _held(step: DeviceStep | StepBuffers) -> tuple[torch.Tensor, ...]:
     return (
         step.chunk_ids,
         step.weights,
+        step.card_offsets,
         step.vector_selections,
         step.group_ids,
         step.copies,
@@ -75,14 +76,14 @@ class TestDeviceStep:
         held = sum(array.numel() * array.element_size() for array in _held(step))
 
         assert DeviceStep.byte_count(LIMITS, 2) == held
-        assert DeviceStep.byte_count(StepLimits.padded(1024, 64), 2) == 663552
+        assert DeviceStep.byte_count(StepLimits.padded(1024, 64), 2) == 667652
 
     def test_no_vector_mods_hold_an_empty_mask(self) -> None:
         step = DeviceStep.allocate(LIMITS, 0, CPU)
 
         step.copy_from(_filled_bay(vector_mods=0), non_blocking=False)
 
-        assert step.vector_selections.shape == (0, 4, 3)
+        assert step.vector_selections.shape == (0, 12)
 
     @pytest.mark.parametrize(
         "limits, vector_mods",

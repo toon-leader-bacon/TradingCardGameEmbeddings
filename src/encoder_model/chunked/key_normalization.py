@@ -8,6 +8,8 @@ included (held-out games' keys, keys unknown at embed time, whole-card
 chunks, padding), gets the UnseenKeyPolicy.
 """
 
+from dataclasses import replace
+
 import torch
 import torch.nn as nn
 
@@ -118,7 +120,7 @@ class KeyNormalization(nn.Module):
             )
         key_rows = batch.key_ids.long()
         vectors = (batch.vectors - self.centres[key_rows]) / self.scales[key_rows]
-        return ChunkBatch(vectors, batch.weights, batch.key_ids)
+        return replace(batch, vectors=vectors)
 
 
 def _fallbacks(

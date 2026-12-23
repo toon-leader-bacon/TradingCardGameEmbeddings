@@ -136,8 +136,9 @@ packed list of `P_max` slots and makes `P_max` the one batch-size knob:
 examples up to a reserve, `ExpandFields` expansions into the reserve,
 then a top-up of examples. It removes `W_max` and the width clamp,
 keeps `B_max` as a card capacity, replaces `StepBuffers`' step part
-with packed arrays, and adds a VRAM probe step at assembly. Everything below is the padded
-first version.
+with packed arrays, and adds a VRAM probe step at assembly. The packed
+arrays are built (2026-12-23, `src/utils/step_planning/README.md`); the
+budget is not. Everything below is the padded first version.
 
 `W_max` is a config value, set high enough that the clamp below is
 rare. Starting value from the measured forest

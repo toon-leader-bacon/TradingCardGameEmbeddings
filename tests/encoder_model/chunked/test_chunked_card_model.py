@@ -31,6 +31,7 @@ from src.encoder_model.feature_cache.tiered_feature_store import TieredFeatureSt
 from src.encoder_model.pooling.mean_pooling import MeanPooling
 from tests.encoder_model.fakes import HIDDEN, FakeTextEncoder
 from tests.encoder_model.feature_cache.cache_fakes import fingerprint, vram_slab
+from tests.encoder_model.chunked.chunk_batch_fakes import packed
 
 _REGISTRY = KeyRegistry([(GameId.MTG, "cost"), (GameId.MTG, "name")])
 
@@ -60,7 +61,7 @@ class TestEmbed:
         model = _model()
         bolt = card({"name": "Bolt", "cost": 1})
         vectors = frozen_encoder().encode(['"name":"Bolt"', '"cost":1'], CPU).float()
-        batch = ChunkBatch(
+        batch = packed(
             vectors.unsqueeze(0),
             torch.ones(1, 2),
             torch.tensor([[2, 1]], dtype=torch.int32),
@@ -161,7 +162,7 @@ class TestResidentAndLiveAgree:
             weights[row, : len(texts)] = 1.0
             for column, chunk in enumerate(card_chunks):
                 key_ids[row, column] = model.registry.id_of(c.source_game, chunk.key)
-        return ChunkBatch(vectors, weights, key_ids)
+        return packed(vectors, weights, key_ids)
 
     @pytest.mark.parametrize("kind", list(ChunkerKind))
     def test_live_equals_resident(self, kind: ChunkerKind) -> None:
@@ -289,7 +290,7 @@ class TestRefuses:
             )
 
     def test_groups_for_another_card_count(self) -> None:
-        batch = ChunkBatch(
+        batch = packed(
             torch.zeros(2, 1, HIDDEN),
             torch.ones(2, 1),
             torch.zeros(2, 1, dtype=torch.int32),
@@ -302,7 +303,7 @@ class TestRefuses:
 class TestGroups:
     def test_no_context_ignores_the_grouping(self) -> None:
         model = _model()
-        batch = ChunkBatch(
+        batch = packed(
             torch.randn(3, 2, HIDDEN, generator=torch.Generator().manual_seed(0)),
             torch.ones(3, 2),
             torch.zeros(3, 2, dtype=torch.int32),
@@ -336,8 +337,8 @@ class TestGroups:
         )
 
         with torch.no_grad():
-            before = model(ChunkBatch(features, weights, keys), groups)
-            after = model(ChunkBatch(changed, weights, keys), groups)
+            before = model(packed(features, weights, keys), groups)
+            after = model(packed(changed, weights, keys), groups)
 
         assert torch.equal(before[:2], after[:2])
         assert not torch.allclose(before[2], after[2])

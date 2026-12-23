@@ -187,9 +187,9 @@ class ChunkedCardModel(nn.Module):
         device = parameter_device(self)
         vectors = self._encoder.encode(texts, device, cacheable=cacheable)
 
-        # Lay the vectors out as a padded batch, then the resident path
+        # Lay the vectors out as a packed batch, then the resident path
         # with every card a group of its own
-        batch = _padded_batch(cards, chunks, vectors, self._registry)
+        batch = _packed_batch(cards, chunks, vectors, self._registry)
         return self.forward(batch, CardGroups.singletons(len(cards), device))
 
 
@@ -256,15 +256,16 @@ def _require_groups_fit(batch: ChunkBatch, groups: CardGroups) -> None:
         )
 
 
-def _padded_batch(
+def _packed_batch(
     cards: list[GenericCard],
     chunks: list[tuple[CardChunk, ...]],
     vectors: torch.Tensor,
     registry: KeyRegistry,
 ) -> ChunkBatch:
-    """The cards' chunks as a ChunkBatch padded to the largest card (at
-    least one slot): vectors in order, weight 1 per real chunk and 0 per
-    pad, key ids from registry (NO_KEY for None or an unknown key).
+    """The cards' chunks as a packed ChunkBatch with no padding: card i
+    owns its chunks' slots, in order, weight 1 each, key ids from
+    registry (NO_KEY for None or an unknown key). The live path is not
+    compiled to a run's shapes, so it sizes its own batch.
 
     Private helper - single consumer is ChunkedCardModel.embed.
     Inputs: cards (for their games), chunks (each card's CardChunks),
@@ -274,32 +275,15 @@ def _padded_batch(
     Side effects: none. Exceptions: none.
     """
     device = vectors.device
-    slots = max(1, max(len(card_chunks) for card_chunks in chunks))
-    card_count = len(cards)
-
-    # Each card's chunks fill its first slots, in order: one flat index
-    # list, written once
-    rows: list[int] = []
-    columns: list[int] = []
-    ids: list[int] = []
-    for row, (card, card_chunks) in enumerate(zip(cards, chunks)):
-        for column, chunk in enumerate(card_chunks):
-            rows.append(row)
-            columns.append(column)
-            ids.append(registry.id_of(card.source_game, chunk.key))
-    row_index = torch.tensor(rows, dtype=torch.int64, device=device)
-    column_index = torch.tensor(columns, dtype=torch.int64, device=device)
-
-    padded = torch.zeros(
-        (card_count, slots, vectors.shape[1]), dtype=torch.float32, device=device
+    ids = [
+        registry.id_of(card.source_game, chunk.key)
+        for card, card_chunks in zip(cards, chunks)
+        for chunk in card_chunks
+    ]
+    counts = torch.tensor([0] + [len(c) for c in chunks], dtype=torch.int32)
+    return ChunkBatch(
+        vectors.to(torch.float32),
+        torch.ones(len(ids), dtype=torch.float32, device=device),
+        torch.tensor(ids, dtype=torch.int32, device=device),
+        torch.cumsum(counts, 0, dtype=torch.int32).to(device),
     )
-    weights = torch.zeros((card_count, slots), dtype=torch.float32, device=device)
-    key_ids = torch.full(
-        (card_count, slots), KeyRegistry.NO_KEY, dtype=torch.int32, device=device
-    )
-    padded[row_index, column_index] = vectors.to(torch.float32)
-    weights[row_index, column_index] = 1.0
-    key_ids[row_index, column_index] = torch.tensor(
-        ids, dtype=torch.int32, device=device
-    )
-    return ChunkBatch(padded, weights, key_ids)

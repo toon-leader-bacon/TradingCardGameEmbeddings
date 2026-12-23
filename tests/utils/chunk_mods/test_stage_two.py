@@ -49,6 +49,7 @@ from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.pointer_mods import HostPointerMod
 from src.utils.step_planning.step_planner import PlannedChain
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun
+from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 # Synthetic cards for the distribution tests: lengths 1..5, every fourth
 # slot already at weight 0
@@ -264,13 +265,13 @@ class TestMask:
 
         # At base depth 1 each key is one chunk: the mask swaps it in place
         targets = {field_run.key_id(GameId.GUNDAM, key) for key in ("ap", "cost")}
-        expected = base.chunk_ids.clone()
-        for row, slot in zip(*torch.nonzero(base.weights > 0, as_tuple=True)):
-            key = int(key_ids[int(base.chunk_ids[row, slot])])
+        expected = padded_ids(base).clone()
+        for row, slot in zip(*torch.nonzero(padded_weights(base) > 0, as_tuple=True)):
+            key = int(key_ids[int(padded_ids(base)[row, slot])])
             if key in targets:
                 expected[row, slot] = int(masked[key])
-        assert torch.equal(bay.chunk_ids, expected)
-        assert torch.equal(bay.weights, base.weights)
+        assert torch.equal(padded_ids(bay), expected)
+        assert torch.equal(padded_weights(bay), padded_weights(base))
 
 
 class TestSubtreeMask:
@@ -286,7 +287,7 @@ class TestSubtreeMask:
             GameId.POKEMON, (PlannedChain(depth, pointer_mods=(mod,)),)
         )
         row = run.row_with(GameId.POKEMON, "attacks")
-        ids = bay.chunk_ids[row][bay.weights[row] > 0].long()
+        ids = padded_ids(bay)[row][padded_weights(bay)[row] > 0].long()
         return run.keys_in(bay, row), ids.tolist()
 
     def _masked_id(self, run: TreeRun, key: str) -> int:

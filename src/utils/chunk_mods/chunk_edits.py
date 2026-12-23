@@ -17,7 +17,7 @@ Every vector edit returns a new ChunkBatch, draws only from the caller's
 generator and reads no device value.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 import torch
@@ -170,7 +170,7 @@ class DimEdit:
             tuple(weights.shape), self.low, self.high, generator, weights.device
         )
         dimmed = torch.where(selected, weights * factors, weights)
-        return ChunkBatch(batch.vectors, dimmed, batch.key_ids)
+        return replace(batch, weights=dimmed)
 
 
 @dataclass(frozen=True)
@@ -253,7 +253,7 @@ class KeyMeanBlend:
         """
         vectors = batch.vectors
         amounts = uniform_between(
-            (batch.card_count, vectors.shape[1], 1),
+            (batch.slot_count, 1),
             self.spec.low,
             self.spec.high,
             generator,
@@ -349,11 +349,11 @@ def _with_vectors(
     """batch with vectors in the chosen slots (weights and keys kept).
 
     Private helper - consumers KeyMeanBlend, KeyScaledNoise.
-    Inputs: batch, chosen (bool [B, C]), vectors (float32 [B, C, d]).
+    Inputs: batch, chosen (bool [P]), vectors (float32 [P, d]).
     Output: ChunkBatch. Side effects: none. Exceptions: none.
     """
-    edited = torch.where(chosen.unsqueeze(2), vectors, batch.vectors)
-    return ChunkBatch(edited, batch.weights, batch.key_ids)
+    edited = torch.where(chosen.unsqueeze(1), vectors, batch.vectors)
+    return replace(batch, vectors=edited)
 
 
 def _aligned_buffers(context: ChunkModContext) -> tuple[torch.Tensor, torch.Tensor]:

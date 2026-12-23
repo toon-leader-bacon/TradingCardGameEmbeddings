@@ -36,6 +36,7 @@ from tests.utils.chunk_inputs.chunk_input_fakes import (
     game_files,
     two_games,
 )
+from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 # Pika: name, attacks (Zap: name, cost; Tail: name), hp. Plain: name,
 # faces (front, back: art). The empty card is the Unknown row's twin.
@@ -132,7 +133,7 @@ class TreeRun:
 
     def keys_in(self, bay: StepBuffers, row: int) -> list[int]:
         """Card row's real slots' key ids, in slot order."""
-        ids = bay.chunk_ids[row][bay.weights[row] > 0].long()
+        ids = padded_ids(bay)[row][padded_weights(bay)[row] > 0].long()
         return self.tables.run_chunk_key_ids[ids].tolist()
 
 

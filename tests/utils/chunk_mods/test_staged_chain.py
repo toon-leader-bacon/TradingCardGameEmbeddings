@@ -53,6 +53,11 @@ from tests.utils.chunk_inputs.chunk_input_fakes import (
     fake_vector_mod,
 )
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun
+from tests.utils.step_planning.bay_views import (
+    padded_ids,
+    padded_selections,
+    padded_weights,
+)
 
 _RARITY = frozenset({"rarity"})
 
@@ -93,8 +98,8 @@ def run(tmp_path: Path) -> TreeRun:
 
 def _real_slots_of(run: TreeRun, bay: StepBuffers, key: str) -> np.ndarray:
     """Which of the bay's real slots hold an MTG chunk of key."""
-    keys = run.tables.run_chunk_key_ids[bay.chunk_ids.long()].numpy()
-    return (keys == run.key_id(GameId.MTG, key)) & (bay.weights.numpy() > 0)
+    keys = run.tables.run_chunk_key_ids[padded_ids(bay).long()].numpy()
+    return (keys == run.key_id(GameId.MTG, key)) & (padded_weights(bay).numpy() > 0)
 
 
 def _masked_id(run: TreeRun, key: str) -> int:
@@ -245,7 +250,7 @@ class TestBuiltinGameSuites:
         assert chain.size_mods == chain.vector_mods == ()
         is_rarity = _real_slots_of(run, bay, "rarity")
         assert is_rarity.any()
-        assert (bay.chunk_ids.numpy()[is_rarity] == _masked_id(run, "rarity")).all()
+        assert (padded_ids(bay).numpy()[is_rarity] == _masked_id(run, "rarity")).all()
 
     def test_a_suite_checks_its_own_game_alone(
         self, run: TreeRun, monkeypatch: pytest.MonkeyPatch
@@ -306,7 +311,7 @@ class TestCompositionReorders:
         cards = ~bay.absent.numpy()
         is_rarity = _real_slots_of(run, bay, "rarity")
         assert (is_rarity.sum(axis=1)[cards] == 1).all()
-        assert (bay.chunk_ids.numpy()[is_rarity] == _masked_id(run, "rarity")).all()
+        assert (padded_ids(bay).numpy()[is_rarity] == _masked_id(run, "rarity")).all()
 
     def test_a_count_selected_edit_sees_the_borrowed_chunks(self, run: TreeRun) -> None:
         dim_every_chunk = built_staged_chain(
@@ -321,7 +326,7 @@ class TestCompositionReorders:
         bay = run.planned_staged(GameId.MTG, dim_every_chunk.then(borrowing))
 
         # Borrowing ran first, so the dim's selection holds the borrowed slots
-        real = bay.weights.numpy() > 0
-        selected = bay.vector_selections[0].numpy()
+        real = padded_weights(bay).numpy() > 0
+        selected = padded_selections(bay)[0].numpy()
         assert (real.sum(axis=1) > 3).any()
         assert np.array_equal(selected, real)

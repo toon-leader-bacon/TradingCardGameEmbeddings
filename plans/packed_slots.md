@@ -1,4 +1,4 @@
-# Packed slots and the chunk budget (draft, 2026-12-18)
+# Packed slots and the chunk budget (draft, 2026-12-18; step 1 built 2026-12-23)
 
 Depends on the chunk forest and the three mod stages (built; host forms in `step_planner.md`) and
 `step_planner.md` (the host planner; built after its build steps
@@ -54,91 +54,25 @@ step.
   phase index, step))`, one child for stage 1 and one for stage 2 with
   the stage-3 selections.
 
-## Part 1: the packed batch
+## Built: the packed batch and step buffers (2026-12-23)
 
-### Contract
-
-```python
-@dataclass(frozen=True)
-class ChunkBatch:
-    """B cards over P packed slots, card-major: card i owns slots
-    [card_offsets[i], card_offsets[i + 1]). Slots past card_offsets[B]
-    are padding and belong to no card. Built only by of(...)."""
-    vectors: torch.Tensor       # float32 [P, d]
-    weights: torch.Tensor       # float32 [P] in [0, 1]; 0 for padding and dropped slots
-    key_ids: torch.Tensor       # int32 [P]
-    card_offsets: torch.Tensor  # int32 [B + 1]; non-decreasing, [0] == 0, [B] <= P
-    slot_cards: torch.Tensor    # int32 [P]; derived from card_offsets, B for padding slots
-
-    @classmethod
-    def of(cls, vectors, weights, key_ids, card_offsets) -> "ChunkBatch":
-        """Derive slot_cards on the device (fixed shape, no device read)
-        and check shapes, dtypes and devices from metadata."""
-
-    @property
-    def card_count(self) -> int: ...   # B, from card_offsets' shape
-```
-
-`card_offsets` is the one source; `slot_cards` is derived once, in `of`.
-The offsets' values are checked on the host, where they are written
-(the planner, the packers below), never on the device.
-
-Every step's batch has the run's fixed shapes, `P = P_max` and `B =
-B_max` (cards past a step's last real card have empty slot ranges), so
-one compiled graph still serves the run. `W_max` is removed: no
-tensor has a per-card width, and the step-wide budget already stops one
-card from taking the step. (A reader whose cost grows with a card's
-width squared, such as the chunk self-attention reader, may bring a
-per-card cap back as its own rule; see "Open".)
-
-### Readers and the rest of the model
-
-The `ChunkReader` signature is unchanged (`ChunkBatch -> [B, D]`) and so
-are its rules (order ignored, weight-0 slots excluded, zeros for a card
-with no weight). `MeanChunkReader` and `QueryChunkReader` reduce per
-card at fixed shapes, with no device read; padding slots reach no card.
-`KeyNormalization` works per slot, unchanged. `CardGroups`, the
-`ContextStage` and everything after the reader are unchanged (`[B]`,
-`[B, D]`).
-
-### Producers
-
-Every batch the model sees is packed.
-
-- **Every planned step** (every dojo, dojo scoring, round scoring and
-  the final check; `step_planner.md`, "One path"): the planner writes
-  packed host buffers (Part 2).
-- **`embed(cards)`** packs on the host from each card's chunks (no
-  padding inside a card) and pads to its own batch's size (the live path
-  is not compiled to the run's shapes).
-
-## Part 2: the packed step buffers
-
-Stages 1 and 2 and the stage-3 selections already run on the host
-(`step_planner.md`, "Stages 2 and 3 on the host"); this part only
-changes the layout they write. `VectorEdit.edited` takes the packed
-batch, with `selected: bool [P]`.
-
-### Step buffers (replacing `step_planner.md`'s step part)
-
-```python
-class StepBuffers:
-    """One bay's step part: fixed-shape arrays in one pinned block."""
-    chunk_ids: np.ndarray          # int32 [P_max]; run-wide ids, shared pad where empty
-    weights: np.ndarray            # float32 [P_max]; after stage 2
-    card_offsets: np.ndarray       # int32 [B_max + 1]
-    vector_selections: np.ndarray  # bool [V, P_max]; stage-3 selections, run vector mod table order
-    rows: np.ndarray               # int64 [B_max]
-    copies: np.ndarray             # float32 [B_max]
-    group_ids: np.ndarray          # int32 [B_max]
-    absent: np.ndarray             # bool [B_max]
-    segment_bounds: np.ndarray     # int64 [S_max + 1]; segment s is cards [b[s], b[s+1])
-    segment_games: np.ndarray      # int16 [S_max]
-    segment_chains: np.ndarray     # int32 [S_max]
-    segment_count: np.ndarray      # int32 [1]
-```
-
-Key ids stay derived on the device (`chunk_key_ids[chunk_ids]`).
+Build step 1 is built (READMEs of `src/encoder_model/chunked/`,
+`src/utils/step_planning/`, `src/utils/chunk_mods/`):
+`ChunkBatch(vectors [P, d], weights [P], key_ids [P], card_offsets
+[B + 1])` with `slot_cards` and `segment_offsets` derived by the
+constructor (no separate `of`); per-card reductions by
+`torch.segment_reduce` over `segment_offsets` (`summed_by_card`,
+`reduced_by_segment`). Not `index_add` / `scatter_add`: their atomic
+adds differ run to run on the GPU, which broke the threaded-vs-inline
+bit-identity test; on the RX 6800 at P = 65,536, d = 768,
+`segment_reduce` repeated 20/20 bit for bit, gradients too, at 0.46 ms
+against `index_add`'s 1.14 ms. A packed reader (the chunk self-attention
+one included) should reduce the same way;
+packed readers, `VectorEdit`s on `selected: bool [P]`, `embed` packing
+with no padding; `StepBuffers` and `DeviceStep` with `chunk_ids`,
+`weights` `[P_max]`, `card_offsets [B_max + 1]`, `vector_selections [V,
+P_max]`. Every step still has `P = P_max` and `B = B_max`. `W_max`, the
+width clamp and `P_max = B_max x W_max` remain until the budget below.
 
 ## Part 3: the budget
 
@@ -262,11 +196,7 @@ utilization numbers.
 
 ## Build order
 
-1. **Packed `ChunkBatch`** and its producers: the planner's packed
-   buffers, `embed`; the packed readers and `VectorEdit`s.
-   Acceptance: on the same cards, packed readers and model outputs match
-   the padded ones (float tolerance); round-scoring scores unchanged.
-2. **Budget.** `P_max` binds, `W_max` removed, `SlotDemand`,
+1. **Budget.** `P_max` binds, `W_max` removed, `SlotDemand`,
    `ReservedExpansion`, the peek cap, the `StepFill` counters, the probe
    step.
 

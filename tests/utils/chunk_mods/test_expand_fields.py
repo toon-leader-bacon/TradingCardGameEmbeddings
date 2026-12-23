@@ -42,6 +42,7 @@ from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain
 from tests.utils.chunk_inputs.chunk_input_fakes import FakeSizeMod
 from tests.utils.chunk_mods.tree_run_fakes import TreeRun, base_cards
+from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 
 def _size_form(spec: AbsentKeysSpec | BorrowSpec, context: ChunkModContext) -> SizeMod:
@@ -71,8 +72,8 @@ class TestAcceptance:
             deeper, _ = run.planned(game, chains, chain_index=1)
 
             assert clamped == 0
-            assert torch.equal(expanded.chunk_ids, deeper.chunk_ids)
-            assert torch.equal(expanded.weights, deeper.weights)
+            assert torch.equal(padded_ids(expanded), padded_ids(deeper))
+            assert torch.equal(padded_weights(expanded), padded_weights(deeper))
 
     def test_a_field_run_has_nothing_to_open(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path, ChunkerKind.FIELD)
@@ -81,7 +82,7 @@ class TestAcceptance:
         expanded, _ = run.planned(GameId.MTG, chains, chain_index=0)
         plain, _ = run.planned(GameId.MTG, chains, chain_index=1)
 
-        assert torch.equal(expanded.chunk_ids, plain.chunk_ids)
+        assert torch.equal(padded_ids(expanded), padded_ids(plain))
 
 
 class TestSkipping:
@@ -157,8 +158,8 @@ class TestDecisions:
         pika = run.row_with(GameId.POKEMON, "attacks")
         faces = run.row_with(GameId.POKEMON, "faces")
         assert clamped == 1
-        assert torch.equal(expanded.chunk_ids[pika], plain.chunk_ids[pika])
-        assert not torch.equal(expanded.chunk_ids[faces], plain.chunk_ids[faces])
+        assert torch.equal(padded_ids(expanded)[pika], padded_ids(plain)[pika])
+        assert not torch.equal(padded_ids(expanded)[faces], padded_ids(plain)[faces])
 
 
 class TestWithAnAddingMod:
@@ -180,18 +181,18 @@ class TestWithAnAddingMod:
 
         # Plain lacks hp: its leaves, then hp's masked chunk, unopened
         plain = run.row_with(GameId.POKEMON, "faces")
-        own = int((leaves.weights[plain] > 0).sum())
+        own = int((padded_weights(leaves)[plain] > 0).sum())
         masked = int(fill.keys[GameId.POKEMON].masked_ids[0])  # type: ignore[attr-defined]
         assert clamped == 0
         assert torch.equal(
-            composed.chunk_ids[plain, :own], leaves.chunk_ids[plain, :own]
+            padded_ids(composed)[plain, :own], padded_ids(leaves)[plain, :own]
         )
-        assert int(composed.chunk_ids[plain, own]) == masked
-        assert int((composed.weights[plain] > 0).sum()) == own + 1
+        assert int(padded_ids(composed)[plain, own]) == masked
+        assert int((padded_weights(composed)[plain] > 0).sum()) == own + 1
 
         # Pika has hp: its leaves alone
         pika = run.row_with(GameId.POKEMON, "attacks")
-        assert torch.equal(composed.chunk_ids[pika], leaves.chunk_ids[pika])
+        assert torch.equal(padded_ids(composed)[pika], padded_ids(leaves)[pika])
 
     def test_a_borrowed_chunk_is_never_opened(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
@@ -209,11 +210,11 @@ class TestWithAnAddingMod:
             run.row_with(GameId.POKEMON, "attacks"),
             run.row_with(GameId.POKEMON, "faces"),
         ):
-            own = int((leaves.weights[row] > 0).sum())
+            own = int((padded_weights(leaves)[row] > 0).sum())
             assert torch.equal(
-                composed.chunk_ids[row, :own], leaves.chunk_ids[row, :own]
+                padded_ids(composed)[row, :own], padded_ids(leaves)[row, :own]
             )
-            assert int((composed.weights[row] > 0).sum()) == own + 1
+            assert int((padded_weights(composed)[row] > 0).sum()) == own + 1
             lent_key = run.keys_in(composed, row)[own]
             assert run.tables.key_tree.parents[lent_key] == 0  # depth 1: unopened
 

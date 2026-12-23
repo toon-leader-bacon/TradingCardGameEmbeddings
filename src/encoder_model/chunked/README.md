@@ -10,11 +10,22 @@ X, or which `embed(cards)` builds from any card JSON.
 
 ## Files
 
-- `chunk_batch.py`: `ChunkBatch(vectors, weights, key_ids)`: B cards x C
-  chunk slots, float32 vectors `[B, C, d]`, float32 weights `[B, C]` in
-  [0, 1] (0 absent or dropped, 1 full, between dimmed) and int32 key ids
-  `[B, C]`. It checks shapes, dtypes and devices once, from metadata
-  (no device read). The chunk axis is a set.
+- `chunk_batch.py`: `ChunkBatch(vectors, weights, key_ids,
+  card_offsets)`: B cards over P packed slots, card-major. Float32
+  vectors `[P, d]`, float32 weights `[P]` in [0, 1] (0 absent, dropped or
+  padding, 1 full, between dimmed), int32 key ids `[P]` and int32
+  `card_offsets` `[B + 1]`: card i owns slots `[card_offsets[i],
+  card_offsets[i + 1])`, a card may own none, and slots past
+  `card_offsets[B]` are padding that belongs to no card. The constructor
+  checks shapes, dtypes and devices from metadata (no device read; the
+  offsets' values are checked where they are written) and derives
+  `slot_cards` `[P]` (each slot's card, B for padding) and
+  `segment_offsets` `[B + 2]`, so no batch contradicts its offsets; an
+  edit copies it with `dataclasses.replace`. `summed_by_card(values)`
+  (`[P, ...] -> [B, ...]`) and `reduced_by_segment(values, "sum" |
+  "max")` (`[B + 1, ...]`, the padding last) reduce per card at fixed
+  shape with `torch.segment_reduce`, which repeats bit for bit on the GPU
+  (`index_add`'s atomic adds do not). A card's slots are a set.
 - `card_groups.py`: `CardGroups(group_ids, copies)`: int32 group ids
   `[B]` (rows with equal ids attend to each other, no other rows do) and
   float32 copy counts `[B]` (one row with copies n stands for n
@@ -50,10 +61,13 @@ X, or which `embed(cards)` builds from any card JSON.
   `from_statistics(statistics, registry, policy)`. Buffers, not
   parameters: never trained, saved with the model's state.
 - `chunk_readers.py`: the `ChunkReader` Strategy, a `ChunkBatch` -> one
-  vector per card: `MeanChunkReader` (the weight-normalized mean) and
-  `QueryChunkReader(input_dim, num_queries)` (PMA-K: K learned queries
-  over the chunks with `log(weight)` added to the scores, outputs
-  concatenated; `../pooling/query_pooling.py`).
+  vector per card (`[B, output_dim]`), reduced per card over the packed
+  slots at fixed shape with no device read: `MeanChunkReader` (the
+  weight-normalized mean) and `QueryChunkReader(input_dim, num_queries)`
+  (PMA-K: K learned queries over each card's slots with `log(weight)`
+  added to the scores, a softmax per card, outputs concatenated; the
+  scoring is `../pooling/query_pooling.py`'s `query_scores`). A card
+  with no weight, or no slot, reads as zeros with finite gradients.
 - `context_stages.py`: the `ContextStage` Strategy, the step after the
   head that lets a card depend on its group: `forward(embeddings,
   groups)`, `[B, D] -> [B, D]` (input and output width equal), where a
@@ -88,9 +102,9 @@ Two ways in, one way out:
 ```mermaid
 flowchart LR
     Cards[cards] --> Chunker[chunker.frontier_chunks_of at the canonical depth] --> Encoder[FrozenChunkEncoder.encode]
-    Encoder --> Padded[padded ChunkBatch, key ids from KeyRegistry]
+    Encoder --> Live[packed ChunkBatch, key ids from KeyRegistry]
     Assembler[training's card assembler: X + mods] --> Batch[ChunkBatch + CardGroups]
-    Padded --> Forward
+    Live --> Forward
     Batch --> Forward[forward]
     Forward --> Norm[KeyNormalization, optional] --> Reader[ChunkReader] --> Head[EmbeddingHead] --> Context[ContextStage]
 ```

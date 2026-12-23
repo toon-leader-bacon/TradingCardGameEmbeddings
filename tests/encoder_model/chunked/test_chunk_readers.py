@@ -1,15 +1,135 @@
 """Tests for the chunk readers and the shared query pooling."""
 
+from dataclasses import replace
+
 import pytest
 import torch
 
 from src.encoder_model.chunked.chunk_batch import ChunkBatch
-from src.encoder_model.chunked.chunk_readers import MeanChunkReader, QueryChunkReader
+from src.encoder_model.chunked.chunk_readers import (
+    ChunkReader,
+    MeanChunkReader,
+    QueryChunkReader,
+)
 from src.encoder_model.pooling.query_pooling import pool_by_queries
+from tests.encoder_model.chunked.chunk_batch_fakes import packed, ragged
 
 
 def _batch(vectors: torch.Tensor, weights: torch.Tensor) -> ChunkBatch:
-    return ChunkBatch(vectors, weights, torch.zeros(weights.shape, dtype=torch.int32))
+    return packed(vectors, weights)
+
+
+def _padded_mean(vectors: torch.Tensor, weights: torch.Tensor) -> torch.Tensor:
+    """The padded layout's mean reader, the packed one's reference."""
+    total = weights.sum(dim=1, keepdim=True).clamp_min(1e-12)
+    return (vectors * weights.unsqueeze(-1)).sum(dim=1) / total
+
+
+def _padded_query(
+    reader: QueryChunkReader, vectors: torch.Tensor, weights: torch.Tensor
+) -> torch.Tensor:
+    """The padded layout's query reader, the packed one's reference."""
+    has_weight = (weights > 0).any(dim=1, keepdim=True)
+    log_weights = torch.where(has_weight, torch.log(weights), torch.zeros_like(weights))
+    pooled = pool_by_queries(vectors, log_weights, reader.queries)
+    return pooled * has_weight.to(pooled.dtype)
+
+
+def _ragged_cards() -> list[torch.Tensor]:
+    torch.manual_seed(3)
+    return [torch.randn(3, 4), torch.empty(0, 4), torch.randn(1, 4), torch.randn(5, 4)]
+
+
+def _as_padded(cards: list[torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+    width = max(len(c) for c in cards)
+    vectors = torch.zeros(len(cards), width, 4)
+    weights = torch.zeros(len(cards), width)
+    for row, card in enumerate(cards):
+        vectors[row, : len(card)] = card
+        weights[row, : len(card)] = 1.0
+    return vectors, weights
+
+
+class TestPackedMatchesPadded:
+    """Acceptance (packed_slots.md step 1): on the same cards, the packed
+    readers give the padded layout's outputs, padding slots and an empty
+    card included."""
+
+    def test_the_mean_reader(self) -> None:
+        cards = _ragged_cards()
+        vectors, weights = _as_padded(cards)
+
+        result = MeanChunkReader(4)(ragged(cards, padding=3))
+
+        assert torch.allclose(result, _padded_mean(vectors, weights), atol=1e-6)
+
+    def test_the_query_reader(self) -> None:
+        cards = _ragged_cards()
+        vectors, weights = _as_padded(cards)
+        reader = QueryChunkReader(4, num_queries=3)
+
+        result = reader(ragged(cards, padding=3))
+
+        assert torch.allclose(
+            result, _padded_query(reader, vectors, weights), atol=1e-6
+        )
+
+    @pytest.mark.parametrize("reader", [MeanChunkReader(4), QueryChunkReader(4, 3)])
+    def test_dimmed_and_dropped_slots_match_too(self, reader: ChunkReader) -> None:
+        cards = _ragged_cards()
+        vectors, weights = _as_padded(cards)
+        weights[0, :3] = torch.tensor([1.0, 0.4, 0.0])  # dimmed and dropped
+        weights[3, :5] = torch.tensor([0.0, 0.0, 0.7, 1.0, 0.2])
+        batch = ragged(cards, padding=3)
+        real = torch.cat([weights[row, : len(c)] for row, c in enumerate(cards)])
+        batch = replace(batch, weights=torch.cat([real, torch.zeros(3)]))
+
+        if isinstance(reader, QueryChunkReader):
+            expected = _padded_query(reader, vectors, weights)
+        else:
+            expected = _padded_mean(vectors, weights)
+
+        assert torch.allclose(reader(batch), expected, atol=1e-6)
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+    def test_the_query_reader_repeats_bit_for_bit_at_run_size(self) -> None:
+        generator = torch.Generator().manual_seed(0)
+        lengths = torch.randint(0, 64, (1024,), generator=generator)
+        offsets = torch.cat([torch.zeros(1, dtype=torch.int64), lengths.cumsum(0)])
+        slots = 65_536
+        assert int(offsets[-1]) <= slots
+        vectors = torch.randn(slots, 64, generator=generator).cuda().requires_grad_()
+        weights = torch.rand(slots, generator=generator).cuda()
+        batch = ChunkBatch(
+            vectors,
+            weights,
+            torch.zeros(slots, dtype=torch.int32, device="cuda"),
+            offsets.to(torch.int32).cuda(),
+        )
+        torch.manual_seed(1)
+        reader = QueryChunkReader(64, num_queries=4).cuda()
+
+        outputs, gradients = [], []
+        for _ in range(3):
+            result = reader(batch)
+            (grad,) = torch.autograd.grad(result.square().sum(), vectors)
+            outputs.append(result.detach())
+            gradients.append(grad)
+
+        assert all(torch.equal(outputs[0], o) for o in outputs)
+        assert all(torch.equal(gradients[0], g) for g in gradients)
+
+    @pytest.mark.parametrize("reader", [MeanChunkReader(4), QueryChunkReader(4, 2)])
+    def test_padding_and_an_empty_card_keep_gradients_finite(
+        self, reader: ChunkReader
+    ) -> None:
+        cards = [c.requires_grad_() for c in _ragged_cards()]
+
+        result = reader(ragged(cards, padding=2))
+        result.sum().backward()
+
+        assert torch.equal(result[1], torch.zeros(result.shape[1]))
+        assert all(c.grad is None or bool(torch.isfinite(c.grad).all()) for c in cards)
 
 
 class TestMeanChunkReader:

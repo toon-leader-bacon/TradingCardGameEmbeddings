@@ -104,7 +104,8 @@ card chunks -> frozen stages -> [key normalization] -> chunk reader -> embedding
   closed by a LayerNorm without gain or bias. One builder, so one
   model's `state_dict` loads into the other.
 - `chunked/` - the chunked card model: `ChunkBatch` (its whole
-  input: chunk vectors, weights in [0, 1], key ids), `CardGroups` (which
+  input: cards over packed chunk slots, with vectors, weights in [0, 1],
+  key ids and card offsets), `CardGroups` (which
   cards attend to each other), `KeyRegistry`,
   `FrozenChunkEncoder` (chunk texts -> frozen pooled vectors, through the
   feature cache), `KeyStatistics` and `KeyNormalization`, the

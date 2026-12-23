@@ -18,6 +18,7 @@ from src.utils.chunk_mods.pointer_mod_forms import run_wide_masked_ids
 from src.utils.step_planning.size_mods import SizeMod
 from src.utils.step_planning.step_planner import PlannedChain
 from tests.utils.chunk_mods.tree_run_fakes import NESTED_CARDS, TreeRun, base_cards
+from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 # Pika: name, attacks (Zap: name, cost; Tail: name), hp. Plain: name,
 # faces (front, back: art). Calm: name, attacks (Rest: name), no cost.
@@ -54,7 +55,7 @@ def _planned(
     bay, _ = run.planned(GameId.POKEMON, (chain,))
     names = {run.key_id(GameId.POKEMON, key): key for key in _KEYS}
     row = _row_of(run, card)
-    ids = bay.chunk_ids[row][bay.weights[row] > 0].tolist()
+    ids = padded_ids(bay)[row][padded_weights(bay)[row] > 0].tolist()
     return [names[key] for key in run.keys_in(bay, row)], ids
 
 

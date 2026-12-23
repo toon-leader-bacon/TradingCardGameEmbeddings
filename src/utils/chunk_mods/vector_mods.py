@@ -34,8 +34,8 @@ class VectorEdit(Protocol):
     def edited_where(
         self, batch: ChunkBatch, selected: torch.Tensor, generator: torch.Generator
     ) -> ChunkBatch:
-        """Inputs: batch (a planned step's, any games), selected (bool, the
-            batch's slot shape, only real slots), generator (on the
+        """Inputs: batch (a planned step's, any games), selected (bool [P],
+            one per packed slot, only real slots), generator (on the
             batch's device; value draws at fixed shape).
         Output: a new ChunkBatch; unselected slots unchanged.
         Side effects: advances generator. Exceptions: none."""
