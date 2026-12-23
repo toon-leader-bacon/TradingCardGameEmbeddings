@@ -79,3 +79,24 @@ def _seeded_global_rngs():
     np.random.seed(0)
     random.seed(0)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _gpu_work_finished_between_tests():
+    """Wait for every queued GPU kernel and copy after each test that used
+    the GPU. A test that drops its side-stream copier (its own stream and
+    device sets) with a copy still in flight hands that memory back to the
+    caching allocator, which can give it to the next test's sets; the old
+    copy then lands over the new one, and the next test reads another
+    test's bay. A run keeps its sets for life, so only tests free them
+    mid-copy.
+
+    Inputs: none.
+    Output: none (fixture).
+    Side effects: after the test, torch.cuda.synchronize() when CUDA was
+        initialized.
+    Exceptions: none.
+    """
+    yield
+    if torch.cuda.is_available() and torch.cuda.is_initialized():
+        torch.cuda.synchronize()

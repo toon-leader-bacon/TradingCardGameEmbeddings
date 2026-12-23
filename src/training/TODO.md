@@ -196,7 +196,8 @@ Folded from `plans/archive/resident_training.md` and
   name the wait. Then decide: make it refuse such a source on a GPU, pin
   for its callers, or retire it in favour of the staging, depending on
   which callers are left.
-- [ ] **Watch for a stale bay read under GPU contention.** Seen once,
+- [x] **Watch for a stale bay read under GPU contention.** (Fixed in
+  the tests 2026-12-23, see the last paragraph.) Seen once,
   2026-12-22, during a full `check.sh` in the middle of step planner 3c:
   `test_step_copies.py::test_the_compute_stream_reads_the_copied_bay`
   read 4,096 instead of 1,536, as if the compute stream read the device
@@ -233,6 +234,11 @@ Folded from `plans/archive/resident_training.md` and
   path is the tests' alone. Next: synchronize at the end of every GPU
   copy test, then several full-suite runs; if it still shows, it is a
   real ordering bug and blocks long runs.
+  Done 2026-12-23: `tests/conftest.py` synchronizes the GPU after every
+  test that used it. Three full `pytest -n 8` runs after it were clean
+  (7,538 passed each, the timing-based sync-free tests too), where the
+  same day's runs before it had failed in four of five. Reopen if a
+  stale read is ever seen again.
 - [ ] **Plan in a separate process: a `ProcessRunway`.** A second
   implementation of the `Runway` protocol (beside `ThreadedRunway` and
   `InlineRunway`) whose planner runs in its own process and fills bays
