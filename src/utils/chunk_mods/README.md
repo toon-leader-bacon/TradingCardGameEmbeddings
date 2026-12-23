@@ -88,7 +88,11 @@ which must never import it.
   source=SAME_GAME)` -> `BorrowChunks` (stage 1; `lenders_of` is its
   lending rule; refused when no game has TRAIN-tier cards); and
   `AbsentKeysSpec(keys)` -> `AbsentKeyFill` (stage 1), so after
-  masking every card shows the same masked fields.
+  masking every card shows the same masked fields: a nested field counts
+  as present only through its own key or a descendant, never an
+  unexpanded ancestor, so a card holding `attacks` closed is filled with
+  `attacks[*].cost` too, and whatever a later ExpandFields opens, the
+  subtree mask leaves exactly one masked chunk per field.
 - `slot_mod_forms.py`: the size mods' host forms. `BorrowChunks(low,
   high, lenders, lending_rows)`: per card a count uniform in `[low,
   high]`, each slot a lender from `lenders` (`SAME_GAME`: the card's own
@@ -98,7 +102,7 @@ which must never import it.
   `FillKeys(covered, masked_ids)` per game; each fixed key a card lacks
   gets its masked chunk after the card's own ids, in key order, at weight
   1; a key counts as present when it or a descendant key is among the
-  card's ids or the ids earlier mods add.
+  card's ids or the ids earlier mods add (an ancestor does not count).
 - `expand_fields.py`: `ExpandFieldsSpec(selection, depth=AllLeaves())`
   (config `kind: expand`; refuses depth 0) -> `ExpandFields(
   selection, depth, skipped)`, stage 1, `skipped` a registry mask of keys
@@ -181,15 +185,23 @@ which must never import it.
   a mask on one deck key group per card, then a mask on one more random
   chunk with chance `EXTRA_MASK_CHANCE` (0.1); none for any other game.
   Masks only, so a held-out game can run it (nothing to borrow).
-- `fixed_keys.py`: `FixedKeys.of(game -> keys)`, a fixed key set per game
-  (hashable, checked once); `run_games(tables)`, the games it names that
-  the run holds, in game order (the walk every fixed-key form builds
-  over); `key_ids(tables, game)` (an int64 array) is
-  strict: every key must be a run key with a masked chunk in the game's
-  X, else a `ValueError` naming the game and the keys (a renamed key, a
-  whole-card run). `top_level_keys(paths)`: field paths -> the top-level
-  keys whose chunks hold them (the one reduction, also behind
-  `deck_key_groups_for`).
+- `fixed_keys.py`: `FixedKeys`, a fixed field set per game (hashable,
+  checked once), each field a `KeyLineage` (its tree keys, top-level
+  first: `attacks`, `attacks[*]`, `attacks[*].cost`).
+  `FixedKeys.of(game -> keys)` makes one-key lineages (a config's
+  `fixed_keys`, masked exactly); `FixedKeys.of_paths(game -> field
+  paths)` makes each path's lineage (`wildcard_lineage_of`) and drops a
+  field under another field of its game. `lineages_of(game)`;
+  `run_games(tables)`, the games it names that the run holds, in game
+  order (the walk every fixed-key form builds over); `key_ids(tables,
+  game)` (an int64 array, sorted and distinct) is each field's deepest
+  key that is a run key with a masked chunk in the game's X (a tree run:
+  the path's own key; a field run: its top-level key; a renamed nested
+  step: its nearest ancestor, masking more, never less). It is strict
+  against leaks: a field with no such key is a `ValueError` naming the
+  game and the fields (a renamed top-level key, a whole-card run).
+  `top_level_keys(paths)`: field paths -> the top-level keys whose chunks
+  hold them (the deck masks' reduction, behind `deck_key_groups_for`).
 - `chunk_draws.py`: `uniform_between`, the value draw the vector edits
   share (the caller's generator and device; never a device read).
 - `deck_masks.py`: each game's deck-defining mask table (`DECK_MASKS`,

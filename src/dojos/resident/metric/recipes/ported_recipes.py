@@ -179,11 +179,13 @@ MASKED_FIELD_RECIPES: tuple[MetricRecipe, ...] = (
     masked_class_recipe(scryfall_card_mask.RarityMaskMetric),
     masked_class_recipe(spire_codex_card_mask.CardTypeMaskMetric),
     masked_class_recipe(spire_codex_card_mask.ColorMaskMetric),
-    # A nested path masks its whole top-level field (upgrade)
+    # A nested path masks its own key in a tree run, the whole top-level
+    # field (upgrade) in a field run
     masked_class_recipe(spire_codex_card_mask.CostMaskMetric, (("upgrade", "cost"),)),
     masked_class_recipe(spire_codex_card_mask.RarityMaskMetric),
     masked_multi_label_recipe(hsjson_card_mask.RacesMaskMetric),
-    # A nested path masks its whole top-level field (attacks)
+    # A nested path masks its own key in a tree run, the whole top-level
+    # field (attacks) in a field run
     masked_multi_label_recipe(
         pokemon_tcg_card_mask.TypesMaskMetric,
         (

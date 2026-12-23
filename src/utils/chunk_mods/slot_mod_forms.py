@@ -148,7 +148,8 @@ class AbsentKeyFill:
     game that it lacks gets the key's masked chunk, in key order. A key
     counts as present when the key or one of its descendant keys is on
     the card, among its own pointers and the ids earlier mods add (so a
-    field expanded into its children is not filled again).
+    field expanded into its children is not filled again; an unexpanded
+    ancestor does not count, AbsentKeysSpec.staged).
 
     keys: game -> its FillKeys; a game not here is left as it is.
     """

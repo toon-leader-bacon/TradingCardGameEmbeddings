@@ -131,7 +131,12 @@ class AbsentKeysSpec:
     def staged(self, context: ChunkModContext) -> StagedChain:
         """As ChunkModSpec.staged: AbsentKeyFill, per run game among
         keys, each key's subtree in the registry (KeyTree) and its masked
-        chunk as a run-wide id (FixedKeys.key_ids: strict).
+        chunk as a run-wide id (FixedKeys.key_ids: strict). A nested key
+        is present only through itself or a descendant, never through an
+        unexpanded ancestor, so a card holding `attacks` closed gets the
+        `attacks[*].cost` fill too: whatever a later ExpandFields opens,
+        the subtree mask keeps one masked cost chunk per card, and every
+        card shows exactly one.
 
         Exceptions: ValueError as FixedKeys.key_ids.
 

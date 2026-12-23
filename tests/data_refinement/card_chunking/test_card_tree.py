@@ -7,7 +7,11 @@ from uuid import UUID
 import pytest
 
 from src.data_refinement.card_chunking.card_text import serialize_card_to_json
-from src.data_refinement.card_chunking.card_tree import ChunkNode, card_tree_of
+from src.data_refinement.card_chunking.card_tree import (
+    ChunkNode,
+    card_tree_of,
+    wildcard_lineage_of,
+)
 from src.data_refinement.card_chunking.chunkers import FieldChunker
 from src.schema.card import GenericCard, Provenance
 from src.schema.data_source import DataSource
@@ -149,3 +153,40 @@ class TestCardTreeOf:
     def test_a_non_json_value_raises_type_error(self) -> None:
         with pytest.raises(TypeError):
             card_tree_of(_card({"when": datetime(2026, 1, 1)}))
+
+
+class TestWildcardLineageOf:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            ("attacks", 0, "cost"),
+            ("legal", "odd.key"),
+            ("legal", "b[k]\\"),
+            ("legal", "std"),
+            ("name",),
+        ],
+    )
+    def test_each_key_is_one_the_tree_spells(self, path: tuple[str | int, ...]) -> None:
+        keys = {node.key for node in card_tree_of(_card(_FIXTURE))}
+
+        lineage = wildcard_lineage_of(path)
+
+        assert len(lineage) == len(path)
+        assert set(lineage) <= keys
+
+    def test_a_nested_path_names_its_wildcard_key(self) -> None:
+        assert wildcard_lineage_of(("attacks", 0, "cost")) == (
+            "attacks",
+            "attacks[*]",
+            "attacks[*].cost",
+        )
+
+    def test_a_top_level_key_with_path_characters_is_its_own_lineage(self) -> None:
+        assert wildcard_lineage_of(("a.b", "x")) == ("a.b",)
+
+    @pytest.mark.parametrize("path", [(), (0, "cost")])
+    def test_a_path_not_starting_with_a_key_is_refused(
+        self, path: tuple[str | int, ...]
+    ) -> None:
+        with pytest.raises(ValueError, match="key name"):
+            wildcard_lineage_of(path)

@@ -32,6 +32,7 @@ from src.data_refinement.card_chunking.frontier_depth import (
     Levels,
 )
 from src.schema.card import GenericCard
+from src.schema.card_factory import FieldPath
 
 # The characters a path spends on its own structure (the backslash, the
 # escape itself, is escaped too: _path_segment)
@@ -185,6 +186,35 @@ def tree_root_of(tree: tuple[ChunkNode, ...]) -> int | None:
     return None
 
 
+def wildcard_lineage_of(path: FieldPath) -> tuple[str, ...]:
+    """A field path -> the keys of the tree nodes along it, top-level key
+    first, spelt as card_tree_of spells them (list indices as `[*]`, dict
+    keys below depth 1 as `.segment`, escaped). A top-level key holding a
+    path character is a leaf in every tree, so its lineage is itself.
+
+    Inputs: path (at least one step, the first a key name).
+    Output: tuple of keys, one per step (or one, for a leaf top key).
+    Side effects: none.
+    Exceptions: ValueError for an empty path or one starting with an index.
+
+    Example:
+        >>> wildcard_lineage_of(("attacks", 0, "cost"))
+        ('attacks', 'attacks[*]', 'attacks[*].cost')
+    """
+    # Validate: a path starts with a key name
+    if not path or not isinstance(path[0], str):
+        raise ValueError(f"field path {path!r} does not start with a key name")
+    top = path[0]
+    if any(character in top for character in _PATH_CHARACTERS):
+        return (top,)
+
+    # Each deeper step extends the previous key, spelt as _children_of spells it
+    result = [top]
+    for step in path[1:]:
+        result.append(result[-1] + _wildcard_suffix(step))
+    return tuple(result)
+
+
 def _is_expandable(value: Any) -> bool:
     """Whether value has children: a non-empty dict, or a list holding
     any dict or list.
@@ -209,12 +239,15 @@ def _children_of(pending: _PendingNode, index: int) -> list[_PendingNode]:
     Output: list[_PendingNode]. Side effects: none. Exceptions: none.
     """
     if isinstance(pending.value, dict):
-        segments = [
-            ("." + _path_segment(key), child) for key, child in pending.value.items()
+        suffixes = [
+            (_wildcard_suffix(key), _wildcard_suffix(key), child)
+            for key, child in pending.value.items()
         ]
-        suffixes = [(segment, segment, child) for segment, child in segments]
     else:
-        suffixes = [(f"[{i}]", "[*]", child) for i, child in enumerate(pending.value)]
+        suffixes = [
+            (f"[{i}]", _wildcard_suffix(i), child)
+            for i, child in enumerate(pending.value)
+        ]
     return [
         _PendingNode(
             index,
@@ -225,6 +258,18 @@ def _children_of(pending: _PendingNode, index: int) -> list[_PendingNode]:
         )
         for concrete, wildcard, child in suffixes
     ]
+
+
+def _wildcard_suffix(step: str | int) -> str:
+    """One step below depth 1 as its part of a wildcard key: `[*]` for a
+    list index, `.segment` (escaped) for a dict key. The one spelling
+    card_tree_of and wildcard_lineage_of share.
+
+    Inputs: step. Output: str. Side effects: none. Exceptions: none.
+    """
+    if isinstance(step, int):
+        return "[*]"
+    return "." + _path_segment(step)
 
 
 def _path_segment(key: str) -> str:

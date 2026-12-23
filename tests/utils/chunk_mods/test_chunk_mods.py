@@ -56,6 +56,7 @@ from src.utils.chunk_mods.slot_mod_forms import BorrowChunks
 from src.utils.chunk_mods.staged_chain import StagedChain
 from src.utils.chunk_mods.vector_mods import VectorMod
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
+from tests.utils.chunk_mods.tree_run_fakes import TreeRun
 from tests.utils.chunk_inputs.chunk_input_fakes import (
     GameFiles,
     canonical_batch,
@@ -507,6 +508,63 @@ class TestFixedKeys:
             FixedKeys.of({GameId.MTG: ["cost", "colour"]}).key_ids(
                 run.tables, GameId.MTG
             )
+
+    @pytest.mark.parametrize(
+        "kind, masked",
+        [(ChunkerKind.TREE, "attacks[*].cost"), (ChunkerKind.FIELD, "attacks")],
+    )
+    def test_a_nested_path_masks_the_deepest_key_the_run_holds(
+        self, tmp_path: Path, kind: ChunkerKind, masked: str
+    ) -> None:
+        run = TreeRun(tmp_path, kind, nested=True)
+        keys = FixedKeys.of_paths({GameId.POKEMON: [("attacks", 0, "cost"), ("hp",)]})
+
+        ids = keys.key_ids(run.tables, GameId.POKEMON)
+
+        expected = [run.key_id(GameId.POKEMON, key) for key in (masked, "hp")]
+        assert ids.tolist() == sorted(expected)
+
+    def test_two_paths_on_one_key_give_it_once(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path, ChunkerKind.FIELD, nested=True)
+        keys = FixedKeys.of_paths(
+            {GameId.POKEMON: [("attacks", 0, "cost"), ("attacks", 1, "name")]}
+        )
+
+        ids = keys.key_ids(run.tables, GameId.POKEMON)
+
+        assert ids.tolist() == [run.key_id(GameId.POKEMON, "attacks")]
+
+    def test_a_renamed_nested_step_falls_back_to_its_ancestor(
+        self, tmp_path: Path
+    ) -> None:
+        run = TreeRun(tmp_path)
+        keys = FixedKeys.of_paths({GameId.POKEMON: [("attacks", 0, "costs")]})
+
+        ids = keys.key_ids(run.tables, GameId.POKEMON)
+
+        assert ids.tolist() == [run.key_id(GameId.POKEMON, "attacks[*]")]
+
+    def test_a_field_under_another_is_dropped(self) -> None:
+        keys = FixedKeys.of_paths(
+            {GameId.POKEMON: [("attacks", 0, "cost"), ("attacks",), ("hp",)]}
+        )
+
+        assert keys.lineages_of(GameId.POKEMON) == {("attacks",), ("hp",)}
+
+    def test_a_lineage_with_no_maskable_key_is_named(self, tmp_path: Path) -> None:
+        run = TreeRun(tmp_path)
+        keys = FixedKeys.of_paths({GameId.POKEMON: [("moves", 0, "cost")]})
+
+        with pytest.raises(
+            ValueError, match=r"no maskable key \['moves\[\*\]\.cost'\]"
+        ):
+            keys.key_ids(run.tables, GameId.POKEMON)
+
+    def test_a_malformed_lineage_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="not a key lineage"):
+            FixedKeys(((GameId.MTG, frozenset({()})),))
+        with pytest.raises(ValueError, match="not a key lineage"):
+            FixedKeys(((GameId.MTG, frozenset({"rarity"})),))  # type: ignore[arg-type]
 
     def test_empty_keys_are_refused(self) -> None:
         with pytest.raises(ValueError, match="no game"):

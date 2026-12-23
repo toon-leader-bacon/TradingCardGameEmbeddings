@@ -52,10 +52,15 @@ built (never cached).
   key's chunks (`FixedKeysSpec` + `MaskEdit`, stage 2), so a field's
   absence does not hint at the label. Composed stage by stage with a
   borrowing augmentation, the mask also masks a same-game borrowed chunk
-  of the key (a second masked chunk on the card). The field chunker keeps nested values in one chunk,
-  so a nested path masks its whole top-level field (Pokemon's
-  `("attacks", i, "cost")` masks `attacks`). A key the run cannot mask (a
-  renamed key, a whole-card run) refuses the dojo with its name.
+  of the key (a second masked chunk on the card). A nested path masks
+  its own wildcard key (`FixedKeys.of_paths`: Pokemon's `("attacks", i,
+  "cost")` masks `attacks[*].cost`, every attack's cost as one masked
+  chunk) where a card is expanded that far, and the nearest ancestor the
+  card holds whole where it is not; every present card shows exactly one
+  masked chunk of it, expanded or not. A field run keeps nested values in
+  one chunk, so there a nested path masks its whole top-level field
+  (`attacks`). A field the run cannot mask (a renamed top-level key, a
+  whole-card run) refuses the dojo with its name.
 - `metric_dojo.py`: `MetricDojo` and `GameParts(chunks, deck_tables)`.
   `option_novelty(split, novel_rows)` gives an options pick's novelty
   baseline (None for another shape). It is a `ResidentDojo`

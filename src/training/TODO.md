@@ -208,6 +208,12 @@ Folded from `plans/archive/resident_training.md` and
   If it recurs, suspect the cross-stream event wait in `SideStepCopies`
   under contention on this ROCm build before the test, since the
   trainer depends on the same wait.
+  Seen again 2026-12-22 (MaskedFields wildcard paths slice, which touches
+  no stream code): a full `check.sh` failed
+  `test_transfer_stream.py::TestSideStream::test_a_boundary_copy_lands_before_compute_reads_it`,
+  another side-stream copy read before its wait; it passed 3/3 alone and
+  the file passed 8/8. Two sightings in different tests now point at the
+  wait under full-suite load, not at either test.
 - [ ] **Plan in a separate process: a `ProcessRunway`.** A second
   implementation of the `Runway` protocol (beside `ThreadedRunway` and
   `InlineRunway`) whose planner runs in its own process and fills bays

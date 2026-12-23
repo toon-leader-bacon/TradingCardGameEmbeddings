@@ -86,7 +86,11 @@ class TestFamilies:
         assert isinstance(recipe.declaration.split_rule, ByCardTier)
         assert isinstance(recipe.shape, SingleCardShape)
         assert recipe.masked is not None
-        assert recipe.masked.keys.keys_of(GameId.MTG) == {"rarity", "set", "faces"}
+        assert recipe.masked.keys.lineages_of(GameId.MTG) == {
+            ("rarity",),
+            ("set",),
+            ("faces", "faces[*]", "faces[*].rarity"),
+        }
         assert len(recipe.task_specs()) == 2
 
     def test_masked_numbers_and_subsets(self) -> None:

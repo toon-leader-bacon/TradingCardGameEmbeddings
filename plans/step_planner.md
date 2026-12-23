@@ -777,12 +777,9 @@ chain table holds composed chains, one per (dojo, segment game, split).
 ### Subtree masking
 
 Built (slice 2d, `src/utils/chunk_mods/README.md`: `selection_forms.py`,
-`pointer_mod_forms.py`; `KeyTree.subtree_mask`). Remaining:
-
-- `MaskedFields` in a tree run masks each label's own wildcard path (not
-  its top-level key, as `of_paths` collapses it today), so a dojo that
-  names `attacks[*].cost` hides the costs and shows the rest of each
-  attack wherever the card is expanded that far.
+`pointer_mod_forms.py`; `KeyTree.subtree_mask`), and `MaskedFields`
+wildcard paths (2026-12-22, `fixed_keys.py`: key lineages,
+`src/dojos/resident/metric/README.md`).
 
 ### Stage-1 mods in a tree run
 
@@ -903,7 +900,7 @@ Build these only if the runway's "planner starved" numbers show a need:
      deck and pair dojos, one step), and a two-phase trainer run trains
      a planned metric dojo window by window. Contrastive dojos keep the
      old path until 2g (their ExpandFields and depth-0 refusals with
-     it). `MaskedFields` wildcard paths ("Subtree masking") remain open.
+     it). `MaskedFields` wildcard paths ("Subtree masking") built 2026-12-22.
    - 2g. Contrastive drafters (host draws), in two:
      - 2g1. Host draws. Built (`src/dojos/resident/contrastive/README.md`:
        `host_draws.py`, each source's host half). As built: a source's

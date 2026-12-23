@@ -46,6 +46,10 @@ imports only `src/schema/`.
     backslash; a top-level key holding `.`, `[` or `]` keeps its
     spelling and is a leaf.
   - `parent` is the parent's index in the tree, None for a top node.
+  - `wildcard_lineage_of(path)`: a field path's keys along the tree,
+    top-level first (`("attacks", 0, "cost")` -> `attacks`, `attacks[*]`,
+    `attacks[*].cost`), spelt by the same helper as the tree's keys; a
+    top-level key holding a path character is its own lineage.
 - `frontier_depth.py`: `FrontierDepth = Levels(count) | AllLeaves`,
   one type for every depth knob (a reader's base depth, an expansion's
   depth); `ROOT_DEPTH` (`Levels(0)`) and `FIELD_DEPTH` (`Levels(1)`);

@@ -3,6 +3,7 @@ cards chunked as trees (or the two plain games as fields), their tables,
 forest shapes and mod context, and helpers to plan their cards."""
 
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -54,13 +55,20 @@ EVERY_SLOT = RateSelection(1.0)
 
 class TreeRun:
     """A tree run of Gundam and the nested Pokemon cards (or a field run
-    of the two plain games), its tables and shapes."""
+    of the two plain games, or of Gundam and the nested cards when
+    nested), its tables and shapes."""
 
-    def __init__(self, root: Path, kind: ChunkerKind = ChunkerKind.TREE) -> None:
-        if kind is ChunkerKind.TREE:
+    def __init__(
+        self,
+        root: Path,
+        kind: ChunkerKind = ChunkerKind.TREE,
+        nested: bool = False,
+        pokemon_cards: list[dict[str, Any]] = NESTED_CARDS,
+    ) -> None:
+        if kind is ChunkerKind.TREE or nested:
             files = {
                 GameId.GUNDAM: game_files(root, GameId.GUNDAM, GUNDAM_CARDS, kind),
-                GameId.POKEMON: game_files(root, GameId.POKEMON, NESTED_CARDS, kind),
+                GameId.POKEMON: game_files(root, GameId.POKEMON, pokemon_cards, kind),
             }
         else:
             files = two_games(root, kind)
