@@ -22,7 +22,7 @@ from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
 CPU = torch.device("cpu")
-LIMITS = StepLimits.padded(64, 32)
+LIMITS = StepLimits(64, 2048)
 needs_gpu = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
 # GPU cycles a compute-stream spin holds the stream for (about a second),
@@ -124,7 +124,7 @@ class TestSideStepCopies:
         read = copied.step.weights.sum()  # queued on the compute stream
         copies.finished(copied)
 
-        assert read.item() == pytest.approx(0.75 * LIMITS.max_cards * LIMITS.max_width)
+        assert read.item() == pytest.approx(0.75 * LIMITS.max_slots)
         copied.landed.wait()
         assert copied.landed.done()
 
@@ -148,7 +148,7 @@ class TestSideStepCopies:
         reuse = self._spun_set_reused()
         torch.cuda.synchronize()
 
-        cells = LIMITS.max_cards * LIMITS.max_width
+        cells = LIMITS.max_slots
         assert reuse.read.item() == pytest.approx(1.0 * cells)
         assert reuse.again.step is reuse.first
         assert torch.equal(

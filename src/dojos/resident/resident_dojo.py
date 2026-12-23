@@ -111,8 +111,8 @@ class ResidentDojo(PlannedDojo[TaskT, DraftT], Protocol):
 
     def chains(self) -> DojoChains:
         """The chains its steps' segments use, per segment game and split
-        (assembly refuses a TRAIN chain that adds more chunks to a card
-        than the run's extra_slots). Inputs: none. Output: DojoChains.
+        (assembly refuses a dojo whose smallest step's cards, at its
+        chains' widest, cannot fit the run's slot budget). Inputs: none. Output: DojoChains.
         Side effects: none. Exceptions: none.
 
         Example:

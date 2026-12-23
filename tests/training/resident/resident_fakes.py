@@ -31,6 +31,10 @@ from src.training.plan import Phase, SaturationSpec, Uniform
 from src.training.resident.chunked_model_spec import build_chunked_model
 from src.training.resident.dojo_planning import PlanningParts
 from src.training.resident.run_assembly import RunTables, planning_parts_of
+from src.utils.step_planning.slot_budget import (
+    DEFAULT_EXPANSION_RESERVE,
+    ReservedExpansion,
+)
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from src.utils.step_planning.candidates import (
@@ -73,7 +77,8 @@ def planning_of(
     max_cards: int,
 ) -> PlanningParts:
     """The planner parts of dojos over two_games(root)'s X (tables), B_max
-    max_cards, no extra slots."""
+    max_cards, room for max_cards cards of 64 slots, the default slot
+    policy."""
     files = two_games(root)
     run = RunTables(
         {game: f.card_snapshot for game, f in files.items()},
@@ -81,7 +86,17 @@ def planning_of(
         frozen_encoder(),
         tables,
     )
-    return planning_parts_of(dojos, run, max_cards, 0)
+    return planning_parts_of(dojos, run, roomy_limits(max_cards), DEFAULT_POLICY)
+
+
+# The run config's default slot policy
+DEFAULT_POLICY = ReservedExpansion(DEFAULT_EXPANSION_RESERVE)
+
+
+def roomy_limits(max_cards: int) -> StepLimits:
+    """B_max max_cards, P_max room for that many cards of 64 slots (wider
+    than any fake card), so the cards bind first."""
+    return StepLimits(max_cards, max_cards * 64)
 
 
 def phase(*names: str, **changes: Any) -> Phase:

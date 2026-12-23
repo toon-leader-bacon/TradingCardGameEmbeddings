@@ -12,7 +12,8 @@ wrong are refused before anything loads.
       log_every: 200
       vram_budget_mib: 14000
       activation_reserve_mib: 2048
-      extra_slots: 4              # free chunk slots per card, for mods that add chunks
+      slot_budget: 16384          # P: chunk slots per step, shared by its cards
+      expansion_reserve: 0.2      # share of P kept for ExpandFields (optional; default 0.2)
       planner_runway: 2           # optional: steps planned ahead (0: inline)
     seed: 0
     eval_examples_per_dojo: 2000
@@ -84,6 +85,10 @@ from src.training.plan import FaultPolicy, TrainingPlan
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.runway import DEFAULT_PLANNER_RUNWAY
+from src.utils.step_planning.slot_budget import (
+    DEFAULT_EXPANSION_RESERVE,
+    ReservedExpansion,
+)
 from src.training.resident.staging_spec import StagingSpec
 from src.utils.chunk_mods.staged_chain import ChunkModSpec
 from src.utils.chunk_mods.chunk_slot_mods import BorrowSource, BorrowSpec
@@ -97,13 +102,19 @@ class RunSettings:
 
     run_directory: where the run writes (must not exist yet).
     device: the training device.
-    step_budget: B, the cards every step's batch holds (>= 1).
+    step_budget: B_max, the card rows a step holds at most (>= 1; sized
+        for the card-side cost: heads, losses, the context stage).
+    slot_budget: P_max, the chunk slots a step's cards share (>= 1): the
+        batch-size knob.
+    slot_policy: how a step's slots are spent: ReservedExpansion of the
+        section's expansion_reserve (the share of P_max kept back from
+        whole examples for ExpandFields' expansions, in [0, 1); default
+        0.2).
     log_every: steps between log lines (>= 1).
     vram_budget_mib: the StageManager's budget (>= 1).
     activation_reserve_mib: VRAM kept for working memory (>= 0): a training
         step's activations or a round's scoring, whichever is larger (they
         never overlap); assembly refuses scoring that does not fit.
-    extra_slots: free chunk slots per card for mods that add chunks (>= 0).
     planner_runway: steps the planner thread plans ahead of the training
         step (>= 0; 0 plans each step on the training thread; default 2).
     """
@@ -114,7 +125,8 @@ class RunSettings:
     log_every: int
     vram_budget_mib: int
     activation_reserve_mib: int
-    extra_slots: int
+    slot_budget: int
+    slot_policy: ReservedExpansion = ReservedExpansion(DEFAULT_EXPANSION_RESERVE)
     planner_runway: int = DEFAULT_PLANNER_RUNWAY
 
     def __post_init__(self) -> None:
@@ -125,7 +137,7 @@ class RunSettings:
             "log_every": 1,
             "vram_budget_mib": 1,
             "activation_reserve_mib": 0,
-            "extra_slots": 0,
+            "slot_budget": 1,
             "planner_runway": 0,
         }
         for name, minimum in minimums.items():
@@ -418,7 +430,8 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
     log_every = section.required("log_every", int)
     vram_budget_mib = section.required("vram_budget_mib", int)
     activation_reserve_mib = section.required("activation_reserve_mib", int)
-    extra_slots = section.required("extra_slots", int)
+    slot_budget = section.required("slot_budget", int)
+    reserve = section.optional("expansion_reserve", float, DEFAULT_EXPANSION_RESERVE)
     planner_runway = section.optional("planner_runway", int, DEFAULT_PLANNER_RUNWAY)
     section.reject_unread_keys()
     return construct_at(
@@ -430,7 +443,8 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
             log_every,
             vram_budget_mib,
             activation_reserve_mib,
-            extra_slots,
+            slot_budget,
+            ReservedExpansion(reserve),
             planner_runway,
         ),
     )

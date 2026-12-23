@@ -29,7 +29,7 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
 )
 
 _COPIES = DirectTaskCopier(torch.device("cpu"))
-LIMITS = StepLimits.padded(16, 8)
+LIMITS = StepLimits(16, 128)
 
 
 @pytest.fixture
@@ -237,7 +237,7 @@ class TestCandidatesAndTask:
         drafter = _drafter(dojo)
         candidates = drafter.training_cursor(dojo.drafter_view(), 0).peek(4)
 
-        draft = drafter.write_task(candidates, 4, StepLimits.padded(64, 8))
+        draft = drafter.write_task(candidates, 4, StepLimits(64, 512))
 
         assert draft.swapped is not None
         assert draft.swapped.tolist() == candidates.draw.swapped[:4].tolist()
@@ -265,7 +265,7 @@ class TestCandidatesAndTask:
         draw = candidates.draw
         kept = 7
 
-        draft = drafter.write_task(candidates, kept, StepLimits.padded(64, 8))
+        draft = drafter.write_task(candidates, kept, StepLimits(64, 512))
 
         # Example i has rows only in its own game's segment
         assert {segment.game for segment in candidates.segments} == {

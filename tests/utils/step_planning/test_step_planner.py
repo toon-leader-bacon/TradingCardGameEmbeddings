@@ -25,13 +25,15 @@ from src.utils.step_planning.example_cursors import CursorState, FixedCardsCurso
 from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.chunk_mods.selection_forms import RateSelection
 from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import canonical_batch, two_games
 
-_LIMITS = StepLimits.padded(32, 8)
+_LIMITS = StepLimits(32, 256)
 _SEEDS = np.random.SeedSequence(0)
+_EXAMPLES_FIRST = ReservedExpansion(0.0)
 
 
 def _run(
@@ -40,7 +42,9 @@ def _run(
     snapshots = {g: f.chunk_snapshot for g, f in two_games(tmp_path, kind).items()}
     tables = ChunkTables.build(snapshots, frozen_encoder(), CPU)
     shapes = forest_shapes_of(snapshots, tables, depths)
-    planner = StepPlanner(shapes, tuple(PlannedChain(d) for d in depths), _LIMITS)
+    planner = StepPlanner(
+        shapes, tuple(PlannedChain(d) for d in depths), _LIMITS, _EXAMPLES_FIRST
+    )
     return tables, shapes, planner
 
 
@@ -133,7 +137,7 @@ class TestCut:
         bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
         segment = _segment([i % 12 for i in range(40)], [20, 20])
 
-        with pytest.raises(ValueError, match="needs 2"):
+        with pytest.raises(ValueError, match="drafter's 2 examples take 40 cards"):
             planner.plan(Candidates((segment,), ExampleBounds(2, 2), None), _SEEDS, bay)
 
     def test_a_short_last_peek_is_admitted_below_min_examples(
@@ -166,7 +170,7 @@ class TestLayout:
             PlannedChain(FIELD_DEPTH, vector_selections=every),
             PlannedChain(FIELD_DEPTH),
         )
-        planner = StepPlanner(shapes, chains, _LIMITS)
+        planner = StepPlanner(shapes, chains, _LIMITS, _EXAMPLES_FIRST)
         bay = StepBuffers.allocate(_LIMITS, 2, pinned=False, vector_mods=1)
         mtg = _segment([0, 1], [1, 1])
         gundam = _segment([0, 1], [1, 1], GameId.GUNDAM)
@@ -263,7 +267,7 @@ class TestLayout:
 
     def test_buffers_of_other_limits_are_refused(self, tmp_path: Path) -> None:
         _, _, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
-        bay = StepBuffers.allocate(StepLimits.padded(16, 8), 1, pinned=False)
+        bay = StepBuffers.allocate(StepLimits(16, 128), 1, pinned=False)
 
         with pytest.raises(ValueError, match="buffers are for"):
             planner.plan(
@@ -272,26 +276,39 @@ class TestLayout:
                 bay,
             )
 
-    def test_a_card_past_w_max_is_refused_at_construction(self, tmp_path: Path) -> None:
-        _, shapes, _ = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
+    def test_widest_card_is_the_widest_base_card(self, tmp_path: Path) -> None:
+        _, shapes, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
 
-        with pytest.raises(ValueError, match="past W_max"):
-            StepPlanner(shapes, (PlannedChain(FIELD_DEPTH),), StepLimits.padded(4, 1))
+        assert planner.widest_card(0) == shapes.widest_card(FIELD_DEPTH)
+        assert planner.example_slots == _LIMITS.max_slots
 
 
 class TestTypes:
-    @pytest.mark.parametrize("cards, width, slots", [(0, 1, 0), (2, 2, 5)])
-    def test_limits_are_refused(self, cards: int, width: int, slots: int) -> None:
+    @pytest.mark.parametrize("cards, slots", [(0, 1), (2, 0)])
+    def test_limits_are_refused(self, cards: int, slots: int) -> None:
         with pytest.raises(ValueError):
-            StepLimits(cards, width, slots)
+            StepLimits(cards, slots)
 
     def test_negative_vector_mods_are_refused(self) -> None:
         with pytest.raises(ValueError, match="vector_mods"):
             StepBuffers.allocate(_LIMITS, 1, pinned=False, vector_mods=-1)
 
-    def test_examples_to_peek(self) -> None:
-        assert StepLimits.padded(1024, 32).examples_to_peek(40) == 25
-        assert StepLimits.padded(8, 32).examples_to_peek(40) == 1
+    def test_the_peek_is_capped_by_rows_and_slots(self, tmp_path: Path) -> None:
+        _, shapes, _ = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
+        narrowest = shapes.narrowest_card(FIELD_DEPTH)
+
+        def peek(cards: int, slots: int, rows: int) -> int:
+            limits = StepLimits(cards, slots)
+            chains = (PlannedChain(FIELD_DEPTH),)
+            return StepPlanner(
+                shapes, chains, limits, _EXAMPLES_FIRST
+            ).examples_to_peek(rows)
+
+        assert peek(1024, 1024 * 40 * narrowest, 40) == 25
+        assert peek(8, 256, 40) == 1
+        assert peek(1024, 10 * narrowest, 1) == 10
+        with pytest.raises(ValueError, match=">= 1 row"):
+            peek(8, 256, 0)
 
     @pytest.mark.parametrize("low, high", [(0, None), (3, 2)])
     def test_bounds_are_refused(self, low: int, high: int | None) -> None:
@@ -352,3 +369,47 @@ class TestFixedCardsCursor:
             cursor.rewind(CursorState(1, 0, 0))
         with pytest.raises(ValueError):
             cursor.peek(0)
+
+
+class TestSlotBudget:
+    def test_slots_bind_before_cards(self, tmp_path: Path) -> None:
+        tables, shapes, _ = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
+        rows = list(range(1, 9))
+        cards = shapes.cards_of(GameId.MTG, np.array(rows))
+        widths = shapes.pointers_at(FIELD_DEPTH, cards).lengths
+        # Room for the first three cards' slots, no more
+        limits = StepLimits(32, int(widths[:3].sum()))
+        planner = StepPlanner(
+            shapes, (PlannedChain(FIELD_DEPTH),), limits, _EXAMPLES_FIRST
+        )
+        bay = StepBuffers.allocate(limits, 1, pinned=False)
+
+        fill = planner.plan(
+            Candidates((_segment(rows, [1] * 8),), ExampleBounds(1, None), None),
+            _SEEDS,
+            bay,
+        )
+
+        assert (fill.examples_kept, fill.cards, fill.slots_left) == (3, 3, 0)
+        assert fill.examples_topped_up == 0 and fill.expansions_refused == 0
+        assert bay.card_offsets[:4].tolist() == [0, *np.cumsum(widths[:3]).tolist()]
+
+    def test_the_peek_is_priced_across_segments(self, tmp_path: Path) -> None:
+        _, shapes, planner = _run(tmp_path, ChunkerKind.FIELD, (FIELD_DEPTH,))
+        bay = StepBuffers.allocate(_LIMITS, 2, pinned=False)
+        mtg = _segment([1, 2, 3], [1, 1, 1])
+        gundam = _segment([1, 2, 3], [1, 1, 1], GameId.GUNDAM)
+
+        fill = planner.plan(
+            Candidates((mtg, gundam), ExampleBounds(1, None), None), _SEEDS, bay
+        )
+
+        mtg_slots = shapes.pointers_at(
+            FIELD_DEPTH, shapes.cards_of(GameId.MTG, mtg.rows)
+        )
+        gundam_slots = shapes.pointers_at(
+            FIELD_DEPTH, shapes.cards_of(GameId.GUNDAM, gundam.rows)
+        )
+        used = int(mtg_slots.lengths.sum() + gundam_slots.lengths.sum())
+        assert (fill.examples_kept, fill.cards) == (3, 6)
+        assert fill.slots_left == _LIMITS.max_slots - used

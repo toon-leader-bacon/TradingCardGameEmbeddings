@@ -100,6 +100,20 @@ class CsrIds:
         shift = np.repeat(self.offsets[:-1][rows] - offsets[:-1], lengths)
         return CsrIds(offsets, self.ids[shift + np.arange(int(offsets[-1]))])
 
+    def prefix(self, rows: int) -> "CsrIds":
+        """The first rows rows (a view of these arrays: no copy).
+
+        Inputs: rows (0 to row_count). Output: CsrIds.
+        Side effects: none. Exceptions: ValueError outside that range.
+
+        Example:
+            >>> CsrIds.of_lengths(np.array([2, 0, 1]), np.arange(3)).prefix(1).ids
+            array([0, 1])
+        """
+        if not 0 <= rows <= self.row_count:
+            raise ValueError(f"a prefix of {rows} rows of {self.row_count}")
+        return CsrIds(self.offsets[: rows + 1], self.ids[: int(self.offsets[rows])])
+
     def expanded(self, outer: "CsrIds") -> "CsrIds":
         """outer with each of its ids replaced by this CsrIds' row for that
         id, keeping outer's rows (vectorized: one gather).

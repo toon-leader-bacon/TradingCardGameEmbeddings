@@ -63,7 +63,7 @@ from src.training.resident.round_scoring import (
 from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
-from src.training.resident.run_chains import RunChains, run_chains_of
+from src.training.resident.run_chains import run_chains_of
 from src.training.resident.shared_suite_building import shared_suites_of
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
@@ -71,13 +71,10 @@ from src.training.whitening_check import require_whitening_fits
 from src.utils.chunk_mods.chain_planning import planned_chains_of
 from src.utils.chunk_mods.chunk_mod_building import ChunkModContext
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
-from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
+from src.utils.step_planning.forest_shapes import forest_shapes_of
+from src.utils.step_planning.slot_budget import SlotBudgetPolicy
 from src.utils.step_planning.step_limits import StepLimits
-from src.utils.step_planning.step_planner import (
-    ChainTooWideError,
-    PlannedChain,
-    StepPlanner,
-)
+from src.utils.step_planning.step_planner import StepPlanner
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 
 # Device step sets a run keeps for life: the step copies' (at most
@@ -155,8 +152,8 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         the device; reads each option-pick metric dojo's VALIDATION
         table (its novelty baseline).
     Exceptions: as open_run_tables; ValueError for key statistics that do
-        not fit the run, a built dojo another than its spec's, a chain
-        wider than W_max (the planner's check), a fixed part or a
+        not fit the run, a built dojo another than its spec's, a dojo
+        whose smallest step cannot fit the step limits, a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
         not fit X; whatever a dojo's build, a label parquet or
         option_novelty_of raises.
@@ -408,8 +405,8 @@ def _require_built_fits(
     spec: ResidentDojoSpec, dojo: ResidentDojo[Any, Any], context: DojoBuildContext
 ) -> None:
     """Refuse a built dojo that is not its spec's (another name, another
-    holdout than the run's). Whether its chains fit W_max is the
-    planner's check (StepPlanner, through planning_parts_of).
+    holdout than the run's). Whether its steps fit the step
+    limits is planning_parts_of's check.
 
     Private helper - single caller is _built_dojos.
     Inputs: spec, dojo, context. Output: none. Side effects: none.
@@ -482,7 +479,10 @@ def _trainer_parts(
     # checked now rather than mid-run
     tables = run_tables.tables
     planning = planning_parts_of(
-        dojos, run_tables, config.run.step_budget, config.run.extra_slots
+        dojos,
+        run_tables,
+        StepLimits(config.run.step_budget, config.run.slot_budget),
+        config.run.slot_policy,
     )
     fixed = fixed_bytes_of(
         tables,
@@ -522,25 +522,24 @@ def _trainer_parts(
 def planning_parts_of(
     dojos: Mapping[str, ResidentDojo[Any, Any]],
     run_tables: RunTables,
-    max_cards: int,
-    extra_slots: int,
+    limits: StepLimits,
+    policy: SlotBudgetPolicy,
 ) -> PlanningParts:
     """The planner parts of dojos: their chain table, the forest shapes at
-    its base depths, the step limits over them (StepLimits.of_shapes: W_max
-    the widest card at any base depth plus extra_slots), the planner and
+    its base depths, the planner over them under limits and policy, and
     the device stage over X.
 
     Inputs: dojos (every built dojo, in config order; at least one),
-        run_tables, max_cards (B_max, the run's step budget), extra_slots
-        (run.extra_slots, >= 0).
+        run_tables, limits (run.step_budget and run.slot_budget), policy
+        (run.slot_policy).
     Output: PlanningParts.
     Side effects: builds the forest shapes (host) and the host forms.
-    Exceptions: ValueError for no dojo, a dojo whose examples can take
-        more rows than B_max, or as StepPlanner (a chain too wide for
-        W_max).
+    Exceptions: ValueError for no dojo, a dojo whose smallest step cannot
+        fit (_require_examples_fit), or as StepPlanner.
 
     Example:
-        >>> parts = planning_parts_of(dojos, run_tables, 1024, 4)
+        >>> limits = StepLimits(1024, 16384)
+        >>> parts = planning_parts_of(dojos, run_tables, limits, ReservedExpansion(0.2))
     """
     if not dojos:
         raise ValueError("a run plans at least one dojo")
@@ -551,10 +550,9 @@ def planning_parts_of(
     shapes = forest_shapes_of(
         run_tables.chunk_snapshots, run_tables.tables, run_chains.base_depths
     )
-    limits = StepLimits.of_shapes(max_cards, shapes, extra_slots)
     result = PlanningParts(
         chains=run_chains.indices,
-        planner=_planner_of(shapes, chains, limits, run_chains),
+        planner=StepPlanner(shapes, chains, limits, policy),
         limits=limits,
         max_segments=max(len(dojo.chains().train) for dojo in dojos.values()),
         vector_mods=len(vector_mods),
@@ -564,53 +562,37 @@ def planning_parts_of(
     return result
 
 
-def _planner_of(
-    shapes: ForestShapes,
-    chains: tuple[PlannedChain, ...],
-    limits: StepLimits,
-    run_chains: RunChains,
-) -> StepPlanner:
-    """The run's StepPlanner, a chain too wide refused naming the dojos
-    and (game, split)s that run it and run.extra_slots.
-
-    Private helper - single caller is planning_parts_of.
-    Inputs: shapes, chains (run_chains' host forms, indexed alike),
-        limits, run_chains. Output: StepPlanner. Side effects: none.
-    Exceptions: ValueError as StepPlanner; a too-wide chain's names its
-        users.
-    """
-    try:
-        return StepPlanner(shapes, chains, limits)
-    except ChainTooWideError as error:
-        users = [
-            f"dojo '{name}' ({game.value} {split.value})"
-            for name, indices in run_chains.indices.items()
-            for (game, split), index in indices.items()
-            if index == error.chain_index
-        ]
-        raise ValueError(
-            f"{', '.join(users)}: {error} (W_max is the widest card plus "
-            "run.extra_slots): raise run.extra_slots or shorten the chain"
-        ) from error
-
-
 def _require_examples_fit(
     parts: PlanningParts, dojos: Mapping[str, ResidentDojo[Any, Any]]
 ) -> None:
-    """Refuse a dojo one of whose examples can take more card rows
-    than B_max (it could never be planned).
+    """Refuse a dojo whose smallest step could not be planned: its
+    min_examples x max_rows_per_example rows must fit B_max, and those
+    rows at its chains' widest card (planner.widest_card) the slots whole
+    examples are sure of (planner.example_slots).
 
     Private helper - single caller is planning_parts_of.
     Inputs: parts, dojos (its). Output: none.
     Side effects: builds throwaway drafters.
-    Exceptions: ValueError naming the dojo and both counts.
+    Exceptions: ValueError naming the dojo, the counts and the knobs
+        (run.step_budget, run.slot_budget, run.expansion_reserve).
     """
     for name, drafter in parts.drafters(dojos, 0).items():
-        rows = drafter.max_rows_per_example
+        rows = drafter.bounds.min_examples * drafter.max_rows_per_example
         if rows > parts.limits.max_cards:
             raise ValueError(
-                f"dojo {name!r}: an example can take {rows} card rows, more than "
-                f"run.step_budget ({parts.limits.max_cards}); raise the budget"
+                f"dojo {name!r}: its smallest step can take {rows} card rows, more "
+                f"than run.step_budget ({parts.limits.max_cards}); raise the budget"
+            )
+        widest = max(
+            parts.planner.widest_card(index) for index in parts.chains[name].values()
+        )
+        slots = rows * widest
+        if slots > parts.planner.example_slots:
+            raise ValueError(
+                f"dojo {name!r}: its smallest step can take {rows} cards of up to "
+                f"{widest} slots ({slots}), past the {parts.planner.example_slots} "
+                "slots whole examples are sure of: raise run.slot_budget or lower "
+                "run.expansion_reserve"
             )
 
 

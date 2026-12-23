@@ -225,6 +225,18 @@ class TestFrontiers:
             )
 
 
+class TestWidths:
+    @pytest.mark.parametrize("depth", _DEPTHS)
+    def test_narrowest_and_widest_cards_bound_every_real_card(
+        self, tmp_path: Path, depth: FrontierDepth
+    ) -> None:
+        shapes = _shapes(*_tree_run(tmp_path))
+        lengths = shapes.card_pointers[depth].lengths[~shapes.unknown_cards]
+
+        assert shapes.narrowest_card(depth) == max(int(lengths.min()), 1)
+        assert shapes.widest_card(depth) == int(lengths.max())
+
+
 class TestRefuses:
     def test_no_base_depth(self, tmp_path: Path) -> None:
         files, tables = _tree_run(tmp_path)

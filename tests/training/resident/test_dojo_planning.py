@@ -48,6 +48,7 @@ from src.training.resident.resident_step import (
     TrainingStep,
 )
 from src.training.resident.run_assembly import RunTables, planning_parts_of
+from src.utils.step_planning.step_limits import StepLimits
 from src.training.resident.run_chains import run_chains_of
 from src.training.resident.runway import RunwayFault, RunwayStep, StepRequest
 from src.training.resident.scoring import PlannedScoring, ScoringDraws, SplitScorer
@@ -67,7 +68,11 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
-from tests.training.resident.resident_fakes import phase
+from tests.training.resident.resident_fakes import (
+    DEFAULT_POLICY,
+    phase,
+    roomy_limits,
+)
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
 BUDGET = 64
@@ -92,7 +97,9 @@ class _Run:
         self.model: ChunkedCardModel = build_chunked_model(
             spec, frozen_encoder(), tables.registry, None, CPU
         ).eval()
-        parts = planning_parts_of(dojos, run_tables, BUDGET, 0)
+        parts = planning_parts_of(
+            dojos, run_tables, roomy_limits(BUDGET), DEFAULT_POLICY
+        )
         self.parts: PlanningParts = parts
         self.dojos = dojos
         self.planned_runner = PlannedRunner(
@@ -158,7 +165,7 @@ class TestRunChains:
         run_tables = RunTables({}, {}, frozen_encoder(), tables)
 
         with pytest.raises(ValueError, match="at least one dojo"):
-            planning_parts_of({}, run_tables, 4, 0)
+            planning_parts_of({}, run_tables, roomy_limits(4), DEFAULT_POLICY)
 
     def test_an_example_wider_than_the_budget_is_refused(
         self, fixture: MetricFixture
@@ -168,20 +175,39 @@ class TestRunChains:
         snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
         run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
         with pytest.raises(ValueError, match="card rows, more than run.step_budget"):
-            planning_parts_of(_named(dojo), run_tables, 2, 0)
+            planning_parts_of(_named(dojo), run_tables, roomy_limits(2), DEFAULT_POLICY)
 
-    def test_a_chain_wider_than_the_extra_slots_is_refused(
+    def test_a_step_wider_than_the_slot_budget_is_refused(
         self, fixture: MetricFixture
     ) -> None:
-        # Filling a missing rarity adds a chunk; extra_slots 0 leaves no room
-        masked = MaskedFields.of_paths({MTG: [("rarity",)]})
-        dojo = card_dojo(fixture, masked)
+        # One card per example, and every fake card is wider than 2 slots
+        dojo = card_dojo(fixture)
         tables = fixture.context.tables
         snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
         run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
 
-        with pytest.raises(ValueError, match="dojo .card_value.mtg.*run.extra_slots"):
-            planning_parts_of(_named(dojo), run_tables, BUDGET, 0)
+        with pytest.raises(ValueError, match="dojo .card_value.mtg.*run.slot_budget"):
+            planning_parts_of(
+                _named(dojo), run_tables, StepLimits(BUDGET, 2), DEFAULT_POLICY
+            )
+
+    def test_a_masked_field_is_counted_in_the_widest_card(
+        self, fixture: MetricFixture
+    ) -> None:
+        # Filling a missing rarity adds a chunk to the widest card
+        masked = MaskedFields.of_paths({MTG: [("rarity",)]})
+        tables = fixture.context.tables
+        snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
+        run_tables = RunTables({}, snapshots, frozen_encoder(), tables)
+
+        def widest(dojo: MetricDojo) -> int:
+            parts = planning_parts_of(
+                _named(dojo), run_tables, roomy_limits(BUDGET), DEFAULT_POLICY
+            )
+            (indices,) = parts.chains.values()
+            return max(parts.planner.widest_card(i) for i in indices.values())
+
+        assert widest(card_dojo(fixture, masked)) == widest(card_dojo(fixture)) + 1
 
 
 class TestInlineRunway:

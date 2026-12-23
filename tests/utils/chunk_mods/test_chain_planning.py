@@ -29,6 +29,7 @@ from src.utils.chunk_mods.staged_chain import StagedChain, built_staged_chain
 from src.utils.chunk_mods.vector_mods import VectorMod
 from src.utils.step_planning.forest_shapes import ForestShapes
 from src.utils.step_planning.host_card_chunks import HostCardChunks
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.utils.chunk_mods.tree_run_fakes import TREE_LIMITS, TreeRun
@@ -177,7 +178,7 @@ class TestPlannerStages:
         chain = PlannedChain(FIELD_DEPTH, vector_selections=selections)
 
         with pytest.raises(ValueError, match="vector mod entry"):
-            StepPlanner(run.shapes, (chain,), TREE_LIMITS)
+            StepPlanner(run.shapes, (chain,), TREE_LIMITS, ReservedExpansion(0.0))
 
     def test_stages_draw_from_their_own_generators(self, run: TreeRun) -> None:
         # Adding a stage-2 draw leaves the stage-3 draw as it was
@@ -188,7 +189,7 @@ class TestPlannerStages:
             pointer_mods=(ShuffleChunks(),),
             vector_selections=((half, 0),),
         )
-        limits = StepLimits.padded(16, 16)
+        limits = StepLimits(16, 256)
 
         a, _ = run.planned(GameId.MTG, (plain,), limits=limits, vector_mods=1)
         b, _ = run.planned(GameId.MTG, (shuffled,), limits=limits, vector_mods=1)

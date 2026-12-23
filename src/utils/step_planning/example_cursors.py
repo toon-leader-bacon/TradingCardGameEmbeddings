@@ -78,7 +78,7 @@ class FixedCardsCursor:
 
     Example:
         >>> cursor = FixedCardsCursor(GameId.MTG, scored_rows, empty_chain)
-        >>> candidates = cursor.peek(limits.examples_to_peek(1))
+        >>> candidates = cursor.peek(planner.examples_to_peek(1))
     """
 
     BOUNDS = ExampleBounds(1, None)

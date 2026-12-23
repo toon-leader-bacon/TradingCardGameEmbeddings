@@ -1,19 +1,23 @@
 """StepPlanner: one dojo's candidate examples for a step, priced, cut to
-the step's limits and written as card pointers into a bay's step
+the step's slot budget and written as card pointers into a bay's step
 buffers. Host only; a fixed number of array operations per step (a loop
 over segments, never over cards or examples).
 
-Stage 1 runs on the kept cards (the padded layout prices rows only, so
-the cut comes first): every size mod decides, the width clamp refuses
-the expansions of cards that would pass W_max, then every mod writes and
-each written size is checked against its decisions. Then stage 2: each
-pointer mod edits ids and weights in chain order, every card keeping its
-slots. Then stage 3's host half: each vector mod's selection chooses
-slots for its entry of the run's vector mod table, which the device
-edits under that mask (plans/step_planner.md, "Stages 2 and 3").
+Every peeked card is priced first: its base-depth pointers and every
+size mod's decisions (plans/packed_slots.md, "Mandatory and optional
+slots"). The run's SlotBudgetPolicy admits a prefix of the examples and
+some of their expansions; then, on the admitted cards only, every mod
+writes and each written size is checked against its decisions (the
+refund check). Then stage 2: each pointer mod edits ids and weights in
+chain order, every card keeping its slots. Then stage 3's host half:
+each vector mod's selection chooses slots for its entry of the run's
+vector mod table, which the device edits under that mask
+(plans/step_planner.md, "Stages 2 and 3").
 """
 
 from dataclasses import dataclass
+from typing import Sequence
+
 import numpy as np
 
 from src.data_refinement.card_chunking.frontier_depth import FrontierDepth
@@ -24,20 +28,12 @@ from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.host_selections import HostSelection
 from src.utils.step_planning.pointer_mods import HostPointerMod
 from src.utils.step_planning.size_mods import ModDecisions, SizeMod
+from src.utils.step_planning.slot_budget import Admission, SlotBudgetPolicy, SlotDemand
 from src.utils.step_planning.step_buffers import PlannedSegment, StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
-
-class ChainTooWideError(ValueError):
-    """A chain under which a game's widest card plus its mods' added ids
-    passes W_max. chain_index: the chain's index in the planner's chains,
-    so a caller can name the chain's owner."""
-
-    def __init__(self, message: str, chain_index: int) -> None:
-        """Inputs: message, chain_index. Output: none. Side effects: none.
-        Exceptions: none."""
-        super().__init__(message)
-        self.chain_index = chain_index
+# The admission generator's one appended spawn key element
+ADMISSION_KEY = 0
 
 
 @dataclass(frozen=True)
@@ -61,48 +57,124 @@ class PlannedChain:
 
 @dataclass(frozen=True)
 class StepFill:
-    """What plan() put into a step: examples_kept and examples_peeked,
-    cards (kept card rows, absent ones included), slots (real pointers
-    after stage 2: weight > 0),
-    cards_clamped (cards whose expansions the width clamp refused)."""
+    """What plan() put into a step.
+
+    examples_kept, examples_peeked: the cursor advances by the first.
+    examples_topped_up: of the kept, those admitted after the expansions
+        (unexpanded).
+    cards: kept card rows, absent ones included.
+    slots: real slots after stage 2 (weight > 0).
+    slots_left: P_max less every slot laid out (a weight-0 slot a stage-2
+        mod dimmed still takes its place).
+    expansions_refused: first-pass cards whose expansions the budget
+        refused.
+    """
 
     examples_kept: int
     examples_peeked: int
+    examples_topped_up: int
     cards: int
     slots: int
-    cards_clamped: int
+    slots_left: int
+    expansions_refused: int
+
+
+@dataclass(frozen=True, eq=False)
+class _PricedSegment:
+    """One peeked segment priced: its cards at base depth, the stage-1
+    decisions over every one of them, and each card's mandatory and
+    optional slots (SlotDemand's parts)."""
+
+    cards: HostCardChunks
+    decisions: tuple[ModDecisions, ...]
+    mandatory: np.ndarray
+    optional: np.ndarray
 
 
 class StepPlanner:
     """Plans steps over one run's forest and chain table.
 
     Example:
-        >>> planner = StepPlanner(shapes, (PlannedChain(FIELD_DEPTH),), limits)
-        >>> fill = planner.plan(cursor.peek(limits.examples_to_peek(1)), bay)
+        >>> planner = StepPlanner(shapes, chains, limits, ReservedExpansion(0.2))
+        >>> fill = planner.plan(cursor.peek(planner.examples_to_peek(1)), seeds, bay)
         >>> cursor.advance(fill.examples_kept)
     """
 
     def __init__(
-        self, shapes: ForestShapes, chains: tuple[PlannedChain, ...], limits: StepLimits
+        self,
+        shapes: ForestShapes,
+        chains: tuple[PlannedChain, ...],
+        limits: StepLimits,
+        policy: SlotBudgetPolicy,
     ) -> None:
         """Inputs: shapes (the run's ForestShapes, every chain's base depth
             and every depth its mods read among its card pointers), chains
-            (indexed like the run's chain table), limits.
+            (indexed like the run's chain table), limits, policy (how a
+            step's slots are spent).
         Output: none. Side effects: none.
-        Exceptions: ChainTooWideError (a ValueError carrying chain_index)
-            if a card of some game at a chain's base depth plus the
-            chain's most added ids for that game passes W_max (expansions
-            are clamped instead); ValueError if a chain's base depth or a
-            depth its mods read is not one of shapes', or a chain names a
-            vector mod entry below 0 or twice.
+        Exceptions: ValueError if a chain's base depth or a depth its mods
+            read is not one of shapes', or a chain names a vector mod entry
+            below 0 or twice. A card too wide to plan is the callers' check
+            (widest_card against example_slots), where its owner is known.
         """
         for index, chain in enumerate(chains):
-            _require_chain_fits(shapes, chain, limits, index)
+            _require_chain_depths(shapes, chain, index)
+            _require_vector_entries(chain, index)
         self._shapes = shapes
         self._chains = chains
         self._limits = limits
+        self._policy = policy
         # The fewest vector mod entries a bay must hold: one past the highest
         self._vector_entries = _vector_entries_of(chains)
+        # Per chain, its widest card's mandatory slots; the run's narrowest
+        # base-depth card (the peek cap's)
+        self._widest = tuple(_widest_card_of(shapes, chain) for chain in chains)
+        self._narrowest = min(
+            (shapes.narrowest_card(chain.base_depth) for chain in chains), default=1
+        )
+
+    @property
+    def example_slots(self) -> int:
+        """The slots a step's whole examples are sure of (the policy's).
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return self._policy.example_slots(self._limits)
+
+    def widest_card(self, chain_index: int) -> int:
+        """The most mandatory slots one card can take under a chain: a
+        game's widest card at its base depth plus its mods' most added ids
+        for that game, over the run's games (expansions are optional).
+
+        Inputs: chain_index (into the chain table). Output: int >= 1.
+        Side effects: none. Exceptions: IndexError outside the table.
+
+        Example:
+            >>> planner.widest_card(0) * rows <= planner.example_slots
+        """
+        return self._widest[chain_index]
+
+    def examples_to_peek(self, min_rows_per_example: int) -> int:
+        """How many examples a step peeks: min(B_max // min_rows, P_max //
+        (min_rows x the run's narrowest base-depth card)), at least 1, so
+        a high B_max does not grow the pricing work past what P_max can
+        admit.
+
+        An absent card takes a row but no slot, so a dojo of many absent
+        cards may peek fewer examples than B_max would admit (throughput
+        only: the rest wait for the next step).
+
+        Inputs: min_rows_per_example (a drafter's, >= 1). Output: int.
+        Side effects: none. Exceptions: ValueError below 1.
+
+        Example:
+            >>> # narrowest card 2 slots: min(1024 // 1, 4096 // 2)
+            >>> StepPlanner(shapes, chains, StepLimits(1024, 4096), policy).examples_to_peek(1)
+            1024
+        """
+        if min_rows_per_example < 1:
+            raise ValueError(f"an example holds >= 1 row, got {min_rows_per_example}")
+        by_cards = self._limits.max_cards // min_rows_per_example
+        by_slots = self._limits.max_slots // (min_rows_per_example * self._narrowest)
+        return max(1, min(by_cards, by_slots))
 
     def plan(
         self,
@@ -110,67 +182,113 @@ class StepPlanner:
         seeds: np.random.SeedSequence,
         into: StepBuffers,
     ) -> StepFill:
-        """Price candidates, keep the longest example prefix within the
-        limits and the bounds, run stages 1 and 2 and the stage-3
-        selections on the kept cards from their chains' base depths, and
-        write them into into.
+        """Price every peeked card, admit the examples and expansions the
+        policy spends the slots on, run stages 1 to 3's host halves on the
+        admitted cards from their chains' base depths, and write them into
+        into.
 
         Inputs: candidates (a peek), seeds (this step's: each segment's
-            stage generators derive from it, the segment's index and the
-            stage, without spawning, so the same seeds plan the same step),
-            into (a bay's buffers, this planner's limits).
+            stage generators and the admission's derive from it without
+            spawning, so the same seeds plan the same step), into (a bay's
+            buffers, this planner's limits).
         Output: StepFill.
         Side effects: overwrites every field of into.
         Exceptions: ValueError if a segment's chain, game or rows are not
-            the run's, fewer than bounds.min_examples fit although the peek
-            held them, into has other limits, too few segments or too few
-            vector mod entries, or a stage-2 form changes a card's slots.
+            the run's, min_examples cannot fit although the peek held them,
+            into has other limits, too few segments or too few vector mod
+            entries, or a host form writes another size than it decided or
+            was given.
 
         Example:
-            >>> fill = planner.plan(cursor.peek(limits.examples_to_peek(1)), bay)
+            >>> fill = planner.plan(cursor.peek(planner.examples_to_peek(1)), seeds, bay)
         """
         # Validate: the buffers fit this planner, every segment is the run's
         self._require_fits(candidates, into)
 
-        # Price each example (cards), cut the longest prefix that fits
-        kept_examples = self._kept_examples(candidates)
+        # Price every peeked card: base pointers and every size mod's decisions
+        priced = tuple(
+            self._priced(segment, index, seeds)
+            for index, segment in enumerate(candidates.segments)
+        )
+        demand = _demand_of(candidates, priced)
 
-        # Each segment's kept cards: base-depth pointers, then the stages
-        kept = tuple(segment.prefix(kept_examples) for segment in candidates.segments)
-        planned: list[PlannedSegment] = []
-        clamped = 0
-        for index, segment in enumerate(kept):
-            segment_plan, segment_clamped = self._planned_segment(segment, index, seeds)
-            planned.append(segment_plan)
-            clamped += segment_clamped
+        # The policy spends the slots: an example prefix and its expansions
+        admission = self._policy.admitted(
+            demand, self._limits, _admission_generator(seeds)
+        )
+        demand.require_admits(admission)
+
+        # Each segment's admitted cards through the host stages
+        kept = tuple(
+            segment.prefix(admission.kept_examples) for segment in candidates.segments
+        )
+        expanded = _split_by_segment(admission.expanded, candidates)
+        planned = [
+            self._planned_segment(
+                segment, index, segment_priced, segment_expanded, seeds
+            )
+            for index, (segment, segment_priced, segment_expanded) in enumerate(
+                zip(kept, priced, expanded)
+            )
+        ]
 
         # Lay the step out
         into.fill(kept, planned, self._shapes.pad_id)
-        return StepFill(
-            examples_kept=kept_examples,
-            examples_peeked=candidates.example_count,
-            cards=sum(p.cards.card_count for p in planned),
-            slots=sum(int(p.cards.real.sum()) for p in planned),
-            cards_clamped=clamped,
+        return _fill_of(candidates, demand, admission, planned, self._limits)
+
+    def _priced(
+        self, segment: CandidateSegment, index: int, seeds: np.random.SeedSequence
+    ) -> _PricedSegment:
+        """One peeked segment priced: every size mod decides on all its
+        cards from its stage-1 generator, and each card's mandatory slots
+        (base pointers plus additions) and optional ones (expansions).
+
+        Private helper - single consumer is plan.
+        Inputs: segment (as peeked), index (its place in the step), seeds.
+        Output: _PricedSegment. Side effects: none (its generator is its
+            own). Exceptions: ValueError as the mods' decided and
+            _base_pointers.
+        """
+        chain = self._chains[segment.chain_index]
+        cards = self._base_pointers(segment)
+        decisions = self._decided(
+            cards, chain, _stage_generator(seeds, index, ModStage.SIZE_CHANGING)
+        )
+        unexpanded = np.zeros(cards.card_count, dtype=bool)
+        optional = np.zeros(cards.card_count, dtype=np.int64)
+        for mod_decisions in decisions:
+            optional += mod_decisions.expansion
+        return _PricedSegment(
+            cards=cards,
+            decisions=decisions,
+            mandatory=_sizes_after(cards, decisions, unexpanded)[-1],
+            optional=optional,
         )
 
     def _planned_segment(
-        self, segment: CandidateSegment, index: int, seeds: np.random.SeedSequence
-    ) -> tuple[PlannedSegment, int]:
-        """One kept segment through every host stage, each from its own
-        generator: stage 1, stage 2, then the stage-3 selections.
+        self,
+        segment: CandidateSegment,
+        index: int,
+        priced: _PricedSegment,
+        expanded: np.ndarray,
+        seeds: np.random.SeedSequence,
+    ) -> PlannedSegment:
+        """One admitted segment through every host stage: its decisions'
+        prefix written (stage 1), then stage 2 and the stage-3 selections,
+        each from its own generator.
 
         Private helper - single consumer is plan.
-        Inputs: segment (a kept prefix), index (its place in the step),
-            seeds. Output: (its PlannedSegment, cards clamped).
+        Inputs: segment (an admitted prefix), index, priced (the peeked
+            segment's), expanded (bool, one per peeked card), seeds.
+        Output: PlannedSegment.
         Side effects: none (its generators are its own).
-        Exceptions: ValueError as _stage_one and _stage_two.
+        Exceptions: ValueError as _written and _stage_two.
         """
         chain = self._chains[segment.chain_index]
-        cards, clamped = self._stage_one(
-            self._base_pointers(segment),
-            chain,
-            _stage_generator(seeds, index, ModStage.SIZE_CHANGING),
+        card_count = len(segment.rows)
+        decisions = tuple(d.prefix(card_count) for d in priced.decisions)
+        cards = self._written(
+            priced.cards.prefix(card_count), chain, decisions, expanded[:card_count]
         )
         cards = self._stage_two(
             cards, chain, _stage_generator(seeds, index, ModStage.POINTER)
@@ -178,7 +296,7 @@ class StepPlanner:
         selections = self._stage_three(
             cards, chain, _stage_generator(seeds, index, ModStage.VECTOR)
         )
-        return PlannedSegment(cards, selections), clamped
+        return PlannedSegment(cards, selections)
 
     def _stage_two(
         self, cards: HostCardChunks, chain: PlannedChain, generator: np.random.Generator
@@ -213,40 +331,47 @@ class StepPlanner:
             for selection, entry in chain.vector_selections
         )
 
-    def _stage_one(
+    def _decided(
         self, cards: HostCardChunks, chain: PlannedChain, generator: np.random.Generator
-    ) -> tuple[HostCardChunks, int]:
-        """cards after chain's size mods: every mod decides in chain order,
-        the width clamp refuses the expansions of cards that would pass
-        W_max, then every mod writes, each written size checked against
-        its decisions (less the refused expansions).
+    ) -> tuple[ModDecisions, ...]:
+        """Every size mod of chain decides on cards in chain order, each
+        seeing the earlier mods' decisions.
+
+        Private helper - single consumer is _priced.
+        Inputs: cards (base depth, every peeked card), chain, generator
+            (the segment's stage-1 generator).
+        Output: one ModDecisions per size mod. Side effects: advances
+            generator. Exceptions: ValueError as the mods' decided.
+        """
+        result: list[ModDecisions] = []
+        for mod in chain.size_mods:
+            result.append(mod.decided(cards, tuple(result), self._shapes, generator))
+        return tuple(result)
+
+    def _written(
+        self,
+        cards: HostCardChunks,
+        chain: PlannedChain,
+        decisions: tuple[ModDecisions, ...],
+        expanded: np.ndarray,
+    ) -> HostCardChunks:
+        """cards after chain's size mods: every mod writes its decisions in
+        chain order, expansions only where expanded, each written size
+        checked against its decisions (the refund check).
 
         Private helper - single consumer is _planned_segment.
-        Inputs: cards (base depth), chain, generator.
-        Output: (cards after stage 1, cards clamped).
-        Side effects: advances generator.
+        Inputs: cards (the admitted cards at base depth), chain, decisions
+            (theirs), expanded (bool [cards], the admission's).
+        Output: HostCardChunks. Side effects: none.
         Exceptions: ValueError if a mod writes another size than it
-            decided (a host form bug), or as the mods' decided.
+            decided (a host form bug).
         """
         result = cards
-        decisions: list[ModDecisions] = []
-
-        # Every mod decides, seeing the earlier mods' decisions
-        for mod in chain.size_mods:
-            decisions.append(
-                mod.decided(cards, tuple(decisions), self._shapes, generator)
-            )
-
-        # The width clamp: a card that would pass W_max keeps no expansion
-        every = np.ones(cards.card_count, dtype=bool)
-        expanded = _sizes_after(cards, decisions, every)[-1] <= self._limits.max_width
-
-        # Every mod writes; each size checked against what it decided
         expected = _sizes_after(cards, decisions, expanded)[1:]
         for mod, mod_decisions, size in zip(chain.size_mods, decisions, expected):
             result = mod.written(result, mod_decisions, expanded, self._shapes)
             _require_size(result, size, mod, "it decided")
-        return result, int((~expanded).sum())
+        return result
 
     def _require_fits(self, candidates: Candidates[DrawT], into: StepBuffers) -> None:
         """Refuse buffers of other limits or too few segments, and a
@@ -276,36 +401,12 @@ class StepPlanner:
             if segment.game not in self._shapes.card_starts:
                 raise ValueError(f"{segment.game.value} is not one of the run's games")
 
-    def _kept_examples(self, candidates: Candidates[DrawT]) -> int:
-        """The longest example prefix whose cards fit B_max, at most
-        bounds.max_examples; refused below bounds.min_examples when the
-        peek held that many (a peek shorter than min_examples is a
-        cursor's end: a drafter's min_examples x min_rows must fit B_max,
-        checked at assembly).
-
-        Private helper - single consumer is plan. Inputs: candidates.
-        Output: int. Side effects: none. Exceptions: ValueError.
-        """
-        bounds = candidates.bounds
-        cards_so_far = np.cumsum(candidates.cards_per_example())
-        result = int(
-            np.searchsorted(cards_so_far, self._limits.max_cards, side="right")
-        )
-        if bounds.max_examples is not None:
-            result = min(result, bounds.max_examples)
-        if result < min(bounds.min_examples, candidates.example_count):
-            raise ValueError(
-                f"{result} examples fit B_max {self._limits.max_cards}, the "
-                f"drafter needs {bounds.min_examples}"
-            )
-        return result
-
     def _base_pointers(self, segment: CandidateSegment) -> HostCardChunks:
         """segment's cards at its chain's base depth, every pointer at
         weight 1 (absent cards, the Unknown row among them, have none).
 
-        Private helper - single consumer is _planned_segment. Inputs: segment (a kept
-        prefix). Output: HostCardChunks. Side effects: none.
+        Private helper - single consumer is _priced. Inputs: segment (as
+        peeked). Output: HostCardChunks. Side effects: none.
         Exceptions: ValueError for rows outside the game (cards_of).
         """
         cards = self._shapes.cards_of(segment.game, segment.rows)
@@ -317,18 +418,15 @@ class StepPlanner:
         return HostCardChunks.unit_weighted(segment.game, pointers, absent)
 
 
-def _require_chain_fits(
-    shapes: ForestShapes, chain: PlannedChain, limits: StepLimits, index: int
+def _require_chain_depths(
+    shapes: ForestShapes, chain: PlannedChain, index: int
 ) -> None:
-    """Refuse a chain whose depths the shapes lack, or under which a
-    game's widest base-depth card plus the chain's most added ids for
-    that game passes W_max.
+    """Refuse a chain whose base depth, or a depth one of its size mods
+    reads, is not one of the shapes'.
 
     Private helper - single consumer is StepPlanner.__init__.
-    Inputs: shapes, chain, limits, index (for the message).
-    Output: none. Side effects: none.
-    Exceptions: ChainTooWideError (a ValueError) for a chain too wide;
-        ValueError otherwise.
+    Inputs: shapes, chain, index (for the message). Output: none.
+    Side effects: none. Exceptions: ValueError.
     """
     if chain.base_depth not in shapes.card_pointers:
         raise ValueError(
@@ -340,26 +438,100 @@ def _require_chain_fits(
                 f"chain {index}'s {type(mod).__name__} reads depth {depth}, "
                 "not one of the run's base depths"
             )
-    _require_vector_entries(chain, index)
+
+
+def _widest_card_of(shapes: ForestShapes, chain: PlannedChain) -> int:
+    """The most mandatory slots one card takes under chain: over the run's
+    games, a game's widest card at the base depth plus the chain's most
+    added ids for that game; at least 1.
+
+    Private helper - single consumer is StepPlanner.__init__.
+    Inputs: shapes, chain (its depths checked). Output: int.
+    Side effects: none. Exceptions: none.
+    """
     widths = shapes.card_pointers[chain.base_depth].lengths
+    result = 1
     for game, start in shapes.card_starts.items():
         game_widths = widths[start : start + shapes.card_counts[game]]
         widest = int(game_widths.max()) if len(game_widths) else 0
         added = sum(mod.max_added(game) for mod in chain.size_mods)
-        if widest + added > limits.max_width:
-            raise ChainTooWideError(
-                f"a {game.value} card holds {widest} pointers at chain {index}'s "
-                f"base depth and its mods add up to {added}, past W_max "
-                f"{limits.max_width}",
-                index,
-            )
+        result = max(result, widest + added)
+    return result
+
+
+def _demand_of(
+    candidates: Candidates[DrawT], priced: tuple[_PricedSegment, ...]
+) -> SlotDemand:
+    """The peek's SlotDemand: every segment's cards in segment order, each
+    tagged with its example (from the segment's example offsets).
+
+    Private helper - single consumer is StepPlanner.plan.
+    Inputs: candidates, priced (one per segment, alike).
+    Output: SlotDemand. Side effects: none. Exceptions: none.
+    """
+    examples = np.arange(candidates.example_count, dtype=np.int64)
+    return SlotDemand(
+        card_examples=np.concatenate(
+            [
+                np.repeat(examples, np.diff(segment.example_offsets))
+                for segment in candidates.segments
+            ]
+        ),
+        mandatory=np.concatenate([p.mandatory for p in priced]),
+        optional=np.concatenate([p.optional for p in priced]),
+        example_count=candidates.example_count,
+        bounds=candidates.bounds,
+    )
+
+
+def _split_by_segment(
+    expanded: np.ndarray, candidates: Candidates[DrawT]
+) -> tuple[np.ndarray, ...]:
+    """expanded (SlotDemand's order) cut back into one bool array per
+    segment, each over that segment's peeked cards.
+
+    Private helper - single consumer is StepPlanner.plan.
+    Inputs: expanded (bool [cards]), candidates. Output: tuple of bool
+        arrays. Side effects: none. Exceptions: none.
+    """
+    ends = np.cumsum([len(segment.rows) for segment in candidates.segments])
+    return tuple(np.split(expanded, ends[:-1]))
+
+
+def _fill_of(
+    candidates: Candidates[DrawT],
+    demand: SlotDemand,
+    admission: Admission,
+    planned: list[PlannedSegment],
+    limits: StepLimits,
+) -> StepFill:
+    """The step's StepFill: the admission's counts, the planned cards'
+    rows and slots, the slots left of P_max, and the first-pass cards
+    with optional slots that were not expanded.
+
+    Private helper - single consumer is StepPlanner.plan.
+    Inputs: as named. Output: StepFill. Side effects: none.
+    Exceptions: none.
+    """
+    laid_out = sum(len(p.cards.pointers.ids) for p in planned)
+    first_pass = demand.card_examples < admission.first_pass_examples
+    refused = first_pass & (demand.optional > 0) & ~admission.expanded
+    return StepFill(
+        examples_kept=admission.kept_examples,
+        examples_peeked=candidates.example_count,
+        examples_topped_up=admission.kept_examples - admission.first_pass_examples,
+        cards=sum(p.cards.card_count for p in planned),
+        slots=sum(int(p.cards.real.sum()) for p in planned),
+        slots_left=limits.max_slots - laid_out,
+        expansions_refused=int(refused.sum()),
+    )
 
 
 def _require_vector_entries(chain: PlannedChain, index: int) -> None:
     """Refuse a vector mod entry below 0, or one entry twice in a chain
     (planned_chains_of numbers a repeated edit as a second entry).
 
-    Private helper - single consumer is _require_chain_fits.
+    Private helper - single consumer is StepPlanner.__init__.
     Inputs: chain, index (for the message). Output: none.
     Side effects: none. Exceptions: ValueError.
     """
@@ -374,7 +546,7 @@ def _vector_entries_of(chains: tuple[PlannedChain, ...]) -> int:
     """One past the highest vector mod entry any chain names (0 for none).
 
     Private helper - single consumer is StepPlanner.__init__.
-    Inputs: chains (checked by _require_chain_fits). Output: int.
+    Inputs: chains (checked by _require_vector_entries). Output: int.
     Side effects: none. Exceptions: none.
     """
     entries = [entry for chain in chains for _, entry in chain.vector_selections]
@@ -384,17 +556,42 @@ def _vector_entries_of(chains: tuple[PlannedChain, ...]) -> int:
 def _stage_generator(
     seeds: np.random.SeedSequence, segment: int, stage: ModStage
 ) -> np.random.Generator:
-    """The generator of one segment's stage: seeds' entropy with the
-    segment and stage appended to its spawn key (no spawning: seeds is
-    not advanced, so the same seeds give the same generators). The key is
-    the one seeds.spawn() would give a child's child, so seeds must never
-    also be spawned from; every host stage goes through here.
+    """The generator of one segment's stage: seeds with (segment, stage)
+    appended to its spawn key (_derived_generator).
 
-    Private helper - single consumer is StepPlanner._planned_segment.
+    Private helper - consumers are StepPlanner._priced and _planned_segment.
     Inputs: seeds, segment (its index in the step), stage.
     Output: np.random.Generator. Side effects: none. Exceptions: none.
     """
-    key = (*seeds.spawn_key, segment, int(stage))
+    return _derived_generator(seeds, segment, int(stage))
+
+
+def _admission_generator(seeds: np.random.SeedSequence) -> np.random.Generator:
+    """The step's admission generator: seeds with ADMISSION_KEY appended
+    (one element, where a stage generator appends two, so the two never
+    meet).
+
+    Private helper - single consumer is StepPlanner.plan.
+    Inputs: seeds. Output: np.random.Generator. Side effects: none.
+    Exceptions: none.
+    """
+    return _derived_generator(seeds, ADMISSION_KEY)
+
+
+def _derived_generator(
+    seeds: np.random.SeedSequence, *tail: int
+) -> np.random.Generator:
+    """seeds' entropy with tail appended to its spawn key, without
+    spawning: seeds is not advanced, so the same seeds give the same
+    generators. The keys are the ones seeds.spawn() would give its
+    children and their children, so seeds must never also be spawned
+    from; every planner generator goes through here.
+
+    Private helper - consumers are _stage_generator and _admission_generator.
+    Inputs: seeds, tail (non-negative ints). Output: np.random.Generator.
+    Side effects: none. Exceptions: none.
+    """
+    key = (*seeds.spawn_key, *tail)
     sequence = np.random.SeedSequence(
         seeds.entropy, spawn_key=key, pool_size=seeds.pool_size
     )
@@ -403,14 +600,14 @@ def _stage_generator(
 
 def _sizes_after(
     cards: HostCardChunks,
-    decisions: list[ModDecisions],
+    decisions: Sequence[ModDecisions],
     expanded: np.ndarray,
 ) -> list[np.ndarray]:
     """Each card's size before stage 1 and after each mod: its base
     pointers plus every decided addition so far, plus the expansions so
-    far where expanded (all True, for the clamp).
+    far where expanded (all False: the mandatory slots).
 
-    Private helper - single consumer is StepPlanner._stage_one.
+    Private helper - consumers are StepPlanner._priced and _written.
     Inputs: cards, decisions (in chain order), expanded (bool [cards]).
     Output: len(decisions) + 1 int64 [cards]: the base sizes, then one
         per mod. Side effects: none.
@@ -432,7 +629,7 @@ def _require_size(
     """The refund check: refuse when a mod's written sizes are not the
     ones it decided (stage 1) or not the ones it was given (stage 2).
 
-    Private helper - consumers are StepPlanner._stage_one and _stage_two.
+    Private helper - consumers are StepPlanner._written and _stage_two.
     Inputs: cards (mod's output), expected (int64 [cards]), mod, source
         (where expected came from, for the message: "it decided" or "it
         was given").

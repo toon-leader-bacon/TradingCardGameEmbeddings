@@ -2,8 +2,9 @@
 host form follows (SizeMod: decide, then write), its decisions
 (ModDecisions). The forms themselves live in ../chunk_mods/.
 
-The planner decides every mod of a chain in turn on the kept cards, then
-applies the width clamp, then writes each mod in chain order, and
+The planner decides every mod of a chain in turn on every peeked card
+(the slot budget prices them), then writes each mod in chain order on
+the admitted cards, expansions only where the budget admitted them, and
 checks each written size against what was decided (the refund check).
 Every mod decides before any writes, so a mod decides only on ids known
 at its turn: its input cards plus the ids earlier mods will add (drawn
@@ -30,7 +31,8 @@ class ModDecisions:
         add (known when it decides; later mods read them, e.g. key
         presence). Empty rows for absent cards.
     expansion: int64 [cards]: slots this mod's expansions add net
-        (ExpandFields; 0 for every other mod), refused by the width clamp.
+        (ExpandFields; 0 for every other mod): the card's optional slots,
+        which the slot budget may refuse.
     opened: CsrIds, one row per card: the positions, among the card's
         pointers before stage 1, of the ids this mod expands (empty rows
         for every mod but ExpandFields). Stage-1 mods only add after a
@@ -83,6 +85,20 @@ class ModDecisions:
         """
         return cls(CsrIds.empty(opened.row_count), expansion, opened)
 
+    def prefix(self, cards: int) -> "ModDecisions":
+        """The decisions of the first cards cards (an admitted prefix of
+        the cards they were decided for).
+
+        Inputs: cards (0 to the row count). Output: ModDecisions.
+        Side effects: none. Exceptions: ValueError past the row count.
+
+        Example:
+            >>> kept = decisions.prefix(len(segment.rows))
+        """
+        return ModDecisions(
+            self.added.prefix(cards), self.expansion[:cards], self.opened.prefix(cards)
+        )
+
 
 class SizeMod(Protocol):
     """A size-changing mod's host form."""
@@ -103,7 +119,7 @@ class SizeMod(Protocol):
 
     def max_added(self, game: GameId) -> int:
         """The most ids it adds to one of game's cards, expansions aside
-        (for the assembly width check).
+        (a card's widest mandatory slots, for the assembly check).
 
         Inputs: game. Output: int >= 0. Side effects: none.
         Exceptions: none.
@@ -120,6 +136,9 @@ class SizeMod(Protocol):
         """This mod's choices for every card, given the cards' pointers
         before any stage-1 mod and the earlier mods' decisions (absent
         cards get none). Cheap: table lookups and draws, nothing written.
+        Each card's choice is its own (no count shared across cards): the
+        planner decides for every peeked card and keeps the decisions of
+        the admitted prefix only (ModDecisions.prefix).
 
         Inputs: cards (the segment's kept cards at base depth), earlier
             (this chain's earlier mods' decisions, in order), shapes,
@@ -139,7 +158,7 @@ class SizeMod(Protocol):
     ) -> HostCardChunks:
         """cards (the previous mod's written output) with decisions
         applied: added ids after each card's own, expansions only where
-        expanded (bool [cards], the cards the clamp spared).
+        expanded (bool [cards], the cards the slot budget expanded).
 
         Inputs: cards, decisions (this mod's, from decided), expanded,
             shapes (the frontiers an expansion writes).

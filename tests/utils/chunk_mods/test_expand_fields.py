@@ -41,7 +41,7 @@ from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain
 from tests.utils.chunk_inputs.chunk_input_fakes import FakeSizeMod
-from tests.utils.chunk_mods.tree_run_fakes import TreeRun, base_cards
+from tests.utils.chunk_mods.tree_run_fakes import TREE_LIMITS, TreeRun, base_cards
 from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 
@@ -145,21 +145,24 @@ class TestDecisions:
             [run.key_id(GameId.POKEMON, "attacks"), run.key_id(GameId.POKEMON, "faces")]
         )
 
-    def test_a_card_past_w_max_keeps_its_pointers(self, tmp_path: Path) -> None:
+    def test_expansions_past_the_slot_budget_are_refused(self, tmp_path: Path) -> None:
         run = TreeRun(tmp_path)
-        limits = StepLimits.padded(16, 4)
-        chains = (PlannedChain(FIELD_DEPTH, (run.expand(),)), PlannedChain(FIELD_DEPTH))
+        chains = (
+            PlannedChain(FIELD_DEPTH, (run.expand(),)),
+            PlannedChain(FIELD_DEPTH),
+            PlannedChain(AllLeaves()),
+        )
+        plain, _ = run.planned(GameId.POKEMON, chains, 1)
+        leaves, _ = run.planned(GameId.POKEMON, chains, 2)
+        widths = (padded_weights(plain) > 0).sum(dim=1)
+        expandable = int(((padded_weights(leaves) > 0).sum(dim=1) != widths).sum())
+        # Room for every card at its base depth and nothing more
+        limits = StepLimits(TREE_LIMITS.max_cards, int(widths.sum()))
 
-        expanded, clamped = run.planned(GameId.POKEMON, chains, 0, limits)
-        plain, _ = run.planned(GameId.POKEMON, chains, 1, limits)
+        refused, count = run.planned(GameId.POKEMON, chains, 0, limits)
 
-        # Pika's leaves (name, Zap's name and cost, Tail's name, hp) pass
-        # 4; Plain's (name, front, art) fit
-        pika = run.row_with(GameId.POKEMON, "attacks")
-        faces = run.row_with(GameId.POKEMON, "faces")
-        assert clamped == 1
-        assert torch.equal(padded_ids(expanded)[pika], padded_ids(plain)[pika])
-        assert not torch.equal(padded_ids(expanded)[faces], padded_ids(plain)[faces])
+        assert expandable >= 2 and count == expandable
+        assert torch.equal(padded_ids(refused), padded_ids(plain))
 
 
 class TestWithAnAddingMod:

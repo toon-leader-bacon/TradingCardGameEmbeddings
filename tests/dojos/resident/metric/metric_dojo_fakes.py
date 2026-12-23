@@ -148,8 +148,8 @@ class MetricFixture:
         return dojo
 
 
-# A step's B_max and W_max for the drafted helper
-DRAFTED_LIMITS = StepLimits.padded(64, 8)
+# A step's B_max and P_max for the drafted helper
+DRAFTED_LIMITS = StepLimits(64, 512)
 
 
 class Drafted(NamedTuple):

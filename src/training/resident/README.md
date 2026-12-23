@@ -395,18 +395,16 @@ games, decks, labels, selection)`, None when absent), and so is
   one `DeckTables` registry, so each deck table is built once on its
   first request (and with `RunTeachers` when the config names teachers), refuses
   a built dojo not named as its spec or built under another holdout, builds the
-  dojos' planning parts (`planning_parts_of(dojos, run_tables,
-  max_cards, extra_slots)`: the chain table `run_chains.py`, the host
-  forms and vector mod table, the forest shapes at the table's base
-  depths, the limits over them, a `StepPlanner` and a
-  `PlannedAssembler`; the limits are `StepLimits.of_shapes(step_budget,
-  shapes, extra_slots)`: `B_max` the step budget, `W_max` the widest card
-  at any of the run's base depths plus `extra_slots`, so every step has
-  one shape; a
-  run with no dojo, a dojo whose example can take more rows than
-  `B_max`, and a chain that can widen a card past `W_max` (the
-  planner's `ChainTooWideError`, reraised naming the dojos, games and
-  splits that run the chain and `run.extra_slots`) are refused), builds the
+  dojos' planning parts (`planning_parts_of(dojos, run_tables, limits,
+  policy)`: the chain table `run_chains.py`, the host forms and vector
+  mod table, the forest shapes at the table's base depths, a
+  `StepPlanner` under `StepLimits(run.step_budget, run.slot_budget)` and
+  `run.slot_policy`, and a `PlannedAssembler`; every step has one shape.
+  A run with no dojo is refused, and so is a dojo whose smallest step
+  (`min_examples x max_rows_per_example` rows) passes `B_max`, or whose
+  rows at its chains' widest card (`StepPlanner.widest_card`) pass the
+  slots whole examples are sure of (`example_slots`, `(1 -
+  expansion_reserve) x P_max`), naming the dojo and the knobs), builds the
   round scorers (with `scoring:`, each scored game's set from its main
   deck box, when it has one, and label parquets, moved to the device
   once; and the option novelty baselines whenever a metric dojo picks
@@ -433,7 +431,7 @@ games, decks, labels, selection)`, None when absent), and so is
   `max_segments` the most games one dojo reads),
   `device_step_bytes`), `PlannedStep(fill, step, draft)`,
   `DojoStepPlanner(parts, pinned=False).planned(drafter, cursor, seeds)`
-  (peek `limits.examples_to_peek(min_rows_per_example)`, plan into its
+  (peek `planner.examples_to_peek(min_rows_per_example)`, plan into its
   own bay, pinned when asked, write the kept examples' task, then advance
   past them, so a failure leaves the cursor where it was; None once a
   pass ended) and `PlannedRunner(model, assembler, staging).loss_of(dojo,
@@ -625,11 +623,12 @@ A resident run config (`scripts/run_resident_training.py`):
 run:
   run_directory: data/runs/resident_parity   # must not exist yet
   device: cuda
-  step_budget: 1024             # B_max: cards per step (the bay's size)
+  step_budget: 1024             # B_max: card rows per step at most
   log_every: 200
   vram_budget_mib: 14000
   activation_reserve_mib: 2048
-  extra_slots: 4                # free chunk slots per card, for mods that add chunks
+  slot_budget: 16384            # P_max: chunk slots per step, shared by its cards
+  expansion_reserve: 0.2        # optional: share of P_max kept for ExpandFields
   planner_runway: 2             # optional: steps planned ahead (0: on the training thread)
 seed: 0
 eval_examples_per_dojo: 2000

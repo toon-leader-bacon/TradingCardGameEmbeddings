@@ -26,6 +26,19 @@ class TestCsrIds:
         assert picked.lengths.tolist() == [3, 0, 2, 3]
         assert picked.ids.tolist() == [20, 21, 22, 10, 11, 20, 21, 22]
 
+    @pytest.mark.parametrize(
+        "rows, ids", [(0, []), (1, [10, 11]), (3, [10, 11, 20, 21, 22])]
+    )
+    def test_a_prefix_is_the_first_rows(self, rows: int, ids: list[int]) -> None:
+        prefix = _csr().prefix(rows)
+
+        assert prefix.row_count == rows
+        assert prefix.ids.tolist() == ids
+
+    def test_a_prefix_past_the_rows_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="prefix of 4 rows"):
+            _csr().prefix(4)
+
     def test_rows_of_nothing(self) -> None:
         picked = _csr().rows_of(np.array([], dtype=np.int64))
 

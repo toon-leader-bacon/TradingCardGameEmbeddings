@@ -87,7 +87,7 @@ class DeviceStep:
         Side effects: none. Exceptions: none.
 
         Example:
-            >>> DeviceStep.byte_count(StepLimits.padded(1024, 64), 2)
+            >>> DeviceStep.byte_count(StepLimits(1024, 65536), 2)
             667652
         """
         return sum(

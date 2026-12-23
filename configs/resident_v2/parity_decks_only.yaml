@@ -25,7 +25,7 @@ run:
   log_every: 2000
   vram_budget_mib: 14000
   activation_reserve_mib: 2048
-  extra_slots: 0
+  slot_budget: 16384          # P_max: chunk slots per step
 seed: 0
 eval_examples_per_dojo: 4096
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}

@@ -66,7 +66,7 @@ _COPIES = DirectTaskCopier(torch.device("cpu"))
 
 MTG_DECKS = DeckSourceId.main(GameId.MTG)
 CHAINS = {(GameId.MTG, split): index for index, split in enumerate(Split)}
-LIMITS = StepLimits.padded(24, 4)
+LIMITS = StepLimits(24, 96)
 
 
 def deck_dojo(

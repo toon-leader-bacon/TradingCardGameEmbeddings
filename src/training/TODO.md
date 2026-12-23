@@ -221,6 +221,18 @@ Folded from `plans/archive/resident_training.md` and
   the resident training files passed under `-n 8`, and
   `test_side_copies_train_like_blocking_copies` passed. Three sightings
   in a week make this worth a look before the next long GPU run.
+  Fourth sighting 2026-12-23 (packed slots step 2a, which touches no
+  stream or event): the same test, the same 4,096. Likely cause, not yet
+  proven: 4,096 is 2.0 x 2,048 slots, and 2.0 is the bay
+  `_spun_set_reused` copies while a GPU spin holds the device. Every
+  test builds its own `SideStepCopies` (its own stream and device sets)
+  and drops them without waiting, so a set freed with its copy still in
+  flight goes back to the caching allocator and can become the next
+  test's set, where the old copy lands over the new one. A run keeps its
+  sets for life (`step_copies.py`, no `record_stream` needed), so that
+  path is the tests' alone. Next: synchronize at the end of every GPU
+  copy test, then several full-suite runs; if it still shows, it is a
+  real ordering bug and blocks long runs.
 - [ ] **Plan in a separate process: a `ProcessRunway`.** A second
   implementation of the `Runway` protocol (beside `ThreadedRunway` and
   `InlineRunway`) whose planner runs in its own process and fills bays

@@ -124,6 +124,22 @@ class ForestShapes:
         """
         return max(int(self.card_pointers[depth].lengths.max(initial=0)), 1)
 
+    def narrowest_card(self, depth: FrontierDepth) -> int:
+        """The fewest pointers a card of the run holds at base depth, every
+        game's Unknown row aside (at least 1; the peek cap's).
+
+        Inputs: depth (one of card_pointers'). Output: int >= 1.
+        Side effects: none. Exceptions: KeyError for a depth not held.
+
+        Example:
+            >>> shapes.narrowest_card(FIELD_DEPTH)
+            2
+        """
+        lengths = self.card_pointers[depth].lengths[~self.unknown_cards]
+        if not len(lengths):
+            return 1
+        return max(int(lengths.min()), 1)
+
     @cached_property
     def card_counts(self) -> Mapping[GameId, int]:
         """Each game's card snapshot rows (from the card starts and the run's

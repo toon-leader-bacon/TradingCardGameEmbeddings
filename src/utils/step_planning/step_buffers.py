@@ -144,10 +144,10 @@ class StepBuffers:
 
         Inputs: segments (the kept prefixes, CandidateSegment.prefix),
             kept (each one's planned cards and selections, index for index;
-            every card within W_max, every entry below V), pad_id.
+            every entry below V), pad_id.
         Output: none. Side effects: overwrites every array.
         Exceptions: ValueError if segments and kept differ, the cards pass
-            B_max or S_max, the slots pass P_max, a card passes W_max, or
+            B_max or S_max, the slots pass P_max, or
             an entry is not below V.
 
         Example:
@@ -220,9 +220,8 @@ class StepBuffers:
         self, segments: tuple[CandidateSegment, ...], kept: list[PlannedSegment]
     ) -> None:
         """Refuse kept not matching segments, cards past B_max or S_max,
-        slots past P_max, a card past W_max, or a vector mod entry not below
-        V (or a selection not one bool per slot). (P_max is implied by W_max
-        while P_max = B_max x W_max; packed_slots.md's budget drops W_max.)
+        slots past P_max, or a vector mod entry not below V (or a selection
+        not one bool per slot).
 
         Private helper - single consumer is fill. Inputs: segments, kept.
         Output: none. Side effects: none. Exceptions: ValueError.
@@ -244,12 +243,6 @@ class StepBuffers:
                 f"{slots} slots pass the buffers' P_max {self.limits.max_slots}"
             )
         for planned in kept:
-            lengths = planned.cards.pointers.lengths
-            if len(lengths) and lengths.max() > self.limits.max_width:
-                raise ValueError(
-                    f"a {planned.cards.game.value} card holds {lengths.max()} "
-                    f"pointers, past W_max {self.limits.max_width}"
-                )
             for entry, chosen in planned.vector_selections:
                 if not 0 <= entry < self.vector_mods:
                     raise ValueError(

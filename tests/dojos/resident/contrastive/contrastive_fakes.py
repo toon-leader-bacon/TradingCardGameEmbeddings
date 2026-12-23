@@ -125,6 +125,6 @@ def contrastive_draft(
         generator = np.random.default_rng(seed)
         cursor = drafter.scoring_pass(view, split, pass_examples, generator)
     candidates = cursor.peek(examples)
-    limits = StepLimits.padded(max_cards, 8)
+    limits = StepLimits(max_cards, max_cards * 8)
     draft = drafter.write_task(candidates, candidates.example_count, limits)
     return candidates, draft

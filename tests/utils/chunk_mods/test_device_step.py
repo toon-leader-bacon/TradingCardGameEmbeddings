@@ -9,7 +9,7 @@ from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
 CPU = torch.device("cpu")
-LIMITS = StepLimits.padded(4, 3)
+LIMITS = StepLimits(4, 12)
 
 
 def _filled_bay(limits: StepLimits = LIMITS, vector_mods: int = 2) -> StepBuffers:
@@ -76,7 +76,7 @@ class TestDeviceStep:
         held = sum(array.numel() * array.element_size() for array in _held(step))
 
         assert DeviceStep.byte_count(LIMITS, 2) == held
-        assert DeviceStep.byte_count(StepLimits.padded(1024, 64), 2) == 667652
+        assert DeviceStep.byte_count(StepLimits(1024, 65536), 2) == 667652
 
     def test_no_vector_mods_hold_an_empty_mask(self) -> None:
         step = DeviceStep.allocate(LIMITS, 0, CPU)
@@ -87,7 +87,7 @@ class TestDeviceStep:
 
     @pytest.mark.parametrize(
         "limits, vector_mods",
-        [(StepLimits.padded(5, 3), 2), (StepLimits.padded(4, 2), 2), (LIMITS, 1)],
+        [(StepLimits(5, 15), 2), (StepLimits(4, 8), 2), (LIMITS, 1)],
     )
     def test_a_bay_of_other_shapes_is_refused(
         self, limits: StepLimits, vector_mods: int

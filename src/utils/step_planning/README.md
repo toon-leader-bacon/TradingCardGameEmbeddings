@@ -22,8 +22,8 @@ protocols here (`tests/utils/test_layering.py`).
   `row_count`, `lengths`, `owners()` (each id's row) and `rows_of(rows)`
   (a vectorized gather of rows, in order, repeats allowed) and
   `expanded(outer)` (each of outer's ids replaced by this one's row for
-  it, outer's rows kept), `empty(rows)`, `kept(mask)` (the ids a mask
-  selects, rows in place) and `joined(other)` (row by row, this row's
+  it, outer's rows kept), `empty(rows)`, `prefix(rows)` (the first rows, a
+  view), `kept(mask)` (the ids a mask selects, rows in place) and `joined(other)` (row by row, this row's
   ids then other's). The planner's one ragged layout.
 - `forest_shapes.py`: `ForestShapes`, the run's forest in run-wide ids
   (`ChunkTables.chunk_starts`; run-wide card indices are card snapshot
@@ -50,15 +50,33 @@ protocols here (`tests/utils/test_layering.py`).
   depths)` builds it once per run from the snapshots X was built from
   (refused otherwise); over the 18 binders' tree snapshots it takes about
   0.25 s.
-- `step_limits.py`: `StepLimits(max_cards, max_width, max_slots)`
-  (`B_max`, `W_max`, `P_max`; the slots are packed, but until the slot
-  budget `P_max = B_max x W_max` is still required, room for every card
-  at full width, `StepLimits.padded(cards, width)`; `StepLimits.of_shapes(
-  max_cards, shapes, extra_slots)`, a run's: `W_max` the widest card at
-  any of its base depths, `ForestShapes.widest_card(depth)`, plus
-  `extra_slots`, so one deep dojo widens every step until packed slots),
-  and `examples_to_peek(min_rows_per_example)`: `B_max // min_rows`, at
-  least 1.
+- `step_limits.py`: `StepLimits(max_cards, max_slots)` (`B_max`,
+  `P_max`, each at least 1). `P_max`, the chunk slots every card of a
+  step shares, is the batch-size knob: there is no per-card width limit.
+  `B_max` is a capacity sized for the card-side cost (heads, loss rows,
+  the context stage's `[B, B]` attention).
+- `slot_budget.py`: how a step's slots are spent
+  (`plans/packed_slots.md`, "Part 3"). `SlotDemand(card_examples,
+  mandatory, optional, example_count, bounds)`: every peeked card's
+  stage-1 demand, cards segment by segment, each tagged with its
+  example; mandatory is its base pointers plus every stage-1 addition,
+  optional its expansions' net slots (refusing them leaves the card at
+  base depth and changes no other mod's count); `example_cards()`,
+  `example_mandatory()`, `require_admits(admission)` (refuses an
+  admission not of this demand). `Admission(kept_examples,
+  first_pass_examples, expanded)`. The `SlotBudgetPolicy` Strategy
+  (`example_slots(limits)`: the slots whole examples are sure of, the
+  assembly check's; `admitted(demand, limits, generator)`) and its one
+  form, `ReservedExpansion(reserve)` (`reserve` in `[0, 1)`, config
+  `run.expansion_reserve`, default `DEFAULT_EXPANSION_RESERVE` 0.2):
+  three passes, each a cumulative sum: whole examples whose cards fit
+  `B_max` and mandatory slots `(1 - reserve) x P_max` (at least
+  `min_examples` when the peek held them, refused when those pass
+  `B_max` or `P_max`; at most `max_examples`); the first pass's cards
+  with optional slots in a random order, admitted while they fit what
+  `P_max` leaves (the first that does not fit ends it); then more whole
+  examples, unexpanded, into what is still left. 0 fills the step with
+  examples and leaves expansion the crumbs.
 - `candidates.py`: `ExampleBounds(min_examples, max_examples)` (None: as
   many as fit), `CandidateSegment(game, rows, absent, example_offsets,
   group_sizes, copies, chain_index)` (one game's candidate cards under one
@@ -80,7 +98,7 @@ protocols here (`tests/utils/test_layering.py`).
   every stage host form reads and returns. Ids and weights move
   together: `unit_weighted(game, pointers, absent)` (stage 1's cards,
   every weight 1), `real` (weight > 0), `with_added(added)` (each card's
-  added ids after its own, at weight 1), `kept(mask)` and
+  added ids after its own, at weight 1), `prefix(cards)`, `kept(mask)` and
   `with_slots(ids, weights)` (every slot replaced, each card's slot
   count kept: stage 2's output).
 - `step_buffers.py`: `StepBuffers`, one bay's fixed-shape CPU tensors
@@ -104,15 +122,16 @@ protocols here (`tests/utils/test_layering.py`).
   step's groups are numbered across its segments.
 - `size_mods.py`: stage 1's two-step Strategy. `SizeMod` (a size
   mod's host form): `decided(cards, earlier, shapes, generator) ->
-  ModDecisions` draws its choices for every kept card, seeing the
-  chain's earlier decisions; `written(cards, decisions, expanded)`
+  ModDecisions` draws its choices for every peeked card, each card's its
+  own (the planner keeps the admitted prefix's), seeing the chain's
+  earlier decisions; `written(cards, decisions, expanded)`
   applies them; `depths_read` and `max_added(game)` feed the assembly
   check. `ModDecisions(added, expansion, opened)`: the ids the mod will add per
   card (known when it decides, so later mods see them), the net
   slots its expansions add and `opened`, the positions among each
   card's own pointers it expands (ExpandFields only; positions hold
   because every stage-1 mod only appends; `adding(added)`,
-  `opening(opened, expansion)`). `written` also takes the shapes (an
+  `opening(opened, expansion)`, `prefix(cards)`). `written` also takes the shapes (an
   expansion writes frontiers). The forms:
   `../chunk_mods/` (`slot_mod_forms.py`, `expand_fields.py`).
 - `host_selections.py`: `HostSelection`, which real slots (weight > 0)
@@ -132,29 +151,37 @@ protocols here (`tests/utils/test_layering.py`).
   order; `vector_selections` pairs each vector mod's `HostSelection`
   with its entry in the run's vector mod table;
   `chunk_mods.chain_planning.planned_chains_of` builds them),
-  `StepFill(examples_kept, examples_peeked, cards, slots,
-  cards_clamped)` (`slots`: real slots after stage 2) and
-  `StepPlanner(shapes, chains, limits)` (refuses a chain whose base depth
-  or read depths the shapes lack, under which a game's widest card at
-  the base depth plus the chain's most added ids passes `W_max`
-  (`ChainTooWideError`, a `ValueError` carrying the chain's index, so a
-  caller can name its owner), or that names a vector mod entry below 0
-  or twice).
-  `plan(candidates, seeds, into)` keeps the longest example prefix whose cards
-  fit `B_max` (at most `max_examples`; refused below `min_examples` when
-  the peek held that many), takes each kept card's pointers at its
-  chain's base depth, runs the host stages on them and fills the bay
-  (refused when the bay holds fewer vector mod entries than the chains
-  name). Stage 1:
-  every size mod decides in chain order, the width clamp refuses the
-  expansions of a card that would pass `W_max` (counted in
-  `cards_clamped`), every mod writes, and each written size is checked
-  against its decisions (the refund check). Stage 2: every pointer mod
-  in chain order, each output checked to keep every card's slot count.
-  Stage 3's host half: each vector mod's selection over the cards after
+  `StepFill(examples_kept, examples_peeked, examples_topped_up, cards,
+  slots, slots_left, expansions_refused)` (`slots`: real slots after
+  stage 2; `slots_left`: `P_max` less every slot laid out;
+  `expansions_refused`: first-pass cards whose expansions the budget
+  refused) and `StepPlanner(shapes, chains, limits, policy)` (refuses a
+  chain whose base depth or read depths the shapes lack, or that names a
+  vector mod entry below 0 or twice). `widest_card(chain_index)`: the
+  most mandatory slots one card takes under a chain (a game's widest
+  base-depth card plus the chain's most added ids for it, over the
+  games); `example_slots` (the policy's); the callers check a step's
+  cards against them where its owner is known. `examples_to_peek(
+  min_rows_per_example)`: `min(B_max // min_rows, P_max // (min_rows x
+  the run's narrowest base-depth card))`, at least 1 (`ForestShapes.
+  narrowest_card`, the Unknown rows aside), so a high `B_max` does not
+  grow the pricing work.
+  `plan(candidates, seeds, into)` prices every peeked card: its
+  pointers at its chain's base depth and every size mod's decisions in
+  chain order. The policy admits an example prefix and some of the
+  first pass's expansions (from the step's admission generator), checked
+  by `SlotDemand.require_admits`; then on the admitted cards only (each
+  segment's prefix of its cards and decisions) every size mod writes,
+  expansions only where admitted, and each written size is checked
+  against its decisions (the refund check). The bay is filled (refused
+  when it holds fewer vector mod entries than the chains name). Stage 2:
+  every pointer mod in chain order, each output checked to keep every
+  card's slot count. Stage 3's host half: each vector mod's selection
+  over the cards after
   stage 2, written into its entry's mask. Each segment's stage
   generator derives from `seeds`' entropy and spawn key plus (segment,
-  stage), without spawning, so the same seeds plan the same step. The
+  stage), the admission generator from them plus `ADMISSION_KEY` (one
+  element), all without spawning, so the same seeds plan the same step. The
   caller advances the cursor by `examples_kept`. At base depth 1 or 0, the planned pointers gathered
   from the run table are the snapshot's card chunks (or roots)
   gathered from X slot for slot (tested for the field, tree and

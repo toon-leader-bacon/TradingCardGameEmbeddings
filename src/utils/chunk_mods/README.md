@@ -243,9 +243,10 @@ flowchart LR
   and a task's count-selected edit sees borrowed chunks), and a game
   suite's masks run before self-pair variants' dims.
 - **Width.** A chain's size mods bound what they add per game
-  (`max_added`); the planner refuses a chain under which a game's widest
-  card plus that passes `W_max` (the widest card plus `run.extra_slots`;
-  run assembly names the dojos running it).
+  (`max_added`); the planner's `widest_card(chain)` is a game's widest
+  card plus that, and run assembly refuses a dojo whose smallest step at
+  that width cannot fit the slots whole examples are sure of (naming
+  the dojo). There is no per-card cap: a step's cards share `P_max`.
 
 ## How to run
 

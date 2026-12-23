@@ -1,6 +1,6 @@
 """Tests for stage 1 on the host: planned_chains_of, the size mods' host
 forms (BorrowChunks, AbsentKeyFill) against their exact rules and
-distributions, the width clamp and the refund check."""
+distributions, the slot budget's refusals and the refund check."""
 
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,17 +29,14 @@ from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.size_mods import ModDecisions, SizeMod
 from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_limits import StepLimits
-from src.utils.step_planning.step_planner import (
-    ChainTooWideError,
-    PlannedChain,
-    StepPlanner,
-)
+from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games, two_games_context
 from tests.utils.step_planning.bay_views import padded_ids, padded_weights
 
 _HOLDOUT = HoldoutSpec(3, (8, 1, 1), frozenset({GameId.GUNDAM}))
-_LIMITS = StepLimits.padded(32, 16)
+_LIMITS = StepLimits(32, 512)
 _AP = FixedKeys.of({GameId.GUNDAM: ["ap", "cost"]})
 
 
@@ -55,7 +52,12 @@ class _Run:
         )
 
     def planner(self, *mods: SizeMod, limits: StepLimits = _LIMITS) -> StepPlanner:
-        return StepPlanner(self.shapes, (PlannedChain(FIELD_DEPTH, mods),), limits)
+        return StepPlanner(
+            self.shapes,
+            (PlannedChain(FIELD_DEPTH, mods),),
+            limits,
+            ReservedExpansion(0.0),
+        )
 
     def plan(
         self, planner: StepPlanner, game: GameId, rows: np.ndarray, seed: int = 0
@@ -166,7 +168,7 @@ class TestBorrow:
         borrow = _size_form(BorrowSpec(0, 4), run.context)
         cards = run.tables.chunks_of(GameId.MTG).card_count
         rows = np.tile(np.arange(cards), 200)  # the Unknown row borrows nothing
-        limits = StepLimits.padded(len(rows), 16)
+        limits = StepLimits(len(rows), len(rows) * 16)
 
         bay = run.plan(run.planner(borrow, limits=limits), GameId.MTG, rows)
         base = run.plan(run.planner(limits=limits), GameId.MTG, rows)
@@ -243,24 +245,53 @@ class _Expanding:
         return cards.with_added(CsrIds.of_lengths(counts, np.repeat(firsts, counts)))
 
 
-class TestClampAndRefund:
-    def test_a_card_past_w_max_keeps_no_expansion(self, tmp_path: Path) -> None:
+class TestBudgetAndRefund:
+    @pytest.mark.parametrize("width, expanded", [(100, False), (1, True)])
+    def test_an_expansion_past_the_slots_left_is_refused(
+        self, tmp_path: Path, width: int, expanded: bool
+    ) -> None:
         run = _Run(tmp_path)
-        planner = run.planner(_Expanding((100, 1)))
-        bay = StepBuffers.allocate(_LIMITS, 1, pinned=False)
-        base = run.plan(run.planner(), GameId.MTG, np.array([1, 2]))
+        rows = np.array([1])
+        base = run.plan(run.planner(), GameId.MTG, rows)
+        slots = int((padded_weights(base)[0] > 0).sum())
+        # Room for the card and one slot more
+        limits = StepLimits(_LIMITS.max_cards, slots + 1)
+        planner = run.planner(_Expanding((width,)), limits=limits)
+        bay = StepBuffers.allocate(limits, 1, pinned=False)
 
         fill = planner.plan(
-            FixedCardsCursor(GameId.MTG, np.array([1, 2]), 0).peek(2),
+            FixedCardsCursor(GameId.MTG, rows, 0).peek(1),
             np.random.SeedSequence(0),
             bay,
         )
 
-        widths = (padded_weights(bay)[:2] > 0).sum(dim=1) - (
-            padded_weights(base)[:2] > 0
-        ).sum(dim=1)
-        assert fill.cards_clamped == 1
-        assert widths.tolist() == [0, 1]
+        gained = int((padded_weights(bay)[0] > 0).sum()) - slots
+        assert gained == (width if expanded else 0)
+        assert fill.expansions_refused == (0 if expanded else 1)
+        assert fill.slots_left == (0 if expanded else 1)
+
+    def test_the_top_up_takes_what_the_expansion_leaves(self, tmp_path: Path) -> None:
+        run = _Run(tmp_path)
+        rows = np.array([1, 2, 3, 4])
+        cards = run.shapes.cards_of(GameId.MTG, rows)
+        widths = run.shapes.pointers_at(FIELD_DEPTH, cards).lengths
+        # Every card 3 slots; P_max 9, reserve half: pass 1 keeps card 0
+        # (examples into 4), it expands by 1, the top-up takes card 1 into 5
+        assert widths.tolist() == [3, 3, 3, 3]
+        limits = StepLimits(_LIMITS.max_cards, 9)
+        chain = PlannedChain(FIELD_DEPTH, (_Expanding((1, 0, 0, 0)),))
+        planner = StepPlanner(run.shapes, (chain,), limits, ReservedExpansion(0.5))
+        bay = StepBuffers.allocate(limits, 1, pinned=False)
+
+        fill = planner.plan(
+            FixedCardsCursor(GameId.MTG, rows, 0).peek(4),
+            np.random.SeedSequence(0),
+            bay,
+        )
+
+        assert (fill.examples_kept, fill.examples_topped_up) == (2, 1)
+        assert bay.card_offsets[:3].tolist() == [0, 4, 7]
+        assert (fill.expansions_refused, fill.slots_left) == (0, 2)
 
     def test_a_mod_writing_another_size_is_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
@@ -272,12 +303,13 @@ class TestClampAndRefund:
 
 
 class TestAssembly:
-    def test_a_chain_adding_past_w_max_is_refused(self, tmp_path: Path) -> None:
+    def test_the_widest_card_counts_the_mods_additions(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)
         borrow = _size_form(BorrowSpec(1, 16), run.context)
 
-        with pytest.raises(ChainTooWideError, match="mods add up to 16, past W_max"):
-            run.planner(borrow)
+        widest = run.planner(borrow).widest_card(0)
+
+        assert widest == run.shapes.widest_card(FIELD_DEPTH) + 16
 
     def test_planned_chains_of_builds_host_forms(self, tmp_path: Path) -> None:
         run = _Run(tmp_path)

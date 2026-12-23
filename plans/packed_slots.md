@@ -1,4 +1,4 @@
-# Packed slots and the chunk budget (draft, 2026-12-18; step 1 built 2026-12-23)
+# Packed slots and the chunk budget (draft, 2026-12-18; steps 1 and 2a built 2026-12-23)
 
 Depends on the chunk forest and the three mod stages (built; host forms in `step_planner.md`) and
 `step_planner.md` (the host planner; built after its build steps
@@ -39,20 +39,13 @@ step.
   `src/utils/step_planning/README.md`) and `StagedChain` (built,
   `src/utils/chunk_mods/README.md`); `SizeMod`, `PointerMod`,
   `VectorMod`, run-wide chunk ids and the chain table (`step_planner.md`).
-- `step_planner.md`: `StepLimits(max_cards, max_width, max_slots)` with
-  `P_max = B_max x W_max` required under the padded layout;
-  `ExampleCursor` (`peek`, `advance`, `position`, `rewind`);
-  `StepPlanner.plan(candidates, seeds, into) -> StepFill` (one child
-  generator per host stage, spawned from `seeds`);
-  `HostCardChunks(offsets, chunk_ids, weights, games, absent)` (host
-  CSR); `SizeMod.decided / written`; `HostPointerMod`,
-  `HostSelection`, the vector mod table and `VectorEdit`; `StepBuffers`
-  (`chunk_ids`, `weights` `[B_max, W_max]`, `vector_selections [V,
-  B_max, W_max]`, rows, copies, group ids, absent, segment arrays); the
-  width clamp; the one path (every dojo, round scoring and the final
-  check planned); per-request generators from `SeedSequence((run seed,
-  phase index, step))`, one child for stage 1 and one for stage 2 with
-  the stage-3 selections.
+- `src/utils/step_planning/README.md` and `src/training/resident/README.md`
+  (built from `step_planner.md` and this plan's steps 1 and 2a):
+  `StepLimits(max_cards, max_slots)`; `StepPlanner(shapes, chains,
+  limits, policy).plan(candidates, seeds, into) -> StepFill`; the packed
+  `StepBuffers` and `DeviceStep`; `planning_parts_of(dojos, run_tables,
+  limits, policy)`; the one path (every dojo, round scoring and the
+  final check planned).
 
 ## Built: the packed batch and step buffers (2026-12-23)
 
@@ -71,106 +64,28 @@ one included) should reduce the same way;
 packed readers, `VectorEdit`s on `selected: bool [P]`, `embed` packing
 with no padding; `StepBuffers` and `DeviceStep` with `chunk_ids`,
 `weights` `[P_max]`, `card_offsets [B_max + 1]`, `vector_selections [V,
-P_max]`. Every step still has `P = P_max` and `B = B_max`. `W_max`, the
-width clamp and `P_max = B_max x W_max` remain until the budget below.
+P_max]`. Every step has `P = P_max` and `B = B_max`.
 
-## Part 3: the budget
+## Built: the budget (2026-12-23)
 
-`P_max` binds. The limits become:
+Build step 2a is built (READMEs of `src/utils/step_planning/`,
+`src/training/resident/`): `StepLimits(max_cards, max_slots)` with no
+`W_max` and no width clamp; `SlotDemand`, `Admission`, the
+`SlotBudgetPolicy` Strategy and `ReservedExpansion(reserve)`
+(`slot_budget.py`); the planner prices every peeked card (base pointers
+and every size mod's decisions), admits, then writes only the admitted
+prefix; `StepPlanner.examples_to_peek` (the peek cap, over the run's
+narrowest base-depth card rather than per chain), `widest_card`,
+`example_slots`; `StepFill` counts `examples_topped_up`, `slots_left`,
+`expansions_refused`; assembly's check (`min_examples x
+max_rows_per_example` rows against `B_max`, and at the dojo's chains'
+widest card against `example_slots`); config `run.slot_budget` (P_max)
+and `run.expansion_reserve` (parsed into `run.slot_policy`), replacing
+`run.extra_slots`. Round scoring and the final check keep `B_max =
+embed_rows` and `P_max = embed_rows x` the widest card, so their rows
+bind first.
 
-```python
-@dataclass(frozen=True)
-class StepLimits:
-    max_slots: int   # P_max: chunk slots per step; the batch-size knob
-    max_cards: int   # B_max: card capacity per step; sized for the card-side cost
-```
-
-`max_width` and the width clamp go. `B_max` stays because cards are not
-free: each costs a head pass and a loss row, and `GroupAttention` runs
-over the step's cards as one sequence with a `[B, B]` bias, so its
-memory grows with `B_max` squared. Under `NoContext` it can be set high,
-so that `P_max` binds first.
-
-### Mandatory and optional slots
-
-A card's stage-1 slots split in two:
-
-- **Mandatory:** its base-depth pointers plus `BorrowChunks` and
-  `AbsentKeyFill` additions.
-- **Optional:** `ExpandFields`' extra slots. Refusing a card's
-  expansion leaves it at its base depth and changes no other mod's
-  count (no later stage-1 mod's added count depends on ExpandFields'
-  choices; `step_planner.md`).
-
-### Policy
-
-```python
-@dataclass(frozen=True)
-class SlotDemand:
-    """Every peeked card's stage-1 slot demand, example-major."""
-    example_offsets: np.ndarray  # int64 [m + 1]; cards of example i
-    mandatory: np.ndarray        # int64 [cards]
-    optional: np.ndarray         # int64 [cards]
-    bounds: ExampleBounds        # from Candidates.bounds (step_planner.md)
-
-@dataclass(frozen=True)
-class Admission:
-    kept_examples: int           # a prefix of the peeked examples; the cursor advances by it
-    expanded: np.ndarray         # bool [cards]; False past the first pass
-
-class SlotBudgetPolicy(Protocol):
-    """How a step's slots are spent; chosen in config."""
-    def admitted(self, demand: SlotDemand, limits: StepLimits,
-                 generator: np.random.Generator) -> Admission: ...
-```
-
-**`ReservedExpansion(reserve)`** (the one built; config
-`expansion_reserve`, a fraction `r` in `[0, 1)`, default 0.2). Three
-passes over the peeked examples, each a cumulative sum:
-
-1. **Examples.** Keep the longest prefix of whole examples whose cards
-   fit `B_max` and whose mandatory slots fit `(1 - r) x P_max`; never
-   fewer than `min_examples` (when the peek returned that many; a
-   scoring pass's last batch may hold fewer), never more than
-   `max_examples`.
-2. **Expansions.** Give each card kept in pass 1 that has optional
-   slots a random priority, sort by it, and admit the longest prefix of
-   that order whose optional slots fit in what `P_max` leaves (the
-   first expansion that does not fit ends admission).
-3. **Top-up.** Extend the pass-1 prefix with further whole examples,
-   unexpanded, while their cards fit `B_max`, their mandatory slots
-   fit what is still left, and the count stays within `max_examples`.
-
-The peek is capped by what `P_max` can admit, not only by `B_max`: the
-planner peeks `min(B_max // min_rows_per_example, P_max //
-min_example_slots)` examples, where `min_example_slots` is
-`min_rows_per_example` times the narrowest card's mandatory width at
-the chain's base depth (from `ForestShapes`, once per chain). So a high
-`B_max` under `NoContext` does not grow the per-step pricing work.
-
-`r` is the one policy knob: `r = 0` fills the step with examples and
-leaves expansion the crumbs; a high `r` spends most slots on expansion.
-"Cards first" and "expansion first" are two settings of it, not two
-Strategies. Since unused peeked examples go back to the cursor, nothing
-drawn is wasted. A step's leftover slots are at most part of one
-example, except when `B_max` binds first or `max_examples` stops the
-step (a fixed-G contrastive dojo stops at G examples, so its group count
-holds); those leftovers are what the misfit filler would use
-(`step_planner.md`, "Not in this plan").
-
-The planner passes `Admission.expanded` (already width-free here) to
-every mod's `written` as `expanded`, and checks written sizes against
-`decisions.sizes - refund` (`step_planner.md`, "Stage 1 on the
-host").
-`StepFill` counts slots used, leftover slots, examples kept in pass 1
-and in the top-up, and expansions refused for budget, so a tight `P_max`
-or a badly set `r` shows in the log window.
-
-Assembly refuses a run whose drafters cannot fill one step: each
-drafter declares `max_rows_per_example`, and `min_examples x
-max_rows_per_example x (widest card at the chain's base depth + the
-chain's most stage-1 additions) <= (1 - r) x P_max`, and `min_examples x
-max_rows_per_example <= B_max`.
+## Still to build: VRAM probe and slot use in the log window
 
 ### Measuring VRAM: the probe step
 
@@ -194,11 +109,18 @@ device's memory, so a `P_max` set too high fails at assembly, not in
 round 3. The probe's peak is also recorded with the run's hardware
 utilization numbers.
 
+### Slot use in the log window
+
+`StepFill`'s counters (slots used, `slots_left`, `examples_topped_up`,
+`expansions_refused`) are host values the training thread already
+holds. Each log window reports, per dojo, the mean share of `P_max`
+used and of `B_max` used, and the window's refused expansions and
+topped-up examples, so a tight `P_max` or a badly set reserve shows.
+
 ## Build order
 
-1. **Budget.** `P_max` binds, `W_max` removed, `SlotDemand`,
-   `ReservedExpansion`, the peek cap, the `StepFill` counters, the probe
-   step.
+1. **2b: probe and slot use.** The probe step at assembly; the
+   `StepFill` counters in the log window.
 
 ## Open
 

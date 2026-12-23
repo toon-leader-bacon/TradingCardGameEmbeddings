@@ -115,8 +115,9 @@ class DojoBuildContext:
         every card (task.certainly_masked_keys: a masked-field dojo's
         fields), whose subtrees collapse to one masked chunk anyway. Only
         the task is read: augmentation and suite masks are random per
-        card, so they never close an expansion. Whether the chains fit
-        W_max is checked when the run's planner is built (StepPlanner).
+        card, so they never close an expansion. Whether the dojo's steps
+        fit the slot budget is checked when the run's planner parts are
+        built (planning_parts_of).
 
         Inputs: spec (its name, games, augmentation,
             takes_shared_augmentations and base_depth), task (built and

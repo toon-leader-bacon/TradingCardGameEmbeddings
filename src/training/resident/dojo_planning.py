@@ -35,8 +35,8 @@ class PlanningParts:
     """What run assembly builds for the run's dojos (the dojos themselves
     are the trainer's: TrainerParts.dojos): chains (each dojo's
     ChainIndices into the run's chain table, by name), planner (over the
-    table's host forms), limits (B_max is the run's budget; W_max the
-    run's chunk width), max_segments (the most
+    table's host forms), limits (B_max and P_max: run.step_budget and
+    run.slot_budget), max_segments (the most
     games one planned dojo reads: a step's segments, one per game),
     vector_mods (the vector mod table's entry count), assembler (over X
     and that table)."""
@@ -130,7 +130,7 @@ class DojoStepPlanner:
         """
         # The next examples; none once a pass ended
         candidates = cursor.peek(
-            self._limits.examples_to_peek(drafter.min_rows_per_example)
+            self._planner.examples_to_peek(drafter.min_rows_per_example)
         )
         if candidates.example_count == 0:
             return None

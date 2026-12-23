@@ -94,6 +94,21 @@ class HostCardChunks:
         weights[own] = self.weights
         return HostCardChunks(self.game, pointers, weights, self.absent)
 
+    def prefix(self, cards: int) -> "HostCardChunks":
+        """The first cards cards, their slots and weights (an admitted
+        prefix of a priced segment).
+
+        Inputs: cards (0 to card_count). Output: HostCardChunks.
+        Side effects: none. Exceptions: ValueError outside that range.
+
+        Example:
+            >>> admitted = priced_cards.prefix(len(segment.rows))
+        """
+        pointers = self.pointers.prefix(cards)
+        return HostCardChunks(
+            self.game, pointers, self.weights[: len(pointers.ids)], self.absent[:cards]
+        )
+
     def kept(self, mask: np.ndarray) -> "HostCardChunks":
         """These cards with only the slots mask selects, each with its
         weight, in order (a new value; cards keep their places).

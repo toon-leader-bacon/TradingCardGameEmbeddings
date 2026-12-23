@@ -110,14 +110,14 @@ class StepDrafter(Protocol[DrawT, DraftT_co]):
 
     @property
     def min_rows_per_example(self) -> int:
-        """>= 1; a step peeks B_max // this many examples. Inputs: none.
-        Output: int. Side effects: none. Exceptions: none."""
+        """>= 1; it caps a step's peek (StepPlanner.examples_to_peek).
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
         ...
 
     @property
     def max_rows_per_example(self) -> int:
         """The most card rows one example can take (the assembly check
-        against B_max). Inputs: none. Output: int. Side effects: none.
+        against B_max and the slot budget). Inputs: none. Output: int. Side effects: none.
         Exceptions: none."""
         ...
 

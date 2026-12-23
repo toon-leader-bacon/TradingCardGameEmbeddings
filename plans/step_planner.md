@@ -105,6 +105,10 @@ planner decides what one step holds.
   times each copy until round end. Built for slice moves, not per-step
   copies.
 
+(`max_width` and the width clamp below are gone since 2026-12-23: the
+slot budget, `packed_slots.md` "Built: the budget", replaced them with
+`StepLimits(max_cards, max_slots)` and `SlotBudgetPolicy`.)
+
 ## Limits
 
 ```python

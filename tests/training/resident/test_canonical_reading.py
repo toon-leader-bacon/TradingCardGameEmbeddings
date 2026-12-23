@@ -71,7 +71,7 @@ class TestEmbedded:
 
         assert seen == [2, 2, 2]
 
-    def test_the_bay_is_as_wide_as_the_widest_card(self, tmp_path: Path) -> None:
+    def test_the_bay_holds_embed_rows_of_the_widest_card(self, tmp_path: Path) -> None:
         reader = _reader(tmp_path, ChunkerKind.FIELD, FIELD_DEPTH)
 
         shapes = forest_shapes_of(
@@ -80,7 +80,8 @@ class TestEmbedded:
             (FIELD_DEPTH,),
         )
         widest = int(shapes.card_pointers[FIELD_DEPTH].lengths.max())
-        assert reader.limits.max_width == widest
+        limits = reader.limits
+        assert limits.max_slots == limits.max_cards * widest
 
 
 class TestRefusals:

@@ -31,6 +31,20 @@ class TestHostCardChunks:
         assert cards.weights.tolist() == [1.0, 1.0]
         assert cards.real.all()
 
+    def test_a_prefix_keeps_the_first_cards_and_their_weights(self) -> None:
+        cards = HostCardChunks(
+            GameId.MTG,
+            CsrIds.of_lengths(np.array([2, 1]), np.array([10, 11, 12])),
+            np.array([0.5, 1.0, 0.25], dtype=np.float32),
+            np.array([False, False]),
+        )
+
+        first = cards.prefix(1)
+
+        assert first.pointers.ids.tolist() == [10, 11]
+        assert first.weights.tolist() == [0.5, 1.0]
+        assert first.absent.tolist() == [False]
+
     def test_weights_of_another_length_are_refused(self) -> None:
         with pytest.raises(ValueError, match="for 3 slots"):
             _cards([1.0, 1.0])

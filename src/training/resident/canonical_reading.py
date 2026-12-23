@@ -3,7 +3,8 @@ one base depth with no mods, embedded block by block (plans/
 step_planner.md, "One path"): how round scoring and the final check get
 their cards' embeddings. Each list is a FixedCardsCursor under the one
 empty chain; each block is planned into one bay (B_max = embed_rows,
-W_max = the widest card at the depth), assembled on the device
+P_max = embed_rows x the widest card at the depth, so the rows bind
+first and every block holds embed_rows cards but the last), assembled on the device
 (PlannedAssembler) and embedded, and only its kept cards' rows kept.
 
 The assembler's copy is synchronous and never shares the bay's storage,
@@ -28,6 +29,7 @@ from src.utils.chunk_mods.planned_assembly import PlannedAssembler
 from src.utils.chunk_mods.staged_chain import EMPTY_CHAIN
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import forest_shapes_of
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import StepPlanner
@@ -74,12 +76,13 @@ class CanonicalCardReader:
             raise ValueError(f"embed_rows must be >= 1, got {embed_rows}")
         shapes = forest_shapes_of(chunk_snapshots, tables, (depth,))
 
-        # One empty chain at depth, a bay as wide as its widest card
+        # One empty chain at depth (nothing to expand), slots for embed_rows
+        # of its widest cards
         chains, vector_mods = planned_chains_of((EMPTY_CHAIN.at_depth(depth),))
-        limits = StepLimits.of_shapes(embed_rows, shapes, 0)
+        limits = StepLimits(embed_rows, embed_rows * shapes.widest_card(depth))
         self._tables = tables
         self._limits = limits
-        self._planner = StepPlanner(shapes, chains, limits)
+        self._planner = StepPlanner(shapes, chains, limits, ReservedExpansion(0.0))
         self._bay = StepBuffers.allocate(
             limits, 1, pinned=False, vector_mods=len(vector_mods)
         )
@@ -95,7 +98,8 @@ class CanonicalCardReader:
 
     @property
     def limits(self) -> StepLimits:
-        """Each block's bay: B_max = embed_rows, W_max = the widest card.
+        """Each block's bay: B_max = embed_rows, P_max = embed_rows x the
+        widest card.
         Inputs: none. Output: StepLimits. Side effects: none.
         Exceptions: none."""
         return self._limits
@@ -133,7 +137,7 @@ class CanonicalCardReader:
 
         # Each block: planned, copied, assembled, embedded; its kept rows kept
         cursor = FixedCardsCursor(game, rows, 0)
-        peek = self._limits.examples_to_peek(1)
+        peek = self._planner.examples_to_peek(1)
         while (candidates := cursor.peek(peek)).example_count:
             fill = self._planner.plan(candidates, _SEEDS, self._bay)
             cursor.advance(fill.examples_kept)

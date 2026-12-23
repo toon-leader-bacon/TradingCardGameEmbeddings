@@ -13,7 +13,7 @@ run:
   log_every: 2000
   vram_budget_mib: 14000
   activation_reserve_mib: 2048
-  extra_slots: 16
+  slot_budget: 32768          # P_max: room for full expansion (Pokemon mean 16.5 x 1,024)
 seed: 0
 eval_examples_per_dojo: 2048
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}

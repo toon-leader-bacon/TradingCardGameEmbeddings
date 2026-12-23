@@ -28,6 +28,7 @@ from src.utils.step_planning.forest_shapes import ForestShapes, forest_shapes_of
 from src.utils.step_planning.host_card_chunks import HostCardChunks
 from src.utils.step_planning.host_selections import HostSelection
 from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
@@ -50,7 +51,7 @@ NESTED_CARDS = [
     {},
 ]
 TREE_DEPTHS: tuple[FrontierDepth, ...] = (FIELD_DEPTH, Levels(2), AllLeaves())
-TREE_LIMITS = StepLimits.padded(16, 16)
+TREE_LIMITS = StepLimits(16, 256)
 EVERY_SLOT = RateSelection(1.0)
 
 
@@ -107,13 +108,13 @@ class TreeRun:
         vector_mods: int = 0,
     ) -> tuple[StepBuffers, int]:
         """game's cards planned under chains[chain_index]: the bay and its
-        cards clamped."""
-        planner = StepPlanner(self.shapes, chains, limits)
+        expansions the budget refused."""
+        planner = StepPlanner(self.shapes, chains, limits, ReservedExpansion(0.0))
         bay = StepBuffers.allocate(limits, 1, pinned=False, vector_mods=vector_mods)
         rows = np.arange(self.tables.chunks_of(game).card_count)
         cursor = FixedCardsCursor(game, rows, chain_index)
         fill = planner.plan(cursor.peek(len(rows)), np.random.SeedSequence(seed), bay)
-        return bay, fill.cards_clamped
+        return bay, fill.expansions_refused
 
     def planned_staged(
         self, game: GameId, chain: StagedChain, seed: int = 0

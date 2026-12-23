@@ -40,6 +40,7 @@ from src.training.resident.resident_run_config import (
     ResidentRunConfig,
     parse_resident_run_config,
 )
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.training.resident.staging_spec import (
     ExhaustionRotationSpec,
     StagingSpec,
@@ -93,7 +94,7 @@ DOCUMENT: dict[str, Any] = {
         "log_every": 10,
         "vram_budget_mib": 1000,
         "activation_reserve_mib": 100,
-        "extra_slots": 2,
+        "slot_budget": 4096,
     },
     "seed": 0,
     "eval_examples_per_dojo": 50,
@@ -169,6 +170,8 @@ class TestParses:
 
         assert config.run.step_budget == 64
         assert config.run.planner_runway == 2
+        assert config.run.slot_budget == 4096
+        assert config.run.slot_policy == ReservedExpansion(0.2)
         assert config.run.vram_budget_bytes == 1000 * 2**20
         assert [spec.name for spec in config.dojos] == [
             "decks.mtg",
@@ -240,7 +243,8 @@ class TestRefuses:
                 _with(["staging"], {"sweep": {"examples_per_dojo": 49}}),
                 "at least eval_examples_per_dojo",
             ),
-            (_with(["run", "extra_slots"], -1), "extra_slots"),
+            (_with(["run", "slot_budget"], 0), "slot_budget"),
+            (_with(["run", "expansion_reserve"], 1.0), "expansion_reserve"),
             (_with(["run", "planner_runway"], -1), "planner_runway"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),

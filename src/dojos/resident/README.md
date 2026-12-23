@@ -77,9 +77,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   in `slices` moves as an `ExampleSlice` of its examples; that split's
   cursors, built over the next `drafter_view()`, then draw from the
   slice alone), `slice_bytes(part,
-  example_slice)`, `chains()` (its `DojoChains`; the step planner
-  refuses a chain that can widen a card past `W_max`, the widest card
-  plus `run.extra_slots`), `example_count(split)` (whole,
+  example_slice)`, `chains()` (its `DojoChains`; run assembly
+  refuses a dojo whose smallest step, at its chains' widest card, cannot
+  fit the run's slot budget), `example_count(split)` (whole,
   whatever slice is resident) and
   `card_rows_used(split)` (per game, the rows its task data covers; what
   derived dojos leave out). Metric and contrastive dojos implement it

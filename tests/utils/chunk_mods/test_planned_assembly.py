@@ -37,6 +37,7 @@ from src.utils.chunk_mods.vector_mods import VectorMod, VectorModTable
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.forest_shapes import forest_shapes_of
 from src.utils.step_planning.step_buffers import StepBuffers
+from src.utils.step_planning.slot_budget import ReservedExpansion
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
@@ -49,7 +50,7 @@ from tests.utils.chunk_inputs.chunk_input_fakes import (
 )
 from tests.utils.chunk_mods.tree_run_fakes import NESTED_CARDS, TreeRun
 
-_LIMITS = StepLimits.padded(8, 8)
+_LIMITS = StepLimits(8, 64)
 
 
 @pytest.fixture
@@ -62,7 +63,7 @@ def _planned_bay(
 ) -> tuple[StepBuffers, VectorModTable, int]:
     """game's cards planned under chain: the bay, the table, the cards."""
     chains, table = planned_chains_of((chain,))
-    planner = StepPlanner(run.shapes, chains, _LIMITS)
+    planner = StepPlanner(run.shapes, chains, _LIMITS, ReservedExpansion(0.0))
     bay = StepBuffers.allocate(_LIMITS, 1, pinned=False, vector_mods=len(table))
     rows = np.arange(run.tables.chunks_of(game).card_count)
     cursor = FixedCardsCursor(game, rows, 0)
@@ -172,8 +173,10 @@ def _planned_cards(
     planner's path for a reader."""
     snapshots = {g: f.chunk_snapshot for g, f in files.items()}
     shapes = forest_shapes_of(snapshots, tables, {depth})
-    limits = StepLimits.of_shapes(len(rows), shapes, 0)
-    planner = StepPlanner(shapes, (PlannedChain(depth),), limits)
+    limits = StepLimits(len(rows), len(rows) * shapes.widest_card(depth))
+    planner = StepPlanner(
+        shapes, (PlannedChain(depth),), limits, ReservedExpansion(0.0)
+    )
     bay = StepBuffers.allocate(limits, 1, pinned=False)
     cursor = FixedCardsCursor(game, np.array(rows), 0)
     planner.plan(cursor.peek(len(rows)), np.random.SeedSequence(0), bay)
