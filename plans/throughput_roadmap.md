@@ -18,7 +18,13 @@ it starts; this file only keeps the order and the starting numbers.
 ## Order
 
 1. **Slot budget 24k. Done** (2026-12-24, `configs/resident_v2/scale_full.yaml`).
-2. **Step syncs.** Each step should only queue work and never wait for the
+2. **Step syncs. Done 2026-12-24.** The six metric syncs were removed (commit
+   "Metric dojos: no host sync ..."). Sparse 30 ms probes then showed no
+   step waiting for the GPU; the host waits only at the task staging ring
+   (3 slots, the designed backpressure). Speed was neutral, as expected: at
+   24k the step is GPU-bound (~7 ms GPU span). Details are in the shake-out Log,
+   2026-12-24 10:20. Original note follows.
+   Each step should only queue work and never wait for the
    GPU. The main bay copy is already pinned and on a side stream. Known
    remaining sync: the metric reduction's boolean-mask indexing
    (`src/dojos/resident/metric/metric_reductions.py`, `embeddings[real]`),
