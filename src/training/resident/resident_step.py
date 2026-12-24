@@ -4,11 +4,12 @@ too (step_copies.py).
 
 Every dojo's step (planned_dojo.py) is planned by the runway and run
 through PlannedRunner: the bay taken -> copied to a device set (the bay
-released to the runway with the copy's event) -> model -> the dojo's
-task loss -> the weighted total -> backward -> clip -> optimizers
-stepped with found_inf (a non-finite step leaves every weight
-unchanged, decided on the device) -> the step's ledger counts -> the
-set finished (also when the step raised).
+released to the runway with the copy's event) -> its fill counted in the
+ledger (so a step that raises later still shows in the window's slot
+use) -> model -> the dojo's task loss -> the weighted total -> backward
+-> clip -> optimizers stepped with found_inf (a non-finite step leaves
+every weight unchanged, decided on the device) -> the step's ledger
+counts -> the set finished (also when the step raised).
 """
 
 from dataclasses import dataclass
@@ -111,6 +112,8 @@ class TrainingStep:
         taken = self._planned.runway.take(step)
         copied = self._copied(dojo, taken)
         try:
+            ledger.record_fill(dojo.name, taken.planned.fill)
+
             # The step's loss, scaled by its weight over its baseline
             loss = self._planned.runner.loss_of(
                 dojo, copied.step, taken.planned.draft, self._generator

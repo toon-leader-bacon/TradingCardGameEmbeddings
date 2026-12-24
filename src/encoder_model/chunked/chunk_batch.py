@@ -1,6 +1,6 @@
 """ChunkBatch: a batch of cards as weighted sets of chunk vectors over one
 packed list of slots, the chunked model's whole input
-(plans/packed_slots.md, Part 1).
+(plans/archive/packed_slots.md, Part 1).
 
 The batch is card-major: card i owns slots [card_offsets[i],
 card_offsets[i + 1]). Slot p is vectors[p], with weight weights[p] in

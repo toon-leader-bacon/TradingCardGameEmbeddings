@@ -1,5 +1,5 @@
 """The slot budget: how one step's P_max chunk slots are spent among the
-peeked examples (plans/packed_slots.md, "Part 3: the budget").
+peeked examples (plans/archive/packed_slots.md, "Part 3: the budget").
 
 A card's stage-1 slots split in two: mandatory (its base-depth pointers
 plus every id a stage-1 mod adds) and optional (ExpandFields' net extra

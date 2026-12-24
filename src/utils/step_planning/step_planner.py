@@ -4,7 +4,7 @@ buffers. Host only; a fixed number of array operations per step (a loop
 over segments, never over cards or examples).
 
 Every peeked card is priced first: its base-depth pointers and every
-size mod's decisions (plans/packed_slots.md, "Mandatory and optional
+size mod's decisions (plans/archive/packed_slots.md, "Mandatory and optional
 slots"). The run's SlotBudgetPolicy admits a prefix of the examples and
 some of their expansions; then, on the admitted cards only, every mod
 writes and each written size is checked against its decisions (the

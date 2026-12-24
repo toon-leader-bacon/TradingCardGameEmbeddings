@@ -131,6 +131,8 @@ def test_a_good_step_trains_the_model_and_head(tmp_path: Path) -> None:
     window = setup.ledger.log_window()
     assert window.steps == {"d": 1} and window.failed == {"d": 0}
     assert all(p.grad is None for p in setup.model.parameters())
+    # The planned step's fill is counted beside it
+    assert window.fills["d"].steps == 1 and window.fills["d"].mean_cards > 0
 
 
 class _CountedCopies:

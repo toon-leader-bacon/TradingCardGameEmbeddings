@@ -1,7 +1,10 @@
 """StepLedger: one phase's per-dojo step accounting, kept on the device so
 a step never reads a device value.
 
-Per dojo: the log window's loss and normalized-loss sums and step counts;
+Per dojo: the log window's loss and normalized-loss sums and step counts,
+and its steps' fill (cards, slots, topped-up examples and refused
+expansions, from each planned step's StepFill: host values the training
+thread already holds, summed on the host);
 failure counters, consecutive (reset by a good step, +1 by a failed one)
 with the round's peak, and the phase's total; a run-wide consecutive
 counter with its round peak. A failed step is a non-finite one (decided
@@ -21,6 +24,7 @@ from typing import Mapping, NamedTuple, Sequence
 import torch
 
 from src.training.plan import FaultPolicy
+from src.utils.step_planning.step_planner import StepFill
 
 
 class LogWindow(NamedTuple):
@@ -28,12 +32,30 @@ class LogWindow(NamedTuple):
 
     mean_loss, mean_normalized: over the window's good steps.
     steps: steps taken (good and failed). failed: failed steps.
+    fills: the planned steps' fill, per dojo with a planned step this
+        window (a step that raised before its bay was taken has none).
     """
 
     mean_loss: Mapping[str, float]
     mean_normalized: Mapping[str, float]
     steps: Mapping[str, int]
     failed: Mapping[str, int]
+    fills: Mapping[str, "WindowFill"]
+
+
+class WindowFill(NamedTuple):
+    """One dojo's planned steps in a log window: steps (planned steps
+    counted); per step, mean_cards (kept card rows), mean_slots (real
+    slots, weight > 0) and mean_slots_left (P_max less the slots laid
+    out: what shows a tight P_max); summed, topped_up (examples the
+    top-up pass added) and expansions_refused."""
+
+    steps: int
+    mean_cards: float
+    mean_slots: float
+    mean_slots_left: float
+    topped_up: int
+    expansions_refused: int
 
 
 class RoundFaults(NamedTuple):
@@ -86,6 +108,7 @@ class StepLedger:
         self._good = torch.zeros(count, dtype=torch.int64, device=device)
         self._failed = torch.zeros(count, dtype=torch.int64, device=device)
         self._steps = [0] * count
+        self._fills = [_FillSums() for _ in range(count)]
 
         # Failure runs: per dojo and run-wide, each with its round peak
         self._consecutive = torch.zeros(count, dtype=torch.int64, device=device)
@@ -126,6 +149,19 @@ class StepLedger:
         self._good[index] += good.long()
         self._steps[index] += 1
         self._count_failure(index, failed)
+
+    def record_fill(self, dojo: str, fill: StepFill) -> None:
+        """Count one planned step's fill for dojo (host sums, no device
+        work).
+
+        Inputs: dojo, fill (the step's PlannedStep.fill).
+        Output: none. Side effects: updates the window's fill sums.
+        Exceptions: KeyError for an unknown dojo.
+
+        Example:
+            >>> ledger.record_fill("decks.mtg", taken.planned.fill)
+        """
+        self._fills[self._index[dojo]].add(fill)
 
     def record_exception(self, dojo: str) -> None:
         """Count one failed step of dojo that raised (a device add).
@@ -206,11 +242,19 @@ class StepLedger:
                 mean_loss[name] = loss_sum[index] / good[index]
                 mean_normalized[name] = normalized_sum[index] / good[index]
 
+        # The planned steps' fill, per dojo that had one
+        fills = {
+            name: sums.window_fill()
+            for name, sums in zip(self._names, self._fills)
+            if sums.steps > 0
+        }
+
         # A new window
         for tensor in (self._loss_sum, self._normalized_sum, self._good, self._failed):
             tensor.zero_()
         self._steps = [0] * len(self._names)
-        return LogWindow(mean_loss, mean_normalized, stepped, failed_by_dojo)
+        self._fills = [_FillSums() for _ in self._names]
+        return LogWindow(mean_loss, mean_normalized, stepped, failed_by_dojo, fills)
 
     def round_faults(self) -> RoundFaults:
         """Read the failure counters and reset the round peaks to the
@@ -234,6 +278,51 @@ class StepLedger:
         self._run_round_peak = self._run_consecutive.clone()
         return RoundFaults(
             dict(zip(self._names, peaks)), dict(zip(self._names, totals)), stacked[-1]
+        )
+
+
+class _FillSums:
+    """One dojo's fill sums over a log window (mutable host counters)."""
+
+    def __init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: none."""
+        self.steps = 0
+        self.cards = 0
+        self.slots = 0
+        self.slots_left = 0
+        self.topped_up = 0
+        self.expansions_refused = 0
+
+    def add(self, fill: StepFill) -> None:
+        """Count one planned step's fill.
+
+        Private helper - single caller is StepLedger.record_fill.
+        Inputs: fill. Output: none. Side effects: updates the sums.
+        Exceptions: none.
+        """
+        self.steps += 1
+        self.cards += fill.cards
+        self.slots += fill.slots
+        self.slots_left += fill.slots_left
+        self.topped_up += fill.examples_topped_up
+        self.expansions_refused += fill.expansions_refused
+
+    def window_fill(self) -> WindowFill:
+        """The sums as a WindowFill (means over steps; steps >= 1).
+
+        Private helper - single caller is StepLedger.log_window.
+        Inputs: none. Output: WindowFill. Side effects: none.
+        Exceptions: none.
+        """
+        steps = self.steps
+        return WindowFill(
+            steps,
+            self.cards / steps,
+            self.slots / steps,
+            self.slots_left / steps,
+            self.topped_up,
+            self.expansions_refused,
         )
 
 

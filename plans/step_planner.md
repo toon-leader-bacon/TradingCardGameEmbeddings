@@ -6,7 +6,7 @@ size-changing mods, runs here on the host). In the card routing vision
 (`batch_routing_vision.md`: pick, embed, route) this is "pick" at the
 step level.
 
-## Summary: how batch planning works (end state, with `packed_slots.md`)
+## Summary: how batch planning works (end state, with `archive/packed_slots.md`)
 
 Every training step has a fixed slot budget (`P_max` chunk pointers,
 the one batch-size knob) and a card ceiling (`B_max`), so the GPU always
@@ -33,7 +33,7 @@ expansions, so `P_max` and `r` can be tuned from evidence.
 
 This plan builds the first, padded version (`[B_max, W_max]` buffers),
 with every dojo, round scoring and the final check on it ("One path");
-`packed_slots.md` packs the slots and makes `P_max` bind.
+`archive/packed_slots.md` packs the slots and makes `P_max` bind.
 
 ## Role
 
@@ -106,7 +106,7 @@ planner decides what one step holds.
   copies.
 
 (`max_width` and the width clamp below are gone since 2026-12-23: the
-slot budget, `packed_slots.md` "Built: the budget", replaced them with
+slot budget, `archive/packed_slots.md` "Built: the budget", replaced them with
 `StepLimits(max_cards, max_slots)` and `SlotBudgetPolicy`.)
 
 ## Limits
@@ -135,7 +135,7 @@ carries padding (weight 0, absent cards). With this padded layout:
   cursor and lead the next step. The cut machinery is built
   now so the packed layout only changes pricing.
 
-`packed_slots.md` (after this plan) replaces the padded layout with one
+`archive/packed_slots.md` (after this plan) replaces the padded layout with one
 packed list of `P_max` slots and makes `P_max` the one batch-size knob:
 examples up to a reserve, `ExpandFields` expansions into the reserve,
 then a top-up of examples. It removes `W_max` and the width clamp,
@@ -185,7 +185,7 @@ a contrastive dojo, its group count G, set in config as fixed
 or a minimum (`min_examples = G`, `max_examples = None`; the loss scale
 then varies per step). They reach the planner on the candidates
 (`Candidates.bounds`), and the planner's cut respects both (the padded
-cut here; `packed_slots.md`'s `SlotBudgetPolicy` later). The lower bound
+cut here; `archive/packed_slots.md`'s `SlotBudgetPolicy` later). The lower bound
 holds only when the peek returned at least `min_examples`: the last
 batch of a scoring pass may hold fewer (today's "the last one fewer",
 `ContrastiveDojo.scoring_orders`), and is admitted as it is. Under the padded layout an example's row count
@@ -392,7 +392,7 @@ README.md`, `src/utils/chunk_mods/README.md`): `SizeMod` (decide,
 then write), `ModDecisions(added, expansion)`, `SizeMod.planned(tables)`
 and `planned_chains_of`, host forms of BorrowChunks and AbsentKeyFill, the width clamp, the refund check and per-segment
 stage generators. As built, stage 1 runs on the kept cards after the
-cut (the padded layout prices rows only); `packed_slots.md` moves the
+cut (the padded layout prices rows only); `archive/packed_slots.md` moves the
 decisions before the cut, since its pricing needs sizes, and `written`
 then takes the kept prefix. Each mod's decisions hold the ids it will
 add, drawn when it decides (BorrowChunks' lent ids included), so a
@@ -682,10 +682,10 @@ planning restarts with the next round's requests.
   that takes the slots the main dojo left (cards rare or absent in decks,
   embedded as singles and used by contrastive dojos as extra
   negatives). It needs no fair sharing, only "the rest". With cursors
-  and the top-up pass (`packed_slots.md`) the leftover is small unless
+  and the top-up pass (`archive/packed_slots.md`) the leftover is small unless
   `B_max` binds first, so the filler matters most for steps of many
   narrow cards.
-- **The packed layout and a binding `P_max`:** `packed_slots.md`, which
+- **The packed layout and a binding `P_max`:** `archive/packed_slots.md`, which
   also removes `W_max` and adds the VRAM probe.
 
 Extension points for several dojos per step, all additions to this
@@ -765,7 +765,7 @@ picks its form (a mask under a key-group selection is a subtree mask).
 vector mod table. `added_slots` and `CardAssembler.extra_slots` are
 replaced by the step's width limit (`W_max`, checked by the planner and
 naming `run.extra_slots`), and then by the step-wide slot budget alone
-(`packed_slots.md` removes `W_max`).
+(`archive/packed_slots.md` removes `W_max`).
 
 **ExpandFields in composition.** Built (slice 2c',
 `src/dojos/resident/README.md`): one per composed chain, none in a
@@ -925,7 +925,7 @@ Build these only if the runway's "planner starved" numbers show a need:
        draws with replacement, rounded up to whole blocks. Deviations:
        bounds are (1, None), so the planner keeps `B_max // R` examples,
        the plan's fixed G while a step's cost is its rows (a configured
-       or packed G comes with `packed_slots.md`); a scoring pass is a
+       or packed G comes with `archive/packed_slots.md`); a scoring pass is a
        permutation cut (each example once), not draws with replacement;
        every group layout is example-major (missing card's order changed);
        odd one out's intruders come from the same draw block. Every
@@ -934,7 +934,7 @@ Build these only if the runway's "planner starved" numbers show a need:
        rows, every style's planned task scores as its order; every style
        trains a planned step and scores VALIDATION and TEST through the
        planner. Left for 2h: the drafters' near-identical `scoring_pass`
-       bodies. For `packed_slots.md`: the single card shape cache is
+       bodies. For `archive/packed_slots.md`: the single card shape cache is
        keyed by kept groups (bounded by `B_max // R` entries).
    - 2h1. One path for dojos. Built (`src/dojos/resident/README.md`,
      `src/dojos/resident/contrastive/README.md`,
@@ -1038,7 +1038,7 @@ Build these only if the runway's "planner starved" numbers show a need:
      to fail with its sync put back. `to_device` is unchanged (it has
      callers off the step path); its docstring now names the wait.
 
-Then `packed_slots.md`.
+Then `archive/packed_slots.md`.
 
 ## Later: graph capture (not in this plan's build)
 

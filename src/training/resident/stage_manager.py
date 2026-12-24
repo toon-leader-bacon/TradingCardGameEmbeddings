@@ -494,6 +494,12 @@ class StageManager:
         }
 
     @property
+    def fixed_bytes(self) -> int:
+        """The always-resident part declared at construction.
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return self._fixed
+
+    @property
     def budget_bytes(self) -> int:
         """The VRAM budget. Inputs: none. Output: int.
         Side effects: none. Exceptions: none."""

@@ -5,7 +5,13 @@ import pytest
 import torch
 
 from src.training.plan import FaultPolicy
-from src.training.resident.step_ledger import RoundFaults, StepLedger, fault_verdict
+from src.training.resident.step_ledger import (
+    RoundFaults,
+    StepLedger,
+    WindowFill,
+    fault_verdict,
+)
+from src.utils.step_planning.step_planner import StepFill
 
 CPU = torch.device("cpu")
 GOOD = torch.tensor(False)
@@ -51,6 +57,51 @@ class TestLogWindow:
     def test_repeated_names_are_refused(self) -> None:
         with pytest.raises(ValueError, match="repeated"):
             StepLedger(("a", "a"), POLICY, CPU)
+
+
+def _fill(cards: int, slots: int, left: int, topped: int, refused: int) -> StepFill:
+    return StepFill(
+        examples_kept=cards,
+        examples_peeked=cards,
+        examples_topped_up=topped,
+        cards=cards,
+        slots=slots,
+        slots_left=left,
+        expansions_refused=refused,
+    )
+
+
+class TestWindowFill:
+    def test_means_per_step_and_sums_of_the_counts(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+        ledger.record_fill("a", _fill(4, 10, 6, 1, 0))
+        ledger.record_fill("a", _fill(6, 20, 2, 0, 3))
+
+        window = ledger.log_window()
+
+        assert window.fills == {"a": WindowFill(2, 5.0, 15.0, 4.0, 1, 3)}
+
+    def test_a_fill_is_counted_beside_a_step_that_raised(self) -> None:
+        ledger = StepLedger(("a",), POLICY, CPU)
+        ledger.record_fill("a", _fill(1, 1, 0, 0, 0))
+        ledger.record_exception("a")
+
+        window = ledger.log_window()
+
+        assert window.fills["a"].steps == 1 and window.failed == {"a": 1}
+
+    def test_reading_starts_a_new_fill_window(self) -> None:
+        ledger = StepLedger(("a",), POLICY, CPU)
+        ledger.record_fill("a", _fill(1, 1, 0, 0, 0))
+        ledger.log_window()
+
+        assert ledger.log_window().fills == {}
+
+    def test_an_unknown_dojo_is_refused(self) -> None:
+        ledger = StepLedger(("a",), POLICY, CPU)
+
+        with pytest.raises(KeyError):
+            ledger.record_fill("z", _fill(1, 1, 0, 0, 0))
 
 
 class TestRoundFaults:

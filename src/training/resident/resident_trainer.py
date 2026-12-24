@@ -97,6 +97,7 @@ from src.training.resident.round_scoring import RoundScoring
 from src.training.resident.scoring import PlannedScoring, SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
+from src.training.resident.step_ledger import WindowFill
 from src.training.resident.staging_spec import SweepSpec
 from src.utils.task_staging import task_staging_for
 
@@ -576,7 +577,9 @@ class ResidentTrainer:
 
     def _logged_window(self, state: _PhaseState, window_started: float) -> float:
         """Log the ledger's window: per dojo its steps, failures and mean
-        losses, the window's seconds per step (wall clock between two
+        losses, and its slot use (the mean share of P_max laid out and
+        of B_max kept, the expansions refused and examples topped up);
+        the window's seconds per step (wall clock between two
         synchronizing reads), and the runway's starved takes and ready
         plans.
 
@@ -611,7 +614,30 @@ class ResidentTrainer:
                 window.mean_loss.get(name, float("nan")),
                 window.mean_normalized.get(name, float("nan")),
             )
+            fill = window.fills.get(name)
+            if fill is not None:
+                self._log_fill(fill)
         return now
+
+    def _log_fill(self, fill: WindowFill) -> None:
+        """One log line of a dojo's slot use in a log window: the mean
+        share of P_max laid out (real slots beside it) and of B_max kept,
+        the expansions refused and examples topped up.
+
+        Private helper - single caller is _logged_window.
+        Inputs: fill. Output: none. Side effects: logs.
+        Exceptions: none.
+        """
+        limits = self._parts.planning.limits
+        logger.info(
+            "    slots %.1f%% of P laid out (%.1f%% real), cards %.1f%% of B; "
+            "%d expansions refused, %d examples topped up",
+            100 * (1 - fill.mean_slots_left / limits.max_slots),
+            100 * fill.mean_slots / limits.max_slots,
+            100 * fill.mean_cards / limits.max_cards,
+            fill.expansions_refused,
+            fill.topped_up,
+        )
 
     def _attempted_step(self, state: _PhaseState, name: str) -> int:
         """Set the step's learning rates and take it; a raising step is

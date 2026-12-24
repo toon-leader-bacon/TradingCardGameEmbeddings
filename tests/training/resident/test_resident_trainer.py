@@ -449,6 +449,17 @@ class TestRoundScoring:
         assert result.best_checkpoint is None
         assert "saved no best" in caplog.text
 
+    def test_a_log_window_reports_each_dojos_slot_use(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        run = _Run(tmp_path, (phase("a", max_rounds=1),))
+
+        with caplog.at_level(logging.INFO):
+            run.trainer().run()
+
+        assert "of P laid out" in caplog.text
+        assert "expansions refused" in caplog.text
+
     def test_a_selection_no_scorer_gives_is_refused(self, tmp_path: Path) -> None:
         run = _Run(tmp_path, (phase("a"),))
         run.parts = dataclasses.replace(run.parts, selection=_BY_RANK)

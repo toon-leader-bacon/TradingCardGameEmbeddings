@@ -171,8 +171,9 @@ round loop.
   a TransferStream, InlineStream when None; assembly passes the run's
   stream and `staging.stage_ahead`).
   Always resident and not units: X, the model, the encoder optimizer and
-  an activation reserve (`fixed_bytes`; refused at construction if over
-  budget); every other byte is a unit (`UnitCatalog`).
+  an activation reserve (`fixed_bytes`, also a property; refused at
+  construction if over budget); every other byte is a unit
+  (`UnitCatalog`).
   `check_phase(phase, held_out)` (at assembly) refuses a diet dojo whose
   policy `lone_window` (alone beside the held-out dojos, as the
   policy's shortest slice) does not fit (so every dojo's scoring subset
@@ -419,8 +420,36 @@ games, decks, labels, selection)`, None when absent), and so is
   a round's activations are freed: the larger of the two, never their
   sum), builds the StageManager over the
   dojos, `DeckTables.built()` and the staging policy, and runs its
-  `check_phase` on every phase. Everything that can be refused is refused
-  here, before a run directory exists.
+  `check_phase` on every phase, and on CUDA runs the VRAM probe
+  (`vram_probe.py`; its reading is `AssembledRun.vram_probe`, None off
+  CUDA). Everything that can be refused is refused here, before a run
+  directory exists.
+- `vram_probe.py`: one training step at full shapes, measured.
+  `probe_step(model, planning)` runs `PROBE_STEPS` (2) steps over
+  `full_device_step(limits, vector_mods, device)` (every card and slot
+  real: card i owns slots `[i P // B, (i + 1) P // B)`, weight 1, chunk
+  id 0, every vector mod entry on every slot, singleton groups: the
+  context stage's attention is `[B, B]` whatever the groups), in train
+  mode, a stand-in loss (the embeddings' mean square), backward and a
+  fused AdamW of its own over every model parameter (the heaviest
+  phase: the encoder trained), the second step running beside the
+  optimizer's state as every later training step does. Dojo heads and
+  losses are left out. The run is left as it was: the state dict cloned
+  to the host and loaded back in place, `requires_grad` and the mode put
+  back, the CPU and device RNG forked, the assembler on a generator of
+  its own (`PROBE_SEED`); a held gradient is refused.
+  `measured_vram(model, planning, room_bytes, margin_bytes) ->
+  VramProbeReading(allocated_before, peak_allocated, peak_reserved,
+  room_bytes, margin_bytes, available, device_total)` (CUDA only; the
+  peak stats reset before and after, the cache emptied after;
+  `available` is free plus what torch holds). `worst_bytes` = the peak
+  reserved + room (the StageManager's budget less its fixed part, plus
+  `DEVICE_STEP_SETS` step sets) + margin (the activation reserve: the
+  heads and losses, fragmentation, round scoring and canonical
+  reading); `require_fits(reading)` raises `VramProbeError` (a
+  ValueError) past `available`, naming `run.slot_budget`,
+  `run.step_budget` and `run.vram_budget_mib`. `as_record()` is what
+  the script writes as `vram_probe.json`.
 - `run_chains.py`: `RunChains(chains, indices)` and
   `run_chains_of(dojos)`: the run's chain table, every dojo's
   `chain_for` each game and split, each distinct chain object once;
@@ -497,6 +526,8 @@ games, decks, labels, selection)`, None when absent), and so is
   backward, gradient clipping over the encoder and the dojo's head, and
   the fused AdamW steps with `found_inf` set from the device, so a
   non-finite step leaves every weight and optimizer state as it was;
+  the step's fill is counted in the ledger once its bay is copied (so a
+  step that raises later still shows in the slot use);
   then (also when the step raised) the copies' `finished`. On a GPU the
   whole step, the bay's copy and the task's included, runs with no host
   sync: tested under `set_sync_debug_mode("error")`, and per dojo kind
@@ -530,8 +561,11 @@ games, decks, labels, selection)`, None when absent), and so is
 - `step_ledger.py`: `StepLedger`, a phase's per-dojo counters on the
   device: the log window's loss sums (good steps only), and the failure
   runs (per dojo and run-wide, with their round peaks) and per-dojo
-  phase totals. `log_window()` and `round_faults()` are the only reads,
-  one copy each. A test runs steps under `torch.cuda.set_sync_debug_mode(
+  phase totals; and on the host, each planned step's `StepFill`
+  (`record_fill(dojo, fill)`), read as `LogWindow.fills`: per dojo a
+  `WindowFill(steps, mean_cards, mean_slots, mean_slots_left,
+  topped_up, expansions_refused)`. `log_window()` and `round_faults()`
+  are the only device reads, one copy each. A test runs steps under `torch.cuda.set_sync_debug_mode(
   "error")` on the GPU. `fault_verdict(faults, policy)` applies the object
   trainer's `FaultPolicy` limits (reached at equality).
 - `scoring.py`: `scoring_draws(seed, dojo, split, device)`, the fixed
@@ -691,8 +725,10 @@ its tracker, sampler and ledger. A round is a heartbeat of
    when that changes the window, the rest of the round is drawn over the
    new one. Every `log_every` steps, and once for a round's last partial
    log window, a log line gives each dojo's steps, failures, mean loss
-   and normalized loss, and the seconds per step (wall clock between two
-   reads, which synchronize).
+   and normalized loss, and its slot use (the mean share of `P_max`
+   laid out, of real slots, and of `B_max` kept; the expansions refused
+   and examples topped up), and the seconds per step (wall clock between
+   two reads, which synchronize).
 2. Read the round's fault counters: quarantine dojos past
    `max_consecutive_dojo_failures` or `max_total_dojo_failures`; past
    `max_consecutive_failures` the run stops there, with no sweep (its
@@ -745,9 +781,10 @@ its tracker, sampler and ledger. A round is a heartbeat of
 # Key statistics first, when model.key_normalization names a file
 PYTHONPATH=. python scripts/fit_key_statistics.py configs/resident/run.yaml \
     --out data/key_statistics/run.pt --scale-floor 1e-3
-# Assemble everything and stop (nothing written)
+# Assemble everything, the VRAM probe included, and stop (nothing written)
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml --check
-# Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv, scores.csv and the checkpoints
+# Train: run_config.yaml, run.log, rounds.csv, checkpoints.csv, scores.csv,
+# vram_probe.json (on CUDA) and the checkpoints
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
     --set run.run_directory=data/runs/resident_2
 # The final check: TEST, once per checkpoint (data/evaluations/<name>/)

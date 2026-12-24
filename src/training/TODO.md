@@ -282,6 +282,23 @@ Folded from `plans/archive/resident_training.md` and
     is about 16 MB per layer at 4 heads in fp32);
   - X larger than VRAM: X becomes a StageManager unit, with its rows
     remapped for the dojos' tables. Until then all of X stays resident.
+- [ ] **Packed slots: what is left** (`plans/archive/packed_slots.md`,
+  built 2026-12-23):
+  - measure the VRAM probe at a real config's shapes (`--check` on
+    `configs/resident_v2/scale_full.yaml` at `slot_budget: 32768`); the
+    resident_v2 configs name a whitening stats file
+    (`data/whitening/modernbert_tokens_holdout_seed0.pt`) that is not on
+    disk, so fit it first;
+  - the chunk self-attention reader (its own plan) must work on packed
+    slots: variable-length attention over `card_offsets`, or a bucketed
+    unpack inside the reader (a `[P, P]` block mask is too large). Its
+    cost grows with each card's width squared, so it may bring back a
+    per-card width cap, and the probe's even slot spread
+    (`full_device_step`) is then no longer its worst case;
+  - the default `run.expansion_reserve` (0.2), once depth experiments
+    show how much expansion helps;
+  - if profiling shows the host stage 2 too slow, see
+    `plans/step_planner.md`, "Open".
 
 ## Binder mods
 

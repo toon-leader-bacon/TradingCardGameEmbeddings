@@ -4,12 +4,14 @@
 
 Reads, overrides (--set key.path=value) and parses the config, assembles
 the run (X, model, dojos, StageManager: everything is refused here that
-can be), then, unless --check, creates the run directory (the config as
-run, run.log, rounds.csv, checkpoints.csv, scores.csv (round scores of
-swept rounds), checkpoints) and trains.
+can be, the VRAM probe's refusal included), then, unless --check,
+creates the run directory (the config as run, run.log, rounds.csv,
+checkpoints.csv, scores.csv (round scores of swept rounds),
+vram_probe.json (the probe's reading, on CUDA), checkpoints) and trains.
 """
 
 import argparse
+import json
 from pathlib import Path
 from typing import NamedTuple
 
@@ -49,6 +51,7 @@ _logger = script_logger(__file__)
 _ROUNDS_CSV_NAME = "rounds.csv"
 _CHECKPOINTS_CSV_NAME = "checkpoints.csv"
 _SCORES_CSV_NAME = "scores.csv"
+_VRAM_PROBE_NAME = "vram_probe.json"
 
 
 class CommandLine(NamedTuple):
@@ -131,6 +134,10 @@ def main() -> int:
     # The run directory, the trainer, the run
     create_run_directory(run.run_directory, document)
     mirror_log_into(run.run_directory / RUN_LOG_NAME)
+    if assembled.vram_probe is not None:
+        (run.run_directory / _VRAM_PROBE_NAME).write_text(
+            json.dumps(assembled.vram_probe.as_record(), indent=2) + "\n"
+        )
     listeners: list[RunListener] = [
         LoggingRunListener(),
         CsvRunListener(

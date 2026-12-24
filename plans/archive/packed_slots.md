@@ -1,4 +1,4 @@
-# Packed slots and the chunk budget (draft, 2026-12-18; steps 1 and 2a built 2026-12-23)
+# Packed slots and the chunk budget (draft, 2026-12-18; built 2026-12-23, archived)
 
 Depends on the chunk forest and the three mod stages (built; host forms in `step_planner.md`) and
 `step_planner.md` (the host planner; built after its build steps
@@ -85,42 +85,20 @@ and `run.expansion_reserve` (parsed into `run.slot_policy`), replacing
 embed_rows` and `P_max = embed_rows x` the widest card, so their rows
 bind first.
 
-## Still to build: VRAM probe and slot use in the log window
+## Built: the VRAM probe and slot use (2026-12-23)
 
-### Measuring VRAM: the probe step
-
-`P_max` and `B_max` are config values. Starting `P_max` from the
-measured forest (`experiments/2026-12-19_chunk_forest_shape`, B = 1,024 × the largest
-mean width over games, rounded up to a power of two): 16,384 at base
-depth 1 (Digimon, mean 14.3) and 32,768 at full expansion (Pokemon, mean
-16.5; the measured need is about 16,900, so the rounding roughly
-doubles it). At assembly, after the
-StageManager has placed its first window and the fixed bytes are
-declared, the trainer runs one probe step at full shapes: every slot
-and card real, the run's largest context-stage groups, forward,
-backward and optimizer step, on throwaway rows. The model's parameters
-and the optimizer's state are snapshotted before the probe and restored
-after it, and the probe draws from its own device generator, so the
-run's weights and random streams are the same as without it. It records the peak device memory
-(`torch.cuda.max_memory_allocated`) and logs it beside the device's
-total and the StageManager's resident bytes. The run is refused when
-the peak plus the largest window the StageManager may stage passes the
-device's memory, so a `P_max` set too high fails at assembly, not in
-round 3. The probe's peak is also recorded with the run's hardware
-utilization numbers.
-
-### Slot use in the log window
-
-`StepFill`'s counters (slots used, `slots_left`, `examples_topped_up`,
-`expansions_refused`) are host values the training thread already
-holds. Each log window reports, per dojo, the mean share of `P_max`
-used and of `B_max` used, and the window's refused expansions and
-topped-up examples, so a tight `P_max` or a badly set reserve shows.
-
-## Build order
-
-1. **2b: probe and slot use.** The probe step at assembly; the
-   `StepFill` counters in the log window.
+Current state is in `src/training/resident/README.md` (`vram_probe.py`,
+`step_ledger.py`, the log window). Where the build differs from the draft:
+the probe runs at assembly before any window is placed (so `--check`
+refuses too) and adds the StageManager's whole room for units (budget
+less fixed) instead of the window resident; it uses its own fused AdamW
+over every model parameter (the heaviest phase) and takes two steps, so
+the second runs beside the optimizer's state; groups are singletons
+(GroupAttention is `[B, B]` whatever the groups); the check uses the
+peak reserved bytes plus a margin of the activation reserve (heads,
+losses, fragmentation, scoring); the reading is written to the run
+directory as `vram_probe.json`. Not yet measured at a real config's
+shapes: no whitening stats file is on disk for the resident_v2 configs.
 
 ## Open
 

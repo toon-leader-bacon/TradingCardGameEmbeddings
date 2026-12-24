@@ -17,12 +17,17 @@ on the host.
    included); build the StageManager over the dojos and the deck tables
    they asked for (refusing a dojo that reads a table it never asked
    for) and check every phase's window fits.
+6. On CUDA, the VRAM probe (vram_probe.py): one training step at full
+   shapes, measured, and the run refused when its peak, the
+   StageManager's room and the activation reserve pass the device's
+   memory.
 
 The run's games are every game its dojos read and every scored game (a
 VALIDATION-tier held-out game may be scored without a dojo).
 """
 
 import dataclasses
+import logging
 from typing import Any, Mapping, NamedTuple
 
 import numpy as np
@@ -65,6 +70,11 @@ from src.training.resident.resident_run_config import ResidentRunConfig
 from src.training.resident.resident_trainer import TrainerParts
 from src.training.resident.run_chains import run_chains_of
 from src.training.resident.shared_suite_building import shared_suites_of
+from src.training.resident.vram_probe import (
+    VramProbeReading,
+    measured_vram,
+    require_fits,
+)
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.transfer_stream import transfer_stream_for
 from src.training.whitening_check import require_whitening_fits
@@ -80,6 +90,9 @@ from src.utils.chunk_inputs.chunk_tables import ChunkTables
 # Device step sets a run keeps for life: the step copies' (at most
 # SideStepCopies'; InlineStepCopies keeps one) and scoring's one
 DEVICE_STEP_SETS = SIDE_COPY_SETS + 1
+_GIB = 2**30
+
+logger = logging.getLogger(__name__)
 
 
 class RunTables(NamedTuple):
@@ -96,10 +109,12 @@ class RunTables(NamedTuple):
 
 
 class AssembledRun(NamedTuple):
-    """Everything a run trains with: the trainer's parts and the run's X."""
+    """Everything a run trains with: the trainer's parts and the run's X,
+    and the VRAM probe's reading (None off CUDA: no probe ran)."""
 
     parts: TrainerParts
     tables: RunTables
+    vram_probe: VramProbeReading | None
 
 
 def open_run_tables(config: ResidentRunConfig, shelf: CardShelf) -> RunTables:
@@ -150,12 +165,18 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         scoring, opens each scored game's main deck snapshot and split
         index, reads the label parquets and copies the scoring sets to
         the device; reads each option-pick metric dojo's VALIDATION
-        table (its novelty baseline).
+        table (its novelty baseline); on CUDA, the VRAM probe
+        (vram_probe.py: one full-shape step, the model's state cloned to
+        the host and restored, the peak stats reset, the allocator's
+        cache emptied; logged).
     Exceptions: as open_run_tables; ValueError for key statistics that do
         not fit the run, a built dojo another than its spec's, a dojo
         whose smallest step cannot fit the step limits, a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
-        not fit X; whatever a dojo's build, a label parquet or
+        not fit X; VramProbeError (a ValueError) when the probe step's
+        peak, the StageManager's room and the activation reserve pass
+        the device's memory; torch.OutOfMemoryError when the probe step
+        alone does not fit; whatever a dojo's build, a label parquet or
         option_novelty_of raises.
         (ResidentTrainer refuses a selection no scorer can give.)
 
@@ -202,7 +223,52 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     parts = _trainer_parts(
         config, model, dojos, run_tables, deck_tables.built(), scoring
     )
-    return AssembledRun(parts, run_tables)
+
+    # One full-shape step, measured: a run that cannot fit fails here
+    reading = _probed_vram(parts, config.run.activation_reserve_bytes)
+    if reading is not None:
+        require_fits(reading)
+    return AssembledRun(parts, run_tables, reading)
+
+
+def _probed_vram(parts: TrainerParts, margin_bytes: int) -> VramProbeReading | None:
+    """The VRAM probe over parts (vram_probe.py), logged; None off CUDA.
+    Its room: the StageManager's for units (budget less fixed) and the
+    trainer's DEVICE_STEP_SETS device step sets.
+
+    Private helper - single caller is assemble_resident_run.
+    Inputs: parts, margin_bytes (the activation reserve).
+    Output: VramProbeReading | None.
+    Side effects: as measured_vram; logs the reading.
+    Exceptions: as measured_vram.
+    """
+    if parts.planning.assembler.device.type != "cuda":
+        logger.info("VRAM probe skipped: X is not on a CUDA device")
+        return None
+    stage = parts.stage
+    room = (
+        stage.budget_bytes
+        - stage.fixed_bytes
+        + DEVICE_STEP_SETS * parts.planning.device_step_bytes
+    )
+    result = measured_vram(parts.model, parts.planning, room, margin_bytes)
+    logger.info(
+        "VRAM probe (%d cards, %d slots): peak %.2f GiB allocated, %.2f GiB "
+        "reserved (from %.2f GiB); worst %.2f GiB with room %.2f GiB and margin "
+        "%.2f GiB; device has %.2f GiB of %.2f GiB; budget %.2f GiB",
+        parts.planning.limits.max_cards,
+        parts.planning.limits.max_slots,
+        result.peak_allocated / _GIB,
+        result.peak_reserved / _GIB,
+        result.allocated_before / _GIB,
+        result.worst_bytes / _GIB,
+        result.room_bytes / _GIB,
+        result.margin_bytes / _GIB,
+        result.available / _GIB,
+        result.device_total / _GIB,
+        stage.budget_bytes / _GIB,
+    )
+    return result
 
 
 def _round_scoring(

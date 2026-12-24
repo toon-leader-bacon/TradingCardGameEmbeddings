@@ -12,7 +12,7 @@ Card layout: the kept cards segment by segment (segment s holds cards
 segment_count segments are real: a reader masks by it (the bounds after
 the last real one are B_max, their game and chain -1).
 
-Slot layout (packed, plans/packed_slots.md Part 2): card i owns slots
+Slot layout (packed, plans/archive/packed_slots.md Part 2): card i owns slots
 [card_offsets[i], card_offsets[i + 1]), card after card with no gap, in
 each card's pointer order; slots past the last real card's are padding
 (the pad id, weight 0) to P_max, and every padding card's range is

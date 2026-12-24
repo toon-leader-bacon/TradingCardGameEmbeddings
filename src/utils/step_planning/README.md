@@ -56,7 +56,7 @@ protocols here (`tests/utils/test_layering.py`).
   `B_max` is a capacity sized for the card-side cost (heads, loss rows,
   the context stage's `[B, B]` attention).
 - `slot_budget.py`: how a step's slots are spent
-  (`plans/packed_slots.md`, "Part 3"). `SlotDemand(card_examples,
+  (`plans/archive/packed_slots.md`, "Part 3"). `SlotDemand(card_examples,
   mandatory, optional, example_count, bounds)`: every peeked card's
   stage-1 demand, cards segment by segment, each tagged with its
   example; mandatory is its base pointers plus every stage-1 addition,

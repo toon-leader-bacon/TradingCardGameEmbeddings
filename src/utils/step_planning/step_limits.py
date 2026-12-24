@@ -1,4 +1,4 @@
-"""StepLimits: the fixed limits of one planned step (plans/packed_slots.md,
+"""StepLimits: the fixed limits of one planned step (plans/archive/packed_slots.md,
 "Part 3: the budget").
 
 P_max, the chunk slots every card of a step shares, is the batch-size
