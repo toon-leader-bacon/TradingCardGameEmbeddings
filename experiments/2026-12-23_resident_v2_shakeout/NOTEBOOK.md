@@ -350,3 +350,7 @@ the ~9,500 slots a batch uses at 32k, so topping up or refusals should
 appear; where the curve stops paying), **a9_p24k** (24,576: a point
 between 16k and 32k), **a10_p16k_inline** (16k with planner_runway 0:
 does inline still win when the step is shorter and the planner keeps up?).
+- 01:18 · [incident: the follow-up queue was stopped for low memory](bench_notes/2026-12-24_0118_incident_followups_memory_stop.md)
+- 01:53 · [run a8_p8k done (retry)](bench_notes/2026-12-24_0153_run_a8_p8k_done.md)
+- 01:54 · [run a9_p24k done](bench_notes/2026-12-24_0154_run_a9_p24k_done.md)
+- 01:55 · [run a10_p16k_inline done](bench_notes/2026-12-24_0155_run_a10_p16k_inline_done.md)
