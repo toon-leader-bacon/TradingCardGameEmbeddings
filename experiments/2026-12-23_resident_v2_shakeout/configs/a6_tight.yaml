@@ -3,7 +3,7 @@ run:
   device: cuda
   step_budget: 1024
   log_every: 2000
-  vram_budget_mib: 3800
+  vram_budget_mib: 7000
   activation_reserve_mib: 2048
   slot_budget: 32768
 seed: 0

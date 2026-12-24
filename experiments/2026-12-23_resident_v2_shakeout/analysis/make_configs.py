@@ -68,8 +68,16 @@ def _expanded(config: dict[str, Any]) -> None:
 
 
 def _tight(config: dict[str, Any]) -> None:
-    config["run"]["vram_budget_mib"] = 3800  # ~1.1 GiB fixed + about half the 5.29 GiB of units (p0_smoke round 0)
+    config["run"]["vram_budget_mib"] = 7000  # 3.09 GiB fixed (a6 try 1) + ~3.75 GiB for 5.29 GiB of units
     config["staging"]["policy"] = {"kind": "exhaustion_rotation", "passes": 1}
+
+
+def _rotate(config: dict[str, Any]) -> None:
+    # Added 01:10: a6 at 7000 MiB held everything (3.09 GiB fixed + 2.2 GiB
+    # of units); 4700 MiB sits between fixed + the largest unit (3.88 GiB)
+    # and fixed + every unit (5.29 GiB), so the StageManager must rotate.
+    _tight(config)
+    config["run"]["vram_budget_mib"] = 4700
 
 
 def _unchanged(config: dict[str, Any]) -> None:
@@ -84,6 +92,7 @@ ARMS: dict[str, Callable[[dict[str, Any]], None]] = {
     "a5_expand": _expanded,
     "a6_tight": _tight,
     "a7_p32k_rep": _unchanged,
+    "a6b_rotate": _rotate,
 }
 
 

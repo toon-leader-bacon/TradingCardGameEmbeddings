@@ -25,7 +25,7 @@ EXPERIMENT = Path("experiments/2026-12-23_resident_v2_shakeout")
 RUNS = Path("data/runs/2026-12-23_resident_v2_shakeout")
 RESULTS = EXPERIMENT / "results"
 ORDER = ["p0_smoke", "a1_p32k", "a2_p16k", "a3_p64k", "a4_inline",
-         "a5_expand", "a6_tight", "a7_p32k_rep", "r1_main"]
+         "a5_expand", "a6_tight", "a6b_rotate", "a7_p32k_rep", "r1_main"]
 SKIP_STEPS = 20  # warm-up steps left out of the step statistics
 STEP_COLUMNS = ["take_ms", "wait_ms", "copy_host_ms", "loss_of_ms",
                 "assemble_ms", "task_ms", "gpu_ms"]

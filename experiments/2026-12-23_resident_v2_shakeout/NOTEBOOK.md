@@ -319,3 +319,22 @@ has nothing to swap in a1-a5, a7, r1** (a W finding: rotation is
 tested only by a6 tonight). `analysis/summarize.py` writes
 `results/runs.csv`, `step_breakdown.csv`, `style_step_ms.csv` and
 `step_breakdown.png`.
+- 00:35 · [run a1_p32k done (control)](bench_notes/2026-12-24_0035_run_a1_p32k_done.md)
+- 01:05 · [run a2_p16k done](bench_notes/2026-12-24_0105_run_a2_p16k_done.md)
+- 01:06 · [run a3_p64k done](bench_notes/2026-12-24_0106_run_a3_p64k_done.md)
+- 01:07 · [run a4_inline done](bench_notes/2026-12-24_0107_run_a4_inline_done.md)
+- 01:08 · [run a5_expand done](bench_notes/2026-12-24_0108_run_a5_expand_done.md)
+- 01:09 · [run a7_p32k_rep done (noise repeat of a1)](bench_notes/2026-12-24_0109_run_a7_p32k_rep_done.md)
+- 01:10 · [run r1_main done](bench_notes/2026-12-24_0110_run_r1_main_done.md)
+- 01:11 · [incident: a6 refused, its budget was below the fixed part](bench_notes/2026-12-24_0111_incident_a6_budget_too_small.md)
+- 01:12 · [run a6_tight done (retry), but nothing rotated](bench_notes/2026-12-24_0112_run_a6_tight_done.md)
+
+### 2026-12-24 01:12 · Deviation: a6b_rotate added
+a6 ran but did not rotate (the VRAM line's "planned" includes the
+fixed part; the units are only ~2.2 GiB in all). Rotation needs a
+budget between 3.88 and 5.29 GiB, so one arm was added: **a6b_rotate**,
+a6's policy at 4700 MiB (`make_configs.py` `_rotate`). It is the only
+arm that tests the StageManager's rotation; a6_tight stays in the
+record as a second exhaustion-policy run that happens to fit. Also a
+**W finding**: the VRAM line does not say which part of "planned" is
+fixed, which led to two wrong budgets tonight.
