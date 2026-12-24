@@ -1,8 +1,9 @@
 """Reductions: an order's row embeddings -> what the readout scores, one
 per example shape (example_shapes.py), each an nn.Module of the metric
 head. Two kinds, by what they give the readout: an ExampleReduction one
-vector per example ([E, F]); an OptionReduction one vector per option
-and one per example's skip (OptionInputs).
+vector per example ([E, F]); an OptionReduction one vector per unit,
+which units are options, and one vector per example's skip
+(OptionInputs).
 
 Units are pooled by UnitPool (a mean, or attention with one learned
 query; a unit without rows becomes a learned placeholder). Then:
@@ -12,6 +13,13 @@ in order ([first, second]); OptionsReduction scores each option against
 the example's context unit ([option, context, option * context]), or
 alone without a context, and gives the skip the context (or a learned
 vector).
+
+No forward or backward reads a device value on the host (a sync): rows
+are never picked by a boolean mask, whose output size only the device
+knows. Padding rows pool into a spare unit that is dropped, and an
+option reduction scores every unit, its readout ignoring the
+non-options (found by experiments/2026-12-23_resident_v2_shakeout,
+run s1_sync_audit).
 
 Every module resets its own parameters in place (reset_parameters), so
 the head keeps its Parameter objects for life.
@@ -35,15 +43,19 @@ class PoolingKind(StrEnum):
 
 
 class OptionInputs(NamedTuple):
-    """What an option readout scores.
+    """What an option readout scores, one row per unit (fixed shape: no
+    boolean pick of the options).
 
-    options: float [O, F], one per option. option_examples: int64 [O],
-        each option's example (0..E-1), an example's options contiguous
-        and in order. skips: float [E, F'], each example's skip input.
+    unit_features: float [U, F], each unit's option features (a context
+        unit's row is scored and then ignored). unit_examples: int64 [U], each
+        unit's example (0..E-1), an example's units contiguous with its
+        options first and in order. is_option: bool [U], which units are
+        options. skips: float [E, F'], each example's skip input.
     """
 
-    options: Tensor
-    option_examples: Tensor
+    unit_features: Tensor
+    unit_examples: Tensor
+    is_option: Tensor
     skips: Tensor
 
 
@@ -123,22 +135,27 @@ class UnitPool(nn.Module):
             >>> pool(embeddings, task).shape
             torch.Size([1024, 768])
         """
+        # Padding rows (-1) go to a spare unit U, zeroed and dropped at
+        # the end: every row is kept, so no shape depends on the data
         real = task.units >= 0
-        rows, owners = embeddings[real], task.units[real]
         units, dim = task.unit_count, embeddings.shape[1]
-        counts = torch.zeros(units, device=rows.device, dtype=rows.dtype)
-        counts.index_add_(0, owners, torch.ones_like(owners, dtype=rows.dtype))
+        owners = torch.where(real, task.units, units)
+        rows = torch.where(real[:, None], embeddings, 0.0)
+        # Counts and weights in float32 whatever the rows' dtype: bf16
+        # stops counting at 256 (256 + 1 rounds to 256)
+        counts = torch.zeros(units + 1, device=rows.device, dtype=torch.float32)
+        counts.index_add_(0, owners, real.to(torch.float32))
 
         # Each row's weight within its unit: equal, or the query's softmax
         if self.query is None:
             weights = 1.0 / counts.clamp(min=1.0)[owners]
         else:
-            scores = rows @ self.query.to(rows.dtype) / math.sqrt(dim)
-            weights = _unit_softmax(scores, owners, units)
-        pooled = torch.zeros(units, dim, device=rows.device, dtype=rows.dtype)
-        pooled.index_add_(0, owners, rows * weights[:, None])
+            scores = (rows @ self.query.to(rows.dtype)).float() / math.sqrt(dim)
+            weights = _unit_softmax(scores, owners, units + 1)
+        pooled = torch.zeros(units + 1, dim, device=rows.device, dtype=rows.dtype)
+        pooled.index_add_(0, owners, rows * weights.to(rows.dtype)[:, None])
         empty = self.empty.to(rows.dtype).expand(units, dim)
-        return torch.where(counts[:, None] > 0, pooled, empty)
+        return torch.where(counts[:units, None] > 0, pooled[:units], empty)
 
 
 class CardReduction(ExampleReduction):
@@ -222,21 +239,23 @@ class OptionsReduction(OptionReduction):
         example's context."""
         pooled = self.pool(embeddings, task)
         is_option = task.unit_roles == 0
-        options = pooled[is_option]
-        option_examples = task.unit_examples[is_option]
         if not self.has_context:
             skips = (
                 self.skip.to(pooled.dtype).expand(task.example_count, -1)
                 if self.skip is not None
                 else pooled.new_zeros(task.example_count, self.skip_size)
             )
-            return OptionInputs(options, option_examples, skips)
+            return OptionInputs(pooled, task.unit_examples, is_option, skips)
 
-        # One context unit per example, in example order
-        contexts = pooled[task.unit_roles == 1]
-        context = contexts[option_examples]
-        features = torch.cat([options, context, options * context], dim=1)
-        return OptionInputs(features, option_examples, contexts)
+        # One context unit per example: summing each example's role-1
+        # units gathers it, in example order, at a fixed shape (the other
+        # units add 0 x their vector: pooled vectors are always finite)
+        is_context = (task.unit_roles == 1).to(pooled.dtype)
+        contexts = pooled.new_zeros(task.example_count, pooled.shape[1])
+        contexts.index_add_(0, task.unit_examples, pooled * is_context[:, None])
+        context = contexts[task.unit_examples]
+        features = torch.cat([pooled, context, pooled * context], dim=1)
+        return OptionInputs(features, task.unit_examples, is_option, contexts)
 
 
 def reset_vector(vector: nn.Parameter) -> None:
@@ -256,7 +275,7 @@ def _unit_softmax(scores: Tensor, owners: Tensor, units: int) -> Tensor:
     """Each row's softmax weight among its unit's rows.
 
     Private helper - single caller is UnitPool.forward.
-    Inputs: scores (float [n]), owners (int64 [n]), units.
+    Inputs: scores (float32 [n]), owners (int64 [n]), units.
     Output: float [n]. Side effects: none. Exceptions: none.
     """
     maxima = torch.full(

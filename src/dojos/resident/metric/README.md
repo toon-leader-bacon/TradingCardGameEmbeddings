@@ -150,10 +150,14 @@ built (never cached).
   a single-card task lays one card per example from row 0, so a slice
   sized on the host, never a mask), `PooledReduction`, `PairReduction`
   (example reductions, `[E, F]`) and `OptionsReduction` (`OptionInputs`:
-  each option as `[option, context, option * context]`, or alone; the
+  every unit as `[unit, context, unit * context]`, or alone, with
+  `is_option` marking the options; the readout ignores the rest; the
   skip's input: the context, or a learned vector when the label can
   skip). The pool weighs a unit's rows alike: copy counts reach the
-  encoder, not the pool.
+  encoder, not the pool. Neither the pool, the reductions nor the
+  option readout reads a device value on the host, forward or
+  backward: padding rows pool into a spare, dropped unit, and nothing
+  is picked by a boolean mask (counts and weights are float32).
 - `readouts.py`: `Readout[InputsT]` per label kind (table above), each a
   task MLP (`Linear -> GELU -> Linear`) with its TRAIN constants as
   buffers; `example_readout_of` chooses by label; `TrainLabels`.

@@ -289,15 +289,23 @@ class OptionChoiceReadout(Readout[OptionInputs]):
     def loss(self, inputs: OptionInputs, labels: LabelTensors) -> DojoLoss:
         """See Readout: labels.values index each example's options (the
         option count for a skip). Every example has at least one option
-        (PickIndexLabel.min_options >= 1)."""
-        logits = self.option_mlp(inputs.options).squeeze(-1).float()
+        (PickIndexLabel.min_options >= 1). Fixed shapes throughout: a
+        non-option unit's logit is -inf in the log-sum-exp, and counts
+        and firsts are scatters (no device read on the host)."""
+        logits = self.option_mlp(inputs.unit_features).squeeze(-1).float()
         examples = inputs.skips.shape[0]
-        counts = torch.bincount(inputs.option_examples, minlength=examples)
-        firsts = torch.cumsum(counts, dim=0) - counts
+        owners = inputs.unit_examples
+        counts = torch.zeros(examples, dtype=torch.int64, device=logits.device)
+        counts.index_add_(0, owners, inputs.is_option.to(torch.int64))
+        # An example's first unit is its first option (OptionInputs)
+        positions = torch.arange(owners.shape[0], device=logits.device)
+        firsts = torch.full_like(counts, owners.shape[0])
+        firsts = firsts.scatter_reduce(0, owners, positions, reduce="amin")
         targets = labels.values.long()
 
         # Each example's log-sum-exp over its choices
-        choices = [(logits, inputs.option_examples)]
+        option_logits = torch.where(inputs.is_option, logits, float("-inf"))
+        choices = [(option_logits, owners)]
         skip_logits = None
         if self.skip_mlp is not None:
             skip_logits = self.skip_mlp(inputs.skips).squeeze(-1).float()
@@ -306,7 +314,7 @@ class OptionChoiceReadout(Readout[OptionInputs]):
 
         # The chosen logit: an option's, or the skip's
         is_skip = targets >= counts
-        picked = logits[(firsts + targets.clamp(max=counts - 1)).clamp(min=0)]
+        picked = logits[firsts + targets.clamp(max=counts - 1)]
         if skip_logits is not None:
             picked = torch.where(is_skip, skip_logits, picked)
         value = (totals - picked).mean()

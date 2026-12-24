@@ -115,7 +115,12 @@ class TestReadouts:
     def test_option_choice_is_cross_entropy_over_each_examples_choices(self) -> None:
         readout = OptionChoiceReadout(2, 2, 3, can_skip=True)
         options = torch.randn(5, 2)
-        inputs = OptionInputs(options, torch.tensor([0, 0, 0, 1, 1]), torch.randn(2, 2))
+        inputs = OptionInputs(
+            options,
+            torch.tensor([0, 0, 0, 1, 1]),
+            torch.ones(5, dtype=torch.bool),
+            torch.randn(2, 2),
+        )
         labels = LabelTensors(torch.tensor([1, 2]), None)
 
         loss = readout.loss(inputs, labels)
@@ -130,6 +135,31 @@ class TestReadouts:
             + functional.cross_entropy(second[None], torch.tensor([2]))
         ) / 2
         assert loss.value.item() == pytest.approx(expected.item(), rel=1e-5)
+        assert loss.baseline.item() == pytest.approx((np.log(4) + np.log(3)) / 2)
+
+    def test_option_choice_ignores_the_context_units(self) -> None:
+        torch.manual_seed(0)
+        readout = OptionChoiceReadout(2, 2, 3, can_skip=True)
+        # Example 0: options at 0-2, context at 3; example 1: options 4-5, context 6
+        units = torch.randn(7, 2)
+        is_option = torch.tensor([True, True, True, False, True, True, False])
+        owners = torch.tensor([0, 0, 0, 0, 1, 1, 1])
+        skips = torch.randn(2, 2)
+        labels = LabelTensors(torch.tensor([2, 2]), None)
+
+        loss = readout.loss(OptionInputs(units, owners, is_option, skips), labels)
+
+        # The same as the options alone
+        alone = readout.loss(
+            OptionInputs(
+                units[is_option],
+                owners[is_option],
+                torch.ones(5, dtype=torch.bool),
+                skips,
+            ),
+            labels,
+        )
+        assert loss.value.item() == pytest.approx(alone.value.item(), rel=1e-6)
         assert loss.baseline.item() == pytest.approx((np.log(4) + np.log(3)) / 2)
 
     def test_label_flips(self) -> None:
