@@ -488,3 +488,9 @@ does inline still win when the step is shorter and the planner keeps up?).
   None was flagged in the contrastive styles, the chunk reader, the optimizer or gradient clipping. The debug mode warns that it misses some syncs, and it does not flag ROCm's pageable-copy waits.
   - **Prediction:** met (the mask), plus four more in the same family.
   - **The probe was weaker than asked for.** The GPU sleep measured a median 5.06 ms, not 30 ms (59 probes; the calibration is off, perhaps a clock change since it ran). So the probe gives little evidence here: probed metric steps did not slow (median 6.35 ms probed, 7.05 not). Two of three probed teacher steps did slow (16.2 and 18.1 ms against a median of 8.5), a hint of an unflagged sync, not shown.
+- 2026-12-24 · **Sync fix built; re-probe launched (PI, inline, at the user's request).** The six metric syncs were removed in `src/dojos/resident/metric/` (commit "Metric dojos: no host sync ..."). The file-critic returned REVISE once: counts in the row dtype stop at 256 in bf16. That is fixed (float32 counts and weights), and the smaller notes were applied. 107 metric tests and `check.sh` pass, and a GPU test runs the option path under sync debug mode "error". Two runs under `analysis/profile_run_v2.py`, a copy of the parent profiler that adds task_loss, backward, clip and optimizer timers and a probe that rescales its sleep from the last measured probe:
+  - s2_probe: 600 steps, `--sync-debug --probe-every 3`.
+  - s3_timing: a9_p24k's config at the new commit, 4,000 steps, probe every 200, for the ms/step change.
+  Predictions:
+  - s2: no syncing stack in the metric path. Any stack left elsewhere is new information.
+  - s3: metric steps a little faster than in a9 and overall ms/step within ±0.5 of a9's 7.5, since host and GPU were near balance.
