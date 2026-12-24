@@ -229,3 +229,64 @@ script, unchanged; the risk is noted in Method).
 `scripts/fit_whitening.py` over 15,621 TRAIN cards of 17 games, 768 ->
 768, in ~4 min; `data/whitening/modernbert_tokens_holdout_seed0.pt`.
 Log: `data/runs/2026-12-23_resident_v2_shakeout/logs/s1_whitening.log`.
+
+### 2026-12-23 23:02 · Snapshots built, two side deck boxes failed
+`build_training_snapshots.py --all`, 22:35-23:02 (27 min; MTG's 42 GB
+box 13 min, Slay the Spire 2's 10 min). Every game's card, field, tree
+and whole-card chunk snapshots and main deck snapshot built. Main deck
+snapshots (new tonight): MTG 7,160,620 decks, Slay the Spire 2
+6,049,598, Hearthstone 827,191, Flesh and Blood 805,198, Dominion
+531,675, Yu-Gi-Oh 190,969, Gwent 60,625, Gundam 2,450, Dragon Ball
+Fusion World 2,135, Star Wars Unlimited 1,839, Battle Spirits Saga 707,
+Dragon Ball Masters 367 (Pokemon, One Piece, Digimon, Lorcana were
+current from the parent). **Two failures (W, data, not code fixed
+tonight):** MTG's `replay_data` box (17lands) is stale
+(`StaleDeckBoxError`: minted against an older MTG card binder; needs
+`run_deck_box_ingestion.py` for it); Dominion's `isotropic` box raised
+`sqlite3.OperationalError: attempt to write a readonly database` while
+reading its metadata row (`_deck_tables.py:196`). Dojos that read
+either box are dropped at the check. Log: `logs/s0_snapshots.log`.
+- 23:24 · [incident: the first --check was stopped for low memory](bench_notes/2026-12-23_2324_incident_check_memory_stop.md)
+
+### 2026-12-23 23:59 · Second check: X and teachers built; 74 metric dojos lack their data
+The retried `--check` (23:45-23:59; `logs/s2_check2.log`) was not
+stopped: X built in ~3 min (the feature cache warm from the stopped
+first attempt), the teachers in ~8 min (MTG 3-4 min per view over
+5.7-6.4M decks, 74-98M nonzero pairs), then the first metric dojo
+failed: `data/metrics/pokemon_tcg/stage_mask.parquet` missing. A scan of
+every metric dojo's declared parquet
+(`analysis/missing_metric_data.py`, `results/missing_metric_data.txt`)
+found **74 of scale_full's 95 metric dojos have no input on C:**: every
+Scryfall, Pokemon TCG, Spire Codex, sts.gg, sts2_runs and final_decks
+metric, and every 17lands metric (the per-set partitions exist; the
+merged `slices/*.all.parquet` do not). Building them is the metrics
+pipeline (`scripts/run_metrics.py`), a data job outside this aim, so
+under W1 they are dropped (`make_configs.py --drop` with that list);
+the 21 metric dojos left cover Flesh and Blood, Hearthstone, Dominion
+and the cross-game rarity tier. **W finding:** the metric data on C: is
+far behind the dojo catalog. The RAM sampler had not run (PowerShell's
+execution policy refused the script); `run_one.sh` now starts it with
+`-ExecutionPolicy Bypass` for its own process, as the 2026-10 harnesses
+did, and a 40 s test wrote rows. Third check started at 23:59.
+- 00:03 · [incident: the third --check was stopped for low memory](bench_notes/2026-12-24_0003_incident_check_memory_stop_2.md)
+
+### 2026-12-24 00:07 · Fourth check passed; host RAM, not VRAM, is the constraint; order changed
+The diagnostic `--check` under the RAM watchdog (00:04-00:07;
+`logs/s2_check4.log`, `logs/s2_check4.ram.csv`) **passed**. Assembly
+took 3 min with warm caches. **VRAM probe at 32,768 slots:** peak 1.35
+GiB allocated, 1.59 GiB reserved (from 1.09 GiB resident before it);
+worst 14.18 GiB (room 10.59 GiB for the StageManager's units and step
+sets, margin 2.00 GiB) against 15.71 GiB available: fits. **Host RAM:**
+free fell steadily from 19.35 GB to 5.93 GB during assembly (~4 GB at
+the X build, the rest over the dojo builds: deck tables, teacher tables,
+metric tables, all held in host memory), about 13.4 GB in all, which
+explains the two memory stops. The watchdog could not read the child's
+own working set (the venv's python.exe is a launcher; the interpreter is
+a grandchild), so only free RAM is recorded.
+**Design changes (no human present; logged here):** every run now goes
+through the watchdog (`run_one.sh`: stopped at 3 GB free, exit 99, so a
+run ends with a record instead of being reaped), and the order is
+reversed: the pilot, then the seven arms, then the main run last. The
+arms answer Part B by themselves and cost ~15 min each; the main run is
+the longest and the most exposed to a memory stop, so it goes where
+losing it costs the least.
