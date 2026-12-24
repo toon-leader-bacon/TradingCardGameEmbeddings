@@ -1,0 +1,8 @@
+run,column,mean,median,p95
+p0_smoke,take_ms,11.69,9.271,16.19
+p0_smoke,wait_ms,0.624,0.01185,3.066
+p0_smoke,copy_host_ms,0.3046,0.1532,0.9354
+p0_smoke,loss_of_ms,6.149,5.2,9.13
+p0_smoke,assemble_ms,0.7513,0.4094,1.813
+p0_smoke,task_ms,0.6042,0.2744,0.9316
+p0_smoke,gpu_ms,11.6,10.04,11.87

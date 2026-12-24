@@ -1,0 +1,11 @@
+run,style,steps,mean_take_ms,mean_gpu_ms
+p0_smoke,card_in_contexts,8,10.07,10.04
+p0_smoke,cross_slice,7,11.14,10.54
+p0_smoke,decks,80,9.832,10.14
+p0_smoke,metric,120,10,10.62
+p0_smoke,misfits,4,10.54,10.7
+p0_smoke,missing_card,6,67.78,63.47
+p0_smoke,odd_one_out,9,10.2,8.868
+p0_smoke,self_pairs,17,11.48,10.29
+p0_smoke,slice_match,7,22.38,17.28
+p0_smoke,teacher,22,10.75,9.586

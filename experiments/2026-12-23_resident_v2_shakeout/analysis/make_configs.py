@@ -68,7 +68,7 @@ def _expanded(config: dict[str, Any]) -> None:
 
 
 def _tight(config: dict[str, Any]) -> None:
-    config["run"]["vram_budget_mib"] = 7000
+    config["run"]["vram_budget_mib"] = 3800  # ~1.1 GiB fixed + about half the 5.29 GiB of units (p0_smoke round 0)
     config["staging"]["policy"] = {"kind": "exhaustion_rotation", "passes": 1}
 
 

@@ -303,3 +303,19 @@ regenerated with these three dropped as well
 output is kept as `p0_smoke_try1/` and `logs/p0_smoke_try1.*`. Pilot
 retried at 00:20.
 - 00:22 · [run p0_smoke done (retry)](bench_notes/2026-12-24_0022_run_p0_smoke_done.md)
+
+### 2026-12-24 00:30 · Correction, a6's budget, summarizer
+Correction to `bench_notes/2026-12-24_0022_run_p0_smoke_done.md`: the
+pilot's minimum free RAM was **4.52 GB** (00:19:00, during the first
+steps), not 5.28 GB; `results/runs.csv` reads it from `logs/p0_smoke.ram.csv`.
+**a6's budget set (as Method says, from the measured residency):** the
+pilot's round-0 line reads planned 5.29 GiB, resident 5.29 GiB of the
+13.67 GiB budget, with ~1.1 GiB allocated before the probe. At the
+planned 7000 MiB everything would still fit and nothing would rotate,
+so a6 now uses **3800 MiB** (~1.1 GiB fixed + about half the units),
+regenerated before a6 started. Also: **at the default 13.67 GiB budget
+the full 154-dojo corpus fits on the device at once; the StageManager
+has nothing to swap in a1-a5, a7, r1** (a W finding: rotation is
+tested only by a6 tonight). `analysis/summarize.py` writes
+`results/runs.csv`, `step_breakdown.csv`, `style_step_ms.csv` and
+`step_breakdown.png`.
