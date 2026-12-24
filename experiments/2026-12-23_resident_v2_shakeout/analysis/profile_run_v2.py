@@ -63,6 +63,7 @@ _STEP_COLUMNS = [
     "loss_of_ms", "assemble_ms", "task_ms", "cpu_ms", "probe", "gpu_behind",
     "gpu_ms", "copy_gpu_ms", "sleep_gpu_ms",
     "task_loss_ms", "backward_ms", "clip_ms", "optim_ms",
+    "model_ms", "normalization_ms", "reader_ms", "head_ms", "context_ms", "stage_wait_ms",
 ]
 _PLAN_COLUMNS = ["phase", "step", "dojo", "plan_ms", "plan_cpu_ms"]
 
@@ -89,6 +90,12 @@ class _StepRecord:
     backward_ms: float = 0.0
     clip_ms: float = 0.0
     optim_ms: float = 0.0
+    model_ms: float = 0.0
+    normalization_ms: float = 0.0
+    reader_ms: float = 0.0
+    head_ms: float = 0.0
+    context_ms: float = 0.0
+    stage_wait_ms: float = 0.0
     gpu_behind: bool = False
     sleep_events: tuple[torch.cuda.Event, torch.cuda.Event] | None = None
     copy_events: list[tuple[torch.cuda.Event, torch.cuda.Event]] = field(default_factory=list)
@@ -228,6 +235,22 @@ def _install(profile: _Profile) -> None:
     torch.nn.utils.clip_grad_norm_ = _timed_into("clip_ms", profile)(torch.nn.utils.clip_grad_norm_)
     resident_step._step_unless_failed = _timed_into("optim_ms", profile)(resident_step._step_unless_failed)
 
+    # The model's stages and the task staging ring's wait (added 2026-12-24
+    # after s2_probe put the probe's whole sleep inside loss_of)
+    from src.encoder_model.chunked import chunk_readers, context_stages, key_normalization
+    from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+    from src.utils.task_staging import PinnedTaskStager
+
+    ChunkedCardModel.forward = _timed_into("model_ms", profile)(ChunkedCardModel.forward)  # type: ignore[method-assign]
+    key_normalization.KeyNormalization.forward = _timed_into("normalization_ms", profile)(  # type: ignore[method-assign]
+        key_normalization.KeyNormalization.forward
+    )
+    for reader in (chunk_readers.MeanChunkReader, chunk_readers.QueryChunkReader):
+        reader.forward = _timed_into("reader_ms", profile)(reader.forward)  # type: ignore[method-assign]
+    for stage in (context_stages.NoContext, context_stages.GroupAttention):
+        stage.forward = _timed_into("context_ms", profile)(stage.forward)  # type: ignore[method-assign]
+    PinnedTaskStager._next_slot = _timed_into("stage_wait_ms", profile)(PinnedTaskStager._next_slot)  # type: ignore[method-assign]
+
     # The bay copy on whichever stream copies it
     original_copy_from = DeviceStep.copy_from
 
@@ -281,6 +304,9 @@ def _write(profile: _Profile, out: Path) -> None:
                 int(r.probe), int(r.gpu_behind), f"{r.start.elapsed_time(r.end):.4f}",
                 f"{copy_gpu:.4f}", f"{slept:.4f}", f"{r.task_loss_ms:.4f}",
                 f"{r.backward_ms:.4f}", f"{r.clip_ms:.4f}", f"{r.optim_ms:.4f}",
+                f"{r.model_ms:.4f}", f"{r.normalization_ms:.4f}", f"{r.reader_ms:.4f}",
+                f"{max(r.model_ms - r.normalization_ms - r.reader_ms - r.context_ms, 0.0):.4f}",
+                f"{r.context_ms:.4f}", f"{r.stage_wait_ms:.4f}",
             ])
     with open(out / "plans.csv", "w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
