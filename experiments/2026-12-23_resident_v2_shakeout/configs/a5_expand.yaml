@@ -117,11 +117,6 @@ dojos:
   game: mtg
   teacher: ppmi
   temperature: 0.0175
-- name: misfits.mtg
-  kind: misfits.single_card
-  game: mtg
-  variants: dimmed
-  temperature: 0.0175
 - name: decks.yugioh
   kind: decks.single_card
   game: yugioh
@@ -251,11 +246,6 @@ dojos:
   kind: teacher_neighbours.single_card
   game: hearthstone
   teacher: ppmi
-  temperature: 0.0175
-- name: misfits.hearthstone
-  kind: misfits.single_card
-  game: hearthstone
-  variants: dimmed
   temperature: 0.0175
 - name: decks.flesh_and_blood
   kind: decks.single_card
@@ -701,11 +691,6 @@ dojos:
   kind: teacher_neighbours.single_card
   game: dominion
   teacher: ppmi
-  temperature: 0.0175
-- name: misfits.dominion
-  kind: misfits.single_card
-  game: dominion
-  variants: dimmed
   temperature: 0.0175
 - name: decks.gundam
   kind: decks.single_card

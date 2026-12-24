@@ -290,3 +290,15 @@ reversed: the pilot, then the seven arms, then the main run last. The
 arms answer Part B by themselves and cost ~15 min each; the main run is
 the longest and the most exposed to a memory stop, so it goes where
 losing it costs the least.
+- 00:15 · [incident: the pilot stopped at its first window (empty misfit dojo)](bench_notes/2026-12-24_0015_incident_pilot_empty_misfits.md)
+
+### 2026-12-24 00:20 · Three empty misfit dojos dropped; pilot retried
+`analysis/empty_train_dojos.py` (one assembly, `logs/s3_empty.log`)
+found exactly three dojos with no examples at all: `misfits.mtg`,
+`misfits.hearthstone`, `misfits.dominion` (every card covered by
+another dojo). Two more are nearly empty and stay in: misfits for Flesh
+and Blood (2 TRAIN examples) and Slay the Spire 2 (3). The configs were
+regenerated with these three dropped as well
+(`results/empty_train_dojos.txt`); 154 dojos remain. The first pilot's
+output is kept as `p0_smoke_try1/` and `logs/p0_smoke_try1.*`. Pilot
+retried at 00:20.
