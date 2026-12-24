@@ -302,3 +302,4 @@ regenerated with these three dropped as well
 (`results/empty_train_dojos.txt`); 154 dojos remain. The first pilot's
 output is kept as `p0_smoke_try1/` and `logs/p0_smoke_try1.*`. Pilot
 retried at 00:20.
+- 00:22 · [run p0_smoke done (retry)](bench_notes/2026-12-24_0022_run_p0_smoke_done.md)
