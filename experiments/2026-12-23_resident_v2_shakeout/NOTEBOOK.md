@@ -1,0 +1,231 @@
+# Resident v2 shake-out: does the full-scale config train, and where does the time go?
+
+**Status:** proposed
+**Dates:** 2026-12-23 -
+**Parent:** `experiments/2026-12-21_step_path_profile`, `experiments/2026-12-22_planner_contention` Â· **Branch:** `chunk_refactor`
+
+> After the chunk refactor (packed slots, the host planner, the threaded
+> runway, the VRAM probe), we run the full-scale resident config end to
+> end for the first time, to find what breaks, what works, and where the
+> wall time goes.
+
+## Aim
+
+A problem, engineering R&D: **the fix matters, not understanding**. The
+output is a list of what works, what breaks and a ranked bottleneck list
+that decides the next engineering work. Each part gets its own verdict.
+
+- **Part W (works).** The full-scale config (`configs/resident_v2/scale_full.yaml`:
+  every dojo kind over the 15 games with chunk snapshots, every metric
+  recipe whose data is on this machine) has never run on the v2 code.
+  Current value: unknown (never assembled; the whitening file and 11
+  games' snapshots were missing). **Bar**, all of:
+  1. `--check` passes (assembly and the VRAM probe), after dropping only
+     dojos whose input data is missing on this machine (each named);
+  2. the main run finishes every round with exit 0: no `RunwayFault`, no
+     crash, no out-of-memory;
+  3. at most 2% of dojos quarantined, each explained;
+  4. learning happens: in the main run's `rounds.csv` at its last round,
+     at least 80% of the dojos with a baseline have
+     `normalized_validation_loss` below 1.0 (1.0 = the dojo's
+     input-ignoring baseline). These are the resident validation subset
+     (`eval_examples_per_dojo` 2,048), every dojo resident under the fixed
+     window. Dojos with no baseline (normalized empty) are counted apart
+     and left out of the share;
+  5. the VRAM probe is conservative: in every run its `worst_bytes` is
+     at least every round's peak **reserved** (logged on the round's VRAM
+     line), and no run the probe passed ran out of memory.
+- **Part B (bottlenecks).** No bar: a ranked breakdown of the main
+  run's wall time into assembly (X build, teachers, dojo builds,
+  probe), training steps (split into the training thread's host time,
+  waits on the planner, GPU time), sweeps, round scoring, checkpoints
+  and window transfers; and per arm, s/step, planner starved share and
+  VRAM peak. The answer is the top three costs and what each would take
+  to cut.
+
+## Background
+
+- `2026-12-21_step_path_profile`: at B 1,024 on 4 games and 37 dojos, a
+  step was 8.8 ms wall with 8.5 ms host time on the training thread;
+  every step ended in lockstep with the GPU (since fixed by 3c).
+- `2026-12-22_planner_contention` (awaiting review: draft numbers): the planner thread costs the training
+  thread ~50% host time; GIL hand-off frequency is not the main cause;
+  a planner process would recover ~2/3 (`ProcessRunway` TODO). Planner
+  starved 3-5% of takes.
+- `2026-12-19_chunk_forest_shape`: P_max 16,384 at base depth 1, 32,768
+  at full expansion, for B 1,024.
+- Since those: packed slots and the slot budget (2a), the VRAM probe and
+  slot use in the log window (2b, `fe41b60`). None has run at scale.
+
+## Method
+
+**Data.** All games with card binders and deck boxes on C:
+(`data/final/cards`, `data/final/decks`), snapshots built by
+`scripts/build_training_snapshots.py --all` at the start of this
+experiment. Holdout: seed 0, tiers 8:1:1, Gwent held out (as
+scale_full). Metric parquets under `data/metrics/` (some sources are
+not on C:; their dojos are dropped and listed in the Log).
+
+**Model.** scale_full's: frozen ModernBERT-base (fp16) with token
+whitening (`data/whitening/modernbert_tokens_holdout_seed0.pt`, fitted
+here: 1,000 TRAIN cards per game), mean reader, residual MLP head
+256/512/3, no context stage. **One change from scale_full: the tree
+chunker** (`chunker: tree`, base depth 1) instead of `field`, since
+expansion (`a5_expand`) needs the JSON-tree forest the chunk refactor is
+built on, and every arm must share X.
+
+**Terms.** *Main run*: the full config, trained long. *Arm*: a short
+run (one round of 4,000 steps, warm-up 500) that differs from the
+control arm in one setting. A phase ending on an unswept round is swept
+anyway, and round scoring and checkpoints follow, so every arm also
+pays one sweep of every dojo: the arms are compared on their training
+steps (`steps.csv`, the log windows), the sweep read only as a second
+measurement of sweep cost. *Control*: `a1_p32k`. *Pilot*: `p0_smoke`,
+a1 cut to 300 steps, run first to prove the profiler and the queue on
+this code.
+
+| Run | What differs (from the main config, then from a1) | Config |
+|---|---|---|
+| p0_smoke | pilot: a1 with 300 steps | `configs/p0_smoke.yaml` |
+| r1_main | scale_full, tree chunker; 4 rounds x 10,000 steps (warm-up 2,000), swept every 2 rounds on 2,048 examples per dojo (scale_full: 8,192), round scoring on | `configs/r1_main.yaml` |
+| a1_p32k | control: 1 round x 4,000 steps, no sweep | `configs/a1_p32k.yaml` |
+| a2_p16k | `slot_budget` 16,384 | `configs/a2_p16k.yaml` |
+| a3_p64k | `slot_budget` 65,536 | `configs/a3_p64k.yaml` |
+| a4_inline | `planner_runway` 0 (planning on the training thread) | `configs/a4_inline.yaml` |
+| a5_expand | every TRAIN card's fields expanded at rate 0.5 to all leaves (`shared_augmentations.every_card`) | `configs/a5_expand.yaml` |
+| a6_tight | one condition, two settings: a VRAM budget below the main run's resident bytes (set from the `--check` log; 7,000 MiB as written) and `exhaustion_rotation` (1 pass), so windows must rotate | `configs/a6_tight.yaml` |
+| a7_p32k_rep | a1 again: run-to-run noise | `configs/a7_p32k_rep.yaml` |
+
+**Instrumentation.** Every run goes through the parent's step profiler
+(`experiments/2026-12-21_step_path_profile/analysis/profile_run.py`,
+`--probe-every 0`: no GPU sleeps): per training step its wall, host
+time, wait on the runway, copy, assembly, task copy, loss and GPU
+event span (`steps.csv`); per plan its time (`plans.csv`). Every
+200th step queues a 30 ms GPU sleep first (`--probe-every 200`), so
+`gpu_behind` on those steps says whether the GPU or the host leads; on
+other steps `gpu_ms` includes GPU idle time, so it is not read as GPU
+work. The profiler writes its CSVs only when the run ends, so a run
+killed from outside loses them (its log keeps the log windows). The run's own
+log gives assembly stage times, the VRAM probe, per log window s/step,
+starved takes and slot use, per round VRAM peaks, transfers, sweeps and
+checkpoints. A RAM/VRAM sampler runs beside each run.
+
+**Held constant.** Seed 0 (training and holdout), B 1,024, model, diet
+table, learning rates, the machine. One seed: everything here is a
+pilot-grade engineering reading, not a result about learning.
+
+**Predictions (before any result).**
+- W: assembly fails at first on missing metric parquets (Pokemon's are
+  known missing on C:); after the drops it passes. The probe passes at
+  32,768 slots with several GiB to spare (the step's activations are
+  small next to 16 GB: the parent's peaks were under 5 GiB). The main
+  run finishes; most contrastive dojos beat 1.0 by the last sweep; a
+  few metric regressions do not.
+- B: training steps are host-bound (training-thread host time >= 80% of
+  step wall), the planner starved <= 5% of takes; s/step at 32k slots
+  within 1.5x of 16k (host-bound steps barely notice P); peak VRAM grows
+  with P; at the main run's scale, sweeps and assembly together take
+  more wall time than the training steps. Expansion raises planner time
+  per plan and the starved share. The inline arm is slower per step
+  than threaded. The tight arm pays visible transfer stalls at window
+  changes.
+- What would surprise: GPU-bound steps at 32k (then P_max is the knob to
+  tune), or the probe under-predicting a round peak (then the probe's
+  model is wrong).
+
+**Reading the arms.** a2 (16k slots) carries fewer cards per step for
+the widest games (Pokemon averages 16.5 slots a card): it is compared
+on time per card kept (`mean_cards` from the slot-use log) as well as
+s/step. a5's planner cost is read beside its `expansions_refused` (the
+reserve is the 0.2 default). a6 under 1 pass may change windows very
+often (small metric tables use up their TRAIN examples in about a step):
+its transfer lines are read with that in mind. Noise: a7; if a7 is cut,
+the parent's per-kind noise (<= 0.18 ms, on 4 games) is the fallback.
+
+**Known confounds.** The profiler's wrappers add host time (the parent
+measured it with a bare control; not repeated here). The tree chunker
+differs from scale_full's field chunker (X has ~15% more rows), so
+numbers compare to the parent only loosely. The main run's sweep covers
+2,048 examples per dojo, not scale_full's 8,192: the sweep cost it
+measures is a quarter of scale_full's, which bears on the prediction
+that sweeps and assembly outweigh the steps. The first assembly builds X
+cold (the feature cache fills); later runs read it warm: assembly times
+are compared warm only. The main run is long enough for the OS to
+interfere (pre-sleep memory stops, see the lab rules).
+
+**Cost.** Estimates (from the parents and guesses where nothing was
+measured): snapshots ~30 min, whitening ~15 min, the first `--check`
+~60 min (cold X for 15 games, teachers for 11 new games), the main run
+~90 min, each arm ~15 min with warm caches (~105 min). Total ~5 h, well
+inside the overnight window the human approved ("Go for this overnight
+starting now", 2026-12-23 22:30) and the 24 h gate. Disk: the feature
+cache up to 20 GiB, checkpoints ~2.5 GB per round of the main run and
+~2.5-5 GB per arm (35-50 GB in all; 835 GB free on C:), a few GB of
+snapshots. Each arm's sweep adds an estimated 5-10 min (~230 dojos at
+2,048 examples, then deck scoring).
+
+**If `--check` refuses.** Only dojos with missing input data are
+dropped (W1). A refusal for VRAM or the budget (a phase's fixed window
+does not fit) is recorded as a W1 failure, and then every run switches
+to `staging.policy: {kind: exhaustion_rotation, passes: 2}` (a6 keeps
+its 1 pass) and the queue goes on; any other refusal that a small
+config fix cannot clear halts the experiment.
+
+**Order and cut-offs.** Data prep, then `--check`, then the main run,
+then the pilot (its `steps.csv` and `plans.csv` must be non-empty
+before anything else is queued), the main run, then the arms in the
+table's order. If the queue runs past 06:00, the
+remaining arms are skipped (a7 first, then a6). A failure in the main
+run does not stop the arms: they are short and answer Part B on their
+own.
+
+## Recipe
+
+1. Snapshots: `PYTHONPATH=. python scripts/build_training_snapshots.py --all`.
+2. Whitening: `PYTHONPATH=. python scripts/fit_whitening.py --holdout-from
+   configs/training/teacher_all_games_check.yaml --out
+   data/whitening/modernbert_tokens_holdout_seed0.pt` (same holdout and
+   encoder as scale_full).
+3. Configs: `python experiments/2026-12-23_resident_v2_shakeout/analysis/make_configs.py
+   --drop <dojos with missing data>`.
+4. Check: `PYTHONPATH=. python scripts/run_resident_training.py
+   experiments/2026-12-23_resident_v2_shakeout/configs/r1_main.yaml --check`.
+5. Each run: `bash experiments/2026-12-23_resident_v2_shakeout/analysis/run_one.sh <run>`
+   (under the step profiler, `--probe-every 200 --sleep-ms 30`; RAM and
+   VRAM every 30 s by `analysis/sample_resources.ps1`; provenance, start,
+   end and exit status in `data/runs/2026-12-23_resident_v2_shakeout/<run>/provenance.txt`
+   and `logs/queue.log`; outputs in `data/runs/2026-12-23_resident_v2_shakeout/<run>/`).
+   Runs are launched one at a time, in the Method's order.
+6. `python experiments/2026-12-23_resident_v2_shakeout/analysis/summarize.py`
+   writes `results/`.
+
+All in the ROCm venv (`C:\Users\ender\Projects\venvs\tcg-rocm`).
+
+## Log
+
+### 2026-12-23 22:35 Â· Design, data prep started
+The design above, written in non-interactive mode on the human's
+instruction ("start an engineering RnD process notebook to manage a
+shake out tests ... where the bottle necks are, and whats working amd
+whats not. Go for this overnight starting now"). Snapshot and whitening
+builds were started before the design review since every design needs
+them (they only write derived data). Tree clean at `fe41b60`.
+
+### 2026-12-23 22:55 · Design review (experiment-critic, design mode)
+Three blocking findings, all applied: a fallback when `--check` refuses
+for VRAM (switch to exhaustion rotation, recorded as a W1 failure); a
+profiler pilot (`p0_smoke`) before the queue, since the profiler last
+ran before packed slots; bar W4 read from `rounds.csv`'s
+`normalized_validation_loss` (no file records the sweep's own numbers).
+Non-blocking, applied: arms are swept at phase end (wording, cost);
+the warm-up and sweep-cap differences named; a2 read per card, a5
+beside its refused expansions, a6's budget set from the check log;
+GPU-sleep probes every 200th step; W5 against peak reserved, not
+allocated; the noise fallback; disk; the parent's numbers flagged as a
+draft. Not done: a periodic flush of the profiler's CSVs (the parent's
+script, unchanged; the risk is noted in Method).
+
+### 2026-12-23 22:41 · Whitening fitted
+`scripts/fit_whitening.py` over 15,621 TRAIN cards of 17 games, 768 ->
+768, in ~4 min; `data/whitening/modernbert_tokens_holdout_seed0.pt`.
+Log: `data/runs/2026-12-23_resident_v2_shakeout/logs/s1_whitening.log`.
