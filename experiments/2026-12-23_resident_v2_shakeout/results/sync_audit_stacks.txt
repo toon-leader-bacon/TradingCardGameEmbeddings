@@ -1,0 +1,136 @@
+# s1_sync_audit: distinct syncing stacks inside TrainingStep.take (src frames only)
+# source: data/runs/2026-12-23_resident_v2_shakeout/logs/s1_sync_audit.log
+
+## sync 1
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 118, in take
+    loss = self._planned.runner.loss_of(
+  File "src\training\resident\dojo_planning.py", line 192, in loss_of
+    return dojo.task_loss(embeddings, task)
+  File "src\dojos\resident\metric\metric_dojo.py", line 138, in task_loss
+    return self._head.loss(embeddings, task, LabelTensors(values, mask))
+  File "src\dojos\resident\metric\metric_head.py", line 44, in loss
+    return self.readout.loss(self.reduction.reduced(embeddings, task), labels)
+  File "src\dojos\resident\metric\metric_reductions.py", line 67, in reduced
+    result: InputsT = self(embeddings, task)
+  File "src\dojos\resident\metric\metric_reductions.py", line 223, in forward
+    pooled = self.pool(embeddings, task)
+  File "src\dojos\resident\metric\metric_reductions.py", line 127, in forward
+    rows, owners = embeddings[real], task.units[real]
+
+## sync 2
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 118, in take
+    loss = self._planned.runner.loss_of(
+  File "src\training\resident\dojo_planning.py", line 192, in loss_of
+    return dojo.task_loss(embeddings, task)
+  File "src\dojos\resident\metric\metric_dojo.py", line 138, in task_loss
+    return self._head.loss(embeddings, task, LabelTensors(values, mask))
+  File "src\dojos\resident\metric\metric_head.py", line 44, in loss
+    return self.readout.loss(self.reduction.reduced(embeddings, task), labels)
+  File "src\dojos\resident\metric\metric_reductions.py", line 67, in reduced
+    result: InputsT = self(embeddings, task)
+  File "src\dojos\resident\metric\metric_reductions.py", line 225, in forward
+    options = pooled[is_option]
+
+## sync 3
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 118, in take
+    loss = self._planned.runner.loss_of(
+  File "src\training\resident\dojo_planning.py", line 192, in loss_of
+    return dojo.task_loss(embeddings, task)
+  File "src\dojos\resident\metric\metric_dojo.py", line 138, in task_loss
+    return self._head.loss(embeddings, task, LabelTensors(values, mask))
+  File "src\dojos\resident\metric\metric_head.py", line 44, in loss
+    return self.readout.loss(self.reduction.reduced(embeddings, task), labels)
+  File "src\dojos\resident\metric\metric_reductions.py", line 67, in reduced
+    result: InputsT = self(embeddings, task)
+  File "src\dojos\resident\metric\metric_reductions.py", line 226, in forward
+    option_examples = task.unit_examples[is_option]
+
+## sync 4
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 118, in take
+    loss = self._planned.runner.loss_of(
+  File "src\training\resident\dojo_planning.py", line 192, in loss_of
+    return dojo.task_loss(embeddings, task)
+  File "src\dojos\resident\metric\metric_dojo.py", line 138, in task_loss
+    return self._head.loss(embeddings, task, LabelTensors(values, mask))
+  File "src\dojos\resident\metric\metric_head.py", line 44, in loss
+    return self.readout.loss(self.reduction.reduced(embeddings, task), labels)
+  File "src\dojos\resident\metric\metric_reductions.py", line 67, in reduced
+    result: InputsT = self(embeddings, task)
+  File "src\dojos\resident\metric\metric_reductions.py", line 236, in forward
+    contexts = pooled[task.unit_roles == 1]
+
+## sync 5
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 118, in take
+    loss = self._planned.runner.loss_of(
+  File "src\training\resident\dojo_planning.py", line 192, in loss_of
+    return dojo.task_loss(embeddings, task)
+  File "src\dojos\resident\metric\metric_dojo.py", line 138, in task_loss
+    return self._head.loss(embeddings, task, LabelTensors(values, mask))
+  File "src\dojos\resident\metric\metric_head.py", line 44, in loss
+    return self.readout.loss(self.reduction.reduced(embeddings, task), labels)
+  File "src\dojos\resident\metric\readouts.py", line 295, in loss
+    counts = torch.bincount(inputs.option_examples, minlength=examples)
+
+## sync 6
+  File "src\training\resident\resident_trainer.py", line 303, in run
+    outcome = self._run_phase(state, started)
+  File "src\training\resident\resident_trainer.py", line 368, in _run_phase
+    self._train_round(state)
+  File "src\training\resident\resident_trainer.py", line 450, in _train_round
+    remaining -= self._steps_until_window_change(state, schedule, log)
+  File "src\training\resident\resident_trainer.py", line 493, in _steps_until_window_change
+    examples = self._attempted_step(state, name)
+  File "src\training\resident\resident_trainer.py", line 664, in _attempted_step
+    examples = self._step.take(
+  File "src\training\resident\resident_step.py", line 122, in take
+    total.backward()
