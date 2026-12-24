@@ -34,11 +34,18 @@ it starts; this file only keeps the order and the starting numbers.
    (host and GPU are near balance). It matters as the precondition for
    step 4 (no sync may sit inside a captured graph) and once step 3 cuts
    host time.
-3. **Planner: thread vs process (experiment).** The planner thread slows
-   the training thread: in the shake-out, `loss_of` took 3.3-3.7 ms
-   threaded against 2.0 inline, and copy and assembly took 2-3x longer.
-   GIL suspected. Compare a planner process (shared-memory pinned bays)
-   against the thread and inline.
+3. **Planner processes: build `ProcessRunway` (pool-ready).** Changed
+   2026-12-24 from "experiment" to "build": the comparison was already
+   made in `experiments/2026-12-22_planner_contention`, step 4. A
+   planner-only process beside inline training left 0.64 of the thread's
+   1.87 ms host cost (about 2/3 recovered).
+   That experiment ruled out long GIL holds, core sharing and bandwidth.
+   The leading account is GIL hand-off between two frequent releasers.
+   The shake-out still shows it: `loss_of` 3.3-3.7 ms threaded vs 2.0
+   inline. Processes also allow several planners at once, which graph
+   capture will need. The plan is in `plans/process_runway.md`, and a
+   short benchmark (thread vs process x1/x2 at P 16k and 24k) is the
+   acceptance check, not an experiment.
 4. **Graph capture.** The big one; the lessons are in `plans/step_planner.md`,
    "Later: graph capture". Packed slots give fixed shapes. It needs
    steps 2 and 3 first.
