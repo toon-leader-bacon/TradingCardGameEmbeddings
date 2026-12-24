@@ -1,7 +1,7 @@
 # Resident v2 shake-out: does the full-scale config train, and where does the time go?
 
-**Status:** proposed
-**Dates:** 2026-12-23 -
+**Status:** awaiting review (runs done 2026-12-24 01:55; not concluded)
+**Dates:** 2026-12-23 - 2026-12-24 (runs)
 **Parent:** `experiments/2026-12-21_step_path_profile`, `experiments/2026-12-22_planner_contention` · **Branch:** `chunk_refactor`
 
 > After the chunk refactor (packed slots, the host planner, the threaded
@@ -201,6 +201,125 @@ own.
 
 All in the ROCm venv (`C:\Users\ender\Projects\venvs\tcg-rocm`).
 
+## Results
+
+*Written by the investigator at 02:15, before review. The verdicts below
+are proposals; nothing is concluded until the human reads it.*
+Tables: `results/runs.csv` (one row a run), `results/step_breakdown.csv`,
+`results/style_step_ms.csv`, `results/assembly_pyspy_stages.txt`.
+Figures: `results/slot_budget_curve.png`, `results/step_breakdown.png`.
+Every run is in a bench note (Log).
+
+### Part W: does it work?
+
+| Bar | Result | Proposed |
+|---|---|---|
+| W1 `--check` passes after dropping only missing-data dojos | Passed at the 4th check (00:07), after dropping **74 metric dojos** whose parquets are not on C:. But a valid config with **3 empty derived dojos** (`misfits.mtg/.hearthstone/.dominion`) passed `--check` and crashed at the first training window (`ValueError ... has no TRAIN example`); they were dropped too | **Partly met**: assembly works; `--check` lets an empty dojo through |
+| W2 main run finishes every round, exit 0 | r1_main: 4 rounds, 40,000 steps, exit 0; no RunwayFault, no OOM. Every run tonight that got past assembly finished | **Met** |
+| W3 ≤ 2% quarantined | 0 of 152 | **Met** |
+| W4 ≥ 80% of dojos below 1.0x at the last round | **81.6%** of 152 (round by round: 69.7, 72.4, 80.9, 81.6%); median 0.817x | **Met** (narrowly) |
+| W5 probe worst ≥ every round's peak reserved; no OOM | Every run: worst 5.4-14.8 GiB against peaks of 3.4-3.9 GiB reserved; no OOM | **Met**, with a caveat: the worst case is ~4x the real peak because it adds the whole staging budget as "room"; it checks the budget more than it measures the step |
+
+**What broke or misled, besides the bars:**
+1. **Exhaustion rotation does not work on this corpus** (a6b_rotate). With
+   one pass, the first window held only 7 deck dojos, shrank to 5 as dojos
+   left it, and in 4,000 steps never let in any of the other ~145 dojos.
+   rounds.csv scored 5 dojos. The large games' deck dojos (MTG 7.2M decks,
+   Slay the Spire 2 6.0M) can't be exhausted in any run of tonight's
+   length. The swap path itself works: windows changed, ahead transfers
+   ran with 0 ms of compute stalled, and the budget held.
+2. **At the default budget nothing rotates.** All 154 dojos' units are
+   ~2.2 GiB beside a 3.09 GiB fixed part. So every run but a6b tested a
+   fixed window, and only a6b tested the StageManager's swaps.
+3. **The VRAM line's "planned" includes the fixed part without saying
+   so.** I misread it twice (a6 at 3800 MiB was refused; a6 at 7000 MiB
+   held everything).
+4. **One transfer's duration was logged as negative** (a6b, -436 ms).
+5. **Host RAM is the machine's limit:** assembly takes ~13.4 GB (free RAM
+   falls from 19.3 GB to ~5 GB and stays there through training). Claude
+   Code's idle-session memory check stopped background jobs 4 times
+   tonight (twice in the checks, once in the follow-ups, once a py-spy
+   shell), always near 5-6 GB free.
+6. **Data gaps:** 74 of 95 metric dojos have no parquet on C:, and two
+   side deck boxes failed to snapshot (MTG `replay_data` stale; Dominion
+   `isotropic` read-only database error).
+7. **The step's measured parts disagree in a4 (inline):** the GPU event
+   span is 2.4 ms, against 10.1 ms in a1 for the same batches. Not
+   explained.
+
+### Part B: where does the time go?
+
+**Main run (r1_main, 675 s wall clock):** startup and assembly 193 s (29%),
+the 40,000 training steps ~406 s (60%), validation, the two sweeps,
+scores and checkpoints ~52 s (8%; ~20 s at a sweep round, ~7 s at the
+others), shutdown 10 s. The prediction that sweeps and assembly would
+outweigh the steps was wrong at this length, and longer runs only add
+steps.
+
+**Per step: the slot budget P is the knob** (`results/slot_budget_curve.png`).
+Every arm carries the same ~9,500 real slots a step (B = 1,024 cards
+under the tree chunker):
+
+| P | ms/step | GPU behind at step start | cards / B | topped up | planner starved |
+|---|---|---|---|---|---|
+| 8k (a8) | 7.5 | 1% | **84%** | 398,585 | 0.03% |
+| 16k (a2) | 7.5 | 1% | 100% | 5,530 | 0.03% |
+| **24k (a9)** | **7.5** | 86% | 100% | 0 | 5.6% |
+| 32k (a1, a7; default) | 10.5 | 97% | 100% | 0 | 26-27% |
+| 64k (a3) | 22.5 | 97% | 100% | 0 | 32% |
+
+At 32k and above the step is GPU-bound, and the GPU's work scales with
+the laid-out width P, not with the real slots. At 16k and below, the
+step is host-bound at ~6.5 ms (median). 24k is as fast as 16k and keeps
+every card. Noise (a1 vs a7) is under 1% on step time. The prediction
+was "host-bound, P barely matters", which the notebook named as the
+surprise outcome ("then P_max is the knob to tune").
+
+**The planner runway pays only when the step is host-bound:** inline
+planning is 1 ms faster at 32k (a4 9.5 vs a1 10.5 ms) and 1 ms slower
+at 16k (a10 8.5 vs a2 7.5 ms). The planner takes 4.7 ms a plan. The
+starved share follows the GPU queue: the planner falls behind exactly
+when the GPU does (26% at 32k, ~0% at 16k).
+
+**Expansion (a5) costs nothing and does almost nothing:** at rate 0.5,
+slots used rose from 29.1% to 29.5% of P, with no expansions refused.
+
+**Assembly, ~180 s on every run with warm caches** (py-spy,
+`results/assembly_pyspy_stages.txt`): dojo builds 82 s, of which
+`DeckTable._block_order` 37 s, `span_positions` 14 s and the misfit
+coverage 12 s; run tables 54 s, of which reading X back from the SQLite
+feature store takes 38 s; planning parts 12 s; scoring set-up 10 s.
+Teachers (cached), the VRAM probe and the model load take ~1 s each.
+
+**Proposed top three costs and what each would take to cut** (none tested):
+1. **GPU time per step at P = 32k.** Set the default slot budget to 24k:
+   −29% per step in tonight's measurements, at no cost in cards. Beyond
+   that, the GPU does work in proportion to the padded width; making
+   compute follow the real slots is engineering.
+2. **Assembly, ~3 min per run.** About 45% of it is two functions: a
+   per-rank pass over every deck entry (`_block_order`; MTG has 177M
+   entries), and row-by-row SQLite reads of X. A single sort and a
+   mapped or stored X would plausibly cut most of it. It matters most
+   for sweeps of short runs: every 4-minute arm tonight spent 3 minutes
+   assembling.
+3. **The ~6.5 ms host floor once the GPU keeps up** (P ≤ 24k): loss_of
+   ~3.3 ms plus assembly, copy and task on the training thread. This is
+   the next limit after (1); the runway already hides the planner's
+   4.7 ms there.
+
+## Open questions
+
+- Why does a4's GPU event span drop to 2.4 ms inline? A trace of a few
+  steps (torch profiler) of a1 against a4 would answer it.
+- Exhaustion rotation: is a window that only shrinks the policy's rule
+  or a gap? What policy fits a corpus where one dojo has 7M examples?
+- The small games (Lorcana, Battle Spirits Saga, Gundam, Dragon Ball
+  Masters, Star Wars Unlimited) get worse round by round in r1. Is it
+  overfitting, and what is their share of steps?
+- Should `--check` refuse (or drop with a warning) derived dojos that
+  come out empty?
+- What does "topped up" do to an example? (It appears only at P ≤ 16k.)
+
 ## Log
 
 ### 2026-12-23 22:35 · Design, data prep started
@@ -211,7 +330,7 @@ whats not. Go for this overnight starting now"). Snapshot and whitening
 builds were started before the design review since every design needs
 them (they only write derived data). Tree clean at `fe41b60`.
 
-### 2026-12-23 22:55 � Design review (experiment-critic, design mode)
+### 2026-12-23 22:55 · Design review (experiment-critic, design mode)
 Three blocking findings, all applied: a fallback when `--check` refuses
 for VRAM (switch to exhaustion rotation, recorded as a W1 failure); a
 profiler pilot (`p0_smoke`) before the queue, since the profiler last
@@ -225,7 +344,7 @@ allocated; the noise fallback; disk; the parent's numbers flagged as a
 draft. Not done: a periodic flush of the profiler's CSVs (the parent's
 script, unchanged; the risk is noted in Method).
 
-### 2026-12-23 22:41 � Whitening fitted
+### 2026-12-23 22:41 · Whitening fitted
 `scripts/fit_whitening.py` over 15,621 TRAIN cards of 17 games, 768 ->
 768, in ~4 min; `data/whitening/modernbert_tokens_holdout_seed0.pt`.
 Log: `data/runs/2026-12-23_resident_v2_shakeout/logs/s1_whitening.log`.
@@ -355,3 +474,4 @@ does inline still win when the step is shorter and the planner keeps up?).
 - 01:54 · [run a9_p24k done](bench_notes/2026-12-24_0154_run_a9_p24k_done.md)
 - 01:55 · [run a10_p16k_inline done](bench_notes/2026-12-24_0155_run_a10_p16k_inline_done.md)
 - 02:05 · [run p1_assembly_pyspy done: where assembly's 3 minutes go](bench_notes/2026-12-24_0205_run_p1_assembly_pyspy_done.md)
+- 02:20 · [wrap-up](bench_notes/2026-12-24_0220_wrap_up.md)
