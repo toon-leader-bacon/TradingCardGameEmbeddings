@@ -9,6 +9,7 @@ Writes:
   profiler column over steps past the warm-up skip.
 - results/style_step_ms.csv: per run and dojo style, the mean step time.
 - results/step_breakdown.png: per run, where a step's time goes.
+- results/slot_budget_curve.png: s/step and cards per step against P.
 """
 
 import re
@@ -152,6 +153,7 @@ def main() -> None:
     pd.DataFrame(breakdown).to_csv(RESULTS / "step_breakdown.csv", index=False, float_format="%.4g")
     pd.DataFrame(styles).to_csv(RESULTS / "style_step_ms.csv", index=False, float_format="%.4g")
     _plot(pd.DataFrame(breakdown))
+    _plot_slot_curve(pd.DataFrame(rows))
 
 
 def _plot(breakdown: pd.DataFrame) -> None:
@@ -176,6 +178,44 @@ def _plot(breakdown: pd.DataFrame) -> None:
     plt.xticks(rotation=30, ha="right")
     fig.tight_layout()
     fig.savefig(RESULTS / "step_breakdown.png", dpi=130)
+
+
+SLOT_ARMS = {"a8_p8k": 8192, "a2_p16k": 16384, "a9_p24k": 24576,
+             "a1_p32k": 32768, "a7_p32k_rep": 32768, "a3_p64k": 65536}
+INLINE_ARMS = {"a10_p16k_inline": 16384, "a4_inline": 32768}
+
+
+def _plot_slot_curve(runs: pd.DataFrame) -> None:
+    """ms per step (threaded and inline) and cards per step against P."""
+    runs = runs.set_index("run")
+    threaded = [(p, runs.at[r, "s_per_step"] * 1e3, runs.at[r, "cards_pct"])
+                for r, p in SLOT_ARMS.items() if r in runs.index]
+    inline = [(p, runs.at[r, "s_per_step"] * 1e3) for r, p in INLINE_ARMS.items() if r in runs.index]
+    if not threaded:
+        return
+    fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4))
+    xs, ys, cards = zip(*sorted(threaded))
+    left.plot(xs, ys, "o-", color="#4C72B0", label="planner runway (threaded)")
+    if inline:
+        ix, iy = zip(*sorted(inline))
+        left.plot(ix, iy, "s--", color="#DD8452", label="inline planning")
+    left.set_xscale("log", base=2)
+    left.set_xticks([8192, 16384, 24576, 32768, 65536], ["8k", "16k", "24k", "32k", "64k"])
+    left.set_xlabel("slot budget P")
+    left.set_ylabel("ms per training step")
+    left.set_title("Step time against P (same ~9,500 real slots)")
+    left.legend(frameon=False, fontsize=8)
+    right.plot(xs, cards, "o-", color="#55A868")
+    right.set_xscale("log", base=2)
+    right.set_xticks([8192, 16384, 24576, 32768, 65536], ["8k", "16k", "24k", "32k", "64k"])
+    right.set_ylim(0, 105)
+    right.set_xlabel("slot budget P")
+    right.set_ylabel("cards per step, % of B = 1,024")
+    right.set_title("Cards kept per step")
+    for ax in (left, right):
+        ax.spines[["top", "right"]].set_visible(False)
+    fig.tight_layout()
+    fig.savefig(RESULTS / "slot_budget_curve.png", dpi=130)
 
 
 if __name__ == "__main__":

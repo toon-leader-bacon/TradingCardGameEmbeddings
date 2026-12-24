@@ -354,3 +354,4 @@ does inline still win when the step is shorter and the planner keeps up?).
 - 01:53 · [run a8_p8k done (retry)](bench_notes/2026-12-24_0153_run_a8_p8k_done.md)
 - 01:54 · [run a9_p24k done](bench_notes/2026-12-24_0154_run_a9_p24k_done.md)
 - 01:55 · [run a10_p16k_inline done](bench_notes/2026-12-24_0155_run_a10_p16k_inline_done.md)
+- 02:05 · [run p1_assembly_pyspy done: where assembly's 3 minutes go](bench_notes/2026-12-24_0205_run_p1_assembly_pyspy_done.md)
