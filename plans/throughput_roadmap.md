@@ -1,0 +1,41 @@
+# Throughput roadmap (memory note, not an architect plan)
+
+Written 2026-12-24 after `experiments/2026-12-23_resident_v2_shakeout`, at
+the user's request, to record the agreed order of the training-speed work.
+Each step gets its own design (architect / design-recipe) or experiment when
+it starts; this file only keeps the order and the starting numbers.
+
+## Where we are
+
+| code | ms/step at B 1,024 | note |
+|---|---|---|
+| prototype resident trainer (Nov) | ~3.4 | one pooled vector per card, head only |
+| resident_v2 on main, before the chunk refactor | not measured | |
+| chunk_refactor, 2026-12-21 profile | 8.8 | 37 dojos |
+| shake-out, P 32k | 10.5 | GPU busy at start of 97% of steps |
+| shake-out, P 24k (now the default) | 7.5 | host ~6.5 ms, GPU ~6.7 ms: near balance |
+
+## Order
+
+1. **Slot budget 24k. Done** (2026-12-24, `configs/resident_v2/scale_full.yaml`).
+2. **Step syncs.** Each step should only queue work and never wait for the
+   GPU. The main bay copy is already pinned and on a side stream. Known
+   remaining sync: the metric reduction's boolean-mask indexing
+   (`src/dojos/resident/metric/metric_reductions.py`, `embeddings[real]`),
+   used by ~38% of steps. Others are unknown, so start with an audit:
+   `torch.cuda.set_sync_debug_mode("warn")` in a short run. Then replace
+   each sync with fixed-shape ops. On its own this is worth little at 24k
+   (host and GPU are near balance). It matters as the precondition for
+   step 4 (no sync may sit inside a captured graph) and once step 3 cuts
+   host time.
+3. **Planner: thread vs process (experiment).** The planner thread slows
+   the training thread: in the shake-out, `loss_of` took 3.3-3.7 ms
+   threaded against 2.0 inline, and copy and assembly took 2-3x longer.
+   GIL suspected. Compare a planner process (shared-memory pinned bays)
+   against the thread and inline.
+4. **Graph capture.** The big one; the lessons are in `plans/step_planner.md`,
+   "Later: graph capture". Packed slots give fixed shapes. It needs
+   steps 2 and 3 first.
+
+Set aside: assembly time (~3 min a run; the user's call, a non-issue for long
+runs). Rotation policy: `src/training/TODO.md`, for a later architect session.

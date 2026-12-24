@@ -171,6 +171,25 @@ Folded from `plans/archive/resident_training.md` and
   window stays under-filled until it does. Decide whether the rotation
   should follow the diet rule's shares (for example, enter the dojo
   furthest behind its share) once a run depends on it.
+- [ ] **Rotation stalls on uneven dojo sizes: needs an architect
+  session** (found by `experiments/2026-12-23_resident_v2_shakeout`, run
+  a6b_rotate, 2026-12-24). With `ExhaustionRotation` at passes 1 and a
+  4,700 MiB budget, the first window held 7 deck dojos and shrank to 5
+  as small dojos finished. No waiting dojo was let in, the step was
+  starved of plans 41% of the time, and ~145 dojos never trained. A window
+  waits on its largest dojo (MTG decks 7.2M, Slay the Spire 2 6.0M).
+  Today's corpus (~2.2 GiB of units) fits in one window, so nothing
+  rotates at the default budget and this blocks nothing yet. Options to
+  weigh, not chosen:
+  - let a waiting dojo in when one leaves the window;
+  - rotate on a step or time quota instead of on exhaustion;
+  - split the big dojos into data slices (the StageManager vision's
+    windows of dojos + data slices).
+  Discuss with the `architect` before building. Deferred by the user on
+  2026-12-24: no heavy design review while they are away. Also keep a
+  forced-small-budget run as a regression test of the swap path. A
+  transfer in that run logged a negative duration (-436 ms) that still
+  needs a look.
 - [ ] **Validation windows chosen by a policy** (a resident dojo trading
   its TRAIN slice for its VALIDATION data) in place of the sweep's
   first-fit packing. Open until a run needs it.
@@ -285,7 +304,7 @@ Folded from `plans/archive/resident_training.md` and
 - [ ] **Packed slots: what is left** (`plans/archive/packed_slots.md`,
   built 2026-12-23):
   - measure the VRAM probe at a real config's shapes (`--check` on
-    `configs/resident_v2/scale_full.yaml` at `slot_budget: 32768`); the
+    `configs/resident_v2/scale_full.yaml`, now at `slot_budget: 24576`); the
     resident_v2 configs name a whitening stats file
     (`data/whitening/modernbert_tokens_holdout_seed0.pt`) that is not on
     disk, so fit it first;

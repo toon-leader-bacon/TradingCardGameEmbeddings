@@ -475,3 +475,7 @@ does inline still win when the step is shorter and the planner keeps up?).
 - 01:55 · [run a10_p16k_inline done](bench_notes/2026-12-24_0155_run_a10_p16k_inline_done.md)
 - 02:05 · [run p1_assembly_pyspy done: where assembly's 3 minutes go](bench_notes/2026-12-24_0205_run_p1_assembly_pyspy_done.md)
 - 02:20 · [wrap-up](bench_notes/2026-12-24_0220_wrap_up.md)
+- 2026-12-24 · **Human review, first pass (PI).** Not a conclusion. The user's reading: throughput comes first, tuning only where it helps speed; the data gaps wait for a later data redo on a new G: SSD; keep host RAM use conservative in dev. Decisions:
+  - Promoted now, ahead of the conclusion, at the user's request: `configs/resident_v2/scale_full.yaml` `slot_budget` 32768 → 24576, on the a9_p24k result (7.5 vs 10.5 ms/step at no card loss).
+  - The rotation finding (a6b_rotate) went to `src/training/TODO.md` ("Rotation stalls on uneven dojo sizes"), marked for a later architect session.
+  - The speed work order (step syncs, then planner thread vs process, then graph capture; assembly time set aside) is in `plans/throughput_roadmap.md`.
