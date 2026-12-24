@@ -338,3 +338,15 @@ arm that tests the StageManager's rotation; a6_tight stays in the
 record as a second exhaustion-policy run that happens to fit. Also a
 **W finding**: the VRAM line does not say which part of "planned" is
 fixed, which led to two wrong budgets tonight.
+- 01:18 · [run a6b_rotate done: rotation works, but only deck dojos were trained](bench_notes/2026-12-24_0118_run_a6b_rotate_done.md)
+
+### 2026-12-24 01:20 · Deviation: three follow-up arms on the slot budget
+The arms rank the slot budget P first by a wide margin (16k 7.5 ms, 32k
+10.5, 64k 22.5 ms a step, the same ~9,500 real slots each) and show
+inline planning beating the runway at 32k. Both are Part B's own
+question, and the night has hours to spare, so three 4-minute arms were
+added in the same shape (`make_configs.py`): **a8_p8k** (8,192: below
+the ~9,500 slots a batch uses at 32k, so topping up or refusals should
+appear; where the curve stops paying), **a9_p24k** (24,576: a point
+between 16k and 32k), **a10_p16k_inline** (16k with planner_runway 0:
+does inline still win when the step is shorter and the planner keeps up?).

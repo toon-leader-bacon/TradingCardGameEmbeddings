@@ -80,6 +80,12 @@ def _rotate(config: dict[str, Any]) -> None:
     config["run"]["vram_budget_mib"] = 4700
 
 
+def _inline_p16k(config: dict[str, Any]) -> None:
+    # Added 01:20: does inline planning still beat the runway at the shorter step?
+    _slots(16384)(config)
+    _inline(config)
+
+
 def _unchanged(config: dict[str, Any]) -> None:
     del config
 
@@ -93,6 +99,10 @@ ARMS: dict[str, Callable[[dict[str, Any]], None]] = {
     "a6_tight": _tight,
     "a7_p32k_rep": _unchanged,
     "a6b_rotate": _rotate,
+    # Added 01:20, follow-ups on the slot budget (notebook Log 01:20)
+    "a8_p8k": _slots(8192),
+    "a9_p24k": _slots(24576),
+    "a10_p16k_inline": _inline_p16k,
 }
 
 
