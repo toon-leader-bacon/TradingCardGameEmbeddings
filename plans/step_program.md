@@ -96,7 +96,7 @@ Out of scope:
   the drafters, and the option-novelty baseline is computed once on the
   host.
 
-## Central decision S1: per-example data travels with the step
+## Central decision S1 (accepted 2026-12-25): per-example data travels with the step
 
 **Proposal:** the device keeps only fixed, run-long residents. Every
 per-example value a loss needs (targets, teacher targets, option
@@ -457,9 +457,9 @@ boundaries above are the commitment.
 
 ## Open questions
 
-1. **S1:** do per-example targets (teacher vectors included) travel with
-   the step, with the device holding only run-long residents? This is
-   the plan's central choice.
+1. ~~**S1**~~ **Decided 2026-12-25:** per-example targets (teacher vectors
+   included) travel with the step, and the device holds only run-long
+   residents.
 2. **Fixed family row and pair budgets** (`StepShape`) are fixed at
    capture, while composers fill them. Are they set in config per run,
    or derived from the composer's shares?
