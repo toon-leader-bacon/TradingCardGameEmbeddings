@@ -133,3 +133,13 @@
     copies* (worth an arm: a flag on `MissingCardStyle`; risks a
     copy-matching shortcut); *odd one out, extra copy* (probably skip:
     weak labels unless a per-game typical count is defined).
+
+- [ ] **The same card as its own negative (mixed steps).** Once a step
+  mixes dojos and every instance row is in the contrastive negative pool
+  (`plans/step_program.md`), Bear-in-deck-A can be a negative of
+  Bear-in-deck-B, which pushes a card away from itself. Likely minor;
+  worth checking for very common cards (basic lands). The self-pairs
+  dojo already pulls a card's contexts and mods together. Options, as a
+  per-family switch: mask same-card pairs, count them as positives, or
+  leave them as negatives. Set aside 2026-12-25 during the step-program
+  design.
