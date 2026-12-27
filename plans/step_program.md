@@ -460,23 +460,34 @@ boundaries above are the commitment.
 1. ~~**S1**~~ **Decided 2026-12-25:** per-example targets (teacher vectors
    included) travel with the step, and the device holds only run-long
    residents.
-2. **Fixed family row and pair budgets** (`StepShape`) are fixed at
-   capture, while composers fill them. Are they set in config per run,
-   or derived from the composer's shares?
+2. **Decided 2026-12-27: family row and pair budgets** (`StepShape`)
+   live in the composer's config, so each strategy sizes its own mix;
+   changing them means a re-capture at run start. Heads are small next to
+   the trunk, so budgets can be generous (padding rows weigh 0).
 3. **Graph per device set:** two graphs sharing one memory pool, or one
-   graph plus a device-to-device copy? The spike decides.
-4. **Scoring:** eager in v1, through `DojoScoring` over the same
-   `StepInput` and families with no backward. Is a graphed scoring
-   program wanted later?
-5. **Picky consumers** (masked-field dojos, served by placement in the
-   touchstone): they need mods per instance to be chosen for a
-   downstream family. Is v1 limited to masks placed by the feed that
-   adds the instance?
-6. **Served examples and the diet.** Do served examples count toward a
-   dojo's exhaustion and saturation, or only drawn ones? And how should
-   composers limit popularity bias (lands, staples)?
-7. **A non-finite dojo in a mixed step.** Skip the whole step (today's
-   found-inf behaviour, now costing every dojo in the step), or zero the
-   offending slot's rows and step the rest?
-8. **Attention capacity.** Keep decks sliced to bound `I_max`, or move to
-   block-diagonal or variable-length group attention?
+   graph plus a device-to-device copy? The spike decides (technical only).
+4. **Decided 2026-12-27: scoring** stays eager, through `DojoScoring`
+   over the same `StepInput` and families with no backward; it is off the
+   speed path.
+5. **Decided 2026-12-27: picky consumers.** In v1 only the feed that adds
+   an instance chooses its masks; masks placed for another dojo's benefit
+   are a later composer feature.
+6. **Decided 2026-12-27: served examples and the diet.** Only drawn
+   examples count toward exhaustion and saturation (the cursor is the
+   truth, so the stage manager's rotation is unchanged). Popularity bias
+   is a per-card cap on serves per step, a composer config knob.
+7. **Decided 2026-12-27: a non-finite dojo in a mixed step** skips the
+   whole step in v1 (today's found-inf behaviour), blamed on the
+   offending dojo through its per-dojo finite flag so quarantine still
+   works. Zeroing just that slot's rows is a later refinement.
+8. **Decided 2026-12-27: attention capacity: packed 256-row bins.**
+   Metric deck examples already enter whole (every visible entry, one
+   row per distinct card with its copies; `example_inputs.py`), and decks
+   are capped at 256 entries, so deck size is bounded. The cost is the
+   dense `[I_max, I_max]` bias over the whole step, which grows with the
+   square of rows per step and is almost all masked. The builder packs
+   groups (decks, slices, singles) into fixed bins of 256 rows, a group
+   never split across bins, and attention runs per bin (`[bins, 256,
+   256]`): a fixed shape for capture, and no variable-length kernel
+   needed on ROCm. Contrastive slicing (`cross_slice`, `slice_match`) is
+   a modelling choice and stays.
