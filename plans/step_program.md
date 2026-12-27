@@ -309,8 +309,16 @@ Per step:
 
 Loss, baseline and fault tallies stay on the device and are read once
 per log window, as today. Two graphs, one per device set, share one
-memory pool; the alternative is a single graph with one fixed input set
-plus a device-to-device copy. The spike decides (open question 1).
+memory pool (decided 2026-12-27 on the spike: the second graph costs
+~72 MiB at B 1,024; one graph plus a device-to-device copy measured
+0.1 ms a step slower).
+
+**One graph runs at a time** on ROCm Windows: a replay blocks the host
+(with the GIL released) until the previous graph has finished, then
+launches in ~0.03 ms. The host therefore runs at most one step ahead.
+The feeder queues the next step's copy before it replays, and the set it
+copies into belongs to the graph that has just finished, so the two
+sets never race.
 
 ### 7. Step program (the captured graph)
 
@@ -380,6 +388,44 @@ StepInput (device set)
   - warm-up runs at lr scale 0 on a side stream, then capture;
   - `step.mode` (graph | eager) is a run-config choice, and eager runs
     the same program for tests and debugging.
+  - from the 2026-12-27 spike: the program returns detached tensors (an
+    output still tied to autograd keeps the warm-up's graph alive, and
+    capture then segfaults in `hipStreamEndCapture`, with no Python
+    error); nothing in it reads the device (`F.one_hot` checks its range
+    on the device, so use a comparison against `arange`);
+  - graph and eager are bitwise equal (tallies and weights, 30 steps,
+    dropout included) only under `torch.use_deterministic_algorithms`.
+    Without it eager is not repeatable even against itself (the atomic
+    adds in indexing's backward). Equivalence tests run deterministic;
+    training does not (it costs ~1.2 ms a step).
+
+### Measured (spike, 2026-12-27)
+
+A synthetic step at the shake-out's sizes (B 1,024 cards, P 24,576
+slots, ~9,500 real), with today's mean reader and residual MLP head, 9
+InfoNCE dojos and 37 regression heads in one bank (1,024 + 512 lessons).
+GPU ms a step:
+
+| | no attention | binned attention |
+|---|---|---|
+| today's reduction (one padding segment) | 8.9 | 12.6 |
+| padding split into pieces, eager | 4.9 GPU (6.1 wall, host-bound) | 8.7 GPU (11.2 wall, host-bound) |
+| padding split into pieces, graph replay | 5.6 | 9.2 |
+
+- **The trunk's reduction was most of the step.** `segment_reduce` runs
+  each segment serially, and the padding tail (~15k slots) is one
+  segment: 3.6 ms. Split into P / 64 pieces it takes 0.11 ms, with the
+  cards' sums bitwise equal. This applies to today's `ChunkBatch` too.
+- **With that fixed, graph replay pays** by taking the host from ~6 ms
+  to ~0.03 ms a step; the GPU is then the floor (5.6 ms).
+- **Attention's cost is the layers' fp32 linears,** not the attention
+  core (the core is ~0.6 ms of the 4.2 ms forward + backward at
+  B 1,024, and 9.2 ms at 4,096). Bins beat today's dense bias only a
+  little at 1,024 (4.2 vs 4.6 ms), but dense grows with B squared.
+- The masked bank AdamW captures, and a head with no lessons does not
+  move. The encoder's fused capturable AdamW takes its lr and `found_inf`
+  as device tensors. A warm-up at lr 0 leaves every weight bitwise
+  unchanged.
 
 ## Contract manifest
 
@@ -494,36 +540,30 @@ the commitment.
 
 ## Build order
 
-1. **Spike (scratchpad, short GPU runs only):** capture today's trunk
-   plus two graders at the shake-out's B and P, with binned
-   attention, and measure eager vs replay step time and host time. Also
-   check a masked bank AdamW with per-head step counts under capture on
-   ROCm Windows. This gives a go/no-go before any refactor.
-2. **`StepInput`, `StepBuilder` and `StepManifest`,** with one composer
+1. **`StepInput`, `StepBuilder` and `StepManifest`,** with one composer
    reproducing today's one-dojo steps. A golden test checks for
    identical batch arrays under fixed seeds (bin positions aside).
-3. **Example feeds** over today's drafters, with `draw` first, then
+2. **Example feeds** over today's drafters, with `draw` first, then
    `serve_from_step`, the card id → examples index and the per-dojo
    holdout check.
-4. **Graders and head banks:** the metric readouts and contrastive
+3. **Graders and head banks:** the metric readouts and contrastive
    objectives gain batched grading over head banks, run eagerly. Equivalence
    tests compare each against today's per-dojo `DojoLoss` (value and
    baseline) on single-dojo steps.
-5. **Step program (eager),** then the feeder, the runway payload, the
+4. **Step program (eager),** then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
    windows accounted at plan time (S1).
-6. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
+5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
    then a benchmark against the shake-out's numbers.
 
 ## Open questions
 
-1. **Graph per device set:** two graphs sharing one memory pool, or one
-   graph plus a device-to-device copy? The spike decides (technical
-   only).
+None open.
 
 Decided (2026-12-25 to 12-27), folded into the components above: S1
 (answers travel with the step); lesson budgets in the composer's config;
 eager scoring; masks placed by the adding feed; only drawn examples
 count toward exhaustion, with a per-card serve cap; a non-finite step is
 skipped whole and blamed per dojo; attention in packed 256-card bins;
-card embeddings are the only model output.
+card embeddings are the only model output; two graphs sharing one pool
+(the spike, 2026-12-27: go).
