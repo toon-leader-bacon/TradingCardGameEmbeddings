@@ -37,7 +37,8 @@ Out of scope:
 ## Vocabulary (fixed 2026-12-27)
 
 > A step embeds a batch of decks and singles into card embeddings, then
-> each dojo class grades the lessons routed to its dojos.
+> each grader class (a readout or objective) grades the lessons routed to
+> its dojos.
 
 - **Step:** one forward and backward pass. It has two parts, the batch
   and the lessons. ("Batch" never means a whole step.)
@@ -62,17 +63,28 @@ Out of scope:
   embeddings (or the deck) it reads, its answer (S1: the value itself)
   and a weight. A contrastive lesson reads two or more: an anchor and its
   positive. Double-dipping is several lessons reading the same card.
-- **Dojo class:** the code shared by similar dojos, as an abstract base
-  (`StepDojo`) and one subclass per kind of grading: `RegressionDojo`,
-  `ClassDojo`, `MultiLabelDojo`, `VectorDojo` (distribution or masked
-  vector), `OptionChoiceDojo`, `InfoNceDojo`, `TeacherKlDojo`,
-  `OddOneOutDojo`. These eight cover the 230 dojos of
-  `configs/resident_v2/scale_full.yaml`. `mtg.cmc` is an object of class
-  `RegressionDojo`. The step program grades each class's lessons in one
-  batched call.
-- **Head bank:** one per dojo class, every dojo of the class with its
+- **Dojos stay the resident dojos:** `MetricDojo` (a reduction and a
+  readout) and `ContrastiveDojo` (a style and an objective), with their
+  configs and recipes unchanged. `mtg.cmc` is still a `MetricDojo` with a
+  `RegressionReadout`. No new dojo hierarchy.
+- **Grader:** the code similar dojos share, which already exists as the
+  readout and objective classes: `RegressionReadout`, `ClassReadout`,
+  `DistributionReadout`, `MultiLabelReadout`, `MaskedVectorReadout`,
+  `OptionChoiceReadout`, `InfoNceObjective`, `TeacherKlObjective`, plus
+  odd-one-out's own grading. These cover the 230 dojos of
+  `configs/resident_v2/scale_full.yaml`. Each grader class gains a
+  batched grading: the step program grades every lesson of that class in
+  one call. "All regression dojos" means every `MetricDojo` whose readout
+  is a `RegressionReadout`; it is referred to by the class name.
+- **Head bank:** one per grader class, every dojo of the class with its
   head (and per-dojo buffers) stacked in it, picked by the dojo's **head
   index**.
+- **What the other resident parts become:** the reductions become what a
+  lesson reads (`CardReduction`: one card; `PooledReduction`: a deck,
+  pooled in the head; `PairReduction`: two decks; `OptionsReduction`: a
+  context deck plus option cards). The contrastive styles become mostly
+  feed logic (which cards, decks and pairs a lesson uses). The drafters
+  become the example feeds.
 - **Example feed:** serves examples to one or more dojos that read the
   same metric tables. One MTG deck feed, for example, serves all nine MTG
   deck kinds. It is not a data source: dojos still name metrics, never
@@ -154,7 +166,7 @@ written by the planner into the `StepInput` and copied with the step.
   validation. A window becomes a **host-side** set of active metric
   data that the feeds plan from. Its budget is host RAM, not VRAM, and
   the 1000x-data future is met by windows from disk into host RAM.
-- **Fallback, not built in v1:** a fixed device pool for a dojo class
+- **Fallback, not built in v1:** a fixed device pool for a grader class
   whose per-step answer bytes grow too large. The planner would write
   pool indices into `StepInput` in place of values, and the stage
   manager would fill the pool (fixed addresses, so graphs stay valid).
@@ -244,7 +256,7 @@ A strategy therefore cannot make an invalid step.
 Decides what goes into a step, by calling feeds and the builder.
 - **Pluggable.** Each composer has its own config, a discriminated union
   on `kind`, parsed into a typed spec. The config includes the step's
-  lesson budget per dojo class (`StepShape`, decided 2026-12-27);
+  lesson budget per grader class (`StepShape`, decided 2026-12-27);
   changing them means a re-capture at run start. Heads are small next to
   the trunk, so budgets can be generous.
 - **Inputs:** the active feeds, the diet shares (read as example or
@@ -265,7 +277,7 @@ Decides what goes into a step, by calling feeds and the builder.
   step, and round-to-round selection (the TEST tier, Gundam) stays
   comparable. Sweeps over VALIDATION orders become host windows of
   VALIDATION data, planned by this composer. Scoring runs eagerly
-  (decided 2026-12-27), through the same `StepInput` and dojo classes
+  (decided 2026-12-27), through the same `StepInput` and graders
   with no backward.
 
 ### 5. Runway (seam kept, payload changed)
@@ -309,11 +321,11 @@ StepInput (device set)
   -> attention: cards laid out in bins [bins, 256, D]; each card attends only
                 to its own deck (bias -inf elsewhere, + log(copies) on keys)
                                                                 => E [C_max, D] card embeddings
-  -> dojo classes: each grades its lessons in one batched call: gather the
-                   embeddings each lesson reads (a deck lesson pools its deck's
-                   cards, copies-weighted, inside the class); head weights and
-                   per-dojo buffers gathered from the class's head bank by
-                   each lesson's head index
+  -> graders (readout and objective classes): each grades its lessons in one
+                   batched call: gather the embeddings each lesson reads (a deck
+                   lesson pools its deck's cards, copies-weighted, inside the
+                   grader); head weights and per-dojo buffers gathered from the
+                   class's head bank by each lesson's head index
   -> per dojo (segment sums over its lessons): value, baseline, finite flag
   -> loss = sum over dojos of weight_d * value_d / max(baseline_d, floor)   (today's normalisation)
   -> backward
@@ -353,7 +365,7 @@ StepInput (device set)
     multi-label, masked vector, class);
   - the loss kind where a class has a choice, such as MSE vs Huber.
 
-  Heads are standardised within a dojo class (one MLP width per bank).
+  Heads are standardised within a grader class (one MLP width per bank).
   `reset_head` re-initialises one dojo's head and clears its optimizer
   state in place, at fixed addresses (`head_reset_policy.py`'s resets).
 - **Attention in bins** (decided 2026-12-27). Today's bias is dense over
@@ -376,7 +388,7 @@ StepInput (device set)
 @dataclass(frozen=True)
 class StepShape:                         # fixed at capture; from the composer's config
     max_slots: int; max_cards: int; max_decks: int; bins: int; max_segments: int
-    vector_mods: int; lessons: Mapping[type[StepDojo], int]
+    vector_mods: int; lessons: Mapping[type[Grader], int]
 
 @dataclass(frozen=True, eq=False)
 class BatchArrays:                       # today's StepBuffers, per card
@@ -394,7 +406,7 @@ class BatchArrays:                       # today's StepBuffers, per card
     segment_bounds: Tensor; segment_games: Tensor; segment_chains: Tensor; segment_count: Tensor
 
 @dataclass(frozen=True, eq=False)
-class LessonBlock:                       # one per dojo class; each class adds its own answer fields
+class LessonBlock:                       # one per grader class; each class adds its own answer fields
     head_indices: Tensor   # int32 [N]: the lesson's dojo's index in the class's head bank, -1 padding
     reads: Tensor          # int32 [N, R]: card (or deck) indices the lesson reads, -1 unused;
                            #   contrastive: [anchor, positive]; option choice: context deck + options
@@ -405,7 +417,7 @@ class LessonBlock:                       # one per dojo class; each class adds i
 @dataclass(frozen=True, eq=False)
 class StepInput:
     shape: StepShape; batch: BatchArrays
-    lessons: Mapping[type[StepDojo], LessonBlock]
+    lessons: Mapping[type[Grader], LessonBlock]
     learning_rates: Tensor  # float32 [2]: encoder, heads (scheduled values for this step)
     @classmethod
     def allocate(cls, shape: StepShape, pinned: bool) -> "StepInput": ...
@@ -422,7 +434,7 @@ class StepManifest:                      # host bookkeeping, never copied to the
 class StepBuilder:
     def add_deck(self, game: GameId, chain: int) -> DeckRef: ...          # a single is a deck of one
     def add_card(self, deck: DeckRef, card_id: CardId, copies: float, mods: CardMods) -> CardRef: ...
-    def add_lesson(self, dojo: StepDojo, reads: Sequence[CardRef | DeckRef],
+    def add_lesson(self, dojo: str, reads: Sequence[CardRef | DeckRef],
                    answer: object, weight: float) -> None: ...
         # raises HoldoutRefused for a read card hidden from dojo's split
     def room(self) -> StepRoom: ...                 # what is left of every budget
@@ -459,32 +471,31 @@ class StepProgram:
     def run(self, inputs: StepInput) -> None: ...   # replay (graph) or call (eager); no host sync
     def tallies(self) -> StepTallies: ...           # per dojo: value, baseline, finite; read per log window
 
-# src/dojos/resident/step_dojos/: the dojo classes
-class StepDojo(ABC):                    # one object per configured dojo (mtg.cmc is a RegressionDojo)
-    name: str; feed: str; head_index: int; settings: StepDojoSettings  # temperature, scope, loss kind, ...
+# src/dojos/resident/graders.py: what the readouts and objectives share
+# MetricDojo and ContrastiveDojo stay the dojos (one object per configured dojo); each now
+# also carries its feed name and head index. Their readout or objective class is its grader.
+class Grader(Protocol):                  # RegressionReadout, ..., InfoNceObjective, TeacherKlObjective, odd-one-out
     @classmethod
-    @abstractmethod
     def grade(cls, bank: HeadBank, lessons: LessonBlock, embeddings: Tensor,
               batch: BatchArrays) -> DojoTallies: ...
-        # every lesson of this class in one batched pass; state lives in the bank, never on the class
-class HeadBank:                          # one per dojo class: its dojos' heads and buffers, resident for the run
+        # every lesson of this class in one batched pass; per-dojo state lives in the bank,
+        # never on the class
+class HeadBank:                          # one per grader class: its dojos' heads and buffers, resident for the run
     def reset_head(self, dojo: str) -> None: ...    # head and its optimizer state, in place
     def parameters(self) -> Iterator[nn.Parameter]: ...
 class HeadBanks:                         # every class's bank
-    def bank_of(self, dojo_class: type[StepDojo]) -> HeadBank: ...
+    def bank_of(self, grader: type[Grader]) -> HeadBank: ...
     def parameters(self) -> Iterator[nn.Parameter]: ...
 ```
 
-Names such as `ExampleSpan`, `CardMods`, `StepRoom`, `FeedWindow`,
-`StepDojoSettings` and `DojoTallies` are for the skeleton to derive. The
-boundaries above are the commitment. Today's object-path dojo classes
-(`src/dojos/generic/`) keep their names; the step dojo classes live
-apart in `step_dojos/`.
+Names such as `ExampleSpan`, `CardMods`, `StepRoom`, `FeedWindow` and
+`DojoTallies` are for the skeleton to derive. The boundaries above are
+the commitment.
 
 ## Build order
 
 1. **Spike (scratchpad, short GPU runs only):** capture today's trunk
-   plus two dojo classes at the shake-out's B and P, with binned
+   plus two graders at the shake-out's B and P, with binned
    attention, and measure eager vs replay step time and host time. Also
    check a masked bank AdamW with per-head step counts under capture on
    ROCm Windows. This gives a go/no-go before any refactor.
@@ -494,8 +505,8 @@ apart in `step_dojos/`.
 3. **Example feeds** over today's drafters, with `draw` first, then
    `serve_from_step`, the card id → examples index and the per-dojo
    holdout check.
-4. **Dojo classes and head banks:** the metric readouts and contrastive
-   objectives recast as batched dojo classes, run eagerly. Equivalence
+4. **Graders and head banks:** the metric readouts and contrastive
+   objectives gain batched grading over head banks, run eagerly. Equivalence
    tests compare each against today's per-dojo `DojoLoss` (value and
    baseline) on single-dojo steps.
 5. **Step program (eager),** then the feeder, the runway payload, the
