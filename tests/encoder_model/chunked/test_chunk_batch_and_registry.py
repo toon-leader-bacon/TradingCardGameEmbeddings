@@ -60,6 +60,36 @@ class TestChunkBatch:
 
         assert maxima.tolist() == [1.0, float("-inf"), 1.0, float("-inf")]
 
+    def test_long_padding_is_cut_into_pieces_that_end_at_p(self) -> None:
+        batch = _batch(_offsets(0, 3, 10), slots=200)
+
+        ends = batch.segment_offsets[3:].tolist()
+
+        assert len(ends) == 4  # ceil(200 / 64)
+        assert ends[-1] == 200
+        assert ends == sorted(ends) and ends[0] > 10
+
+    @pytest.mark.parametrize("reduction", ["sum", "max"])
+    def test_pieces_reduce_like_one_padding_segment(self, reduction: str) -> None:
+        generator = torch.Generator().manual_seed(0)
+        offsets = _offsets(0, 3, 3, 10)
+        batch = ChunkBatch(
+            torch.randn(300, 4, generator=generator),
+            torch.ones(300),
+            torch.zeros(300, dtype=torch.int32),
+            offsets,
+        )
+        one_padding = torch.cat([offsets, _offsets(300)])
+
+        reduced = batch.reduced_by_segment(batch.vectors, reduction)  # type: ignore[arg-type]
+
+        expected = torch.segment_reduce(
+            batch.vectors, reduction, offsets=one_padding, axis=0
+        )
+        assert reduced.shape == (4, 4)
+        assert torch.equal(reduced[:3], expected[:3])
+        assert torch.allclose(reduced[3], expected[3])
+
     def test_values_of_another_slot_count_are_refused(self) -> None:
         with pytest.raises(ValueError, match="6 slots"):
             _batch(_offsets(0, 6)).summed_by_card(torch.ones(5))

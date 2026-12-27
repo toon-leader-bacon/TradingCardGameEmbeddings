@@ -20,7 +20,10 @@ X, or which `embed(cards)` builds from any card JSON.
   checks shapes, dtypes and devices from metadata (no device read; the
   offsets' values are checked where they are written) and derives
   `slot_cards` `[P]` (each slot's card, B for padding) and
-  `segment_offsets` `[B + 2]`, so no batch contradicts its offsets; an
+  `segment_offsets` (the cards, then the padding cut into pieces of at
+  most `PADDING_PIECE` = 64 slots: `segment_reduce` works through each
+  segment serially, and one long padding segment cost 3.6 ms a step at
+  P 24,576), so no batch contradicts its offsets; an
   edit copies it with `dataclasses.replace`. `summed_by_card(values)`
   (`[P, ...] -> [B, ...]`) and `reduced_by_segment(values, "sum" |
   "max")` (`[B + 1, ...]`, the padding last) reduce per card at fixed
