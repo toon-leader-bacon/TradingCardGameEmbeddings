@@ -469,8 +469,11 @@ ComposerSpec = ReservedSharesSpec | ...   # discriminated union on `kind`; compo
 # release(step, landed); read_counts(); stop()   (cancel_pending and send_views removed)
 
 # src/training/resident/step_program.py: the feeder -> graph boundary
-class StepProgram:
-    def __init__(self, model: ChunkedCardModel, banks: HeadBanks, shape: StepShape, mode: StepMode) -> None: ...
+class StepProgram:                       # BUILT eager (build step 4a): mode joins in build step 5
+    def __init__(self, model: ChunkedCardModel, assembly: ProgramAssembly, banks: HeadBanks,
+                 shape: StepShape, learning: ProgramLearning) -> None: ...
+        # assembly: assembler and vector-edit generator; learning: encoder AdamW, ProgramLoss.of
+        # (weighting, max_grad_norm), the BankAdamW factory (built over the program's banks)
     def run(self, inputs: StepInput) -> None: ...   # replay (graph) or call (eager); no host sync
     def tallies(self) -> StepTallies: ...           # per dojo: value, baseline, finite; read per log window
 
@@ -485,7 +488,8 @@ class Grader(Protocol):
         # every lesson of the block in one batched pass; DojoTallies(values, baselines,
         # weights, finite) per head, means over each dojo's lessons (tallies_of)
 class HeadBank:                          # one per HeadShape (src/dojos/resident/head_shapes.py): its dojos' heads and buffers
-    def reset_head(self, dojo: str) -> None: ...    # head and its optimizer state, in place
+    def reset_head(self, dojo: str) -> None: ...    # the head in place; a trained bank's goes
+        # through BankAdamW.reset_head(bank, dojo), which also clears its optimizer state
     def parameters(self) -> Iterator[nn.Parameter]: ...
 class HeadBanks:                         # every class's bank
     def bank_of(self, shape: HeadShape) -> HeadBank: ...   # keyed by shape.name; its grader
@@ -522,7 +526,8 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    Built: head banks, `unit_vectors`/`tallies_of`, the metric and
    contrastive graders and `grader_of` (READMEs in `src/dojos/resident/`,
    `metric/`, `contrastive/`).
-4. **Step program (eager),** then the feeder, the runway payload, the
+4. **Step program (eager)** (built: `StepProgram`, `BankAdamW`,
+   `assembled_arrays`; README in `src/training/resident/`), then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
    windows accounted at plan time (S1). The head banks' masked AdamW
    owns their optimizer state, and `reset_head` clears a dojo's there.

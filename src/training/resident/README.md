@@ -549,6 +549,30 @@ games, decks, labels, selection)`, None when absent), and so is
   `tolist`, tensor-count `repeat_interleave`). Planned ahead
   with side-stream copies it trains bitwise like the inline runway with
   blocking copies. `StepOptimizers(encoder | None, heads)`.
+- `step_program.py`: `StepProgram(model, assembly, banks, shape,
+  learning)`, the step program run eagerly (`plans/step_program.md`;
+  not yet wired into the trainer). `run(inputs)` takes one `StepInput`
+  device set: `PlannedAssembler.assembled_arrays` (its decks the
+  attention groups), the model's card embeddings, each head bank's
+  grader (`grader_of`) over its lesson block, each dojo's value over its
+  floored baseline, the total over dojos with lessons (weight times the
+  ratio under loss weighting, the raw value without, as
+  `TrainingStep`), backward, clip over the model and the banks, the
+  encoder's fused AdamW (lr `learning_rates[ENCODER_RATE]`, `found_inf`)
+  and the banks' `BankAdamW` (lr `learning_rates[HEAD_RATE]`), nothing
+  read from the device. `tallies()` is the last step's `StepTallies`
+  (per dojo: value, baseline, normalized, counted, finite; the step's
+  failed flag). `ProgramAssembly(assembler, generator)`,
+  `ProgramLearning(encoder, loss, banks)` (`ProgramLoss.of(weighting,
+  max_grad_norm)`; the encoder optimizer must hold exactly the model's
+  trainable parameters, or be None with none). One-dojo steps train as
+  today's path (`tests/training/resident/test_step_program.py`).
+- `bank_optimizers.py`: `BankAdamW(banks, betas, eps, weight_decay)`,
+  the head banks' masked AdamW: AdamW state stacked like each bank, a
+  step count per head; `step(moved, lr, failed)` moves only heads with
+  lessons (no momentum, decay or count otherwise) and none when failed;
+  `reset_head(bank, dojo)` redraws the head and clears its row; headless
+  banks are skipped. Not yet checkpointed.
 - `step_copies.py`: how a training step's bay reaches the device
   (Strategy `StepCopies`: `copied(bay) -> CopiedStep(step, landed)`,
   then `finished(copied)` after the step's last kernel).

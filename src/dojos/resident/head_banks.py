@@ -12,7 +12,10 @@ dojo's row.
 
 reset_head re-initialises one dojo's row in place from a template of
 the head (the same Parameter objects, so an optimizer over the bank
-stays bound; its optimizer state is the step program's, build step 4).
+stays bound). A trained bank's head is reset through BankAdamW.reset_head
+(src/training/resident/bank_optimizers.py), which also clears its
+optimizer state. The template is held outside the module tree, so it is
+no bank parameter and .to() does not move it (copy_ crosses devices).
 """
 
 import copy
@@ -82,7 +85,9 @@ class HeadBank(nn.Module):
         for name, tensor in buffers.items():
             self.register_buffer(_key(name), tensor.detach().clone())
         self._buffer_names = frozenset(buffers)
-        self._template = template
+        # Held in a tuple: as a Module attribute it would register, and its
+        # parameters would join the bank's
+        self._template: tuple[nn.Module | None] = (template,)
 
     @classmethod
     def of_heads(cls, shape: HeadShape, heads: Mapping[str, nn.Module]) -> "HeadBank":
@@ -222,7 +227,7 @@ class HeadBank(nn.Module):
             >>> bank.reset_head("rarity.mtg")
         """
         row = self._indices[dojo]
-        template = self._template
+        (template,) = self._template
         if template is None:
             return
         # Every submodule's own reset (as MetricHead.reset_parameters walks

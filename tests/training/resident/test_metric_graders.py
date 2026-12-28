@@ -241,6 +241,13 @@ class TestBanks:
         with pytest.raises(ValueError, match="not of the bank's shape"):
             HeadBank.of_heads(card.head_shape(), heads)
 
+    def test_a_bank_s_parameters_are_its_stacked_ones_only(
+        self, fixture: MetricFixture
+    ) -> None:
+        bank = _bank(card_dojo(fixture))
+
+        assert all(p.shape[0] == 3 for p in bank.parameters())
+
     def test_banks_are_keyed_by_shape(self, fixture: MetricFixture) -> None:
         card, deck = card_dojo(fixture), deck_dojo(fixture)
         banks = HeadBanks([_bank(card), _bank(deck)])

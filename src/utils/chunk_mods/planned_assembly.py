@@ -28,6 +28,7 @@ from src.encoder_model.chunked.chunk_batch import ChunkBatch
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.chunk_mods.vector_mods import VectorModTable
 from src.utils.chunk_mods.device_step import DeviceStep
+from src.utils.step_planning.step_input import BatchArrays
 
 
 @dataclass(frozen=True, eq=False)
@@ -59,6 +60,12 @@ class PlannedAssembler:
         self._vector_mods = vector_mods
 
     @property
+    def tables(self) -> ChunkTables:
+        """The run's X it gathers from. Inputs: none. Output: ChunkTables.
+        Side effects: none. Exceptions: none."""
+        return self._tables
+
+    @property
     def device(self) -> torch.device:
         """X's device (where a DeviceStep for this assembler lives).
         Inputs: none. Output: torch.device. Side effects: none.
@@ -81,33 +88,83 @@ class PlannedAssembler:
             >>> embeddings = model(planned.batch, planned.groups)[: fill.cards]
         """
         # Validate inputs
-        self._require_table_of(step)
+        self._require_table_of(step.vector_mods)
+        groups = _padded_group_ids(step.group_ids)
+        return self._built(
+            step.chunk_ids,
+            step.weights,
+            step.card_offsets,
+            step.vector_selections,
+            CardGroups(groups, step.copies),
+            generator,
+        )
 
+    def assembled_arrays(
+        self, batch: BatchArrays, generator: torch.Generator
+    ) -> PlannedBatch:
+        """A step program's batch (BatchArrays on the tables' device) as
+        the model's input: as assembled, its decks the groups (padding
+        cards already decks of their own).
+
+        Inputs: batch (its vector selections this table's entries),
+            generator (on the tables' device).
+        Output: PlannedBatch of the batch's C cards.
+        Side effects: device work only; advances generator.
+        Exceptions: ValueError if batch holds another vector mod count.
+
+        Example:
+            >>> planned = assembler.assembled_arrays(device_set.batch, generator)
+        """
+        self._require_table_of(int(batch.vector_selections.shape[0]))
+        return self._built(
+            batch.chunk_ids,
+            batch.weights,
+            batch.card_offsets,
+            batch.vector_selections,
+            CardGroups(batch.deck_ids, batch.copies),
+            generator,
+        )
+
+    def _built(
+        self,
+        chunk_ids: torch.Tensor,
+        weights: torch.Tensor,
+        card_offsets: torch.Tensor,
+        vector_selections: torch.Tensor,
+        groups: CardGroups,
+        generator: torch.Generator,
+    ) -> PlannedBatch:
+        """One gather, then each vector mod entry's edit under its mask.
+
+        Private helper - consumers are assembled and assembled_arrays.
+        Inputs: the step's arrays, groups, generator. Output: PlannedBatch.
+        Side effects: device work only; advances generator.
+        Exceptions: none.
+        """
         # One gather: each slot's vector and key from the run table
-        ids = step.chunk_ids.long()
+        ids = chunk_ids.long()
         result = ChunkBatch(
             self._tables.run_table[ids].float(),
-            step.weights,
+            weights,
             self._tables.run_chunk_key_ids[ids],
-            step.card_offsets,
+            card_offsets,
         )
 
         # Each vector mod entry in table order, under its mask
         for entry, edit in enumerate(self._vector_mods.edits):
-            result = edit.edited_where(result, step.vector_selections[entry], generator)
-        return PlannedBatch(
-            result, CardGroups(_padded_group_ids(step.group_ids), step.copies)
-        )
+            result = edit.edited_where(result, vector_selections[entry], generator)
+        return PlannedBatch(result, groups)
 
-    def _require_table_of(self, step: DeviceStep) -> None:
-        """Refuse a bay sized for another vector mod table.
+    def _require_table_of(self, vector_mods: int) -> None:
+        """Refuse a step sized for another vector mod table.
 
-        Private helper - single consumer is assembled. Inputs: step.
-        Output: none. Side effects: none. Exceptions: ValueError.
+        Private helper - consumers are assembled and assembled_arrays.
+        Inputs: vector_mods (the step's entry count). Output: none.
+        Side effects: none. Exceptions: ValueError.
         """
-        if step.vector_mods != len(self._vector_mods):
+        if vector_mods != len(self._vector_mods):
             raise ValueError(
-                f"the bay holds {step.vector_mods} vector mod entries, the "
+                f"the bay holds {vector_mods} vector mod entries, the "
                 f"table {len(self._vector_mods)}"
             )
 

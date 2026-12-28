@@ -28,7 +28,10 @@ from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
 from src.training.plan import Phase, SaturationSpec, Uniform
-from src.training.resident.chunked_model_spec import build_chunked_model
+from src.training.resident.chunked_model_spec import (
+    ChunkedModelSpec,
+    build_chunked_model,
+)
 from src.training.resident.dojo_planning import PlanningParts
 from src.training.resident.run_assembly import RunTables, planning_parts_of
 from src.utils.step_planning.slot_budget import (
@@ -72,11 +75,13 @@ def run_tables(root: Path, device: torch.device = CPU) -> ChunkTables:
     )
 
 
-def chunked_model(tables: ChunkTables, seed: int = 0) -> ChunkedCardModel:
-    """model_spec()'s model over tables' registry, seeded."""
+def chunked_model(
+    tables: ChunkTables, seed: int = 0, spec: ChunkedModelSpec | None = None
+) -> ChunkedCardModel:
+    """spec's model (model_spec() by default) over tables' registry, seeded."""
     torch.manual_seed(seed)
     return build_chunked_model(
-        model_spec(), frozen_encoder(), tables.registry, None, tables.device
+        spec or model_spec(), frozen_encoder(), tables.registry, None, tables.device
     )
 
 
