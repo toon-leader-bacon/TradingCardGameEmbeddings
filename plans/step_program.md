@@ -427,6 +427,20 @@ GPU ms a step:
   as device tensors. A warm-up at lr 0 leaves every weight bitwise
   unchanged.
 
+### Head banks: one per head shape (decided 2026-12-28)
+
+Heads of one grader class differ in shape (reduction width: 1x, 2x or
+3x the embedding for a card or deck, a pair, options; the dojo's
+`hidden`; its output size), and a bank is one batched matmul, so a
+bank holds the heads of one **head shape**: grader class, reduction,
+hidden and output size. Dojos of one shape share a bank; lesson blocks
+are keyed by the same head shape (its `GraderName` names it). This
+favours configs whose dojos share shapes; head tuning is not a goal
+(the embedding is), and heads are reset as a research option. Not
+chosen: padding a class to its largest shape (wasted compute, output
+masks); one head per dojo, looped (~20 small kernels a dojo, ~10 ms a
+step at 100 dojos), a distant nice-to-have for custom heads.
+
 ## Contract manifest
 
 ```python
@@ -478,7 +492,7 @@ class Grader(Protocol):                  # RegressionReadout, ..., InfoNceObject
               batch: BatchArrays) -> DojoTallies: ...
         # every lesson of this class in one batched pass; per-dojo state lives in the bank,
         # never on the class
-class HeadBank:                          # one per grader class: its dojos' heads and buffers, resident for the run
+class HeadBank:                          # one per head shape (class, reduction, hidden, output): its dojos' heads and buffers
     def reset_head(self, dojo: str) -> None: ...    # head and its optimizer state, in place
     def parameters(self) -> Iterator[nn.Parameter]: ...
 class HeadBanks:                         # every class's bank
@@ -495,11 +509,15 @@ the commitment.
 Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
 `SingleDojoComposer`, golden test) is built.
 
-2. **Example feeds** over today's drafters, with `draw` first, then
+2. **Example feeds and lesson layouts** over today's drafters: each
+   head shape's lesson layout (reads as card or deck indices, answers as
+   values from the host tables: S1), `draw` writing lessons first, then
    `serve_from_step`, the card id → examples index and the per-dojo
-   holdout check.
+   holdout check. Equivalence: a draw's lessons hold today's task
+   (units, roles, swaps) and its labels.
 3. **Graders and head banks:** the metric readouts and contrastive
-   objectives gain batched grading over head banks, run eagerly. Equivalence
+   objectives gain batched grading of those lesson blocks over head
+   banks (one per head shape), run eagerly. Equivalence
    tests compare each against today's per-dojo `DojoLoss` (value and
    baseline) on single-dojo steps.
 4. **Step program (eager),** then the feeder, the runway payload, the
