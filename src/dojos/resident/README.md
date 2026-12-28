@@ -94,6 +94,30 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   serve (`metric/metric_serving.py`). A served card went through the
   adding dojo's chains, so its fields may be masked or jittered for
   that dojo: a harder example, never a leak.
+- `head_banks.py`: `HeadBank`, one head shape's heads stacked
+  (`plans/step_program.md`). `of_heads(shape, {dojo: module})` stacks
+  each parameter and buffer by its dotted name into `[heads, ...]`
+  (a head of another shape is a `ValueError`); `head_index(dojo)`,
+  `parameter_of(name)`, `constant_of(name)`, `has_parameter(name)`;
+  `reset_head(dojo)` redraws one row from the template's submodules'
+  `reset_parameters` (optimizer state is build step 4's). Built directly,
+  a bank holds buffers only (a headless shape). `HeadBanks(banks)` keys
+  them by `shape.name` (`bank_of`; two of one shape are refused).
+- `graders.py`: what graders share. `Grader.grade(bank, lessons,
+  embeddings, batch) -> DojoTallies(values, baselines, weights,
+  finite)`, each `[heads]`: per-dojo means. `unit_vectors(embeddings,
+  batch, reads, heads, pooling)` reads flat reads: card rows, deck
+  reads pooled (the mean through `index_add`, or `UnitPooling.queries`
+  per read as a dense softmax over the step's cards), the placeholder
+  for `EMPTY_UNIT_READ`, zeros for -1. `block_units` is the rectangular
+  block's opt-in gather. `tallies_of(heads, values, baselines, weights,
+  head_count)` sums lessons per head (padding, head -1, to a dropped
+  spare row), divides by the weights, floors baselines at 0, and flags
+  each head's finiteness.
+- `grader_registry.py`: `grader_of(shape)`, the one place a shape's
+  grader and reduction class names are matched (`UnknownGrader` for an
+  unknown one, or a regression loss setting outside
+  `RegressionLossKind`).
 - `lesson_scopes.py`: which lessons a scoped grader compares.
   `LessonScope` (`step`, the default; `game`; `dojo`: a contrastive
   dojo's `scope:`), `ScopeKind` and `ScopeKey` (`of(scope, dojo=,

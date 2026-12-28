@@ -48,12 +48,14 @@ from src.dojos.tensor_tables.columns import (
     CardListColumn,
     ClassLabel,
     DeckColumn,
+    DistributionLabel,
     DropCard,
     DropExample,
     FloatLabel,
     InputColumn,
     LabelColumn,
     MaskedVectorLabel,
+    MultiHotLabel,
     PickIndexLabel,
     Placeholder,
     SplitRule,
@@ -370,6 +372,48 @@ def masked_vector_dojo(fixture: MetricFixture) -> MetricDojo:
         frame,
         (InputColumn("card", CardColumn("uuid"), DropExample()),),
         MaskedVectorLabel("v", "n", size=3, min_sample_count=5),
+        ByCardTier(),
+        "card",
+    )
+    return fixture.dojo(declaration, SingleCardShape("card"))
+
+
+def distribution_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Each MTG card with a distribution over three colours."""
+    rows = range(13)
+    frame = pd.DataFrame(
+        {
+            "uuid": [fixture.uuid(row) for row in rows],
+            "classes": [["w", "u", "b"] for _ in rows],
+            "p": [[0.1 * (row % 5), 0.5, 1.0] for row in rows],
+        }
+    )
+    declaration = fixture.declaration(
+        "card_colours",
+        frame,
+        (InputColumn("card", CardColumn("uuid"), DropExample()),),
+        DistributionLabel("classes", "p", ("w", "u", "b")),
+        ByCardTier(),
+        "card",
+    )
+    return fixture.dojo(declaration, SingleCardShape("card"))
+
+
+def multi_label_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Each MTG card with a set of keywords."""
+    keywords = [["flying"], ["haste", "flying"], [], ["trample"]]
+    rows = range(13)
+    frame = pd.DataFrame(
+        {
+            "uuid": [fixture.uuid(row) for row in rows],
+            "k": [keywords[row % 4] for row in rows],
+        }
+    )
+    declaration = fixture.declaration(
+        "card_keywords",
+        frame,
+        (InputColumn("card", CardColumn("uuid"), DropExample()),),
+        MultiHotLabel("k", ("flying", "haste", "trample")),
         ByCardTier(),
         "card",
     )

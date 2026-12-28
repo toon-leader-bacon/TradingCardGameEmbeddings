@@ -471,21 +471,22 @@ class StepProgram:
     def run(self, inputs: StepInput) -> None: ...   # replay (graph) or call (eager); no host sync
     def tallies(self) -> StepTallies: ...           # per dojo: value, baseline, finite; read per log window
 
-# src/dojos/resident/graders.py: what the readouts and objectives share
-# MetricDojo and ContrastiveDojo stay the dojos (one object per configured dojo); each now
-# also carries its feed name and head index. Their readout or objective class is its grader.
-class Grader(Protocol):                  # RegressionReadout, ..., InfoNceObjective, TeacherKlObjective, odd-one-out
-    @classmethod
-    def grade(cls, bank: HeadBank, lessons: LessonBlock, embeddings: Tensor,
+# src/dojos/resident/graders.py: what the graders share. A grader is an instance per head
+# shape, built by grader_of(shape) (grader_registry.py) from the shape's grader and
+# reduction class names: metric graders compose an input read (by reduction) and a
+# lesson loss (by readout); per-dojo state lives in the bank, never on the grader.
+# MetricDojo and ContrastiveDojo stay the dojos (one object per configured dojo).
+class Grader(Protocol):
+    def grade(self, bank: HeadBank, lessons: LessonBlock, embeddings: Tensor,
               batch: BatchArrays) -> DojoTallies: ...
-        # every lesson of this class in one batched pass; per-dojo state lives in the bank,
-        # never on the class
+        # every lesson of the block in one batched pass; DojoTallies(values, baselines,
+        # weights, finite) per head, means over each dojo's lessons (tallies_of)
 class HeadBank:                          # one per HeadShape (src/dojos/resident/head_shapes.py): its dojos' heads and buffers
     def reset_head(self, dojo: str) -> None: ...    # head and its optimizer state, in place
     def parameters(self) -> Iterator[nn.Parameter]: ...
 class HeadBanks:                         # every class's bank
-    def bank_of(self, shape: HeadShape) -> HeadBank: ...   # keyed by shape.name; the grader
-        # class comes from shape.grader (a class name) through a registry of grader classes
+    def bank_of(self, shape: HeadShape) -> HeadBank: ...   # keyed by shape.name; its grader
+        # is grader_of(shape)
     def parameters(self) -> Iterator[nn.Parameter]: ...
 ```
 
@@ -511,13 +512,18 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    - contrastive graders compute one similarity matrix over the step's
      reads with masks for positives, negatives and scope; never a loop
      over pairs;
-   - the rectangular `[lessons, k]` read layout is handled only in each
-     grader's read gather, never in shared grader code, so a ragged
-     layout (flat reads plus a lesson id per read) can be added as a new
-     head shape without touching the others.
+   - nothing shared assumes the rectangular `[lessons, k]` read layout
+     (shared code reads flat reads; the rectangle's gather is opt-in), so
+     a ragged layout (flat reads plus a lesson id per read) can be added
+     as a new head shape without touching the others.
+   Slice a built: head banks, `unit_vectors`/`tallies_of`, the metric
+   graders and `grader_of` (README in `src/dojos/resident/`); next: the
+   contrastive graders.
 4. **Step program (eager),** then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
-   windows accounted at plan time (S1). Assembly also builds each step
+   windows accounted at plan time (S1). The head banks' masked AdamW
+   owns their optimizer state, and `reset_head` clears a dojo's there.
+   Assembly also builds each step
    split's `VisibleCards`, one `ScopeNumbering` for the writers, and
    refuses a dojo whose largest unit (deck) can pass `BIN_WIDTH` (256)
    cards, the deck cap.

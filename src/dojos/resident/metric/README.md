@@ -144,6 +144,20 @@ built (never cached).
   StS2 run picks (deck as context; split by run, the card reward may
   skip). `registered_recipes.py` is `METRIC_RECIPES` (106), which the
   resident dojo catalog offers as kinds.
+- `metric_graders.py`: the metric dojos' graders over a `HeadBank`.
+  `MetricGrader(read, loss)`: an `InputRead` (`FirstUnit` for card and
+  pooled reductions, `JoinedPair` for pairs), the bank's MLP over every
+  head at once (`bank_mlp`: each layer one matmul for all heads, then
+  each lesson's own head's output), and a `LessonLoss`
+  (`RegressionLoss(huber)`, `ClassLoss`, `DistributionLoss`,
+  `MultiLabelLoss`, `MaskedVectorLoss`) giving `LessonSums` per lesson
+  with each head's constants read at its row. `OptionChoiceGrader`
+  scores options (against the context when the bank's option MLP reads
+  three widths) and the skip when the bank has a skip MLP. The formulas
+  restate `readouts.py`'s losses; `tests/training/resident/
+  test_metric_graders.py` holds them equal (value, baseline, gradient)
+  on one-dojo steps of every kind, and build step 4 retires
+  `Readout.loss`.
 - `metric_lessons.py`: `MetricLessonWriter`, the dojo's
   `LessonWriter` for the step program (`MetricDojo.lesson_writer(scopes)`,
   over `head_shape()`; unscoped, so `scopes` is unread): one lesson per kept example. Reads in the

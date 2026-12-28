@@ -146,7 +146,8 @@ class RegressionReadout(Readout[Tensor]):
 
     def settings(self) -> dict[str, str]:
         """See Readout: the loss kind (huber or mse)."""
-        return {"loss": "huber" if self._huber else "mse"}
+        kind = RegressionLossKind.HUBER if self._huber else RegressionLossKind.MSE
+        return {"loss": kind.value}
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""
