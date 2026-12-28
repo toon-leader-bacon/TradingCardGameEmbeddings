@@ -25,6 +25,12 @@ from src.utils.step_planning.step_limits import StepLimits
 DEFAULT_EXPANSION_RESERVE = 0.2
 
 
+class ExamplesDoNotFit(ValueError):
+    """The drafter's smallest step (min_examples) does not fit the limits
+    a policy was given. A ValueError, as before; StepBuilder reads it as
+    the step's room being full."""
+
+
 @dataclass(frozen=True, eq=False)
 class SlotDemand:
     """Every peeked card's stage-1 slot demand.
@@ -193,9 +199,10 @@ class SlotBudgetPolicy(Protocol):
         Output: Admission: its cards fit limits.max_cards, its mandatory
             slots plus admitted optional ones fit limits.max_slots, and it
             keeps at least min(bounds.min_examples, m) examples unless
-            those alone pass a limit (then ValueError).
+            those alone pass a limit (then ExamplesDoNotFit).
         Side effects: advances generator.
-        Exceptions: ValueError when bounds.min_examples cannot fit.
+        Exceptions: ExamplesDoNotFit (a ValueError) when bounds.min_examples
+            cannot fit.
         """
         ...
 
@@ -314,8 +321,9 @@ def _with_minimum(
     Inputs: first (pass 1's prefix), example_cards, example_mandatory
         (int64 [m]), bounds, limits.
     Output: int. Side effects: none.
-    Exceptions: ValueError when min_examples' cards pass B_max or their
-        mandatory slots P_max (assembly's check should prevent it).
+    Exceptions: ExamplesDoNotFit when min_examples' cards pass B_max or
+        their mandatory slots P_max (assembly's check prevents it against a
+        step's full limits; against a step's room left it means full).
     """
     least = min(bounds.min_examples, len(example_cards))
     if first >= least:
@@ -323,7 +331,7 @@ def _with_minimum(
     cards = int(example_cards[:least].sum())
     slots = int(example_mandatory[:least].sum())
     if cards > limits.max_cards or slots > limits.max_slots:
-        raise ValueError(
+        raise ExamplesDoNotFit(
             f"the drafter's {least} examples take {cards} cards and {slots} "
             f"slots, past B_max {limits.max_cards} or P_max {limits.max_slots}"
         )

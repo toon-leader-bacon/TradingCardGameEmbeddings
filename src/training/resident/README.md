@@ -450,6 +450,15 @@ games, decks, labels, selection)`, None when absent), and so is
   ValueError) past `available`, naming `run.slot_budget`,
   `run.step_budget` and `run.vram_budget_mib`. `as_record()` is what
   the script writes as `vram_probe.json`.
+- `step_composers.py`: `SingleDojoComposer(planner).composed(dojo,
+  drafter, cursor, builder, seeds, learning_rates)`, today's one-dojo
+  step on the step program's `StepInput` (`plans/step_program.md`): the
+  same peek, the examples added through a `StepBuilder`, the dojo's task
+  written from the kept ones, then the cursor advanced by the manifest's
+  `drawn()`; a `ComposedStep(manifest, draft)`, or None once a pass
+  ended. A golden test holds it equal to `DojoStepPlanner.planned` (every
+  bay array, the fill, every draft field, the cursor) over the metric
+  and contrastive dojo kinds. Not wired into the trainer yet.
 - `run_chains.py`: `RunChains(chains, indices)` and
   `run_chains_of(dojos)`: the run's chain table, every dojo's
   `chain_for` each game and split, each distinct chain object once;

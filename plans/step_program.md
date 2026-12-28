@@ -230,26 +230,21 @@ placed for another dojo's benefit are a later composer feature.
 
 ### 3. Step builder (`src/utils/step_planning/`, shared machinery)
 
-The only writer of a `StepInput`. It:
-- adds decks (singles included) and their cards, with mods and copies,
-  and the cards' slots;
-- adds lessons that read cards or decks, with their per-lesson settings
-  and answers, refusing a lesson that breaks its dojo's holdout;
-- enforces every budget (slots, cards, decks, bins, lessons per dojo
-  class), and refuses anything over budget without changing the step;
-- **packs decks into bins:** each deck goes whole into one 256-card bin
-  (a deck never splits; decks are capped at 256 cards), singles filling
-  the gaps, and each card gets its bin position;
-- keeps segments by (game, chain), so the per-chain mods keep working;
-- writes padding that is safe to compute on: padding cards have
-  copies 1, each sits in its own padding deck, and they have zero
-  weight. A softmax over an all-masked row would give NaN and poison
-  the step (`GroupAttention`);
-- `finish`es into the pinned ring slot (every array padded to its
-  maximum, and the step's learning rates written in) and returns the
-  `StepManifest`.
+Built (build step 1): `StepInput`, `StepShape`, `DeckBins`,
+`StepBuilder` and `StepManifest`; see `src/utils/step_planning/README.md`.
+Adds are vectorized: `add_examples` plans a peek against the room left
+(today's planner, policy and mods), `add_lessons` adds a class's block.
+Lesson blocks are keyed by `GraderName` (the class's name: src/dojos
+imports step_planning). Bins are sized `bins_for_cards(C)` (first fit
+never refuses then); a tighter count is an attention-cost question for
+when attention is on.
 
-A strategy therefore cannot make an invalid step.
+Still to come, with the feeds (build step 2):
+- the holdout check: refuse a lesson that reads a card hidden from its
+  dojo's split (`HoldoutRefused`);
+- `cards()`, the step's cards in insertion order, what
+  `serve_from_step` reads, and the manifest's `served` ids;
+- the deck cap of 256 checked at assembly, not per add.
 
 ### 4. Step composer (Strategy: the research surface)
 
@@ -435,63 +430,15 @@ GPU ms a step:
 ## Contract manifest
 
 ```python
-# src/utils/step_planning/step_input.py: the planner -> feeder -> graph boundary
+# src/utils/step_planning/step_input.py and step_builder.py: BUILT (build step 1;
+# see src/utils/step_planning/README.md). What build step 2 adds to them:
 @dataclass(frozen=True)
-class StepShape:                         # fixed at capture; from the composer's config
-    max_slots: int; max_cards: int; max_decks: int; bins: int; max_segments: int
-    vector_mods: int; lessons: Mapping[type[Grader], int]
-
-@dataclass(frozen=True, eq=False)
-class BatchArrays:                       # today's StepBuffers, per card
-    chunk_ids: Tensor      # int32 [P]
-    weights: Tensor        # float32 [P]
-    vector_selections: Tensor  # bool [V, P]
-    card_offsets: Tensor   # int32 [C + 1]: each card's slots
-    card_rows: Tensor      # int64 [C]: card snapshot rows, -1 padding
-    card_ids: Tensor       # int64 [C]: catalog card ids (same-card masks, accounting)
-    copies: Tensor         # float32 [C]; 1 on padding
-    deck_ids: Tensor       # int32 [C]; each padding card in its own padding deck
-    bin_positions: Tensor  # int32 [C]: each card's place in the [bins * 256] layout
-    absent: Tensor         # bool [C]
-    deck_games: Tensor     # int16 [K]
-    segment_bounds: Tensor; segment_games: Tensor; segment_chains: Tensor; segment_count: Tensor
-
-@dataclass(frozen=True, eq=False)
-class LessonBlock:                       # one per grader class; each class adds its own answer fields
-    head_indices: Tensor   # int32 [N]: the lesson's dojo's index in the class's head bank, -1 padding
-    reads: Tensor          # int32 [N, R]: card (or deck) indices the lesson reads, -1 unused;
-                           #   contrastive: [anchor, positive]; option choice: context deck + options
-    weights: Tensor        # float32 [N]: the lesson's weight (0 for padding)
-    answers: Tensor        # the class's own answer layout, [N, ...] (S1: values, not pool indices)
-    scope_ids: Tensor | None  # int32 [N]: contrastive classes: the comparison scope
-
-@dataclass(frozen=True, eq=False)
-class StepInput:
-    shape: StepShape; batch: BatchArrays
-    lessons: Mapping[type[Grader], LessonBlock]
-    learning_rates: Tensor  # float32 [2]: encoder, heads (scheduled values for this step)
-    @classmethod
-    def allocate(cls, shape: StepShape, pinned: bool) -> "StepInput": ...
-    def copy_to(self, device_set: "StepInput", stream: torch.cuda.Stream) -> CopyEvent: ...
-
-@dataclass(frozen=True)
-class StepManifest:                      # host bookkeeping, never copied to the device
-    drawn: Mapping[str, ExampleSpan]     # dojo name -> the cursor span its draws consumed
+class StepManifest:                      # adds `served`; drawn() stays examples kept per dojo
+    adds: tuple[AddedExamples, ...]; fill: StepFillCounts
     served: Mapping[str, np.ndarray]     # dojo name -> example ids served from the step (no cursor move)
-    counts: Mapping[str, int]            # dojo name -> examples in this step (drawn + served)
-    fill: StepFillCounts                 # slots, cards, decks, bins and lessons per class used
-
-# src/utils/step_planning/step_builder.py: what composers and feeds write through
 class StepBuilder:
-    def add_deck(self, game: GameId, chain: int) -> DeckRef: ...          # a single is a deck of one
-    def add_card(self, deck: DeckRef, card_id: CardId, copies: float, mods: CardMods) -> CardRef: ...
-    def add_lesson(self, dojo: str, reads: Sequence[CardRef | DeckRef],
-                   answer: object, weight: float) -> None: ...
-        # raises HoldoutRefused for a read card hidden from dojo's split
-    def room(self) -> StepRoom: ...                 # what is left of every budget
-    def cards(self) -> Sequence[CardView]:          # in insertion order; what serve_from_step reads
-    def finish(self, learning_rates: tuple[float, float]) -> StepManifest: ...  # packs bins, writes the pinned slot
-    # every add_* raises BudgetFull and leaves the step unchanged
+    def cards(self) -> Sequence[CardView]: ...   # in insertion order; what serve_from_step reads
+    # add_lessons raises HoldoutRefused for a read card hidden from its dojo's split
 
 # src/dojos/resident/example_feed.py
 class ExampleFeed(Protocol):
@@ -545,9 +492,9 @@ the commitment.
 
 ## Build order
 
-1. **`StepInput`, `StepBuilder` and `StepManifest`,** with one composer
-   reproducing today's one-dojo steps. A golden test checks for
-   identical batch arrays under fixed seeds (bin positions aside).
+Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
+`SingleDojoComposer`, golden test) is built.
+
 2. **Example feeds** over today's drafters, with `draw` first, then
    `serve_from_step`, the card id → examples index and the per-dojo
    holdout check.

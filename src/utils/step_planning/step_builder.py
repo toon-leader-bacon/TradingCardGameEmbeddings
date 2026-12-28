@@ -1,0 +1,532 @@
+"""StepBuilder: the only writer of a StepInput (plans/step_program.md,
+component 3). Composers and feeds add examples (whole peeks, through
+today's StepPlanner) and lessons; finish lays the step out into the
+pinned StepInput and returns its StepManifest.
+
+Adds are vectorized: a batch of examples (a cursor's peek, as
+Candidates) or a block of lessons per call, never one card per call, so
+planning stays numpy work per segment (the planner's stages and its
+slot-budget admission run unchanged, against the room left). Nothing is
+written to the StepInput before finish: an add that does not fit raises
+BudgetFull and leaves the step as it was.
+
+Grows with the example feeds (build step 2): serve_from_step's view of
+the cards, the manifest's served examples, and the holdout check of a
+lesson's reads (through a head index -> dojo map).
+"""
+
+from dataclasses import dataclass, field
+from typing import Mapping
+
+import numpy as np
+import torch
+
+from src.schema.game_id import game_index_of
+from src.utils.step_planning.candidates import Candidates
+from src.utils.step_planning.deck_bins import DeckBins
+from src.utils.step_planning.slot_budget import ExamplesDoNotFit
+from src.utils.step_planning.slot_layout import lay_out
+from src.utils.step_planning.step_input import (
+    GraderName,
+    LessonBlock,
+    LessonBudget,
+    StepInput,
+)
+from src.utils.step_planning.step_limits import StepLimits
+from src.utils.step_planning.step_planner import PlannedExamples, StepFill, StepPlanner
+
+
+class BudgetFull(Exception):
+    """An add that would pass one of the step's budgets (cards, slots,
+    decks, segments, bins or a class's lessons); the step is unchanged."""
+
+
+@dataclass(frozen=True)
+class AddedExamples:
+    """One add_examples call's result.
+
+    dojo: whose examples. fill: the planner's StepFill for them
+        (examples_kept is what the cursor moves by; slots_left is against
+        the room the add was given).
+    cards: their card indices in the step. decks: their deck indices.
+    """
+
+    dojo: str
+    fill: StepFill
+    cards: range
+    decks: range
+
+
+@dataclass(frozen=True, eq=False)
+class LessonRows:
+    """A block of lessons for one grader class, host side.
+
+    head_indices: int32 [n]. reads: int32 [n, R] (card indices, or
+        StepShape.deck_read of a deck; -1 unused). weights: float32 [n].
+    answers: [n, *answer_shape] in the class's answer dtype.
+    scope_ids: int32 [n] for a scoped class, else None.
+
+    Example:
+        >>> rows = LessonRows(heads, reads, weights, answers, None)
+    """
+
+    head_indices: np.ndarray
+    reads: np.ndarray
+    weights: np.ndarray
+    answers: np.ndarray
+    scope_ids: np.ndarray | None
+
+    def __post_init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError if the arrays' lengths or dtypes disagree."""
+        n = len(self.head_indices)
+        problems: list[str] = []
+        if self.head_indices.dtype != np.int32 or self.head_indices.ndim != 1:
+            problems.append(
+                f"head_indices are {self.head_indices.dtype} {self.head_indices.shape}"
+            )
+        if self.reads.dtype != np.int32 or self.reads.ndim != 2 or len(self.reads) != n:
+            problems.append(f"reads are {self.reads.dtype} {self.reads.shape}")
+        if self.weights.dtype != np.float32 or self.weights.shape != (n,):
+            problems.append(f"weights are {self.weights.dtype} {self.weights.shape}")
+        if self.answers.ndim < 1 or len(self.answers) != n:
+            problems.append(f"answers are {self.answers.shape}")
+        scopes = self.scope_ids
+        if scopes is not None and (scopes.dtype != np.int32 or scopes.shape != (n,)):
+            problems.append(f"scope_ids are {scopes.dtype} {scopes.shape}")
+        if problems:
+            raise ValueError(f"{n} lessons disagree: {'; '.join(problems)}")
+
+    @property
+    def count(self) -> int:
+        """n. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return len(self.head_indices)
+
+
+@dataclass(frozen=True)
+class StepRoom:
+    """What is left of every budget: cards, slots, decks, segments, and
+    lessons per grader name. Bins have no single number left (a deck fits
+    or not by its size), so they are checked at each add instead."""
+
+    cards: int
+    slots: int
+    decks: int
+    segments: int
+    lessons: Mapping[GraderName, int]
+
+
+@dataclass(frozen=True)
+class StepFillCounts:
+    """What a finished step used: slots (laid out), cards, decks, bins
+    holding any card, lessons per grader name."""
+
+    slots: int
+    cards: int
+    decks: int
+    bins: int
+    lessons: Mapping[GraderName, int]
+
+
+@dataclass(frozen=True)
+class StepManifest:
+    """A finished step's host bookkeeping, never copied to the device.
+
+    adds: every add_examples result, in order. fill: what the step used.
+    (Grows with the example feeds: served examples.)
+    """
+
+    adds: tuple[AddedExamples, ...]
+    fill: StepFillCounts
+
+    def drawn(self) -> dict[str, int]:
+        """Examples kept per dojo (what each cursor moves by), summed over
+        the dojo's adds.
+
+        Inputs: none. Output: dojo name -> examples. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> manifest.drawn()
+            {'rarity.mtg': 64}
+        """
+        result: dict[str, int] = {}
+        for added in self.adds:
+            result[added.dojo] = result.get(added.dojo, 0) + added.fill.examples_kept
+        return result
+
+
+@dataclass
+class _Pending:
+    """The step's adds so far, written only at finish.
+
+    Private helper type - single consumer is StepBuilder.
+    """
+
+    plans: list[PlannedExamples] = field(default_factory=list)
+    adds: list[AddedExamples] = field(default_factory=list)
+    lessons: dict[GraderName, list[LessonRows]] = field(default_factory=dict)
+
+    @property
+    def cards(self) -> int:
+        """Cards added. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return sum(plan.fill.cards for plan in self.plans)
+
+    @property
+    def slots(self) -> int:
+        """Slots laid out. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return sum(
+            len(p.cards.pointers.ids) for plan in self.plans for p in plan.planned
+        )
+
+    @property
+    def segments(self) -> int:
+        """Segments added. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return sum(len(plan.segments) for plan in self.plans)
+
+    def lesson_count(self, grader: GraderName) -> int:
+        """Lessons added for grader. Inputs: grader. Output: int.
+        Side effects: none. Exceptions: none."""
+        return sum(rows.count for rows in self.lessons.get(grader, []))
+
+
+class StepBuilder:
+    """Builds one step into target: add_examples and add_lessons any
+    number of times, then finish once."""
+
+    def __init__(self, planner: StepPlanner, target: StepInput) -> None:
+        """Inputs: planner (the run's: its limits are target's shape's, and
+            its forest gives the pad id and run-wide card indices), target
+            (a host StepInput: the pinned slot this step fills).
+        Output: none. Side effects: none (target is written at finish).
+        Exceptions: ValueError if planner's limits are not target's
+            shape's, its chains name more vector mod entries than the shape
+            holds, or target is not on the host.
+
+        Example:
+            >>> builder = StepBuilder(planner, slot)
+        """
+        shape = target.shape
+        if planner.limits != shape.limits:
+            raise ValueError(
+                f"the planner is for {planner.limits}, the step {shape.limits}"
+            )
+        if planner.vector_entries > shape.vector_mods:
+            raise ValueError(
+                f"the chains use {planner.vector_entries} vector mod entries, the "
+                f"step holds {shape.vector_mods}"
+            )
+        if target.batch.chunk_ids.device.type != "cpu":
+            raise ValueError("a step is built on the host")
+        self._planner = planner
+        self._target = target
+        self._bins = DeckBins(shape.bins)
+        self._pending = _Pending()
+        self._finished = False
+
+    def add_examples(
+        self, dojo: str, candidates: Candidates[object], seeds: np.random.SeedSequence
+    ) -> AddedExamples:
+        """Plan a prefix of candidates' examples into what is left of the
+        step: the planner prices and admits them against the room (its
+        slot-budget policy, unchanged), runs the host stages, and the
+        kept groups become decks placed into bins.
+
+        Inputs: dojo (whose examples), candidates (a peek), seeds (this
+            add's own: two adds into one step need different seeds, or the
+            second repeats the first's mod draws).
+        Output: AddedExamples (fill.examples_kept may be below the peek's).
+        Side effects: the pending step (nothing is written to target).
+        Exceptions: BudgetFull if no example fits the room, the segments
+            or decks would pass their maxima, or the decks do not fit the
+            bins; ExamplesDoNotFit when min_examples pass a fresh step's
+            whole limits (an assembly error, as under plan); ValueError for
+            a kept deck of more than BIN_WIDTH cards, or as
+            StepPlanner.planned_examples.
+
+        Example:
+            >>> added = builder.add_examples("rarity.mtg", cursor.peek(n), seeds)
+        """
+        self._require_open()
+        room = self.room()
+
+        # Validate: room for the segments, then plan against the room
+        if len(candidates.segments) > room.segments:
+            raise BudgetFull(
+                f"{len(candidates.segments)} segments, {room.segments} left"
+            )
+        try:
+            planned = self._planner.planned_examples(
+                candidates, seeds, _room_limits(room)
+            )
+        except ExamplesDoNotFit as refusal:
+            if not self._pending.plans:
+                raise  # nothing added yet: the step itself is too small
+            raise BudgetFull(str(refusal)) from refusal
+        if planned.fill.examples_kept == 0:
+            raise BudgetFull(f"no example of {dojo!r} fits the room left")
+
+        # The kept groups are decks: they must fit the deck budget and bins
+        deck_sizes = np.concatenate([s.group_sizes for s in planned.segments])
+        if len(deck_sizes) > room.decks:
+            raise BudgetFull(f"{len(deck_sizes)} decks of {dojo!r}, {room.decks} left")
+        placement = self._bins.placement_of(deck_sizes)
+        if placement is None:
+            raise BudgetFull(f"{len(deck_sizes)} decks of {dojo!r} do not fit the bins")
+
+        # Record the add: cards and decks numbered after the earlier adds
+        result = AddedExamples(
+            dojo=dojo,
+            fill=planned.fill,
+            cards=range(self._pending.cards, self._pending.cards + planned.fill.cards),
+            decks=range(
+                len(self._bins.deck_sizes), len(self._bins.deck_sizes) + len(deck_sizes)
+            ),
+        )
+        self._bins.record(placement)
+        self._pending.plans.append(planned)
+        self._pending.adds.append(result)
+        return result
+
+    def add_lessons(self, grader: GraderName, lessons: LessonRows) -> None:
+        """Add a block of lessons for one grader class.
+
+        Inputs: grader (a class with a budget in the shape), lessons (its
+            answer shape and dtype, scope ids exactly when scoped; reads
+            within the step's cards and decks so far, or -1).
+        Output: none. Side effects: the pending step (keeps a copy of
+            lessons' arrays).
+        Exceptions: BudgetFull past the class's lesson budget; KeyError
+            for a class with no budget; ValueError for lessons of another
+            layout or reads outside the step.
+
+        Example:
+            >>> builder.add_lessons(GraderName("RegressionReadout"), rows)
+        """
+        self._require_open()
+        budget = self._target.shape.lessons[grader]
+
+        # Validate: the class's layout, reads within the step, the budget
+        _require_lesson_layout(budget, lessons)
+        self._require_reads(lessons.reads)
+        left = budget.count - self._pending.lesson_count(grader)
+        if lessons.count > left:
+            raise BudgetFull(f"{lessons.count} {grader} lessons, {left} left")
+        kept = LessonRows(
+            lessons.head_indices.copy(),
+            lessons.reads.copy(),
+            lessons.weights.copy(),
+            lessons.answers.copy(),
+            None if lessons.scope_ids is None else lessons.scope_ids.copy(),
+        )
+        self._pending.lessons.setdefault(grader, []).append(kept)
+
+    def room(self) -> StepRoom:
+        """What is left of every budget. Inputs: none. Output: StepRoom.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> builder.room().cards
+            960
+        """
+        shape, pending = self._target.shape, self._pending
+        return StepRoom(
+            cards=shape.max_cards - pending.cards,
+            slots=shape.max_slots - pending.slots,
+            decks=shape.max_decks - len(self._bins.deck_sizes),
+            segments=shape.max_segments - pending.segments,
+            lessons={
+                name: budget.count - pending.lesson_count(name)
+                for name, budget in shape.lessons.items()
+            },
+        )
+
+    def finish(self, learning_rates: tuple[float, float]) -> StepManifest:
+        """Lay the step out into target: the batch (the shared slot layout,
+        then card ids, padding decks, deck games and bin positions), every
+        lesson block padded to its budget, and the learning rates.
+
+        Inputs: learning_rates (encoder, heads: this step's scheduled).
+        Output: StepManifest. Side effects: overwrites every array of
+            target; closes the builder (a later add or finish raises).
+        Exceptions: ValueError for a builder already finished.
+
+        Example:
+            >>> manifest = builder.finish((3e-4, 3e-3))
+        """
+        self._require_open()
+        result = StepManifest(tuple(self._pending.adds), self._fill_counts())
+
+        # The batch: shared layout first, then the step program's arrays
+        self._write_batch()
+
+        # Every class's lessons, padded to its budget
+        for grader, block in self._target.lessons.items():
+            _write_lessons(block, self._pending.lessons.get(grader, []))
+
+        # This step's learning rates; then close
+        self._target.learning_rates.numpy()[:] = learning_rates
+        self._finished = True
+        return result
+
+    def _write_batch(self) -> None:
+        """Write target's batch: lay_out over every pending segment (the
+        layout StepBuffers writes), then card_ids (run-wide card indices,
+        -1 absent), deck_ids with a deck of its own per padding card,
+        deck_games and bin_positions.
+
+        Private helper - single consumer is finish.
+        Inputs: none. Output: none. Side effects: overwrites target.batch.
+        Exceptions: ValueError as lay_out.
+        """
+        shape, batch = self._target.shape, self._target.batch
+        segments = tuple(s for plan in self._pending.plans for s in plan.segments)
+        planned = [p for plan in self._pending.plans for p in plan.planned]
+        lay_out(
+            batch.slot_layout(shape), segments, planned, self._planner.shapes.pad_id
+        )
+
+        # Card ids: each segment's present cards' run-wide indices
+        card_ids = batch.card_ids.numpy()
+        card_ids.fill(-1)
+        start = 0
+        for segment, cards in zip(segments, planned):
+            present = ~cards.cards.absent
+            ids = card_ids[start : start + len(segment.rows)]
+            ids[present] = self._planner.shapes.cards_of(
+                segment.game, segment.rows[present]
+            )
+            start += len(segment.rows)
+
+        # Padding cards: a deck each, numbered from max_decks
+        deck_ids = batch.deck_ids.numpy()
+        deck_ids[start:] = shape.max_decks + np.arange(shape.max_cards - start)
+
+        # Each real deck's game, then every card's bin position
+        deck_games = batch.deck_games.numpy()
+        deck_games.fill(-1)
+        games = [np.full(len(s.group_sizes), game_index_of(s.game)) for s in segments]
+        if games:
+            joined = np.concatenate(games)
+            deck_games[: len(joined)] = joined
+        batch.bin_positions.numpy()[:] = self._bins.positions(shape.max_cards)
+
+    def _fill_counts(self) -> StepFillCounts:
+        """What the pending step uses.
+
+        Private helper - single consumer is finish.
+        Inputs: none. Output: StepFillCounts. Side effects: none.
+        Exceptions: none.
+        """
+        pending = self._pending
+        return StepFillCounts(
+            slots=pending.slots,
+            cards=pending.cards,
+            decks=len(self._bins.deck_sizes),
+            bins=self._bins.bins_used,
+            lessons={
+                name: pending.lesson_count(name) for name in self._target.shape.lessons
+            },
+        )
+
+    def _require_reads(self, reads: np.ndarray) -> None:
+        """Refuse a read that is neither -1, a card of the step so far, nor
+        a deck read of a deck so far.
+
+        Private helper - single consumer is add_lessons.
+        Inputs: reads (int32 [n, R]). Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
+        shape = self._target.shape
+        cards, decks = self._pending.cards, len(self._bins.deck_sizes)
+        card_read = (reads >= 0) & (reads < cards)
+        deck_read = (reads >= shape.deck_read(0)) & (reads < shape.deck_read(decks))
+        if not (card_read | deck_read | (reads == -1)).all():
+            raise ValueError(
+                f"a lesson reads outside the step's {cards} cards and {decks} decks"
+            )
+
+    def _require_open(self) -> None:
+        """Refuse a builder already finished.
+
+        Private helper - consumers add_examples, add_lessons, finish.
+        Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
+        if self._finished:
+            raise ValueError(
+                "the step is finished: build the next one with a new builder"
+            )
+
+
+def _room_limits(room: StepRoom) -> StepLimits:
+    """room's cards and slots as the planner's limits.
+
+    Private helper - single consumer is StepBuilder.add_examples.
+    Inputs: room. Output: StepLimits. Side effects: none.
+    Exceptions: BudgetFull when no card or slot is left.
+    """
+    if room.cards < 1 or room.slots < 1:
+        raise BudgetFull(f"{room.cards} cards and {room.slots} slots left")
+    return StepLimits(room.cards, room.slots)
+
+
+def _require_lesson_layout(budget: LessonBudget, lessons: LessonRows) -> None:
+    """Refuse lessons not of budget's layout: reads per lesson, answer
+    shape and dtype, scope ids exactly when scoped.
+
+    Private helper - single consumer is StepBuilder.add_lessons.
+    Inputs: budget, lessons. Output: none. Side effects: none.
+    Exceptions: ValueError.
+    """
+    answer_dtype = torch.empty(0, dtype=budget.answer_dtype).numpy().dtype
+    problems: list[str] = []
+    if lessons.reads.shape[1] != budget.reads:
+        problems.append(
+            f"{lessons.reads.shape[1]} reads, the class reads {budget.reads}"
+        )
+    if (
+        lessons.answers.shape[1:] != budget.answer_shape
+        or lessons.answers.dtype != answer_dtype
+    ):
+        problems.append(
+            f"answers {lessons.answers.dtype} {lessons.answers.shape[1:]}, the class's "
+            f"{answer_dtype} {budget.answer_shape}"
+        )
+    if (lessons.scope_ids is not None) != budget.scoped:
+        problems.append("scope ids are given exactly for a scoped class")
+    if problems:
+        raise ValueError(f"lessons of another layout: {'; '.join(problems)}")
+
+
+def _write_lessons(block: LessonBlock, rows: list[LessonRows]) -> None:
+    """Write rows into block one after another, then padding (head -1,
+    reads -1, weight 0, answers 0, scope -1).
+
+    Private helper - single consumer is StepBuilder.finish.
+    Inputs: block (a host LessonBlock), rows. Output: none.
+    Side effects: overwrites block. Exceptions: none (add_lessons checked).
+    """
+    heads, reads = block.head_indices.numpy(), block.reads.numpy()
+    weights, answers = block.weights.numpy(), block.answers.numpy()
+    scopes = None if block.scope_ids is None else block.scope_ids.numpy()
+    heads.fill(-1)
+    reads.fill(-1)
+    weights.fill(0.0)
+    answers.fill(0)
+    if scopes is not None:
+        scopes.fill(-1)
+    start = 0
+    for each in rows:
+        stop = start + each.count
+        heads[start:stop] = each.head_indices
+        reads[start:stop] = each.reads
+        weights[start:stop] = each.weights
+        answers[start:stop] = each.answers
+        if scopes is not None and each.scope_ids is not None:
+            scopes[start:stop] = each.scope_ids
+        start = stop

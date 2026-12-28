@@ -6,7 +6,10 @@ into fixed-shape host buffers of chunk ids, weights and selections. So
 far: the run's forest shape tables, and the planner over them: the cut,
 base-depth pointers, stage 1 (the size-changing mods), stage 2 (the
 pointer mods) and stage 3's host half (each vector mod's slots); the
-device stage that gathers and edits comes next. Host only (numpy); it reads X's
+device stage that gathers and edits comes next. It also holds the step
+program's input (`plans/step_program.md`, build step 1): `StepInput`,
+one fixed-shape step of decks and singles plus lessons, written only
+through `StepBuilder` over the same planner. Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,
 and never a device value but one host copy of the key ids at build.
 
@@ -71,8 +74,8 @@ protocols here (`tests/utils/test_layering.py`).
   `run.expansion_reserve`, default `DEFAULT_EXPANSION_RESERVE` 0.2):
   three passes, each a cumulative sum: whole examples whose cards fit
   `B_max` and mandatory slots `(1 - reserve) x P_max` (at least
-  `min_examples` when the peek held them, refused when those pass
-  `B_max` or `P_max`; at most `max_examples`); the first pass's cards
+  `min_examples` when the peek held them, refused with `ExamplesDoNotFit`
+  (a `ValueError`) when those pass `B_max` or `P_max`; at most `max_examples`); the first pass's cards
   with optional slots in a random order, admitted while they fit what
   `P_max` leaves (the first that does not fit ends it); then more whole
   examples, unexpanded, into what is still left. 0 fills the step with
@@ -109,10 +112,16 @@ protocols here (`tests/utils/test_layering.py`).
   slots `[card_offsets[i], card_offsets[i + 1])`), `vector_selections`
   bool `[V, P_max]` (each entry's chosen slots), `rows`, `copies`, `group_ids`, `absent` `[B_max]`,
   `segment_bounds`, `segment_games` (`game_index_of`), `segment_chains`,
-  `segment_count`. `PlannedSegment(cards, vector_selections)` is one
-  kept segment after the host stages (its cards, and per vector mod its
-  entry and chosen slots). `fill(segments, kept, pad_id)` is the
-  layout's one writer: the kept cards segment by segment, their slots
+  `segment_count`. `slot_layout()` gives their numpy views as a
+  `SlotLayout`; `fill(segments, kept, pad_id)` writes them with
+  `slot_layout.py`'s `lay_out`.
+- `slot_layout.py`: the packed layout's one writer, shared by
+  `StepBuffers` and the step program's `BatchArrays`.
+  `PlannedSegment(cards, vector_selections)` is one kept segment after
+  the host stages (its cards, and per vector mod its entry and chosen
+  slots); `SlotLayout` is a layout's writable numpy views with its
+  maxima; `running_starts(counts)`. `lay_out(layout, segments, kept,
+  pad_id)` writes the kept cards segment by segment, their slots
   packed card after card with no gap (each segment's pointers copied as
   one slice), padding slots (the pad id, weight 0) after the last real
   card and every padding card's range empty there, with their weights and each entry's choices in its
@@ -120,6 +129,50 @@ protocols here (`tests/utils/test_layering.py`).
   whose chain holds no mod for an entry is False there), then padding
   rows (absent, weight 0, the pad id, row -1, group -1, copies 1); a
   step's groups are numbered across its segments.
+- `step_input.py`: the step program's input at fixed shape.
+  `StepShape(max_slots, max_cards, max_decks, bins, max_segments,
+  vector_mods, lessons)` (P, C, K, bins of `BIN_WIDTH` = 256 card
+  positions, S, V, and each grader class's `LessonBudget(count, reads,
+  answer_shape, answer_dtype, scoped)` by `GraderName`, a `NewType` of
+  the class's name; read-only), with `limits` (the planner's) and
+  `deck_read(deck)` (`max_cards + deck`: a lesson reads card indices
+  below C and decks above). `BatchArrays`: `StepBuffers`' arrays under
+  the step program's names (`card_rows`, `deck_ids`) plus `card_ids`
+  (run-wide card indices, -1 for absent cards), `bin_positions` (each
+  card's distinct place in the `[bins x 256]` attention layout) and
+  `deck_games` `[K + C]`; padding card i is deck `K + i`, a deck of its
+  own. `LessonBlock(head_indices, reads, weights, answers, scope_ids)`
+  per class, padded (-1, 0). `StepInput(shape, batch, lessons,
+  learning_rates)`: `allocate(shape, device, pinned)` (the planner's
+  pinned slot or a device set) and `copy_to(device_set, stream)` (every
+  array non-blocking on stream, then an event). It mirrors `StepBuffers`
+  until the feeder moves to it.
+- `deck_bins.py`: `DeckBins(bins)`, decks packed whole into bins: a
+  deck of two or more cards first fit in add order, singles counted and
+  placed in the gaps in bin order when positions are written.
+  `placement_of(deck_sizes)` asks (a `DeckPlacement`, or None if the
+  batch does not fit: all or nothing); `record(placement)` commits it
+  (refusing one asked before another record); `positions(card_count)`,
+  `cards`, `deck_sizes`, `bins_used`. First fit can waste up to half a
+  bin, so `bins_for_cards(C)` = 2 x ceil(C / 256) + 1 places any C cards
+  in decks of at most 256; fewer bins may refuse adds.
+- `step_builder.py`: `StepBuilder(planner, target)`, the only writer of
+  a host `StepInput`, one per step. `add_examples(dojo, candidates,
+  seeds)` plans a peek through `StepPlanner.planned_examples` against
+  the room left (the slot-budget policy and host stages unchanged; each
+  add needs its own seeds), then places the kept groups as decks into
+  bins; it returns `AddedExamples(dojo, fill, cards, decks)` (ranges in
+  the step). `add_lessons(grader, LessonRows)` adds a block of one
+  class's lessons (copied; layout, reads and budget checked). Nothing is
+  written before `finish(learning_rates)`, which lays the batch out
+  with `lay_out`, then card ids, padding decks, deck games and bin
+  positions, pads every lesson block, writes the learning rates and
+  returns the `StepManifest(adds, fill)` (`drawn()`: examples kept per
+  dojo, what each cursor moves by; `StepFillCounts`). An add over any
+  budget (cards, slots, decks, segments, bins, a class's lessons) raises
+  `BudgetFull` and changes nothing; on a fresh step the policy's
+  `ExamplesDoNotFit` (min_examples past the whole limits) is raised as
+  is, an assembly error. `room()` is a `StepRoom` of what is left.
 - `size_mods.py`: stage 1's two-step Strategy. `SizeMod` (a size
   mod's host form): `decided(cards, earlier, shapes, generator) ->
   ModDecisions` draws its choices for every peeked card, each card's its
@@ -166,7 +219,12 @@ protocols here (`tests/utils/test_layering.py`).
   the run's narrowest base-depth card))`, at least 1 (`ForestShapes.
   narrowest_card`, the Unknown rows aside), so a high `B_max` does not
   grow the pricing work.
-  `plan(candidates, seeds, into)` prices every peeked card: its
+  `planned_examples(candidates, seeds, room)` is the plan without the
+  write (`PlannedExamples(segments, planned, fill)`), against a room of
+  at most the limits (the policy reserves part of that room; `StepFill`
+  counts slots left of it); `plan(candidates, seeds, into)` is it into a
+  bay, then `StepBuffers.fill`. `limits`, `shapes` and `vector_entries`
+  are properties. Planning prices every peeked card: its
   pointers at its chain's base depth and every size mod's decisions in
   chain order. The policy admits an example prefix and some of the
   first pass's expansions (from the step's admission generator), checked

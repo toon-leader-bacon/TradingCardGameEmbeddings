@@ -29,7 +29,8 @@ from src.utils.step_planning.host_selections import HostSelection
 from src.utils.step_planning.pointer_mods import HostPointerMod
 from src.utils.step_planning.size_mods import ModDecisions, SizeMod
 from src.utils.step_planning.slot_budget import Admission, SlotBudgetPolicy, SlotDemand
-from src.utils.step_planning.step_buffers import PlannedSegment, StepBuffers
+from src.utils.step_planning.slot_layout import PlannedSegment
+from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_limits import StepLimits
 
 # The admission generator's one appended spawn key element
@@ -57,15 +58,15 @@ class PlannedChain:
 
 @dataclass(frozen=True)
 class StepFill:
-    """What plan() put into a step.
+    """What a plan (plan or planned_examples) put into a step.
 
     examples_kept, examples_peeked: the cursor advances by the first.
     examples_topped_up: of the kept, those admitted after the expansions
         (unexpanded).
     cards: kept card rows, absent ones included.
     slots: real slots after stage 2 (weight > 0).
-    slots_left: P_max less every slot laid out (a weight-0 slot a stage-2
-        mod dimmed still takes its place).
+    slots_left: the room's slots (P_max under plan) less every slot laid
+        out (a weight-0 slot a stage-2 mod dimmed still takes its place).
     expansions_refused: first-pass cards whose expansions the budget
         refused.
     """
@@ -77,6 +78,17 @@ class StepFill:
     slots: int
     slots_left: int
     expansions_refused: int
+
+
+@dataclass(frozen=True, eq=False)
+class PlannedExamples:
+    """A peek planned against some room but not yet laid out: segments
+    (each one's admitted prefix), planned (each one's cards after the host
+    stages, index for index) and fill (fill.slots_left against the room)."""
+
+    segments: tuple[CandidateSegment, ...]
+    planned: tuple[PlannedSegment, ...]
+    fill: StepFill
 
 
 @dataclass(frozen=True, eq=False)
@@ -202,8 +214,65 @@ class StepPlanner:
         Example:
             >>> fill = planner.plan(cursor.peek(planner.examples_to_peek(1)), seeds, bay)
         """
-        # Validate: the buffers fit this planner, every segment is the run's
-        self._require_fits(candidates, into)
+        # Validate: the buffers fit this planner
+        self._require_bay(candidates, into)
+
+        # Plan against the whole step, then lay it out
+        result = self.planned_examples(candidates, seeds, self._limits)
+        into.fill(result.segments, list(result.planned), self._shapes.pad_id)
+        return result.fill
+
+    @property
+    def limits(self) -> StepLimits:
+        """The planner's limits (B_max, P_max). Inputs: none.
+        Output: StepLimits. Side effects: none. Exceptions: none."""
+        return self._limits
+
+    @property
+    def shapes(self) -> ForestShapes:
+        """The run's forest shapes (pad id, run-wide card indices).
+        Inputs: none. Output: ForestShapes. Side effects: none.
+        Exceptions: none."""
+        return self._shapes
+
+    @property
+    def vector_entries(self) -> int:
+        """The vector mod table entries the chains name (the highest entry
+        plus one; 0 for none): what a layout's V must reach.
+        Inputs: none. Output: int. Side effects: none. Exceptions: none."""
+        return self._vector_entries
+
+    def planned_examples(
+        self,
+        candidates: Candidates[DrawT],
+        seeds: np.random.SeedSequence,
+        room: StepLimits,
+    ) -> PlannedExamples:
+        """plan's work without the layout: price every peeked card, admit
+        what the policy spends room on, and run the host stages on the
+        admitted cards. plan is this against the planner's own limits,
+        then the bay's layout; StepBuilder calls it once per add with the
+        step's room left.
+
+        Inputs: candidates (a peek), seeds (as plan's: a second plan into
+            the same step needs seeds of its own, or it repeats the first's
+            mod draws), room (the cards and slots this plan may use: at most
+            the planner's limits; the policy spends its reserve of room,
+            so a later add into a step reserves part of what is left).
+        Output: PlannedExamples (fill.examples_kept may be 0 when nothing
+            fits; fill.slots_left is against room).
+        Side effects: none.
+        Exceptions: ExamplesDoNotFit (a ValueError) when min_examples do
+            not fit room although peeked; ValueError if a segment's chain,
+            game or rows are not the run's, room passes the limits, or a
+            host form writes another size than it decided or was given.
+
+        Example:
+            >>> planned = planner.planned_examples(peek, seeds, StepLimits(960, 20000))
+        """
+        # Validate: every segment is the run's, the room within the limits
+        self._require_run_segments(candidates)
+        _require_room(room, self._limits)
 
         # Price every peeked card: base pointers and every size mod's decisions
         priced = tuple(
@@ -212,10 +281,8 @@ class StepPlanner:
         )
         demand = _demand_of(candidates, priced)
 
-        # The policy spends the slots: an example prefix and its expansions
-        admission = self._policy.admitted(
-            demand, self._limits, _admission_generator(seeds)
-        )
+        # The policy spends the room: an example prefix and its expansions
+        admission = self._policy.admitted(demand, room, _admission_generator(seeds))
         demand.require_admits(admission)
 
         # Each segment's admitted cards through the host stages
@@ -223,18 +290,18 @@ class StepPlanner:
             segment.prefix(admission.kept_examples) for segment in candidates.segments
         )
         expanded = _split_by_segment(admission.expanded, candidates)
-        planned = [
+        planned = tuple(
             self._planned_segment(
                 segment, index, segment_priced, segment_expanded, seeds
             )
             for index, (segment, segment_priced, segment_expanded) in enumerate(
                 zip(kept, priced, expanded)
             )
-        ]
-
-        # Lay the step out
-        into.fill(kept, planned, self._shapes.pad_id)
-        return _fill_of(candidates, demand, admission, planned, self._limits)
+        )
+        result = PlannedExamples(
+            kept, planned, _fill_of(candidates, demand, admission, list(planned), room)
+        )
+        return result
 
     def _priced(
         self, segment: CandidateSegment, index: int, seeds: np.random.SeedSequence
@@ -243,7 +310,7 @@ class StepPlanner:
         cards from its stage-1 generator, and each card's mandatory slots
         (base pointers plus additions) and optional ones (expansions).
 
-        Private helper - single consumer is plan.
+        Private helper - single consumer is planned_examples.
         Inputs: segment (as peeked), index (its place in the step), seeds.
         Output: _PricedSegment. Side effects: none (its generator is its
             own). Exceptions: ValueError as the mods' decided and
@@ -277,7 +344,7 @@ class StepPlanner:
         prefix written (stage 1), then stage 2 and the stage-3 selections,
         each from its own generator.
 
-        Private helper - single consumer is plan.
+        Private helper - single consumer is planned_examples.
         Inputs: segment (an admitted prefix), index, priced (the peeked
             segment's), expanded (bool, one per peeked card), seeds.
         Output: PlannedSegment.
@@ -373,9 +440,9 @@ class StepPlanner:
             _require_size(result, size, mod, "it decided")
         return result
 
-    def _require_fits(self, candidates: Candidates[DrawT], into: StepBuffers) -> None:
-        """Refuse buffers of other limits or too few segments, and a
-        segment whose chain or game is not the run's.
+    def _require_bay(self, candidates: Candidates[DrawT], into: StepBuffers) -> None:
+        """Refuse buffers of other limits, too few segments or too few
+        vector mod entries.
 
         Private helper - single consumer is plan. Inputs: candidates,
         into. Output: none. Side effects: none. Exceptions: ValueError.
@@ -393,6 +460,14 @@ class StepPlanner:
                 f"the chains use {self._vector_entries} vector mod entries, the "
                 f"buffers hold {into.vector_mods}"
             )
+
+    def _require_run_segments(self, candidates: Candidates[DrawT]) -> None:
+        """Refuse a segment whose chain or game is not the run's.
+
+        Private helper - single consumer is planned_examples.
+        Inputs: candidates. Output: none. Side effects: none.
+        Exceptions: ValueError.
+        """
         for segment in candidates.segments:
             if not 0 <= segment.chain_index < len(self._chains):
                 raise ValueError(
@@ -465,7 +540,7 @@ def _demand_of(
     """The peek's SlotDemand: every segment's cards in segment order, each
     tagged with its example (from the segment's example offsets).
 
-    Private helper - single consumer is StepPlanner.plan.
+    Private helper - single consumer is StepPlanner.planned_examples.
     Inputs: candidates, priced (one per segment, alike).
     Output: SlotDemand. Side effects: none. Exceptions: none.
     """
@@ -490,7 +565,7 @@ def _split_by_segment(
     """expanded (SlotDemand's order) cut back into one bool array per
     segment, each over that segment's peeked cards.
 
-    Private helper - single consumer is StepPlanner.plan.
+    Private helper - single consumer is StepPlanner.planned_examples.
     Inputs: expanded (bool [cards]), candidates. Output: tuple of bool
         arrays. Side effects: none. Exceptions: none.
     """
@@ -506,10 +581,10 @@ def _fill_of(
     limits: StepLimits,
 ) -> StepFill:
     """The step's StepFill: the admission's counts, the planned cards'
-    rows and slots, the slots left of P_max, and the first-pass cards
-    with optional slots that were not expanded.
+    rows and slots, the slots left of limits (the room planned against),
+    and the first-pass cards with optional slots that were not expanded.
 
-    Private helper - single consumer is StepPlanner.plan.
+    Private helper - single consumer is StepPlanner.planned_examples.
     Inputs: as named. Output: StepFill. Side effects: none.
     Exceptions: none.
     """
@@ -525,6 +600,17 @@ def _fill_of(
         slots_left=limits.max_slots - laid_out,
         expansions_refused=int(refused.sum()),
     )
+
+
+def _require_room(room: StepLimits, limits: StepLimits) -> None:
+    """Refuse room past the planner's limits.
+
+    Private helper - single consumer is StepPlanner.planned_examples.
+    Inputs: room, limits. Output: none. Side effects: none.
+    Exceptions: ValueError.
+    """
+    if room.max_cards > limits.max_cards or room.max_slots > limits.max_slots:
+        raise ValueError(f"room {room} passes the planner's {limits}")
 
 
 def _require_vector_entries(chain: PlannedChain, index: int) -> None:
@@ -571,7 +657,7 @@ def _admission_generator(seeds: np.random.SeedSequence) -> np.random.Generator:
     (one element, where a stage generator appends two, so the two never
     meet).
 
-    Private helper - single consumer is StepPlanner.plan.
+    Private helper - single consumer is StepPlanner.planned_examples.
     Inputs: seeds. Output: np.random.Generator. Side effects: none.
     Exceptions: none.
     """
