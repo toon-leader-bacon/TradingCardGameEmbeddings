@@ -145,14 +145,21 @@ built (never cached).
   skip). `registered_recipes.py` is `METRIC_RECIPES` (106), which the
   resident dojo catalog offers as kinds.
 - `metric_lessons.py`: `MetricLessonWriter`, the dojo's
-  `LessonWriter` for the step program (`MetricDojo.lesson_writer()`,
-  over `head_shape()`): one lesson per kept example. Reads in the
+  `LessonWriter` for the step program (`MetricDojo.lesson_writer(scopes)`,
+  over `head_shape()`; unscoped, so `scopes` is unread): one lesson per kept example. Reads in the
   shape's order: a card index, a deck read (an add's decks are its
   draft's non-empty units, in unit order), `EMPTY_UNIT_READ` for a unit
   without cards, -1 unused. Answers are the host labels' values (S1),
   flipped by the shape's `LabelFlip` where a pair was swapped, NaN where
   a masked vector is unobserved; weight 1. A draft of another add is
-  refused by its counts.
+  refused by its counts. `label_answers(tables, split, example_ids)` is
+  the answers alone (unflipped), shared with serving.
+- `metric_serving.py`: `MetricCardServer(head_shape, tables,
+  input_name)`, a `CardServer` (`../card_examples.py`):
+  `MetricDojo.card_server()` for a single-card shape without masked
+  fields (None otherwise). It indexes the view's resident TRAIN ids by
+  their card's code, and a served lesson reads the step card and answers
+  the example's TRAIN label.
 - `metric_task.py`: `MetricTask`, a step's device task data (each bay
   row's unit, -1 for padding, units' examples and roles, the pair swaps,
   each example's label row; the example ids stay on the host in

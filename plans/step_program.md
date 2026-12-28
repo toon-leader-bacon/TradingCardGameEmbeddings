@@ -239,12 +239,10 @@ imports step_planning). Bins are sized `bins_for_cards(C)` (first fit
 never refuses then); a tighter count is an attention-cost question for
 when attention is on.
 
-Still to come, with the feeds (build step 2):
-- the holdout check: refuse a lesson that reads a card hidden from its
-  dojo's split (`HoldoutRefused`);
-- `cards()`, the step's cards in insertion order, what
-  `serve_from_step` reads, and the manifest's `served` ids;
-- the deck cap of 256 checked at assembly, not per add.
+The holdout check (`HoldoutRefused`, one `VisibleCards` per step),
+`cards()` (a `StepCards` of arrays) and the manifest's `served` ids are
+built (build step 2). The deck cap of 256 is checked at run assembly
+(build step 4).
 
 ### 4. Step composer (Strategy: the research surface)
 
@@ -445,24 +443,13 @@ step at 100 dojos), a distant nice-to-have for custom heads.
 ## Contract manifest
 
 ```python
-# src/utils/step_planning/step_input.py and step_builder.py: BUILT (build step 1;
-# see src/utils/step_planning/README.md). What build step 2 adds to them:
-@dataclass(frozen=True)
-class StepManifest:                      # adds `served`; drawn() stays examples kept per dojo
-    adds: tuple[AddedExamples, ...]; fill: StepFillCounts
-    served: Mapping[str, np.ndarray]     # dojo name -> example ids served from the step (no cursor move)
-class StepBuilder:
-    def cards(self) -> Sequence[CardView]: ...   # in insertion order; what serve_from_step reads
-    # add_lessons raises HoldoutRefused for a read card hidden from its dojo's split
-
-# src/dojos/resident/example_feed.py
-class ExampleFeed(Protocol):
-    @property
-    def dojos(self) -> frozenset[str]: ...
-    def on_window(self, window: FeedWindow) -> None: ...  # new cursors and card id index
-    def draw(self, dojo: str, builder: StepBuilder, limit: int, seeds: SeedSequence) -> int: ...
-    def serve_from_step(self, dojo: str, builder: StepBuilder, limit: int, seeds: SeedSequence) -> int: ...
-    def advance(self, manifest: StepManifest) -> None: ...  # at plan time; only `drawn` moves cursors
+# src/utils/step_planning/ (step_input, step_builder, visible_cards, card_codes) and
+# src/dojos/resident/ (example_feed, card_examples, lesson_scopes, head_shapes): BUILT
+# (build steps 1 and 2; see their READMEs). Composers use: StepBuilder(planner, target,
+# visible), add_examples, add_lessons, add_served_lessons, cards() -> StepCards, finish
+# -> StepManifest(split, adds, fill, served); ExampleFeed.draw(dojo, builder, limit,
+# seeds), serves(dojo), serve_from_step(dojo, builder, limit, per_card, seeds),
+# on_window, advance; every dojo's lesson_writer(scopes: ScopeNumbering).
 
 # src/training/resident/step_composers.py: the research surface (Strategy)
 class StepComposer(Protocol):
@@ -511,31 +498,46 @@ the commitment.
 Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
 `SingleDojoComposer`, golden test) is built.
 
-2. **Example feeds and lesson layouts** (slices 1 and 2 built:
-   `HeadShape`, `ExampleFeed` and `DrafterFeed`, metric and contrastive
-   lessons; READMEs in `src/dojos/resident/`, `metric/` and
-   `contrastive/`; next: `serve_from_step`, the card id index and the
-   holdout check. Before assembly builds writers for both dojo kinds,
-   settle the scope: `ContrastiveDojo.lesson_writer(scope_id)` takes an
-   int, `MetricDojo.lesson_writer()` nothing; a typed per-dojo scope
-   setting (step, game, dojo; teacher-KL forced to its teacher; none for
-   unscoped shapes) mapped to ids in one place) over
-   today's drafters: each
-   head shape's lesson layout (reads as card or deck indices, answers as
-   values from the host tables: S1), `draw` writing lessons first, then
-   `serve_from_step`, the card id → examples index and the per-dojo
-   holdout check. Equivalence: a draw's lessons hold today's task
-   (units, roles, swaps) and its labels.
+2. **Example feeds and lesson layouts:** built (head shapes, metric
+   and contrastive lessons, feeds, serving from the step, the holdout
+   check, lesson scopes; READMEs in `src/dojos/resident/`, `metric/`,
+   `contrastive/` and `src/utils/step_planning/`).
 3. **Graders and head banks:** the metric readouts and contrastive
    objectives gain batched grading of those lesson blocks over head
    banks (one per head shape), run eagerly. Equivalence
    tests compare each against today's per-dojo `DojoLoss` (value and
-   baseline) on single-dojo steps.
+   baseline) on single-dojo steps. Two constraints (2026-12-28), so a
+   dense contrastive lesson stays additive later:
+   - contrastive graders compute one similarity matrix over the step's
+     reads with masks for positives, negatives and scope; never a loop
+     over pairs;
+   - the rectangular `[lessons, k]` read layout is handled only in each
+     grader's read gather, never in shared grader code, so a ragged
+     layout (flat reads plus a lesson id per read) can be added as a new
+     head shape without touching the others.
 4. **Step program (eager),** then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
-   windows accounted at plan time (S1).
+   windows accounted at plan time (S1). Assembly also builds each step
+   split's `VisibleCards`, one `ScopeNumbering` for the writers, and
+   refuses a dojo whose largest unit (deck) can pass `BIN_WIDTH` (256)
+   cards, the deck cap.
 5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
    then a benchmark against the shake-out's numbers.
+
+## Later: dense contrastive lessons (TODO, 2026-12-28)
+
+Not in this build. A deck is a rich source of positives and the whole
+step is a pool of negatives; standard contrastive methods use both:
+- whole-deck lessons with every in-deck pair positive (SupCon, Khosla
+  et al. 2020, arXiv:2004.11362): a ragged layout or padding to a max
+  k, and a SupCon grader over the same similarity matrix;
+- a memory bank of negatives from earlier steps (MoCo, He et al. 2019,
+  arXiv:1911.05722): head-bank state, like the temperature buffer;
+- hard-negative weighting (Robinson et al. 2020, arXiv:2010.04592):
+  grader-internal;
+- cost guard: compute similarities once over the step's unique card
+  rows and map lessons onto them by masks, so cost scales with unique
+  cards, not reads.
 
 ## Open questions
 

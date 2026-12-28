@@ -36,6 +36,7 @@ A head_reset other than never is refused (contrastive dojos have no
 head), by ContrastiveDojoSpec.
 """
 
+from src.dojos.resident.lesson_scopes import LessonScope
 from src.dojos.resident.contrastive.contrastive_specs import (
     DEFAULT_PER_GROUP,
     DEFAULT_TEMPERATURE,
@@ -171,7 +172,7 @@ def _parse_contrastive(
     style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD,
 ) -> ContrastiveDojoSpec:
     """The keys every contrastive kind shares (game, temperature,
-    per_group) -> the spec, its errors prefixed by the entry's location.
+    per_group, scope) -> the spec, its errors prefixed by the entry's location.
 
     Private helper - callers are the kind parsers.
     Inputs: section, entry, positives, style. Output: ContrastiveDojoSpec.
@@ -181,6 +182,11 @@ def _parse_contrastive(
     game = parse_game(section.required("game", str), section.location_of("game"))
     temperature = section.optional("temperature", float, DEFAULT_TEMPERATURE)
     per_group = section.optional("per_group", int, DEFAULT_PER_GROUP)
+    scope = (
+        section.optional_choice("scope", LessonScope, LessonScope.STEP)
+        if section.has("scope")
+        else None
+    )
     return construct_at(
         section.where,
         lambda: ContrastiveDojoSpec(
@@ -194,5 +200,6 @@ def _parse_contrastive(
             style,
             entry.takes_shared_augmentations,
             entry.base_depth,
+            scope,
         ),
     )

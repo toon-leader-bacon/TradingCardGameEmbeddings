@@ -32,6 +32,7 @@ from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.metric.example_shapes import ExampleShape, LessonReads
 from src.dojos.resident.metric.metric_drafting import MetricDraft
 from src.dojos.tensor_tables.split_tables import SplitTables
+from src.schema.splits import Split
 from src.utils.step_planning.step_builder import AddedExamples, LessonRows
 from src.utils.step_planning.step_input import EMPTY_UNIT_READ, StepShape
 
@@ -135,10 +136,7 @@ class MetricLessonWriter:
         Inputs: draft. Output: [E, *answer_shape] (ExampleLabels' dtype).
         Side effects: none. Exceptions: none.
         """
-        labels = self._tables.splits[draft.split].labels.gathered(draft.example_ids)
-        values = labels.values
-        if labels.mask is not None:
-            values = np.where(labels.mask, values, np.float32(np.nan))
+        values = label_answers(self._tables, draft.split, draft.example_ids)
         flip = self._shape.flip
         if draft.swapped is not None and flip is not None:
             flipped = flip.flipped(
@@ -146,6 +144,27 @@ class MetricLessonWriter:
             )
             values = flipped.numpy()
         return values
+
+
+def label_answers(
+    tables: SplitTables, split: Split, example_ids: np.ndarray
+) -> np.ndarray:
+    """example_ids' labels on split as lesson answers: ExampleLabels'
+    values, NaN where a masked vector is unobserved (never flipped).
+
+    Inputs: tables (the dojo's host tables), split, example_ids (int64).
+    Output: [n, *answer_shape] in the labels' dtype. Side effects: none.
+    Exceptions: IndexError for an id out of range.
+
+    Example:
+        >>> label_answers(tables, Split.TRAIN, np.array([0, 3])).shape
+        (2,)
+    """
+    labels = tables.splits[split].labels.gathered(example_ids)
+    result = labels.values
+    if labels.mask is not None:
+        result = np.where(labels.mask, result, np.float32(np.nan))
+    return result
 
 
 def _require_draft_matches(draft: MetricDraft, added: AddedExamples) -> None:

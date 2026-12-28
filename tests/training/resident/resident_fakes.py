@@ -43,7 +43,15 @@ from src.utils.step_planning.candidates import (
     ExampleBounds,
 )
 from src.utils.step_planning.deck_bins import bins_for_cards
-from src.utils.step_planning.step_input import GraderName, LessonBudget, StepShape
+from src.utils.step_planning.step_builder import StepBuilder
+from src.utils.step_planning.step_input import (
+    GraderName,
+    LessonBudget,
+    StepInput,
+    StepShape,
+)
+from src.utils.step_planning.step_planner import StepPlanner
+from src.utils.step_planning.visible_cards import VisibleCards
 from src.utils.step_planning.step_limits import StepLimits
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
@@ -331,6 +339,11 @@ def typed(dojos: Mapping[str, FakeDojo]) -> dict[str, ResidentDojo[Any, Any]]:
 def one_dojo_parts(fixture: Any, dojo: Any, max_cards: int) -> PlanningParts:
     """Planning parts for one built dojo over a MetricFixture's context
     (two_games' chunk snapshots under fixture.root, roomy limits)."""
+    return dojos_parts(fixture, [dojo], max_cards)
+
+
+def dojos_parts(fixture: Any, dojos: Sequence[Any], max_cards: int) -> PlanningParts:
+    """one_dojo_parts for several built dojos, in order."""
     snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
     tables = RunTables(
         fixture.context.card_snapshots,
@@ -339,7 +352,10 @@ def one_dojo_parts(fixture: Any, dojo: Any, max_cards: int) -> PlanningParts:
         fixture.context.tables,
     )
     return planning_parts_of(
-        {dojo.name: dojo}, tables, roomy_limits(max_cards), DEFAULT_POLICY
+        {dojo.name: dojo for dojo in dojos},
+        tables,
+        roomy_limits(max_cards),
+        DEFAULT_POLICY,
     )
 
 
@@ -357,4 +373,11 @@ def step_shape_of(
         max_segments=parts.max_segments,
         vector_mods=parts.vector_mods,
         lessons=dict(lessons or {}),
+    )
+
+
+def train_builder(planner: StepPlanner, target: StepInput) -> StepBuilder:
+    """A TRAIN step's builder with every card visible."""
+    return StepBuilder(
+        planner, target, VisibleCards.every_card(Split.TRAIN, planner.shapes)
     )

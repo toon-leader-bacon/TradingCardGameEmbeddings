@@ -10,9 +10,12 @@ slot-budget admission run unchanged, against the room left). Nothing is
 written to the StepInput before finish: an add that does not fit raises
 BudgetFull and leaves the step as it was.
 
-Grows with the example feeds (build step 2): serve_from_step's view of
-the cards, the manifest's served examples, and the holdout check of a
-lesson's reads (through a head index -> dojo map).
+The step holds one split's examples. Every lesson's reads pass that
+split's VisibleCards (HoldoutRefused otherwise): a card read directly,
+and every card of a deck read. cards() is the step's cards so far, in
+insertion order (what serve_from_step reads); add_served_lessons adds
+lessons for examples served from those cards, which the manifest
+records apart from the draws (they move no cursor).
 """
 
 from dataclasses import dataclass, field
@@ -22,7 +25,9 @@ import numpy as np
 import torch
 
 from src.schema.game_id import game_index_of
+from src.schema.splits import Split
 from src.utils.step_planning.candidates import Candidates, DrawT
+from src.utils.step_planning.card_codes import ABSENT_CODE, card_codes
 from src.utils.step_planning.deck_bins import DeckBins
 from src.utils.step_planning.slot_budget import ExamplesDoNotFit
 from src.utils.step_planning.slot_layout import lay_out
@@ -36,6 +41,10 @@ from src.utils.step_planning.step_input import (
 )
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedExamples, StepFill, StepPlanner
+from src.utils.step_planning.visible_cards import HoldoutRefused, VisibleCards
+
+# A card id that is no card (Unknown rows, padding), as batch.card_ids holds it
+ABSENT_CARD = -1
 
 
 class BudgetFull(Exception):
@@ -131,16 +140,61 @@ class StepFillCounts:
     lessons: Mapping[GraderName, int]
 
 
+@dataclass(frozen=True, eq=False)
+class StepCards:
+    """The step's cards so far, in insertion order (card index i is row i).
+
+    card_ids: int64 [n], run-wide card indices, -1 absent (Unknown rows,
+        padding cards). codes: int64 [n], (game index << 32) | snapshot
+        row, -1 absent (a feed's card -> examples index is keyed by them,
+        never by run-wide ids). decks: int32 [n], each card's deck.
+        hidden: bool [n], present and hidden from the step's split (no
+        lesson may read it).
+
+    Example:
+        >>> builder.cards().codes[:2]
+        array([4294967301, -1])
+    """
+
+    card_ids: np.ndarray
+    codes: np.ndarray
+    decks: np.ndarray
+    hidden: np.ndarray
+
+    def __post_init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError when the arrays' lengths or dtypes disagree."""
+        n = len(self.card_ids)
+        expected = (
+            (self.card_ids, np.int64),
+            (self.codes, np.int64),
+            (self.decks, np.int32),
+            (self.hidden, np.bool_),
+        )
+        if any(a.shape != (n,) or a.dtype != dtype for a, dtype in expected):
+            raise ValueError(f"step cards disagree on {n} cards")
+
+    @property
+    def count(self) -> int:
+        """n. Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return len(self.card_ids)
+
+
 @dataclass(frozen=True)
 class StepManifest:
     """A finished step's host bookkeeping, never copied to the device.
 
-    adds: every add_examples result, in order. fill: what the step used.
-    (Grows with the example feeds: served examples.)
+    split: the step's. adds: every add_examples result, in order.
+    fill: what the step used. served: per dojo, the example ids served
+    from the step's cards (add_served_lessons, in order; they move no
+    cursor and count toward no exhaustion).
     """
 
+    split: Split
     adds: tuple[AddedExamples, ...]
     fill: StepFillCounts
+    served: Mapping[str, np.ndarray]
 
     def drawn(self) -> dict[str, int]:
         """Examples kept per dojo (what each cursor moves by), summed over
@@ -169,6 +223,7 @@ class _Pending:
     plans: list[PlannedExamples] = field(default_factory=list)
     adds: list[AddedExamples] = field(default_factory=list)
     lessons: dict[GraderName, list[LessonRows]] = field(default_factory=dict)
+    served: dict[str, list[np.ndarray]] = field(default_factory=dict)
 
     @property
     def cards(self) -> int:
@@ -200,17 +255,21 @@ class StepBuilder:
     """Builds one step into target: add_examples and add_lessons any
     number of times, then finish once."""
 
-    def __init__(self, planner: StepPlanner, target: StepInput) -> None:
+    def __init__(
+        self, planner: StepPlanner, target: StepInput, visible: VisibleCards
+    ) -> None:
         """Inputs: planner (the run's: its limits are target's shape's, and
             its forest gives the pad id and run-wide card indices), target
-            (a host StepInput: the pinned slot this step fills).
+            (a host StepInput: the pinned slot this step fills), visible
+            (the step's split's cards, over the planner's forest).
         Output: none. Side effects: none (target is written at finish).
         Exceptions: ValueError if planner's limits are not target's
             shape's, its chains name more vector mod entries than the shape
-            holds, or target is not on the host.
+            holds, target is not on the host, or visible's mask is not one
+            per run card.
 
         Example:
-            >>> builder = StepBuilder(planner, slot)
+            >>> builder = StepBuilder(planner, slot, visible_train)
         """
         shape = target.shape
         if planner.limits != shape.limits:
@@ -224,8 +283,15 @@ class StepBuilder:
             )
         if target.batch.chunk_ids.device.type != "cpu":
             raise ValueError("a step is built on the host")
+        if len(visible.mask) != planner.shapes.card_total:
+            raise ValueError(
+                f"visibility over {len(visible.mask)} cards, the run has "
+                f"{planner.shapes.card_total}"
+            )
         self._planner = planner
         self._target = target
+        self._visible = visible
+        self._everything_visible = bool(visible.mask.all())
         self._bins = DeckBins(shape.bins)
         self._pending = _Pending()
         self._finished = False
@@ -303,8 +369,10 @@ class StepBuilder:
         Output: none. Side effects: the pending step (keeps a copy of
             lessons' arrays).
         Exceptions: BudgetFull past the class's lesson budget; KeyError
-            for a class with no budget; ValueError for lessons of another
-            layout or reads outside the step.
+            for a class with no budget; HoldoutRefused for a read card (or
+            a card of a read deck) hidden from the step's split;
+            ValueError for lessons of another layout or reads outside the
+            step.
 
         Example:
             >>> builder.add_lessons(GraderName("RegressionReadout"), rows)
@@ -312,9 +380,11 @@ class StepBuilder:
         self._require_open()
         budget = self._target.shape.lessons[grader]
 
-        # Validate: the class's layout, reads within the step, the budget
+        # Validate: the class's layout, reads within the step and visible,
+        # the budget
         _require_lesson_layout(budget, lessons)
         self._require_reads(lessons.reads)
+        self._require_visible(grader, lessons.reads)
         left = budget.count - self._pending.lesson_count(grader)
         if lessons.count > left:
             raise BudgetFull(f"{lessons.count} {grader} lessons, {left} left")
@@ -326,6 +396,58 @@ class StepBuilder:
             None if lessons.scope_ids is None else lessons.scope_ids.copy(),
         )
         self._pending.lessons.setdefault(grader, []).append(kept)
+
+    def add_served_lessons(
+        self,
+        dojo: str,
+        grader: GraderName,
+        lessons: LessonRows,
+        example_ids: np.ndarray,
+    ) -> None:
+        """add_lessons for examples served from the step's cards, then
+        record their ids as dojo's served (the manifest's served).
+
+        Inputs: dojo, grader, lessons (one per served example),
+            example_ids (int64 [lessons.count], the served examples).
+        Output: none. Side effects: the pending step.
+        Exceptions: as add_lessons (nothing recorded then); ValueError
+            when example_ids are not one per lesson.
+
+        Example:
+            >>> builder.add_served_lessons("cost.mtg", name, rows, ids)
+        """
+        if example_ids.shape != (lessons.count,):
+            raise ValueError(
+                f"{len(example_ids)} served ids for {lessons.count} lessons"
+            )
+        self.add_lessons(grader, lessons)
+        self._pending.served.setdefault(dojo, []).append(example_ids.astype(np.int64))
+
+    def cards(self) -> StepCards:
+        """The step's cards so far, in insertion order.
+
+        Inputs: none. Output: StepCards (n = the cards added).
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> builder.cards().card_ids.shape
+            (960,)
+        """
+        card_ids, codes, decks = self._pending_cards()
+        result = StepCards(card_ids, codes, decks, self._visible.hidden(card_ids))
+        return result
+
+    @property
+    def adds(self) -> tuple[AddedExamples, ...]:
+        """The add_examples results so far, in order. Inputs: none.
+        Output: tuple. Side effects: none. Exceptions: none."""
+        return tuple(self._pending.adds)
+
+    @property
+    def split(self) -> Split:
+        """The step's split (its VisibleCards'). Inputs: none. Output:
+        Split. Side effects: none. Exceptions: none."""
+        return self._visible.split
 
     @property
     def shape(self) -> StepShape:
@@ -396,7 +518,12 @@ class StepBuilder:
             >>> manifest = builder.finish((3e-4, 3e-3))
         """
         self._require_open()
-        result = StepManifest(tuple(self._pending.adds), self._fill_counts())
+        result = StepManifest(
+            self._visible.split,
+            tuple(self._pending.adds),
+            self._fill_counts(),
+            {dojo: np.concatenate(ids) for dojo, ids in self._pending.served.items()},
+        )
 
         # The batch: shared layout first, then the step program's arrays
         self._write_batch()
@@ -428,16 +555,11 @@ class StepBuilder:
         )
 
         # Card ids: each segment's present cards' run-wide indices
+        pending_ids, _, _ = self._pending_cards()
+        start = len(pending_ids)
         card_ids = batch.card_ids.numpy()
         card_ids.fill(-1)
-        start = 0
-        for segment, cards in zip(segments, planned):
-            present = ~cards.cards.absent
-            ids = card_ids[start : start + len(segment.rows)]
-            ids[present] = self._planner.shapes.cards_of(
-                segment.game, segment.rows[present]
-            )
-            start += len(segment.rows)
+        card_ids[:start] = pending_ids
 
         # Padding cards: a deck each, numbered from max_decks
         deck_ids = batch.deck_ids.numpy()
@@ -487,6 +609,73 @@ class StepBuilder:
         ).all():
             raise ValueError(
                 f"a lesson reads outside the step's {cards} cards and {decks} decks"
+            )
+
+    def _pending_cards(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The pending cards' run-wide ids, codes and decks, segment by
+        segment (the order lay_out writes them in; every kept segment's
+        groups are its decks, numbered across the adds).
+
+        Private helper - consumers are cards, _require_visible and
+        _write_batch.
+        Inputs: none. Output: (card_ids int64, codes int64, decks int32),
+            each [cards so far]. Side effects: none. Exceptions: none.
+        """
+        shapes = self._planner.shapes
+        card_ids, codes, decks = [], [], []
+        deck_start = 0
+        for plan in self._pending.plans:
+            for segment, planned in zip(plan.segments, plan.planned):
+                present = ~planned.cards.absent
+                ids = np.full(len(segment.rows), ABSENT_CARD, dtype=np.int64)
+                ids[present] = shapes.cards_of(segment.game, segment.rows[present])
+                code = np.full(len(segment.rows), ABSENT_CODE, dtype=np.int64)
+                code[present] = card_codes(segment.game, segment.rows[present])
+                groups = len(segment.group_sizes)
+                deck = np.repeat(
+                    np.arange(deck_start, deck_start + groups), segment.group_sizes
+                )
+                card_ids.append(ids)
+                codes.append(code)
+                decks.append(deck.astype(np.int32))
+                deck_start += groups
+        if not card_ids:
+            empty = np.empty(0, dtype=np.int64)
+            return empty, empty.copy(), np.empty(0, dtype=np.int32)
+        return np.concatenate(card_ids), np.concatenate(codes), np.concatenate(decks)
+
+    def _require_visible(self, grader: GraderName, reads: np.ndarray) -> None:
+        """Refuse reads holding a card, or a deck with a card, hidden from
+        the step's split.
+
+        Private helper - single consumer is add_lessons.
+        Inputs: grader (for the message), reads (int32 [n, R], within the
+            step). Output: none. Side effects: none.
+        Exceptions: HoldoutRefused naming the grader, the split and a
+            hidden card id.
+        """
+        if self._everything_visible:
+            return
+        card_ids, _, decks = self._pending_cards()
+        hidden_cards = self._visible.hidden(card_ids)
+        if not hidden_cards.any():
+            return
+        shape = self._target.shape
+        card_reads = reads[(reads >= 0) & (reads < shape.deck_read(0))]
+        deck_reads = reads[reads >= shape.deck_read(0)]
+        hidden_decks = np.unique(decks[hidden_cards])
+        read_decks = shape.deck_reads(hidden_decks)
+        refused = np.concatenate(
+            [
+                card_reads[hidden_cards[card_reads]],
+                deck_reads[np.isin(deck_reads, read_decks)],
+            ]
+        )
+        if len(refused):
+            raise HoldoutRefused(
+                f"{grader} lessons read cards hidden from {self._visible.split.value}: "
+                f"{len(refused)} reads, the first of card ids "
+                f"{card_ids[hidden_cards][:3].tolist()}"
             )
 
     def _require_open(self) -> None:

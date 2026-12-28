@@ -19,11 +19,13 @@ import torch
 from torch import Tensor, nn
 
 from src.dojos.resident.metric.example_inputs import GameView, card_lists, row_bounds
-from src.dojos.resident.metric.example_shapes import OptionsShape
+from src.dojos.resident.metric.example_shapes import OptionsShape, SingleCardShape
 from src.dojos.resident.metric.metric_drafting import MetricDraft, MetricDrafter
 from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.metric.metric_head import MetricHead
+from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.metric.metric_lessons import MetricLessonWriter
+from src.dojos.resident.metric.metric_serving import MetricCardServer
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
@@ -94,6 +96,7 @@ class MetricDojo:
         self._name = name
         self._holdout = holdout
         self._shape = recipe.shape
+        self._masked = recipe.masked is not None
         self._columns: dict[str, InputColumn] = {
             column.name: column for column in recipe.declaration.inputs
         }
@@ -191,19 +194,38 @@ class MetricDojo:
             scoped=False,
         )
 
-    def lesson_writer(self) -> MetricLessonWriter:
+    def lesson_writer(self, scopes: ScopeNumbering) -> MetricLessonWriter:
         """A MetricLessonWriter over the dojo's head shape, example shape
         and host tables; its reads the shape's lesson_width of them.
 
-        Inputs: none. Output: MetricLessonWriter. Side effects: none.
+        Inputs: scopes (the run's; unread: a metric head shape is
+            unscoped, the parameter keeps one writer call for every dojo).
+        Output: MetricLessonWriter. Side effects: none.
         Exceptions: as ExampleShape.lesson_width.
 
         Example:
-            >>> dojo.lesson_writer().reads
+            >>> dojo.lesson_writer(scopes).reads
             1
         """
         reads = self._shape.lesson_width(self._tables)
         return MetricLessonWriter(self.head_shape(), self._shape, self._tables, reads)
+
+    def card_server(self) -> MetricCardServer | None:
+        """Its CardServer for serving from a step's cards: a single-card
+        shape without masked fields serves (`../card_examples.py`); any
+        other shape, or a masked-field recipe (it reads only cards masked
+        for it), does not.
+
+        Inputs: none. Output: MetricCardServer or None. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> dojo.card_server() is None
+            False
+        """
+        if self._masked or not isinstance(self._shape, SingleCardShape):
+            return None
+        return MetricCardServer(self.head_shape(), self._tables, self._shape.input)
 
     def drafter_view(self) -> DrafterView:
         """See PlannedDojo: each split's resident label ids.

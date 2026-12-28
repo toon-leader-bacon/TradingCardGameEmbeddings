@@ -17,12 +17,12 @@ import pytest
 import torch
 
 from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.example_feed import DrafterFeed, FeedWindow
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_drafting import MetricDraft
 from src.dojos.resident.metric.metric_task import LabelTensors
 from src.training.resident.dojo_planning import DojoStepPlanner, PlanningParts
-from src.utils.step_planning.step_builder import StepBuilder
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_input import EMPTY_UNIT_READ, StepInput, StepShape
 from src.utils.task_staging import DirectTaskCopier
@@ -38,7 +38,11 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     two_game_dojo,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU
-from tests.training.resident.resident_fakes import one_dojo_parts, step_shape_of
+from tests.training.resident.resident_fakes import (
+    one_dojo_parts,
+    step_shape_of,
+    train_builder,
+)
 
 BUDGET = 64
 STEPS = 3
@@ -85,7 +89,7 @@ def fixture(tmp_path: Path) -> MetricFixture:
 def _feed_shape(
     parts: PlanningParts, dojo: MetricDojo, extra_reads: int = 0
 ) -> StepShape:
-    writer = dojo.lesson_writer()
+    writer = dojo.lesson_writer(ScopeNumbering())
     head = writer.head_shape
     budget = head.budget(parts.limits.max_cards, writer.reads + extra_reads)
     return step_shape_of(parts, {head.name: budget})
@@ -94,7 +98,7 @@ def _feed_shape(
 def _feed(parts: PlanningParts, dojo: MetricDojo) -> DrafterFeed[Any, MetricDraft]:
     (drafter,) = parts.drafters({dojo.name: dojo}, SEED).values()
     feed: DrafterFeed[Any, MetricDraft] = DrafterFeed(
-        dojo.name, drafter, dojo.lesson_writer(), HEAD_INDEX
+        dojo.name, drafter, dojo.lesson_writer(ScopeNumbering()), HEAD_INDEX
     )
     feed.on_window(FeedWindow(1, {dojo.name: dojo.drafter_view()}))
     return feed
@@ -177,13 +181,13 @@ def test_drawn_lessons_hold_todays_task_and_labels(
     feed = _feed(parts, dojo)
     shape = _feed_shape(parts, dojo)
     target = StepInput.allocate(shape, CPU, pinned=False)
-    name = dojo.lesson_writer().head_shape.name
+    name = dojo.lesson_writer(ScopeNumbering()).head_shape.name
     roles = ROLES[kind]
     swaps = unobserved = 0
 
     for step in range(STEPS):
         planned = today.planned(drafter, cursor, np.random.SeedSequence((SEED, step)))
-        builder = StepBuilder(parts.planner, target)
+        builder = train_builder(parts.planner, target)
         kept = feed.draw(
             dojo.name, builder, 10**6, np.random.SeedSequence((SEED, step))
         )
@@ -217,14 +221,14 @@ def test_the_empty_context_is_read_as_the_empty_unit(fixture: MetricFixture) -> 
     dojo = pick_dojo(fixture, with_context=True, empty_pools=True)
     parts = one_dojo_parts(fixture, dojo, BUDGET)
     target = StepInput.allocate(_feed_shape(parts, dojo), CPU, pinned=False)
-    builder = StepBuilder(parts.planner, target)
+    builder = train_builder(parts.planner, target)
 
     kept = _feed(parts, dojo).draw(dojo.name, builder, 10**6, np.random.SeedSequence(0))
     builder.finish(LEARNING_RATES)
 
-    contexts = target.lessons[dojo.lesson_writer().head_shape.name].reads.numpy()[
-        :kept, 0
-    ]
+    contexts = target.lessons[
+        dojo.lesson_writer(ScopeNumbering()).head_shape.name
+    ].reads.numpy()[:kept, 0]
     assert (contexts == EMPTY_UNIT_READ).any() and (contexts >= 0).any()
 
 
@@ -233,13 +237,15 @@ def test_a_wider_block_pads_each_lesson(fixture: MetricFixture) -> None:
     parts = one_dojo_parts(fixture, dojo, BUDGET)
     shape = _feed_shape(parts, dojo, extra_reads=3)
     target = StepInput.allocate(shape, CPU, pinned=False)
-    builder = StepBuilder(parts.planner, target)
+    builder = train_builder(parts.planner, target)
 
     kept = _feed(parts, dojo).draw(dojo.name, builder, 10**6, np.random.SeedSequence(0))
     builder.finish(LEARNING_RATES)
 
-    reads = target.lessons[dojo.lesson_writer().head_shape.name].reads.numpy()[:kept]
-    assert kept > 0 and reads.shape[1] == dojo.lesson_writer().reads + 3
+    reads = target.lessons[
+        dojo.lesson_writer(ScopeNumbering()).head_shape.name
+    ].reads.numpy()[:kept]
+    assert kept > 0 and reads.shape[1] == dojo.lesson_writer(ScopeNumbering()).reads + 3
     assert (reads[:, -3:] == -1).all()
 
 
@@ -286,7 +292,7 @@ class TestFeedRules:
         self, fixture: MetricFixture
     ) -> None:
         dojo, parts, target = self._setup(fixture)
-        feed, builder = _feed(parts, dojo), StepBuilder(parts.planner, target)
+        feed, builder = _feed(parts, dojo), train_builder(parts.planner, target)
         feed.draw(dojo.name, builder, 4, np.random.SeedSequence(0))
 
         with pytest.raises(ValueError, match="already drew"):
@@ -296,14 +302,14 @@ class TestFeedRules:
         self, fixture: MetricFixture
     ) -> None:
         dojo, parts, target = self._setup(fixture)
-        feed, builder = _feed(parts, dojo), StepBuilder(parts.planner, target)
+        feed, builder = _feed(parts, dojo), train_builder(parts.planner, target)
         feed.draw(dojo.name, builder, 4, np.random.SeedSequence(0))
         builder.finish(LEARNING_RATES)
 
         with pytest.raises(ValueError, match="advance"):
             feed.draw(
                 dojo.name,
-                StepBuilder(parts.planner, target),
+                train_builder(parts.planner, target),
                 4,
                 np.random.SeedSequence(1),
             )
@@ -311,10 +317,10 @@ class TestFeedRules:
     def test_a_dropped_step_is_forgotten(self, fixture: MetricFixture) -> None:
         dojo, parts, target = self._setup(fixture)
         feed = _feed(parts, dojo)
-        first = StepBuilder(parts.planner, target)
+        first = train_builder(parts.planner, target)
         feed.draw(dojo.name, first, 4, np.random.SeedSequence(0))
 
-        second = StepBuilder(parts.planner, target)
+        second = train_builder(parts.planner, target)
         kept = feed.draw(dojo.name, second, 4, np.random.SeedSequence(0))
         manifest = second.finish(LEARNING_RATES)
         feed.advance(manifest)
@@ -326,10 +332,13 @@ class TestFeedRules:
         self, fixture: MetricFixture
     ) -> None:
         dojo, parts, target = self._setup(fixture)
-        feed, builder = _feed(parts, dojo), StepBuilder(parts.planner, target)
+        feed, builder = _feed(parts, dojo), train_builder(parts.planner, target)
         manifest = builder.finish(LEARNING_RATES)
         feed.draw(
-            dojo.name, StepBuilder(parts.planner, target), 4, np.random.SeedSequence(0)
+            dojo.name,
+            train_builder(parts.planner, target),
+            4,
+            np.random.SeedSequence(0),
         )
 
         with pytest.raises(ValueError, match="the manifest drew 0"):
@@ -339,12 +348,15 @@ class TestFeedRules:
         self, fixture: MetricFixture
     ) -> None:
         dojo, parts, target = self._setup(fixture)
-        other_feed, other = _feed(parts, dojo), StepBuilder(parts.planner, target)
+        other_feed, other = _feed(parts, dojo), train_builder(parts.planner, target)
         other_feed.draw(dojo.name, other, 4, np.random.SeedSequence(0))
         foreign = other.finish(LEARNING_RATES)
         feed = _feed(parts, dojo)
         feed.draw(
-            dojo.name, StepBuilder(parts.planner, target), 4, np.random.SeedSequence(0)
+            dojo.name,
+            train_builder(parts.planner, target),
+            4,
+            np.random.SeedSequence(0),
         )
 
         with pytest.raises(ValueError, match="another step's"):
@@ -359,16 +371,16 @@ class TestFeedRules:
         with pytest.raises(KeyError, match="no lesson block"):
             _feed(parts, dojo).draw(
                 dojo.name,
-                StepBuilder(parts.planner, target),
+                train_builder(parts.planner, target),
                 4,
                 np.random.SeedSequence(0),
             )
 
     def test_no_lessons_left_draws_nothing(self, fixture: MetricFixture) -> None:
         dojo, parts, _ = self._setup(fixture)
-        head = dojo.lesson_writer().head_shape
+        head = dojo.lesson_writer(ScopeNumbering()).head_shape
         shape = step_shape_of(parts, {head.name: head.budget(0, 1)})
-        builder = StepBuilder(
+        builder = train_builder(
             parts.planner, StepInput.allocate(shape, CPU, pinned=False)
         )
 
@@ -384,13 +396,13 @@ class TestFeedRules:
         dojo, parts, target = self._setup(fixture)
         (drafter,) = parts.drafters({dojo.name: dojo}, SEED).values()
         feed: DrafterFeed[Any, MetricDraft] = DrafterFeed(
-            dojo.name, drafter, dojo.lesson_writer(), 0
+            dojo.name, drafter, dojo.lesson_writer(ScopeNumbering()), 0
         )
-        builder = StepBuilder(parts.planner, target)
+        builder = train_builder(parts.planner, target)
 
         with pytest.raises(ValueError, match="no window"):
             feed.draw(dojo.name, builder, 4, np.random.SeedSequence(0))
         with pytest.raises(ValueError, match="serves"):
             feed.draw("another", builder, 4, np.random.SeedSequence(0))
         with pytest.raises(ValueError, match="head index"):
-            DrafterFeed(dojo.name, drafter, dojo.lesson_writer(), -1)
+            DrafterFeed(dojo.name, drafter, dojo.lesson_writer(ScopeNumbering()), -1)

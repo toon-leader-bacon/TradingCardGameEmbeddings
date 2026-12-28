@@ -64,8 +64,11 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   `lessons_of(draft, added, step, head_index)`: one lesson per kept
   example, as wide as the step's block). `ExampleFeed` (`dojos`,
   `on_window(FeedWindow(window, views))`, `draw(dojo, builder, limit,
-  seeds) -> int`, `advance(manifest)`) and `DrafterFeed(dojo, drafter,
-  writer, head_index)`, one dojo over today's drafter: `draw` peeks at
+  seeds) -> int`, `serves(dojo)`, `serve_from_step(dojo, builder,
+  limit, per_card, seeds) -> int`, `advance(manifest)`) and
+  `DrafterFeed(dojo, drafter, writer, head_index, server=None)`, one
+  dojo over today's drafter (a server of another head shape than the
+  writer's is refused): `draw` peeks at
   most limit examples (and no more than the room's cards and the
   block's lessons left), adds them through the `StepBuilder`, writes
   the drafter's task for those kept and adds their lessons; a
@@ -74,7 +77,31 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   feed's pending add itself. One draw per dojo per builder; a draw into
   another builder forgets one dropped unfinished, and refuses after a
   finished step not yet advanced past. A draw that raises leaves its
-  builder unusable.
+  builder unusable. `serve_from_step` (TRAIN steps only; a feed without
+  a server refuses) picks through the window's card index
+  (`serve_picks`) over the builder's cards, never a hidden card nor any
+  place of a card the dojo drew this step, within the block's lessons
+  left, and adds them with `add_served_lessons`: no cursor moves.
+- `card_examples.py`: serving from the step. `CardExampleIndex.of(codes,
+  example_ids)` keys a window's examples by their card's code
+  (`matches(codes)`: every (query, example) pair). `serve_picks(index,
+  codes, excluded, limit, per_card, rng) -> ServedPicks(example_ids,
+  card_indices)`: each distinct card at its first readable place serves
+  at most `per_card` of its examples (the popularity cap), at most
+  `limit` in all, in step card order. `CardServer` (`head_shape`,
+  `card_index(view)`, `served_lessons(picks, step, head_index)`) is what
+  a dojo offers a feed; single-card metric dojos without masked fields
+  serve (`metric/metric_serving.py`). A served card went through the
+  adding dojo's chains, so its fields may be masked or jittered for
+  that dojo: a harder example, never a leak.
+- `lesson_scopes.py`: which lessons a scoped grader compares.
+  `LessonScope` (`step`, the default; `game`; `dojo`: a contrastive
+  dojo's `scope:`), `ScopeKind` and `ScopeKey` (`of(scope, dojo=,
+  game=)`; `of_teacher(teacher, game)`, a teacher-KL dojo's forced
+  scope), and `ScopeNumbering.id_of(key)` (`STEP_KEY` is `STEP_SCOPE`
+  0, other keys numbered on first sight in assembly's dojo order). Every
+  dojo's `lesson_writer(scopes)` takes the run's numbering, so assembly
+  builds writers alike for both kinds.
 - `pass_cursor.py`: the drafters' shared `ExampleCursor`.
   `PassPlan(length, block_size, block_of)`: every pass's examples, drawn
   in blocks, block `(window, pass, block)` a pure function of its place;

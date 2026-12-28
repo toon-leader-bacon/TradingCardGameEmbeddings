@@ -140,13 +140,19 @@ class ForestShapes:
             return 1
         return max(int(lengths.min()), 1)
 
+    @property
+    def card_total(self) -> int:
+        """The run's cards, every game's (run-wide card indices are below
+        it). Inputs: none. Output: int. Side effects: none.
+        Exceptions: none."""
+        return next(iter(self.card_pointers.values())).row_count
+
     @cached_property
     def card_counts(self) -> Mapping[GameId, int]:
         """Each game's card snapshot rows (from the card starts and the run's
         card total). Inputs: none. Output: game -> int. Side effects: none.
         Exceptions: none."""
-        total = next(iter(self.card_pointers.values())).row_count
-        starts = list(self.card_starts.values()) + [total]
+        starts = list(self.card_starts.values()) + [self.card_total]
         return MappingProxyType(
             {game: starts[i + 1] - starts[i] for i, game in enumerate(self.card_starts)}
         )

@@ -30,7 +30,6 @@ from src.training.resident.dojo_planning import DojoStepPlanner, PlanningParts
 from src.training.resident.step_composers import SingleDojoComposer
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.step_buffers import StepBuffers
-from src.utils.step_planning.step_builder import StepBuilder
 from src.utils.step_planning.step_input import BatchArrays, StepInput, StepShape
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MetricFixture,
@@ -40,7 +39,11 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     two_game_dojo,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU
-from tests.training.resident.resident_fakes import one_dojo_parts, step_shape_of
+from tests.training.resident.resident_fakes import (
+    one_dojo_parts,
+    step_shape_of,
+    train_builder,
+)
 
 BUDGET = 64
 STEPS = 3
@@ -201,7 +204,7 @@ def test_composed_steps_equal_todays_planned_steps(
             dojo.name,
             new_drafter,
             new_cursor,
-            StepBuilder(parts.planner, target),
+            train_builder(parts.planner, target),
             next(seeds),
             (0.0, 0.0),
         )
@@ -221,7 +224,7 @@ def test_an_ended_pass_composes_no_step(fixture: MetricFixture) -> None:
     cursor = FixedCardsCursor(GameId.MTG, np.arange(2), 0)
     cursor.advance(2)
     target = StepInput.allocate(_shape(parts), CPU, pinned=False)
-    builder = StepBuilder(parts.planner, target)
+    builder = train_builder(parts.planner, target)
 
     composed = SingleDojoComposer(parts.planner).composed(
         dojo.name, drafter, cursor, builder, np.random.SeedSequence(0), (0.0, 0.0)

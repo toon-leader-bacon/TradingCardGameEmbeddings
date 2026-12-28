@@ -73,6 +73,7 @@ from src.dojos.resident.contrastive.pooled_units_style import (
     UnitLayout,
 )
 from src.dojos.resident.contrastive.single_card_style import SingleCardStyle
+from src.dojos.resident.lesson_scopes import LessonScope, ScopeKey
 from src.dojos.resident.dojo_building import DojoBuildContext, TeacherShelf
 from src.dojos.resident.head_reset_policy import HeadResetPolicy, NeverReset
 from src.dojos.resident.resident_dojo import ResidentDojo
@@ -146,6 +147,20 @@ class PositiveSourceSpec(Protocol):
         """
         ...
 
+    def forced_scope(self, game: GameId) -> ScopeKey | None:
+        """The scope its lessons must take, whatever the config says
+        (teacher-KL: its teacher's on game), or None to follow the
+        dojo's `scope:` setting.
+
+        Inputs: game (the dojo's). Output: ScopeKey or None.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> DeckPositivesSpec().forced_scope(GameId.MTG) is None
+            True
+        """
+        ...
+
     def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """The dojo's task chain (on every split).
 
@@ -215,6 +230,10 @@ class DeckPositivesSpec:
         """
         return InfoNceObjective()
 
+    def forced_scope(self, game: GameId) -> ScopeKey | None:
+        """See PositiveSourceSpec: None (the dojo's setting)."""
+        return None
+
     def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: ().
 
@@ -280,6 +299,10 @@ class SelfPairPositivesSpec:
             False
         """
         return InfoNceObjective()
+
+    def forced_scope(self, game: GameId) -> ScopeKey | None:
+        """See PositiveSourceSpec: None (the dojo's setting)."""
+        return None
 
     def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: the variants chain, refused when no mod
@@ -360,6 +383,19 @@ class TeacherNeighbourPositivesSpec:
             return TeacherKlObjective()
         return InfoNceObjective()
 
+    def forced_scope(self, game: GameId) -> ScopeKey | None:
+        """See PositiveSourceSpec: KL's teacher scope on game (it compares
+        teacher-vector cosines, so only cards of one teacher space), else
+        None.
+
+        Example:
+            >>> TeacherNeighbourPositivesSpec("ppmi", NeighbourLoss.KL).forced_scope(GameId.MTG)
+            ScopeKey(kind=<ScopeKind.TEACHER: 'teacher'>, label='ppmi.mtg')
+        """
+        if self.loss is NeighbourLoss.KL:
+            return ScopeKey.of_teacher(self.teacher, game)
+        return None
+
     def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: ().
 
@@ -436,6 +472,10 @@ class MisfitPositivesSpec:
         """
         return InfoNceObjective()
 
+    def forced_scope(self, game: GameId) -> ScopeKey | None:
+        """See PositiveSourceSpec: None (the dojo's setting)."""
+        return None
+
     def task_chain(self, dojo: str, context: DojoBuildContext) -> StagedChain:
         """See PositiveSourceSpec: as SelfPairPositivesSpec's (refused when
         no mod draws randomly).
@@ -488,12 +528,14 @@ class ContrastiveDojoSpec:
     style: ContrastiveStyleKind = ContrastiveStyleKind.SINGLE_CARD
     takes_shared_augmentations: bool = True
     base_depth: FrontierDepth = FIELD_DEPTH
+    scope: LessonScope | None = None
 
     def __post_init__(self) -> None:
         """Refuse a temperature that is not > 0 and finite, per_group < 2,
         any head reset policy but NeverReset (no head), a group style
-        over a source other than decks, and a per_group the style cannot
-        lay out.
+        over a source other than decks, a per_group the style cannot
+        lay out, and a scope set where the source forces one or the
+        style's lessons are unscoped (odd one out).
 
         Inputs: none. Output: none. Side effects: none.
         Exceptions: ValueError naming the dojo and the bad knob.
@@ -516,6 +558,37 @@ class ContrastiveDojoSpec:
             _require_style_fits(self.style, self.positives, self.per_group)
         except ValueError as error:
             raise ValueError(f"dojo {self.name!r}: {error}") from error
+        if (
+            self.scope is not None
+            and self.positives.forced_scope(self.game) is not None
+        ):
+            raise ValueError(
+                f"dojo {self.name!r}: a teacher-KL dojo compares within its teacher's "
+                "cards, so it takes no scope"
+            )
+        if self.scope is not None and self.style is ContrastiveStyleKind.ODD_ONE_OUT:
+            raise ValueError(
+                f"dojo {self.name!r}: an odd-one-out dojo grades each lesson alone, "
+                "so it takes no scope"
+            )
+
+    def scope_key(self) -> ScopeKey:
+        """Its lessons' scope: the source's forced one, else its setting
+        (STEP when unset).
+
+        Inputs: none. Output: ScopeKey. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> spec.scope_key()
+            ScopeKey(kind=<ScopeKind.STEP: 'step'>, label='')
+        """
+        forced = self.positives.forced_scope(self.game)
+        if forced is not None:
+            return forced
+        return ScopeKey.of(
+            self.scope or LessonScope.STEP, dojo=self.name, game=self.game
+        )
 
     @property
     def games(self) -> frozenset[GameId]:
@@ -557,7 +630,13 @@ class ContrastiveDojoSpec:
             self.positives.objective(),
         )
         return ContrastiveDojo(
-            self.name, context.holdout, source, style, chains, self.temperature
+            self.name,
+            context.holdout,
+            source,
+            style,
+            chains,
+            self.temperature,
+            scope_key=self.scope_key(),
         )
 
 

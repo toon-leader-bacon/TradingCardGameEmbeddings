@@ -30,14 +30,14 @@ settings), a card read's identity (the batch's card_ids: the same card
 in another lesson is ignored; -1 is no one card), a missing card's key
 (its card read's card id), and a pair's weight (the product of its two
 reads' weights). Temperature is per dojo, a bank buffer, not part of
-the shape. A writer's scope id is one per dojo, set at assembly
-(STEP_SCOPE: compared with every lesson of the step).
+the shape. A writer's scope id is one per dojo, numbered at assembly
+from the dojo's ScopeKey (`../lesson_scopes.py`; STEP_SCOPE: compared
+with every lesson of the step).
 
 A multiset key is a wrapping sum of mixed card codes (game_index_of,
 the batch's deck_games numbering, and the snapshot row; order-free,
-copies counted), so two slices of the same
-cards share a key; two different slices collide with probability about
-2^-64.
+copies counted), so two slices of the same cards share a key; two
+different slices collide with probability about 2^-64.
 """
 
 from dataclasses import dataclass
@@ -55,13 +55,11 @@ from src.dojos.resident.contrastive.contrastive_style import (
 )
 from src.dojos.resident.contrastive.positive_source import PositiveLayout
 from src.dojos.resident.head_shapes import HeadShape
-from src.schema.game_id import GameId, game_index_of
+from src.schema.game_id import GameId
 from src.schema.splits import Split
+from src.utils.step_planning.card_codes import card_codes
 from src.utils.step_planning.step_builder import AddedExamples, LessonRows
 from src.utils.step_planning.step_input import StepShape
-
-# The scope of a dojo whose lessons compare with every lesson of the step
-STEP_SCOPE = 0
 
 # The grader of the pooled styles (InfoNceObjective's class name: this
 # module cannot import pair_objectives, which imports it)
@@ -90,7 +88,7 @@ class ContrastiveLessonWriter:
             rows or groups, or a negative scope_id.
 
         Example:
-            >>> writer = dojo.lesson_writer(STEP_SCOPE)
+            >>> writer = dojo.lesson_writer(scopes)
         """
         _require_units_fit(plan.unit_reads, layout)
         if scope_id < 0:
@@ -421,7 +419,7 @@ def multiset_keys(game: GameId, rows: np.ndarray) -> np.ndarray:
     """
     if rows.size and int(rows.min()) < 0:
         raise ValueError(f"multiset keys need card rows >= 0, got {int(rows.min())}")
-    codes = (np.uint64(game_index_of(game)) << np.uint64(32)) | rows.astype(np.uint64)
+    codes = card_codes(game, rows.reshape(-1)).reshape(rows.shape).view(np.uint64)
     mixed = codes + _MIX_INCREMENT
     mixed = (mixed ^ (mixed >> np.uint64(30))) * _MIX_FIRST
     mixed = (mixed ^ (mixed >> np.uint64(27))) * _MIX_SECOND

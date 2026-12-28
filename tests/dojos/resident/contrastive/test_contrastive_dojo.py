@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from src.dojos.resident.lesson_scopes import LessonScope
 from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
 from src.dojos.resident.contrastive.contrastive_specs import (
     ContrastiveDojoSpec,
@@ -206,6 +207,22 @@ class TestParsing:
         assert decks == _spec(name="d", temperature=0.0175)
         assert pairs.positives == SelfPairPositivesSpec("jitter")
         assert pairs.per_group == 2
+
+    def test_a_scope_parses_and_defaults_to_unset(self) -> None:
+        scoped, unset = self._parsed(
+            {"name": "d", "kind": "decks.single_card", "game": "mtg", "scope": "game"},
+            {"name": "e", "kind": "decks.single_card", "game": "mtg"},
+        )
+        assert scoped.scope is LessonScope.GAME and unset.scope is None
+        with pytest.raises(ValueError, match="scope"):
+            self._parsed(
+                {
+                    "name": "d",
+                    "kind": "decks.single_card",
+                    "game": "mtg",
+                    "scope": "run",
+                }
+            )
 
     def test_errors_name_the_entry(self) -> None:
         with pytest.raises(ValueError, match=r"dojos\[0\].*per_group must be >= 2"):

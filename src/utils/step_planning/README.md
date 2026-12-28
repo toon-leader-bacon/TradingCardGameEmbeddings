@@ -30,7 +30,7 @@ protocols here (`tests/utils/test_layering.py`).
   ids then other's). The planner's one ragged layout.
 - `forest_shapes.py`: `ForestShapes`, the run's forest in run-wide ids
   (`ChunkTables.chunk_starts`; run-wide card indices are card snapshot
-  rows plus `card_starts[game]`, `cards_of(game, rows)`, the one check of a game's rows against its
+  rows plus `card_starts[game]`, below `card_total`; `cards_of(game, rows)`, the one check of a game's rows against its
   `card_counts`), `unknown_cards` (each game's Unknown row: the
   planner marks it absent whatever a drafter says): `next_level`
   (chunk id -> its children, or itself when a leaf), `frontier_sizes` (int32 `[chunks, D_max +
@@ -157,26 +157,44 @@ protocols here (`tests/utils/test_layering.py`).
   `cards`, `deck_sizes`, `bins_used`. First fit can waste up to half a
   bin, so `bins_for_cards(C)` = 2 x ceil(C / 256) + 1 places any C cards
   in decks of at most 256; fewer bins may refuse adds.
-- `step_builder.py`: `StepBuilder(planner, target)`, the only writer of
-  a host `StepInput`, one per step. `add_examples(dojo, candidates,
+- `step_builder.py`: `StepBuilder(planner, target, visible)`, the only
+  writer of a host `StepInput`, one per step, of one split (`visible`'s,
+  `split`). `add_examples(dojo, candidates,
   seeds)` plans a peek through `StepPlanner.planned_examples` against
   the room left (the slot-budget policy and host stages unchanged; each
   add needs its own seeds), then places the kept groups as decks into
   bins; it returns `AddedExamples(dojo, fill, cards, decks)` (ranges in
-  the step). `add_lessons(grader, LessonRows)` adds a block of one
-  class's lessons (copied; layout, reads and budget checked). Nothing is
-  written before `finish(learning_rates)`, which lays the batch out
-  with `lay_out`, then card ids, padding decks, deck games and bin
-  positions, pads every lesson block, writes the learning rates and
-  returns the `StepManifest(adds, fill)` (`drawn()`: examples kept per
-  dojo, what each cursor moves by; `StepFillCounts`). An add over any
-  budget (cards, slots, decks, segments, bins, a class's lessons) raises
-  `BudgetFull` and changes nothing; on a fresh step the policy's
-  `ExamplesDoNotFit` (min_examples past the whole limits) is raised as
-  is, an assembly error. `room()` is a `StepRoom` of what is left;
-  `examples_to_peek(min_rows)` is the planner's peek within it (0 when
-  cards or slots are spent); `shape`, `limits` and `finished` are
+  the step; `adds` lists them so far). `add_lessons(grader, LessonRows)`
+  adds a block of one class's lessons (copied; layout, reads and budget
+  checked, and the holdout: a read card, or any card of a read deck,
+  hidden from the step's split raises `HoldoutRefused`; absent cards
+  pass). `add_served_lessons(dojo, grader, lessons, example_ids)` adds
+  lessons for examples served from the step's cards and records their
+  ids. `cards()` is a `StepCards` of the cards so far in insertion order
+  (`card_ids` run-wide, -1 absent; `codes`, `card_codes.py`'s, -1
+  absent; `decks`; `hidden`), arrays rather than one object per card.
+  Nothing is written before `finish(learning_rates)`, which lays the
+  batch out with `lay_out`, then card ids, padding decks, deck games and
+  bin positions, pads every lesson block, writes the learning rates and
+  returns the `StepManifest(split, adds, fill, served)` (`drawn()`:
+  examples kept per dojo, what each cursor moves by; `served`: per dojo
+  the served example ids, which move no cursor; `StepFillCounts`). An
+  add over any budget (cards, slots, decks, segments, bins, a class's
+  lessons) raises `BudgetFull` and changes nothing; on a fresh step the
+  policy's `ExamplesDoNotFit` (min_examples past the whole limits) is
+  raised as is, an assembly error. `room()` is a `StepRoom` of what is
+  left; `examples_to_peek(min_rows)` is the planner's peek within it (0
+  when cards or slots are spent); `shape`, `limits` and `finished` are
   properties.
+- `visible_cards.py`: `VisibleCards(split, mask)`, the run-wide cards a
+  step's split may see (`of_games(split, masks, shapes)` joins per-game
+  `CardSnapshot.tier_mask`s for `holdout.visible_tiers(split)`;
+  `every_card(split, shapes)`; `hidden(card_ids)`), and
+  `HoldoutRefused`. The holdout is run-wide and a step holds one split,
+  so one mask per step checks every dojo's reads.
+- `card_codes.py`: `card_codes(game, rows)`, a card as one int64
+  `(game index << 32) | row` (`ABSENT_CODE` -1), independent of the
+  run's forest: what host tables index cards by.
 - `size_mods.py`: stage 1's two-step Strategy. `SizeMod` (a size
   mod's host form): `decided(cards, earlier, shapes, generator) ->
   ModDecisions` draws its choices for every peeked card, each card's its

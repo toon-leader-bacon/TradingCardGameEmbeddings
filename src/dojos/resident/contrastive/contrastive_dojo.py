@@ -26,6 +26,7 @@ from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.head_shapes import HeadShape
+from src.dojos.resident.lesson_scopes import STEP_KEY, ScopeKey, ScopeNumbering
 from src.dojos.resident.planned_dojo import ChainIndices, DrafterView, TaskT
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
@@ -53,12 +54,15 @@ class ContrastiveDojo(Generic[TaskT]):
         style: ContrastiveStyle[TaskT],
         chains: DojoChains,
         temperature: float,
+        *,
+        scope_key: ScopeKey = STEP_KEY,
     ) -> None:
         """Inputs: name, holdout (the run's), source (built, k fixed),
             style (over source's game), chains (its game's composed
             chains; the task part is the variant mods for self pairs,
             empty for decks),
-            temperature (> 0, finite).
+            temperature (> 0, finite), scope_key (its lessons' scope:
+            ContrastiveDojoSpec.scope_key; the whole step by default).
         Output: none. Side effects: none.
         Exceptions: ValueError for a bad temperature or a style over
             another game than the source's.
@@ -79,6 +83,7 @@ class ContrastiveDojo(Generic[TaskT]):
         self._style = style
         self._chains = chains
         self._temperature = temperature
+        self._scope_key = scope_key
 
     @property
     def name(self) -> str:
@@ -159,20 +164,24 @@ class ContrastiveDojo(Generic[TaskT]):
         """
         return self._lesson_plan().head_shape()
 
-    def lesson_writer(self, scope_id: int) -> ContrastiveLessonWriter:
+    def lesson_writer(self, scopes: ScopeNumbering) -> ContrastiveLessonWriter:
         """Its lessons' writer: the style's lesson plan over its host
-        layout, every lesson in scope_id (assembly's: STEP_SCOPE compares
-        with the whole step; a teacher-KL dojo's scope is its teacher's).
+        layout, every lesson in its scope key's id (scopes numbers it;
+        unwritten for an unscoped head shape).
 
-        Inputs: scope_id (>= 0). Output: ContrastiveLessonWriter.
-        Side effects: none. Exceptions: as the writer and lesson_plan.
+        Inputs: scopes (the run's). Output: ContrastiveLessonWriter.
+        Side effects: numbers the dojo's scope key in scopes (scoped
+            head shapes only, so the ids hold only scopes in use).
+        Exceptions: as the writer and lesson_plan.
 
         Example:
-            >>> dojo.lesson_writer(STEP_SCOPE).reads
+            >>> dojo.lesson_writer(ScopeNumbering()).reads
             2
         """
         layout = self._style.host_layout(self._source.per_group)
-        return ContrastiveLessonWriter(self._lesson_plan(), layout, scope_id)
+        plan = self._lesson_plan()
+        scope_id = scopes.id_of(self._scope_key) if plan.head_shape().scoped else 0
+        return ContrastiveLessonWriter(plan, layout, scope_id)
 
     def _lesson_plan(self) -> LessonPlan:
         """The style's lesson plan at the source's k, over its host half.

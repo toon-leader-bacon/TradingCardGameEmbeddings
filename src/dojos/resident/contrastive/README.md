@@ -155,7 +155,8 @@ toward evaluation: attention that ignores context wins it outright.
   one lesson per kept example, its units' reads (example g's cards at
   the add's first card + g R, its groups as decks from the add's first
   deck + g G), the plan's answers and weights, and the dojo's scope id
-  where the head shape is scoped (`STEP_SCOPE` = 0). The plans, all
+  where the head shape is scoped (`ScopeNumbering`'s id of its
+  `ScopeKey`, `../lesson_scopes.py`; `STEP_SCOPE` = 0). The plans, all
   headless (no parameters; k is in the answer shape, so dojos of other
   k are other shapes; temperature is not in the shape):
   - `SingleCardLessons` (InfoNCE): k card reads; each read's positive
@@ -244,8 +245,10 @@ toward evaluation: attention that ignores context wins it outright.
   copier)` (the
   source's `device_targets(split)`, teacher targets or None) and
   `task_loss` at the dojo's temperature; `head_shape()` and
-  `lesson_writer(scope_id)` (the style's lesson plan at the source's k,
-  over its host half) for the step program. The style must lay out the
+  `lesson_writer(scopes)` (the style's lesson plan at the source's k,
+  over its host half, its scope key numbered in the run's
+  `ScopeNumbering` when the head shape is scoped) for the step program;
+  `scope_key` (a keyword, the whole step by default) is the spec's. The style must lay out the
   source's game; a dojo with no TRAIN example refuses a training cursor.
 - `contrastive_drafting.py`: `ContrastiveDrafter`, the host half. An
   example is one block row laid out as R card rows, so its bounds are
@@ -261,11 +264,16 @@ toward evaluation: attention that ignores context wins it outright.
   max_cards)`.
 - `contrastive_specs.py`: `ContrastiveDojoSpec(name, game, augmentation,
   head_reset, positives, temperature=0.07, per_group=2,
-  style=single_card)`, built against `DojoBuildContext`; it is derived
-  when its positives are. It refuses k < 2 (a group of one card has no
-  positive pair), a temperature that is not positive and finite, any
-  head reset but `never`, a group style over a source other than decks,
-  and a k the style cannot lay out. `style` is a `ContrastiveStyleKind`. `positives` is a `PositiveSourceSpec`:
+  style=single_card, ..., scope=None)`, built against
+  `DojoBuildContext`; it is derived when its positives are. It refuses
+  k < 2 (a group of one card has no positive pair), a temperature that
+  is not positive and finite, any head reset but `never`, a group style
+  over a source other than decks, a k the style cannot lay out, and a
+  `scope` (`LessonScope`, the config's `scope: step | game | dojo`) on
+  a teacher-KL dojo (forced to its teacher's: `forced_scope(game)` on
+  every `PositiveSourceSpec`, None but there) or an odd-one-out dojo
+  (unscoped). `scope_key()` is the forced key, else the setting's
+  (the step when unset). `style` is a `ContrastiveStyleKind`. `positives` is a `PositiveSourceSpec`:
   `DeckPositivesSpec(staple_threshold)` (no task chain; asks the
   context's `DeckTables` for the game's main box and, with a threshold,
   the `TableStore` for its staple frequencies),

@@ -20,10 +20,10 @@ import pytest
 import torch
 
 from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
+from src.dojos.resident.lesson_scopes import STEP_SCOPE, ScopeNumbering
 from src.dojos.resident.contrastive.contrastive_lessons import (
     INFO_NCE_GRADER,
     SINGLE_CARD_REDUCTION,
-    STEP_SCOPE,
     ContrastiveLessonWriter,
     PooledLessons,
     multiset_keys,
@@ -54,7 +54,6 @@ from src.dojos.resident.head_reset_policy import NeverReset
 from src.schema.game_id import GameId
 from src.training.resident.dojo_planning import DojoStepPlanner, PlanningParts
 from src.utils.step_planning.step_buffers import StepBuffers
-from src.utils.step_planning.step_builder import StepBuilder
 from src.utils.step_planning.step_input import StepInput, StepShape
 from src.utils.task_staging import DirectTaskCopier
 from tests.dojos.resident.contrastive.teacher_fakes import (
@@ -64,7 +63,11 @@ from tests.dojos.resident.contrastive.teacher_fakes import (
 )
 from tests.dojos.resident.metric.metric_dojo_fakes import MetricFixture
 from tests.encoder_model.chunked.chunk_fakes import CPU
-from tests.training.resident.resident_fakes import one_dojo_parts, step_shape_of
+from tests.training.resident.resident_fakes import (
+    one_dojo_parts,
+    step_shape_of,
+    train_builder,
+)
 
 BUDGET = 64
 STEPS = 3
@@ -138,7 +141,7 @@ def _dojo(fixture: MetricFixture, kind: str) -> ContrastiveDojo[Any]:
 
 
 def _feed_shape(parts: PlanningParts, dojo: ContrastiveDojo[Any]) -> StepShape:
-    writer = dojo.lesson_writer(STEP_SCOPE)
+    writer = dojo.lesson_writer(ScopeNumbering())
     head = writer.head_shape
     return step_shape_of(
         parts, {head.name: head.budget(parts.limits.max_cards, writer.reads)}
@@ -150,7 +153,7 @@ def _feed(
 ) -> DrafterFeed[Any, ContrastiveDraft]:
     (drafter,) = parts.drafters({dojo.name: dojo}, SEED).values()
     feed: DrafterFeed[Any, ContrastiveDraft] = DrafterFeed(
-        dojo.name, drafter, dojo.lesson_writer(STEP_SCOPE), HEAD_INDEX
+        dojo.name, drafter, dojo.lesson_writer(ScopeNumbering()), HEAD_INDEX
     )
     feed.on_window(FeedWindow(1, {dojo.name: dojo.drafter_view()}))
     return feed
@@ -255,14 +258,14 @@ def test_drawn_lessons_hold_todays_task(fixture: MetricFixture, kind: str) -> No
     feed = _feed(parts, dojo)
     shape = _feed_shape(parts, dojo)
     target = StepInput.allocate(shape, CPU, pinned=False)
-    name = dojo.lesson_writer(STEP_SCOPE).head_shape.name
+    name = dojo.lesson_writer(ScopeNumbering()).head_shape.name
     seen_weights: list[np.ndarray] = []
     seen_keys: list[np.ndarray] = []
 
     for step in range(STEPS):
         seeds = np.random.SeedSequence((SEED, step))
         planned = today.planned(drafter, cursor, seeds)
-        builder = StepBuilder(parts.planner, target)
+        builder = train_builder(parts.planner, target)
         kept = feed.draw(
             dojo.name, builder, 10**6, np.random.SeedSequence((SEED, step))
         )
@@ -284,7 +287,10 @@ def test_drawn_lessons_hold_todays_task(fixture: MetricFixture, kind: str) -> No
             assert block.scope_ids is None
         else:
             assert block.scope_ids is not None
-            assert (block.scope_ids.numpy()[:kept] == STEP_SCOPE).all()
+            # The first key a fresh numbering sees: the step's, or a
+            # teacher-KL dojo's teacher's (forced)
+            expected = STEP_SCOPE if kind != "teacher_kl" else STEP_SCOPE + 1
+            assert (block.scope_ids.numpy()[:kept] == expected).all()
         assert (block.head_indices.numpy()[kept:] == -1).all()
         seen_weights.append(weights if kind == "odd_one_out" else answers)
         seen_keys.append(answers)
@@ -360,9 +366,10 @@ class TestWriter:
         with pytest.raises(ValueError, match="no unit"):
             ContrastiveLessonWriter(PooledLessons("X", ()), PlainHostLayout(2), 0)
 
-    def test_a_negative_scope_is_refused(self, fixture: MetricFixture) -> None:
+    def test_a_negative_scope_is_refused(self) -> None:
+        plan = PooledLessons("CrossSliceCardLayout", (UnitRead(False, 0),))
         with pytest.raises(ValueError, match="scope"):
-            _dojo(fixture, "single_card").lesson_writer(-1)
+            ContrastiveLessonWriter(plan, PlainHostLayout(2), -1)
 
     def test_a_draft_of_another_add_is_refused(self, fixture: MetricFixture) -> None:
         dojo = _dojo(fixture, "single_card")
@@ -370,14 +377,16 @@ class TestWriter:
         target = StepInput.allocate(_feed_shape(parts, dojo), CPU, pinned=False)
         (drafter,) = parts.drafters({dojo.name: dojo}, SEED).values()
         cursor = drafter.training_cursor(dojo.drafter_view(), 1)
-        builder = StepBuilder(parts.planner, target)
+        builder = train_builder(parts.planner, target)
         added = builder.add_examples(
             dojo.name, cursor.peek(4), np.random.SeedSequence(0)
         )
         other = drafter.write_task(cursor.peek(3), 3, builder.limits)
 
         with pytest.raises(ValueError, match="another add"):
-            dojo.lesson_writer(STEP_SCOPE).lessons_of(other, added, builder.shape, 0)
+            dojo.lesson_writer(ScopeNumbering()).lessons_of(
+                other, added, builder.shape, 0
+            )
 
 
 class TestMultisetKeys:

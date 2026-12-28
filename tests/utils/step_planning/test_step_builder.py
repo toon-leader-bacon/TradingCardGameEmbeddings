@@ -10,6 +10,7 @@ import torch
 from src.data_refinement.card_chunking.chunker_kind import ChunkerKind
 from src.data_refinement.card_chunking.frontier_depth import FIELD_DEPTH
 from src.schema.game_id import GameId, game_index_of
+from src.schema.splits import Split
 from src.utils.chunk_inputs.chunk_tables import ChunkTables
 from src.utils.step_planning.candidates import (
     CandidateSegment,
@@ -28,6 +29,7 @@ from src.utils.step_planning.step_input import (
 )
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedChain, StepPlanner
+from src.utils.step_planning.visible_cards import VisibleCards
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 
@@ -87,7 +89,12 @@ def _builder(
     tmp_path: Path, shape: StepShape | None = None
 ) -> tuple[StepBuilder, StepInput]:
     target = StepInput.allocate(shape or _shape(), CPU, pinned=False)
-    return StepBuilder(_planner(tmp_path), target), target
+    planner = _planner(tmp_path)
+    return StepBuilder(planner, target, _every_card(planner)), target
+
+
+def _every_card(planner: StepPlanner) -> VisibleCards:
+    return VisibleCards.every_card(Split.TRAIN, planner.shapes)
 
 
 def _seeds(n: int) -> np.random.SeedSequence:
@@ -225,8 +232,11 @@ class TestExamples:
         shape = StepShape(256, 16, 16, 1, 1, 0, {})
 
         with pytest.raises(ValueError, match="the planner is for"):
+            planner = _planner(tmp_path)
             StepBuilder(
-                _planner(tmp_path), StepInput.allocate(shape, CPU, pinned=False)
+                planner,
+                StepInput.allocate(shape, CPU, pinned=False),
+                _every_card(planner),
             )
 
 
