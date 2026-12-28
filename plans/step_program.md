@@ -353,8 +353,11 @@ StepInput (device set)
     `step`, `game` or `dojo`.
   - Positives are the lessons' explicit (anchor, positive) pairs,
     carrying today's clique and star layouts and the `w_i * w_j`
-    weights. A candidate that is the anchor's positive in another lesson
-    is neither positive nor negative for this one: it is masked.
+    weights. The same card (or slice match's same multiset) in another
+    lesson is masked, as today; a candidate that is the anchor's positive
+    in another lesson stays a negative (decided 2026-12-28: expected to
+    wash out with volume; negative sampling policies are an experiment
+    in experiments/TODO.md).
   - **Teacher KL is the exception.** Its comparison set is forced to the
     cards its teacher covers (the same teacher space), because it
     compares teacher-vector cosines. It is not a free scope setting.
@@ -518,10 +521,7 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      as a new head shape without touching the others.
    Built: head banks, `unit_vectors`/`tallies_of`, the metric and
    contrastive graders and `grader_of` (READMEs in `src/dojos/resident/`,
-   `metric/`, `contrastive/`). Open (2026-12-28, with the user): the
-   graders mask the same identity elsewhere (today's masks); component
-   7's "a candidate that is the anchor's positive in another lesson is
-   masked" is not built.
+   `metric/`, `contrastive/`).
 4. **Step program (eager),** then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
    windows accounted at plan time (S1). The head banks' masked AdamW

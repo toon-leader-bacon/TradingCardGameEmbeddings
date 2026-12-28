@@ -424,6 +424,21 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
     (field-recovery probes, Gwent AUC) and the best ratio by those
     measures; fall back to `misfits` 16:1 if the spread costs.
 
+### Negative sampling policies (step program, 2026-12-28)
+
+The step program's contrastive graders compare every unit of a step's
+scope, so a candidate that is the anchor's positive in another lesson
+(staples above all) is still a negative: the usual large-batch false
+negative, kept on purpose, expected to wash out with volume as in CLIP.
+Worth a series once the step program trains: measure first (the share of
+negatives that are positives elsewhere in a real step, per game and for
+staples), then compare policies against today's: masking positives of
+other lessons, debiased weighting (arXiv:2007.00224), false negative
+cancellation (arXiv:2011.11765), hard-negative weighting
+(arXiv:2010.04592), and scope (`step` / `game` / `dojo`). Judge by
+unseen-game transfer. Each is a mask or weight inside the graders'
+one matrix (src/dojos/resident/contrastive/contrastive_graders.py).
+
 ### Batch size against card vocabulary
 
 A theory to develop, and possibly a paper: how batch size, a game's
