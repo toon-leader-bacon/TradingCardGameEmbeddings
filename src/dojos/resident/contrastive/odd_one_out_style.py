@@ -142,7 +142,7 @@ class OddOneOutStyle:
             tensor(2.0794)
         """
         groups, width = int(task.intruders.shape[0]), task.width
-        logits = _fit_logits(embeddings[: groups * width].reshape(groups, width, -1))
+        logits = fit_logits(embeddings[: groups * width].reshape(groups, width, -1))
         losses = torch.nn.functional.cross_entropy(
             logits / temperature, task.intruders, reduction="none"
         )
@@ -250,11 +250,12 @@ def _host_intruders(
     return intruders, clean.any(axis=1)
 
 
-def _fit_logits(groups: Tensor) -> Tensor:
+def fit_logits(groups: Tensor) -> Tensor:
     """Every card's -fit: the negated cosine of its normalized embedding
     with the mean of its group's other normalized embeddings.
 
-    Private helper - single caller is OddOneOutStyle.task_loss.
+    Shared by OddOneOutStyle.task_loss and OddOneOutGrader
+    (contrastive_graders.py).
     Inputs: groups (float [G, w, D], w >= 3). Output: float [G, w].
     Side effects: none beyond autograd. Exceptions: none.
     """

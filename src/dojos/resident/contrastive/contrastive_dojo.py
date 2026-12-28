@@ -12,10 +12,12 @@ expansion of the kept examples.
 from typing import Generic, Mapping
 
 import numpy as np
+import torch
 from torch import Tensor, nn
 
 from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_drafting import ContrastiveDrafter
+from src.dojos.resident.contrastive.contrastive_graders import TEMPERATURE
 from src.dojos.resident.contrastive.contrastive_lessons import ContrastiveLessonWriter
 from src.dojos.resident.contrastive.contrastive_style import (
     ContrastiveDraft,
@@ -201,6 +203,19 @@ class ContrastiveDojo(Generic[TaskT]):
             True
         """
         return None
+
+    def bank_constants(self) -> dict[str, Tensor]:
+        """Its row of a headless head bank (contrastive_graders.py):
+        the temperature, float32 0-dim.
+
+        Inputs: none. Output: dict. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> dojo.bank_constants()
+            {'temperature': tensor(0.0700)}
+        """
+        return {TEMPERATURE: torch.tensor(self._temperature, dtype=torch.float32)}
 
     def reset_head(self) -> None:
         """See ResidentDojo: nothing.

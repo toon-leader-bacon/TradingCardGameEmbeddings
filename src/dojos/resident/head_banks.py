@@ -122,6 +122,32 @@ class HeadBank(nn.Module):
         template = copy.deepcopy(first) if parameters else None
         return cls(shape, list(heads), parameters, buffers, template)
 
+    @classmethod
+    def of_constants(
+        cls, shape: HeadShape, constants: Mapping[str, Mapping[str, Tensor]]
+    ) -> "HeadBank":
+        """A headless bank (dojo name -> its constants, in head index
+        order): each constant stacked, no parameters.
+
+        Inputs: shape (parameterless), constants (at least one dojo, every
+            dojo the same names and shapes).
+        Output: HeadBank. Side effects: none.
+        Exceptions: ValueError for no dojo, or dojos whose constants
+            differ in name or shape (or as __init__).
+
+        Example:
+            >>> HeadBank.of_constants(shape, {"decks.mtg": dojo.bank_constants()})
+        """
+        if not constants:
+            raise ValueError(f"a head bank {shape.grader} needs a dojo")
+        values = list(constants.values())
+        first = {name: tuple(t.shape) for name, t in values[0].items()}
+        for dojo, mine in constants.items():
+            if {name: tuple(t.shape) for name, t in mine.items()} != first:
+                raise ValueError(f"{dojo}'s constants are not of the bank's {first}")
+        buffers = {name: _stacked([v[name] for v in values]) for name in first}
+        return cls(shape, list(constants), {}, buffers, None)
+
     @property
     def shape(self) -> HeadShape:
         """Its head shape. Inputs: none. Output: HeadShape. Side effects:
@@ -256,7 +282,7 @@ def _key(name: str) -> str:
 def _stacked(tensors: Sequence[Tensor]) -> Tensor:
     """tensors stacked on a new axis 0, detached copies.
 
-    Private helper - single consumer is HeadBank.of_heads.
+    Private helper - consumers are HeadBank.of_heads and of_constants.
     Inputs: tensors (one shape). Output: Tensor. Side effects: none.
     Exceptions: ValueError for shapes that differ.
     """

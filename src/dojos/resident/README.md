@@ -100,8 +100,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   (a head of another shape is a `ValueError`); `head_index(dojo)`,
   `parameter_of(name)`, `constant_of(name)`, `has_parameter(name)`;
   `reset_head(dojo)` redraws one row from the template's submodules'
-  `reset_parameters` (optimizer state is build step 4's). Built directly,
-  a bank holds buffers only (a headless shape). `HeadBanks(banks)` keys
+  `reset_parameters` (optimizer state is build step 4's).
+  `of_constants(shape, {dojo: constants})` builds a headless bank
+  (buffers only: a contrastive dojo's temperature). `HeadBanks(banks)` keys
   them by `shape.name` (`bank_of`; two of one shape are refused).
 - `graders.py`: what graders share. `Grader.grade(bank, lessons,
   embeddings, batch) -> DojoTallies(values, baselines, weights,
@@ -115,7 +116,8 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   spare row), divides by the weights, floors baselines at 0, and flags
   each head's finiteness.
 - `grader_registry.py`: `grader_of(shape)`, the one place a shape's
-  grader and reduction class names are matched (`UnknownGrader` for an
+  grader and reduction class names are matched (metric readouts and
+  contrastive objectives) (`UnknownGrader` for an
   unknown one, or a regression loss setting outside
   `RegressionLossKind`).
 - `lesson_scopes.py`: which lessons a scoped grader compares.

@@ -516,9 +516,12 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      (shared code reads flat reads; the rectangle's gather is opt-in), so
      a ragged layout (flat reads plus a lesson id per read) can be added
      as a new head shape without touching the others.
-   Slice a built: head banks, `unit_vectors`/`tallies_of`, the metric
-   graders and `grader_of` (README in `src/dojos/resident/`); next: the
-   contrastive graders.
+   Built: head banks, `unit_vectors`/`tallies_of`, the metric and
+   contrastive graders and `grader_of` (READMEs in `src/dojos/resident/`,
+   `metric/`, `contrastive/`). Open (2026-12-28, with the user): the
+   graders mask the same identity elsewhere (today's masks); component
+   7's "a candidate that is the anchor's positive in another lesson is
+   masked" is not built.
 4. **Step program (eager),** then the feeder, the runway payload, the
    `DojoScoring` composer, and the stage manager re-scoped to host
    windows accounted at plan time (S1). The head banks' masked AdamW

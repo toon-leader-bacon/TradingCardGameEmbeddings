@@ -150,6 +150,24 @@ toward evaluation: attention that ignores context wins it outright.
   its group; `answers_of(draft)` -> `LessonAnswers(answers, weights)`).
   The single card style asks its objective; the pooled styles their
   `UnitLayout.lesson_plan(k, game)`.
+- `contrastive_graders.py`: the step program's contrastive graders
+  over a headless `HeadBank` (each dojo's `temperature`, from
+  `ContrastiveDojo.bank_constants()`; `HeadBank.of_constants`).
+  `pair_units` flattens a block's reads into `PairUnits` (vectors, lesson,
+  column, presence, card id, head, scope, each read's answer); a
+  `PairRule` gives the style's positives, ignored pairs and read weights
+  (`CardPairs(layout)` for single card, `PartPairs(part_width, keyed)`
+  for cross slice, slice match and card in contexts, `MissingCardPairs`).
+  `InfoNceGrader(rule)` builds one masked matrix (units compared only
+  within one scope id; padding and unused reads in none), takes each
+  anchor's `info_nce_terms` at its dojo's temperature and the
+  constant-logit term of the same masks, and averages per dojo over its
+  anchors. `TeacherKlGrader` compares each card with every other card of
+  its scope (`teacher_kl_terms`); `OddOneOutGrader` grades each lesson's
+  used reads alone (baseline the log of their count, weighted by
+  validity). Equal to the styles' `task_loss` (value, baseline,
+  gradient) on one-dojo steps of every kind
+  (`tests/training/resident/test_contrastive_graders.py`).
 - `contrastive_lessons.py`: the step program's lessons
   (`ContrastiveLessonWriter(plan, layout, scope_id)`, a `LessonWriter`):
   one lesson per kept example, its units' reads (example g's cards at

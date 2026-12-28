@@ -33,16 +33,33 @@ def teacher_kl(
         >>> teacher_kl(embeddings, task.targets, task.compared, 0.07)
         tensor(0.31, device='cuda:0', grad_fn=...)
     """
+    per_row = teacher_kl_terms(embeddings, targets, compared, temperature)
+    return _mean_over_comparing_rows(per_row, compared)
+
+
+def teacher_kl_terms(
+    embeddings: Tensor, targets: Tensor, compared: Tensor, temperature: float | Tensor
+) -> Tensor:
+    """Each row's KL(teacher || student) over its comparison set (0 for a
+    row comparing with nothing): teacher_kl's per row.
+
+    Inputs: as teacher_kl, except temperature may be float [n, 1] (each
+        row's own). Output: float [n]. Side effects: none beyond
+        autograd. Exceptions: none.
+
+    Example:
+        >>> teacher_kl_terms(embeddings, targets, compared, 0.07).shape
+        torch.Size([1024])
+    """
     # Teacher and student log-distributions over each row's set
     teacher_log_p = _masked_log_softmax(cosine_logits(targets, temperature), compared)
     student_log_p = _masked_log_softmax(
         cosine_logits(embeddings, temperature), compared
     )
 
-    # Each row's KL, averaged over the rows that compare
+    # Each row's KL (rows comparing with nothing hold 0)
     teacher_p = _compared_probabilities(teacher_log_p, compared)
-    per_row = (teacher_p * (teacher_log_p - student_log_p)).sum(dim=1)
-    return _mean_over_comparing_rows(per_row, compared)
+    return (teacher_p * (teacher_log_p - student_log_p)).sum(dim=1)
 
 
 def uniform_kl_baseline(
@@ -60,6 +77,23 @@ def uniform_kl_baseline(
         >>> uniform_kl_baseline(task.targets, task.compared, 0.07)
         tensor(0.42, device='cuda:0')
     """
+    per_row = uniform_kl_terms(targets, compared, temperature)
+    return _mean_over_comparing_rows(per_row, compared)
+
+
+def uniform_kl_terms(
+    targets: Tensor, compared: Tensor, temperature: float | Tensor
+) -> Tensor:
+    """Each row's uniform-student KL (0 for a row comparing with
+    nothing): uniform_kl_baseline's per row.
+
+    Inputs: as uniform_kl_baseline, temperature also float [n, 1].
+    Output: detached float [n]. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> uniform_kl_terms(targets, compared, 0.07).shape
+        torch.Size([1024])
+    """
     with torch.no_grad():
         teacher_log_p = _masked_log_softmax(
             cosine_logits(targets, temperature), compared
@@ -67,7 +101,7 @@ def uniform_kl_baseline(
         teacher_p = _compared_probabilities(teacher_log_p, compared)
         counts = compared.sum(dim=1).clamp(min=1).to(teacher_log_p.dtype)
         per_row = (teacher_p * teacher_log_p).sum(dim=1) + torch.log(counts)
-        return _mean_over_comparing_rows(per_row, compared)
+        return torch.where(compared.any(dim=1), per_row, 0.0)
 
 
 def _masked_log_softmax(logits: Tensor, compared: Tensor) -> Tensor:

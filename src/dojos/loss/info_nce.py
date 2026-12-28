@@ -4,6 +4,9 @@ dojos (src/dojos/resident/contrastive/) and the object path's
 info_nce_loss (src/dojos/contrastive/contrastive_loss.py), which keeps
 its host checks and hands its math here.
 
+info_nce_terms and constant_logit_terms are the same per anchor (the
+step program's graders sum them per lesson).
+
 Logits are cosine similarities (L2 normalisation inside the core) over a
 temperature. Anchor i's negatives are the rows that are neither ignored
 nor positive for it, never i itself. Each (anchor, positive) pair is
@@ -15,6 +18,7 @@ floors a near-zero baseline).
 """
 
 import math
+from typing import NamedTuple
 
 import torch
 from torch import Tensor
@@ -31,6 +35,15 @@ def require_temperature(temperature: float) -> None:
     """
     if not (math.isfinite(temperature) and temperature > 0):
         raise ValueError(f"temperature must be > 0 and finite, got {temperature}")
+
+
+class AnchorTerms(NamedTuple):
+    """Each anchor's InfoNCE term: losses float [n] (each anchor's
+    weighted mean over its positives, 0 where it has none) and anchors
+    bool [n] (it has a positive)."""
+
+    losses: Tensor
+    anchors: Tensor
 
 
 def info_nce(
@@ -56,6 +69,28 @@ def info_nce(
         >>> info_nce(embeddings, masks.positives, masks.ignored, 0.07)
         tensor(5.81, device='cuda:0', grad_fn=...)
     """
+    terms = info_nce_terms(embeddings, positives, ignored, temperature)
+    return _mean_over(terms.losses, terms.anchors)
+
+
+def info_nce_terms(
+    embeddings: Tensor,
+    positives: Tensor,
+    ignored: Tensor,
+    temperature: float | Tensor,
+) -> AnchorTerms:
+    """Each anchor's InfoNCE term (info_nce is their mean over anchors;
+    a grader sums them per lesson instead).
+
+    Inputs: as info_nce, except temperature may also be float [n, 1]:
+        each anchor's own.
+    Output: AnchorTerms. Side effects: none beyond autograd.
+    Exceptions: none.
+
+    Example:
+        >>> info_nce_terms(embeddings, positives, ignored, 0.07).losses.shape
+        torch.Size([1024])
+    """
     # Scaled cosine logits, and each anchor's negatives
     logits = cosine_logits(embeddings, temperature)
     negatives = _negatives(positives, ignored)
@@ -65,8 +100,14 @@ def info_nce(
     negative_lse = _negative_log_sum_exp(logits, negatives)
     pair_losses = _pair_losses(logits, negative_lse, negatives.any(dim=1))
 
-    # Weighted mean over each anchor's positives, then over anchors
-    return _mean_over_anchors(pair_losses, positives)
+    # Weighted mean over each anchor's positives
+    is_positive = positives > 0
+    weighted = torch.where(
+        is_positive, pair_losses * positives, torch.zeros_like(pair_losses)
+    )
+    anchor_means = weighted.sum(dim=1) / positives.sum(dim=1).clamp(min=1e-12)
+    anchors = is_positive.any(dim=1)
+    return AnchorTerms(torch.where(anchors, anchor_means, 0.0), anchors)
 
 
 def constant_logit_baseline(positives: Tensor, ignored: Tensor) -> Tensor:
@@ -85,12 +126,26 @@ def constant_logit_baseline(positives: Tensor, ignored: Tensor) -> Tensor:
         >>> constant_logit_baseline(masks.positives, masks.ignored)
         tensor(6.9305, device='cuda:0')
     """
+    terms = constant_logit_terms(positives, ignored)
+    return _mean_over(terms.losses, terms.anchors)
+
+
+def constant_logit_terms(positives: Tensor, ignored: Tensor) -> AnchorTerms:
+    """Each anchor's constant-logit term, ln(1 + its negatives) (0 where
+    it has no positive): constant_logit_baseline's per anchor.
+
+    Inputs: as constant_logit_baseline. Output: AnchorTerms (detached).
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> constant_logit_terms(positives, ignored).losses.shape
+        torch.Size([1024])
+    """
     with torch.no_grad():
         negative_counts = _negatives(positives, ignored).sum(dim=1)
-        is_anchor = (positives > 0).any(dim=1)
+        anchors = (positives > 0).any(dim=1)
         terms = torch.log1p(negative_counts.to(torch.float32))
-        total = torch.where(is_anchor, terms, torch.zeros_like(terms)).sum()
-        return total / is_anchor.sum().clamp(min=1)
+        return AnchorTerms(torch.where(anchors, terms, 0.0), anchors)
 
 
 def cosine_logits(vectors: Tensor, temperature: float | Tensor) -> Tensor:
@@ -150,27 +205,12 @@ def _pair_losses(logits: Tensor, negative_lse: Tensor, has_negative: Tensor) -> 
     return torch.where(has_negative.unsqueeze(1), terms, torch.zeros_like(terms))
 
 
-def _mean_over_anchors(pair_losses: Tensor, positives: Tensor) -> Tensor:
-    """Weighted mean over each anchor's positives, then the mean over the
-    anchors with a positive weight. Non-positive pairs are excluded with
-    torch.where (not multiplication alone), so their values cannot leak
-    NaN; counts are clamped on the device (no sync).
+def _mean_over(terms: Tensor, anchors: Tensor) -> Tensor:
+    """The mean of terms over anchors, the count clamped on the device
+    (no sync).
 
-    Private helper - single caller is info_nce.
-    Inputs: pair_losses [n, n], positives float [n, n]. Output: scalar.
-    Side effects: none beyond autograd. Exceptions: none.
+    Private helper - callers are info_nce and constant_logit_baseline.
+    Inputs: terms float [n] (0 off anchors), anchors bool [n].
+    Output: scalar. Side effects: none beyond autograd. Exceptions: none.
     """
-    # Each anchor's weighted mean over its positives
-    is_positive = positives > 0
-    weighted = torch.where(
-        is_positive, pair_losses * positives, torch.zeros_like(pair_losses)
-    )
-    weight_sums = positives.sum(dim=1)
-    anchor_means = weighted.sum(dim=1) / weight_sums.clamp(min=1e-12)
-
-    # Mean over the anchors that have a positive
-    is_anchor = is_positive.any(dim=1)
-    anchor_total = torch.where(
-        is_anchor, anchor_means, torch.zeros_like(anchor_means)
-    ).sum()
-    return anchor_total / is_anchor.sum().clamp(min=1)
+    return terms.sum() / anchors.sum().clamp(min=1)
