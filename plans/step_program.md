@@ -415,7 +415,12 @@ GPU ms a step:
 - **The trunk's reduction was most of the step.** `segment_reduce` runs
   each segment serially, and the padding tail (~15k slots) is one
   segment: 3.6 ms. Split into P / 64 pieces it takes 0.11 ms, with the
-  cards' sums bitwise equal. This applies to today's `ChunkBatch` too.
+  cards' sums bitwise equal. Built into today's `ChunkBatch`
+  (2026-12-27). On today's trainer (the shake-out's a9 config, 4,000
+  steps) the GPU's own work per step fell from 7.1 to 4.3 ms (probed
+  steps), but the wall did not move (~7.5 ms): the step is now
+  host-bound (GPU still busy at a step's start 0.4% of the time, was
+  86%; host 6.7 ms a step). The host floor is what graph replay removes.
 - **With that fixed, graph replay pays** by taking the host from ~6 ms
   to ~0.03 ms a step; the GPU is then the floor (5.6 ms).
 - **Attention's cost is the layers' fp32 linears,** not the attention
