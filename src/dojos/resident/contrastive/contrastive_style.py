@@ -10,7 +10,9 @@ its rows_per_example card rows in a fixed group shape, drawn with the
 cursor's generator (shuffles, intruders) as a ContrastivePassPart. Its
 device half (device_task, task_loss) expands the kept examples' compact
 order into the step's task on the device: masks and units are derived
-from the rows and the layout, never shipped.
+from the rows and the layout, never shipped. Its lesson half
+(LessonPlan, contrastive_lessons.py) writes the step program's lessons
+for the same examples: the units each reads, and the answers.
 """
 
 from dataclasses import dataclass
@@ -21,6 +23,7 @@ from torch import Tensor
 
 from src.dojos.resident.contrastive.positive_source import HostBlock
 from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.planned_dojo import TaskT
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -173,6 +176,76 @@ class HostLayout(Protocol):
         ...
 
 
+class UnitRead(NamedTuple):
+    """One unit of an example: a card (place: its row among the example's
+    R rows) or a deck (place: its group among the example's groups)."""
+
+    deck: bool
+    place: int
+
+
+class LessonAnswers(NamedTuple):
+    """A draft's lesson answers, one per kept example: answers ([n,
+    *answer_shape], the head shape's dtype) and weights (float32 [n])."""
+
+    answers: np.ndarray
+    weights: np.ndarray
+
+
+class HostTargets(Protocol):
+    """A source's teacher vectors on the host (HostPositives satisfies
+    it)."""
+
+    def host_targets(self, split: Split) -> np.ndarray | None:
+        """split's teacher vectors by card row (float32 [card rows, D_t]),
+        or None for a source without them. Inputs: split. Output: array
+        or None. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> host.host_targets(Split.TRAIN).shape
+            (13, 4)
+        """
+        ...
+
+
+class LessonPlan(Protocol):
+    """A style's lesson half (Strategy, host only): its head shape, the
+    units each lesson reads, and the answers."""
+
+    def head_shape(self) -> HeadShape:
+        """The dojo's head shape: grader and reduction names, settings,
+        answer layout; no parameters (headless).
+
+        Inputs: none. Output: HeadShape. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> plan.head_shape().grader
+            'InfoNceObjective'
+        """
+        ...
+
+    @property
+    def unit_reads(self) -> tuple[UnitRead, ...]:
+        """One example's units, in read order. Inputs: none. Output:
+        tuple (at least one). Side effects: none. Exceptions: none."""
+        ...
+
+    def answers_of(self, draft: ContrastiveDraft) -> LessonAnswers:
+        """draft's examples' answers and weights, in draft order.
+
+        Inputs: draft (its order's rows, weights or intruders).
+        Output: LessonAnswers. Side effects: none.
+        Exceptions: ValueError when draft lacks what the plan reads (no
+            intruders for odd one out, no teacher vectors on its split).
+
+        Example:
+            >>> plan.answers_of(draft).answers.shape
+            (512, 2)
+        """
+        ...
+
+
 class ContrastiveStyle(Protocol[TaskT]):
     """Examples' layout and loss. TaskT is the style's device task data
     (device_task's, one step's)."""
@@ -199,6 +272,21 @@ class ContrastiveStyle(Protocol[TaskT]):
         Example:
             >>> style.host_layout(2).rows_per_example
             2
+        """
+        ...
+
+    def lesson_plan(self, per_group: int, targets: HostTargets) -> LessonPlan:
+        """Its lesson half for block rows of per_group (k) entries.
+
+        Inputs: per_group (k, one the style can lay out), targets (the
+            source's host teacher vectors: read by teacher-KL only).
+        Output: LessonPlan. Side effects: none.
+        Exceptions: ValueError for a k the style cannot lay out, or
+            teacher-KL over a source without teacher vectors.
+
+        Example:
+            >>> style.lesson_plan(2, source).unit_reads
+            (UnitRead(deck=False, place=0), UnitRead(deck=False, place=1))
         """
         ...
 

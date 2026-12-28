@@ -181,6 +181,7 @@ class TeacherNeighbourPositives:
             lists={split: _host_lists(self._tensors.host(split)) for split in Split},
             weighted_draw=weighted_draw,
             weighted_positives=weighted_positives,
+            targets=_host_targets(self._tensors),
         )
 
     @property
@@ -307,8 +308,10 @@ class HostTeacherNeighbours:
 
     lists: per split, the NeighbourLists (host arrays, views of the
     source's pinned copies); weighted_draw, weighted_positives: as the
-    source's. max_neighbours (per split, the longest list: the weighted
-    draw's width) is derived.
+    source's; targets: per split, the teacher vectors by card row (host
+    views of the source's pinned copies), or None without them.
+    max_neighbours (per split, the longest list: the weighted draw's
+    width) is derived.
     """
 
     game: GameId
@@ -316,6 +319,7 @@ class HostTeacherNeighbours:
     lists: Mapping[Split, NeighbourLists]
     weighted_draw: bool
     weighted_positives: bool
+    targets: Mapping[Split, np.ndarray] | None
     max_neighbours: Mapping[Split, int] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -329,6 +333,15 @@ class HostTeacherNeighbours:
         """
         longest = {split: lists.max_neighbours for split, lists in self.lists.items()}
         object.__setattr__(self, "max_neighbours", longest)
+
+    def host_targets(self, split: Split) -> np.ndarray | None:
+        """See HostPositives: split's vectors, whole.
+
+        Example:
+            >>> host.host_targets(Split.TRAIN).shape
+            (13, 4)
+        """
+        return None if self.targets is None else self.targets[split]
 
     @property
     def layout(self) -> PositiveLayout:
@@ -416,6 +429,22 @@ def _host_star_weights(neighbour_weights: np.ndarray) -> np.ndarray:
     """
     anchors = np.ones((len(neighbour_weights), 1), dtype=np.float32)
     return np.concatenate([anchors, neighbour_weights.astype(np.float32)], axis=1)
+
+
+def _host_targets(
+    tensors: SplitTensors[NeighbourTensors],
+) -> Mapping[Split, np.ndarray] | None:
+    """Each split's teacher vectors as host arrays (views), or None
+    without them.
+
+    Private helper - single caller is TeacherNeighbourPositives.__init__.
+    Inputs: tensors. Output: mapping or None. Side effects: none.
+    Exceptions: none.
+    """
+    tables = {split: tensors.host(split).targets for split in Split}
+    if any(table is None for table in tables.values()):
+        return None
+    return {split: t.numpy() for split, t in tables.items() if t is not None}
 
 
 def _tensors_of(

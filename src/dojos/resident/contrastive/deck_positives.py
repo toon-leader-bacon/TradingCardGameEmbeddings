@@ -287,6 +287,15 @@ class HostDeckPositives:
         }
         object.__setattr__(self, "longest", longest)
 
+    def host_targets(self, split: Split) -> np.ndarray | None:
+        """See HostPositives: None.
+
+        Example:
+            >>> host.host_targets(Split.TRAIN) is None
+            True
+        """
+        return None
+
     @property
     def layout(self) -> PositiveLayout:
         """See HostPositives: CLIQUE.

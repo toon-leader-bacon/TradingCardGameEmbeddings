@@ -197,6 +197,15 @@ class HostSelfPairs:
     per_group: int
     anchors: Mapping[Split, np.ndarray]
 
+    def host_targets(self, split: Split) -> np.ndarray | None:
+        """See HostPositives: None.
+
+        Example:
+            >>> host.host_targets(Split.TRAIN) is None
+            True
+        """
+        return None
+
     @property
     def layout(self) -> PositiveLayout:
         """See HostPositives: CLIQUE.

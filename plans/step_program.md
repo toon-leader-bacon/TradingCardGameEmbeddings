@@ -511,10 +511,15 @@ the commitment.
 Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
 `SingleDojoComposer`, golden test) is built.
 
-2. **Example feeds and lesson layouts** (slice 1 built: `HeadShape`,
-   `ExampleFeed` and `DrafterFeed`, metric lessons; READMEs in
-   `src/dojos/resident/` and `metric/`; next: contrastive lessons, then
-   `serve_from_step`, the card id index and the holdout check) over
+2. **Example feeds and lesson layouts** (slices 1 and 2 built:
+   `HeadShape`, `ExampleFeed` and `DrafterFeed`, metric and contrastive
+   lessons; READMEs in `src/dojos/resident/`, `metric/` and
+   `contrastive/`; next: `serve_from_step`, the card id index and the
+   holdout check. Before assembly builds writers for both dojo kinds,
+   settle the scope: `ContrastiveDojo.lesson_writer(scope_id)` takes an
+   int, `MetricDojo.lesson_writer()` nothing; a typed per-dojo scope
+   setting (step, game, dojo; teacher-KL forced to its teacher; none for
+   unscoped shapes) mapped to ids in one place) over
    today's drafters: each
    head shape's lesson layout (reads as card or deck indices, answers as
    values from the host tables: S1), `draw` writing lessons first, then

@@ -116,6 +116,18 @@ class HostPositives(Protocol):
         """
         ...
 
+    def host_targets(self, split: Split) -> np.ndarray | None:
+        """split's teacher vectors on the host, by card row (float32
+        [card rows, D_t], whole: lesson answers, S1), or None for a
+        source without them. Inputs: split. Output: array or None.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> host.host_targets(Split.TRAIN).shape
+            (13, 4)
+        """
+        ...
+
     def block_of(
         self, split: Split, example_ids: np.ndarray, generator: np.random.Generator
     ) -> HostBlock:

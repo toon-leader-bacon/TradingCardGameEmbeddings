@@ -151,7 +151,8 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         Exceptions: ValueError for head_index < 0.
 
         Example:
-            >>> feed = DrafterFeed(dojo.name, dojo.drafter(chains, seed), dojo.lesson_writer(), 0)
+            >>> writer = dojo.lesson_writer()  # a contrastive dojo's takes a scope id
+            >>> feed = DrafterFeed(dojo.name, dojo.drafter(chains, seed), writer, 0)
         """
         if head_index < 0:
             raise ValueError(f"a head index is >= 0, got {head_index}")

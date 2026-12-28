@@ -34,7 +34,14 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from src.dojos.resident.contrastive.contrastive_lessons import (
+    PooledLessons,
+    SliceMatchLessons,
+    card_units,
+)
+from src.dojos.resident.contrastive.contrastive_style import LessonPlan, UnitRead
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
+from src.schema.game_id import GameId
 from src.dojos.resident.contrastive.pooled_units_style import UnitTask
 
 
@@ -68,6 +75,12 @@ class MissingCardLayout:
             (2, 1)
         """
         return (per_group - 1, 1)
+
+    def lesson_plan(self, per_group: int, game: GameId) -> LessonPlan:
+        """See UnitLayout: the slice's deck, then the missing card (the example's last row)."""
+        return PooledLessons(
+            type(self).__name__, (UnitRead(True, 0), UnitRead(False, per_group - 1))
+        )
 
     def units_of(self, arranged: Tensor) -> UnitTask:
         """See UnitLayout: the G slice means, then the G lone cards.
@@ -109,6 +122,10 @@ class CrossSliceCardLayout:
             (2, 2)
         """
         return (per_group // 2, per_group // 2)
+
+    def lesson_plan(self, per_group: int, game: GameId) -> LessonPlan:
+        """See UnitLayout: every card."""
+        return PooledLessons(type(self).__name__, card_units(per_group))
 
     def units_of(self, arranged: Tensor) -> UnitTask:
         """See UnitLayout: every card a unit.
@@ -153,6 +170,10 @@ class SliceMatchLayout:
             (2, 2)
         """
         return (per_group // 2, per_group // 2)
+
+    def lesson_plan(self, per_group: int, game: GameId) -> LessonPlan:
+        """See UnitLayout: the two slices' decks, keyed by their cards."""
+        return SliceMatchLessons(type(self).__name__, per_group, game)
 
     def units_of(self, arranged: Tensor) -> UnitTask:
         """See UnitLayout: every slice's mean a unit.
@@ -206,6 +227,12 @@ class CardInContextsLayout:
         """
         slice_size = (per_group + 1) // 2
         return (slice_size, slice_size)
+
+    def lesson_plan(self, per_group: int, game: GameId) -> LessonPlan:
+        """See UnitLayout: the anchor at the front of each context."""
+        second = (per_group + 1) // 2
+        anchors = (UnitRead(False, 0), UnitRead(False, second))
+        return PooledLessons(type(self).__name__, anchors)
 
     def units_of(self, arranged: Tensor) -> UnitTask:
         """See UnitLayout: each slice's first position (its anchor).

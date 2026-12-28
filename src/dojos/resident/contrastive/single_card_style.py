@@ -28,7 +28,11 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
+from src.dojos.resident.contrastive.contrastive_style import (
+    ContrastivePassPart,
+    HostTargets,
+    LessonPlan,
+)
 from src.dojos.resident.contrastive.pair_objectives import (
     LaidOutRows,
     PairMasks,
@@ -97,6 +101,16 @@ class SingleCardStyle(Generic[TaskT]):
         if per_group < 1:
             raise ValueError(f"single card needs per_group >= 1, got {per_group}")
         return PlainHostLayout(per_group)
+
+    def lesson_plan(self, per_group: int, targets: HostTargets) -> LessonPlan:
+        """See ContrastiveStyle: the objective's, over the source's layout.
+
+        Example:
+            >>> style.lesson_plan(2, source).head_shape().reduction
+            'SingleCardStyle'
+        """
+        self.host_layout(per_group)  # refuses a k it cannot lay out
+        return self._objective.lesson_plan(per_group, self._layout, targets)
 
     def device_task(
         self,

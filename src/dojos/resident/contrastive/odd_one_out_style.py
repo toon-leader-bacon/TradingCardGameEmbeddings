@@ -28,8 +28,10 @@ import torch
 from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
+from src.dojos.resident.contrastive.contrastive_lessons import OddOneOutLessons
 from src.dojos.resident.contrastive.contrastive_style import (
     ContrastivePassPart,
+    HostTargets,
     IntruderPlaces,
 )
 from src.dojos.resident.contrastive.positive_source import (
@@ -94,6 +96,16 @@ class OddOneOutStyle:
         """
         _require_per_group(per_group)
         return OddOneOutHostLayout(self._membership.host_membership(), per_group)
+
+    def lesson_plan(self, per_group: int, targets: HostTargets) -> OddOneOutLessons:
+        """See ContrastiveStyle: k >= 2 (targets unused).
+
+        Example:
+            >>> style.lesson_plan(7, source).unit_reads[-1]
+            UnitRead(deck=False, place=7)
+        """
+        _require_per_group(per_group)
+        return OddOneOutLessons(type(self).__name__, per_group)
 
     def device_task(
         self,

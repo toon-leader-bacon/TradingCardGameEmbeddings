@@ -19,6 +19,12 @@ from typing import NamedTuple, Protocol
 from torch import Tensor
 
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
+from src.dojos.resident.contrastive.contrastive_lessons import (
+    SingleCardLessons,
+    TeacherKlLessons,
+)
+from src.dojos.resident.contrastive.contrastive_style import HostTargets, LessonPlan
+from src.dojos.resident.contrastive.positive_source import PositiveLayout
 from src.dojos.loss.teacher_kl import teacher_kl, uniform_kl_baseline
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.planned_dojo import TaskT
@@ -76,6 +82,22 @@ class PairObjective(Protocol[TaskT]):
         """
         ...
 
+    def lesson_plan(
+        self, per_group: int, positives: PositiveLayout, targets: HostTargets
+    ) -> LessonPlan:
+        """The single card style's lesson half under this objective.
+
+        Inputs: per_group (k), positives (the source's layout), targets
+            (the source's host vectors: teacher-KL's answers).
+        Output: LessonPlan. Side effects: none.
+        Exceptions: ValueError when needs_targets and the source has none.
+
+        Example:
+            >>> InfoNceObjective().lesson_plan(2, PositiveLayout.CLIQUE, source)
+            SingleCardLessons(grader='InfoNceObjective', per_group=2, ...)
+        """
+        ...
+
     def task_of(self, laid: LaidOutRows) -> TaskT:
         """The order's task data.
 
@@ -117,6 +139,12 @@ class InfoNceObjective:
         """
         return False
 
+    def lesson_plan(
+        self, per_group: int, positives: PositiveLayout, targets: HostTargets
+    ) -> SingleCardLessons:
+        """See PairObjective: read weights as answers (targets unused)."""
+        return SingleCardLessons(type(self).__name__, per_group, positives)
+
     def task_of(self, laid: LaidOutRows) -> PairMasks:
         """See PairObjective: the layout's masks.
 
@@ -151,6 +179,14 @@ class TeacherKlObjective:
             True
         """
         return True
+
+    def lesson_plan(
+        self, per_group: int, positives: PositiveLayout, targets: HostTargets
+    ) -> TeacherKlLessons:
+        """See PairObjective: teacher vectors as answers (refused when
+        the source has none; the positives layout is not read: its
+        comparison set is every other card in scope)."""
+        return TeacherKlLessons(type(self).__name__, per_group, targets)
 
     def task_of(self, laid: LaidOutRows) -> KlTask:
         """See PairObjective: the draw's targets, and each present row

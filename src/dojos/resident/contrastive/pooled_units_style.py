@@ -20,7 +20,11 @@ import numpy as np
 from torch import Tensor
 
 from src.dojos.resident.contrastive import host_draws
-from src.dojos.resident.contrastive.contrastive_style import ContrastivePassPart
+from src.dojos.resident.contrastive.contrastive_style import (
+    ContrastivePassPart,
+    HostTargets,
+    LessonPlan,
+)
 from src.dojos.loss.info_nce import constant_logit_baseline, info_nce
 from src.dojos.resident.contrastive.pair_objectives import PairMasks
 from src.dojos.resident.contrastive.positive_source import HostBlock
@@ -83,6 +87,19 @@ class UnitLayout(Protocol):
         """
         ...
 
+    def lesson_plan(self, per_group: int, game: GameId) -> LessonPlan:
+        """Its lesson half: the units each lesson reads (the units
+        units_of builds, as card or deck reads) and their answers.
+
+        Inputs: per_group (k, valid), game (the style's: multiset keys).
+        Output: LessonPlan. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> MissingCardLayout().lesson_plan(3, GameId.MTG).unit_reads
+            (UnitRead(deck=True, place=0), UnitRead(deck=False, place=2))
+        """
+        ...
+
     def units_of(self, arranged: Tensor) -> UnitTask:
         """The units over example-major rows: example g's R rows at
         positions g R .. g R + R - 1.
@@ -134,6 +151,16 @@ class PooledUnitsStyle:
             self._layout.example_columns(per_group),
             self._layout.example_groups(per_group),
         )
+
+    def lesson_plan(self, per_group: int, targets: HostTargets) -> LessonPlan:
+        """See ContrastiveStyle: the layout's (targets unused).
+
+        Example:
+            >>> PooledUnitsStyle(chunks, SliceMatchLayout()).lesson_plan(4, source)
+            SliceMatchLessons(layout='SliceMatchLayout', per_group=4, ...)
+        """
+        self._layout.require_per_group(per_group)
+        return self._layout.lesson_plan(per_group, self.game)
 
     def device_task(
         self,

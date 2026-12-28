@@ -16,13 +16,16 @@ from torch import Tensor, nn
 
 from src.dojos.loss.info_nce import require_temperature
 from src.dojos.resident.contrastive.contrastive_drafting import ContrastiveDrafter
+from src.dojos.resident.contrastive.contrastive_lessons import ContrastiveLessonWriter
 from src.dojos.resident.contrastive.contrastive_style import (
     ContrastiveDraft,
     ContrastiveStyle,
+    LessonPlan,
 )
 from src.dojos.resident.contrastive.positive_source import PositiveSource
 from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.dojo_loss import DojoLoss
+from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.planned_dojo import ChainIndices, DrafterView, TaskT
 from src.dojos.resident.resident_dojo import ResidentFootprint
 from src.dojos.resident.stage_tier import (
@@ -142,6 +145,44 @@ class ContrastiveDojo(Generic[TaskT]):
             torch.Size([])
         """
         return self._style.task_loss(embeddings, task, self._temperature)
+
+    def head_shape(self) -> HeadShape:
+        """Its head shape: the style's lesson plan's (headless: the
+        objective, the layout, the answers).
+
+        Inputs: none. Output: HeadShape. Side effects: none.
+        Exceptions: as the style's lesson_plan.
+
+        Example:
+            >>> dojo.head_shape().grader
+            'InfoNceObjective'
+        """
+        return self._lesson_plan().head_shape()
+
+    def lesson_writer(self, scope_id: int) -> ContrastiveLessonWriter:
+        """Its lessons' writer: the style's lesson plan over its host
+        layout, every lesson in scope_id (assembly's: STEP_SCOPE compares
+        with the whole step; a teacher-KL dojo's scope is its teacher's).
+
+        Inputs: scope_id (>= 0). Output: ContrastiveLessonWriter.
+        Side effects: none. Exceptions: as the writer and lesson_plan.
+
+        Example:
+            >>> dojo.lesson_writer(STEP_SCOPE).reads
+            2
+        """
+        layout = self._style.host_layout(self._source.per_group)
+        return ContrastiveLessonWriter(self._lesson_plan(), layout, scope_id)
+
+    def _lesson_plan(self) -> LessonPlan:
+        """The style's lesson plan at the source's k, over its host half.
+
+        Private helper - consumers are head_shape and lesson_writer.
+        Inputs: none. Output: LessonPlan. Side effects: none.
+        Exceptions: as the style's lesson_plan.
+        """
+        per_group = self._source.per_group
+        return self._style.lesson_plan(per_group, self._source.host_positives())
 
     def head(self) -> nn.Module | None:
         """See ResidentDojo: None (headless).

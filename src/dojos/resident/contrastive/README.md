@@ -42,7 +42,8 @@ toward evaluation: attention that ignores context wins it outright.
   `HostPositives` (game, layout, k, `block_of(split, example_ids,
   generator)` -> `HostBlock(rows [n, k], weights, membership_ids)`, numpy
   only and picklable: one block row per example id asked, in the source's
-  own numbering), `resident_ids(split)` the resident slice's example ids
+  own numbering; `host_targets(split)`, the teacher vectors per card row
+  on the host, or None), `resident_ids(split)` the resident slice's example ids
   (None when whole) and `device_targets(split)` the teacher vectors per
   card row on the device (None without), gathered there by card row.
   `ExampleMembership` is an optional capability: a source whose
@@ -142,7 +143,39 @@ toward evaluation: attention that ignores context wins it outright.
   `ContrastivePassPart(example_ids, rows [n, R], weights, intruders)` is
   the host task data, example after example as the bay holds it (the
   name predates the step planner); `intruders` is odd one out's
-  `IntruderPlaces(places, valid)`.
+  `IntruderPlaces(places, valid)`. Its lesson half, `lesson_plan(k,
+  targets)` (targets: the source's host half), gives a `LessonPlan`
+  (`head_shape()`, `unit_reads`: one example's units as
+  `UnitRead(deck, place)`, a card by its row among the R or a deck by
+  its group; `answers_of(draft)` -> `LessonAnswers(answers, weights)`).
+  The single card style asks its objective; the pooled styles their
+  `UnitLayout.lesson_plan(k, game)`.
+- `contrastive_lessons.py`: the step program's lessons
+  (`ContrastiveLessonWriter(plan, layout, scope_id)`, a `LessonWriter`):
+  one lesson per kept example, its units' reads (example g's cards at
+  the add's first card + g R, its groups as decks from the add's first
+  deck + g G), the plan's answers and weights, and the dojo's scope id
+  where the head shape is scoped (`STEP_SCOPE` = 0). The plans, all
+  headless (no parameters; k is in the answer shape, so dojos of other
+  k are other shapes; temperature is not in the shape):
+  - `SingleCardLessons` (InfoNCE): k card reads; each read's positive
+    weight (the draw's, 1 without), the reduction `SingleCardStyle` and
+    the positives layout (clique, star) as a setting.
+  - `TeacherKlLessons`: k card reads; each read's teacher vector
+    `[k, D_t]` (refused for a source without them).
+  - `PooledLessons` (missing card: the slice's deck and the missing
+    card; cross slice: the k cards; card in contexts: the anchor in each
+    context): ones as read weights (the pooled styles ignore draw
+    weights).
+  - `SliceMatchLessons`: the two slices' decks; each slice's
+    `multiset_keys` (an order-free 64-bit sum of mixed card codes,
+    `game_index_of` << 32 | row, so the same cards share a key).
+  - `OddOneOutLessons`: the k + 1 cards in group order; the intruder's
+    place, weight 1 for a clean intruder, else 0; unscoped.
+  A grader derives the rest from the step: the positive pairs inside a
+  lesson (from the reduction and settings), card identity from the
+  batch's `card_ids` (-1 is no one card), a missing card's key from its
+  card read, a pair's weight as the product of its reads' weights.
 - `single_card_style.py`: `SingleCardStyle(chunks, layout, objective)`,
   every card its own unit. For rows i != j: a positive pair of one block
   row under the layout is positive, weighted by the product of the two
@@ -202,14 +235,17 @@ toward evaluation: attention that ignores context wins it outright.
   `TeacherKlObjective`: task data `KlTask(targets, compared)`, each row
   compared with every other present row of another card, scored by the
   teacher-KL core (`../../loss/teacher_kl.py`) against a uniform
-  student's baseline.
+  student's baseline. `lesson_plan(k, positives, targets)` is the single
+  card style's lesson half under the objective.
 - `contrastive_dojo.py`: `ContrastiveDojo(name, holdout, source, style,
   chains, temperature)`, a `ResidentDojo`: `drafter(chains, seed)` (a
   `ContrastiveDrafter` over the source's `host_positives()` and the
   style's `host_layout(k)`), `drafter_view()`, `device_task(draft,
   copier)` (the
   source's `device_targets(split)`, teacher targets or None) and
-  `task_loss` at the dojo's temperature. The style must lay out the
+  `task_loss` at the dojo's temperature; `head_shape()` and
+  `lesson_writer(scope_id)` (the style's lesson plan at the source's k,
+  over its host half) for the step program. The style must lay out the
   source's game; a dojo with no TRAIN example refuses a training cursor.
 - `contrastive_drafting.py`: `ContrastiveDrafter`, the host half. An
   example is one block row laid out as R card rows, so its bounds are
