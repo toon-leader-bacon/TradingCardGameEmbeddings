@@ -42,6 +42,9 @@ DraftT_contra = TypeVar("DraftT_contra", contravariant=True)
 DraftT = TypeVar("DraftT")
 DrawT = TypeVar("DrawT")
 
+# A draw's limit that takes every example its room fits (the room caps the peek)
+EVERY_EXAMPLE = 2**31 - 1
+
 
 class LessonWriter(Protocol[DraftT_contra]):
     """A dojo's lessons from its drafts (host only)."""
@@ -240,29 +243,57 @@ class DrafterFeed(Generic[DrawT, DraftT]):
             512
         """
         cursor = self._drawable_cursor(dojo, builder)
-        name = self._block_name(builder)
-
-        # The peek: at most limit, the cards' room and the lessons left
-        peek = min(
-            limit,
-            builder.examples_to_peek(self._drafter.min_rows_per_example),
-            builder.room().lessons[name],
-        )
-        if peek < 1:
+        added = self._added_with_lessons(cursor, builder, limit, seeds)
+        if added is None:
             return 0
-        candidates = cursor.peek(peek)
-        if candidates.example_count == 0:
-            return 0
+        self._drawn = PendingDraw(builder, added)
+        return added.fill.examples_kept
 
-        # The examples (recorded at once), then their lessons
-        added = _added_or_none(builder, self._dojo, candidates, seeds)
+    def scoring_cursor(
+        self,
+        view: DrafterView,
+        split: Split,
+        pass_examples: int,
+        generator: np.random.Generator,
+    ) -> ExampleCursor[DrawT]:
+        """One scoring pass's cursor over split's examples in view (the
+        drafter's scoring_pass).
+
+        Inputs: view (the dojo's), split (not TRAIN), pass_examples (>= 1),
+            generator (the pass's order).
+        Output: an ending cursor. Side effects: advances generator.
+        Exceptions: as StepDrafter.scoring_pass.
+
+        Example:
+            >>> cursor = feed.scoring_cursor(view, Split.VALIDATION, 500, rng)
+        """
+        return self._drafter.scoring_pass(view, split, pass_examples, generator)
+
+    def draw_scored(
+        self,
+        builder: StepBuilder,
+        cursor: ExampleCursor[DrawT],
+        seeds: np.random.SeedSequence,
+    ) -> int:
+        """As draw, from a scoring pass's cursor (scoring_cursor), which
+        moves past the kept examples at once: a scoring step has no
+        manifest the feed waits for, and the TRAIN cursor stays. (A
+        finish that raises after it leaves the pass moved on: a scoring
+        pass is abandoned on any exception.)
+
+        Inputs: builder (a fresh one of a scoring split), cursor, seeds.
+        Output: examples kept (0: the pass ended or nothing fit).
+        Side effects: builder's pending step; advances cursor.
+        Exceptions: as draw.
+
+        Example:
+            >>> kept = feed.draw_scored(builder, cursor, seeds)
+        """
+        added = self._added_with_lessons(cursor, builder, EVERY_EXAMPLE, seeds)
         if added is None:
             return 0
         kept = added.fill.examples_kept
-        self._drawn = PendingDraw(builder, added)
-        draft = self._drafter.write_task(candidates, kept, builder.limits)
-        rows = self._writer.lessons_of(draft, added, builder.shape, self._head_index)
-        builder.add_lessons(name, rows)
+        cursor.advance(kept)
         return kept
 
     def serves(self, dojo: str) -> bool:
@@ -328,6 +359,48 @@ class DrafterFeed(Generic[DrawT, DraftT]):
             self._cursor_or_refuse().advance(drawn)
         self._drawn = None
 
+    def _added_with_lessons(
+        self,
+        cursor: ExampleCursor[DrawT],
+        builder: StepBuilder,
+        limit: int,
+        seeds: np.random.SeedSequence,
+    ) -> AddedExamples | None:
+        """A peek of at most limit of cursor's examples (fewer when the
+        room's cards or the block's lessons are short), added through
+        builder, then one lesson per kept example; None when nothing was
+        peeked or the add was BudgetFull.
+
+        Private helper - consumers are draw and draw_scored.
+        Inputs: cursor, builder, limit, seeds. Output: AddedExamples or
+            None. Side effects: builder's pending step.
+        Exceptions: as the builder and the drafter.
+        """
+        name = self._block_name(builder)
+
+        # The peek: at most limit, the cards' room and the lessons left
+        peek = min(
+            limit,
+            builder.examples_to_peek(self._drafter.min_rows_per_example),
+            builder.room().lessons[name],
+        )
+        if peek < 1:
+            return None
+        candidates = cursor.peek(peek)
+        if candidates.example_count == 0:
+            return None
+
+        # The examples, then their lessons
+        added = _added_or_none(builder, self._dojo, candidates, seeds)
+        if added is None:
+            return None
+        draft = self._drafter.write_task(
+            candidates, added.fill.examples_kept, builder.limits
+        )
+        rows = self._writer.lessons_of(draft, added, builder.shape, self._head_index)
+        builder.add_lessons(name, rows)
+        return added
+
     def _drawable_cursor(self, dojo: str, builder: StepBuilder) -> ExampleCursor[DrawT]:
         """The window's cursor, refusing another dojo, no window yet, a
         second draw into builder, or a finished step not advanced past (a
@@ -369,7 +442,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
     def _block_name(self, builder: StepBuilder) -> GraderName:
         """The writer's head shape's block name, refusing a step without it.
 
-        Private helper - consumers draw and serve_from_step.
+        Private helper - consumers _added_with_lessons and serve_from_step.
         Inputs: builder. Output: GraderName. Side effects: none.
         Exceptions: KeyError.
         """
@@ -418,7 +491,7 @@ def _added_or_none(
 ) -> AddedExamples | None:
     """builder.add_examples, None on BudgetFull (the step unchanged).
 
-    Private helper - single consumer is DrafterFeed.draw. Inputs:
+    Private helper - single consumer is DrafterFeed._added_with_lessons. Inputs:
     builder, dojo, candidates, seeds. Output: AddedExamples or None.
     Side effects: builder's pending step. Exceptions: the builder's
     others.

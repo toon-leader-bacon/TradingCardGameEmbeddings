@@ -72,9 +72,14 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   most limit examples (and no more than the room's cards and the
   block's lessons left), adds them through the `StepBuilder`, writes
   the drafter's task for those kept and adds their lessons; a
-  `BudgetFull` add draws 0, a missing block is a KeyError. The cursor
+  `BudgetFull` add draws 0, a missing block is a KeyError (`EVERY_EXAMPLE`
+  is the limit that takes all the room fits). The TRAIN cursor
   moves only in `advance`, by the manifest's draws, which must hold the
-  feed's pending add itself. One draw per dojo per builder; a draw into
+  feed's pending add itself. Scoring: `scoring_cursor(view, split,
+  pass_examples, generator)` is the drafter's scoring pass, and
+  `draw_scored(builder, cursor, seeds)` draws from it as `draw` does,
+  moving that cursor past the kept examples at once (no manifest
+  waited for; the TRAIN cursor stays). One draw per dojo per builder; a draw into
   another builder forgets one dropped unfinished, and refuses after a
   finished step not yet advanced past. A draw that raises leaves its
   builder unusable. `serve_from_step` (TRAIN steps only; a feed without

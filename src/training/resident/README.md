@@ -565,8 +565,35 @@ games, decks, labels, selection)`, None when absent), and so is
   failed flag). `ProgramAssembly(assembler, generator)`,
   `ProgramLearning(encoder, loss, banks)` (`ProgramLoss.of(weighting,
   max_grad_norm)`; the encoder optimizer must hold exactly the model's
-  trainable parameters, or be None with none). One-dojo steps train as
-  today's path (`tests/training/resident/test_step_program.py`).
+  trainable parameters, or be None with none). `score(inputs,
+  generator)` is the same forward and graders under `no_grad`, the
+  vector edits drawing from generator (a scoring pass's own): no
+  backward, no optimizer, the step's `StepTallies`. One-dojo steps train
+  as today's path (`tests/training/resident/test_step_program.py`).
+- `step_feeder.py`: `StepFeeder(planner, feeds, shape, visible, device)`,
+  the step program's planning side, inline on the training thread: the
+  run's feeds by dojo, one host `StepInput` (pinned on a GPU) and one
+  device set (`device_set`; on a CPU the slot itself). `on_window`
+  starts each feed once over the window's views. `train_step(dojo,
+  seeds, learning_rates)` builds a TRAIN step from the dojo's draw
+  (every example its room fits), finishes it, moves the feed by the
+  manifest and copies the slot on a side stream; `scoring_step(split,
+  draw)` builds a VALIDATION or TEST step from draw (a feed's
+  `draw_scored`), moving no feed. Both return the `StepManifest`, or
+  None when nothing was drawn. The copy waits for the compute stream's
+  queued work (the previous step still reads the set), the compute
+  stream waits for the copy, and the slot is rewritten only once its
+  copy is done: the host builds step n+1 while the device runs step n.
+  A scoring step rewrites the slot and set, so no `train_step` may wait
+  for its run then.
+- `program_scoring.py`: `ProgramScoring(feeder, program, feeds, dojos,
+  seed)` satisfies `StepLosses`: a dojo's scoring pass as
+  `PlannedScoring`'s (the same draws, seeds and cuts), each step built
+  by `scoring_step` from the dojo's feed and graded by
+  `StepProgram.score`, its loss and baseline the dojo's row of the
+  tallies. A feed filed under a dojo it does not draw is refused. Sums
+  equal `PlannedScoring`'s at the same weights
+  (`tests/training/resident/test_program_scoring.py`).
 - `bank_optimizers.py`: `BankAdamW(banks, betas, eps, weight_decay)`,
   the head banks' masked AdamW: AdamW state stacked like each bank, a
   step count per head; `step(moved, lr, failed)` moves only heads with
@@ -606,12 +633,14 @@ games, decks, labels, selection)`, None when absent), and so is
   permutation and the vector edits' value draws; a blake2b digest seeds
   them, so every round and process scores the same inputs), `scoring_seeds(seed, dojo, split, step)` (a
   planned scoring step's mod seeds: that digest and the step's index in
-  its pass), `PlannedScoring(parts, dojos, runner, seed)`
-  (`step_losses(dojo, split, max_examples, draws)`: the dojo's scoring
+  its pass), the `StepLosses` protocol (`step_losses(dojo, split,
+  max_examples, draws) -> Iterator[ScoredStep]`), `PlannedScoring(parts,
+  dojos, runner, seed)` (satisfies it: the dojo's scoring
   pass over its residency now, planned step by step in its own bay, the
   vector edits drawing from the scoring draws' device generator), and
-  `SplitScorer(baseline_floor, planned)`: `summed(dojo, split,
-  max_examples, draws)` (through `PlannedScoring`), a pass's
+  `SplitScorer(baseline_floor, losses)`: `summed(dojo, split,
+  max_examples, draws)` (through its `StepLosses`: `PlannedScoring`
+  today, `ProgramScoring` on the step program), a pass's
   `LossSums(loss, baseline, examples)` (example-weighted sums, one read;
   `sum_of(passes)` adds passes) and `loss_of(sums)` (the means,
   baseline floored).

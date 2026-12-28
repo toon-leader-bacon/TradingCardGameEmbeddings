@@ -174,19 +174,7 @@ class StepProgram:
         Example:
             >>> program.run(device_set)
         """
-        if inputs.shape != self._shape:
-            raise ValueError("a StepProgram runs StepInputs of its own shape only")
-
-        # Card embeddings, then every bank's grading of its block
-        assembly = self._assembly
-        planned = assembly.assembler.assembled_arrays(inputs.batch, assembly.generator)
-        embeddings = self._model(planned.batch, planned.groups)
-        graded = {
-            name: part.grader.grade(
-                part.bank, inputs.lessons[name], embeddings, inputs.batch
-            )
-            for name, part in self._graded.items()
-        }
+        graded = self._graded_step(inputs, self._assembly.generator)
 
         # The step's loss over the dojos with lessons; backward and clip
         total, normalized = self._total(graded)
@@ -199,6 +187,26 @@ class StepProgram:
         # Both optimizers, skipped on the device when failed
         self._step_optimizers(inputs, graded, failed)
         self._tallies = _tallies_of(self._banks, graded, normalized, failed)
+
+    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
+        """A scoring step: the same forward and graders under no_grad, no
+        backward, no optimizer (the model's mode is the caller's).
+
+        Inputs: inputs (a device set of shape), generator (the vector
+            edits' value draws: a scoring pass's own, so scoring draws the
+            same every round). Output: its StepTallies
+            (failed False: a scoring step trains nothing; finite per
+            dojo). Side effects: advances generator.
+        Exceptions: as run.
+
+        Example:
+            >>> program.score(device_set, draws.device).values
+        """
+        with torch.no_grad():
+            graded = self._graded_step(inputs, generator)
+            _, normalized = self._total(graded)
+            failed = torch.zeros((), dtype=torch.bool, device=self._device)
+            return _tallies_of(self._banks, graded, normalized, failed)
 
     def tallies(self) -> StepTallies:
         """The last run's tallies.
@@ -224,12 +232,34 @@ class StepProgram:
         """
         return self._bank_optimizer
 
+    def _graded_step(
+        self, inputs: StepInput, generator: torch.Generator
+    ) -> dict[GraderName, DojoTallies]:
+        """inputs' card embeddings, then every bank's grading of its block.
+
+        Private helper - consumers are run and score.
+        Inputs: inputs, generator (the vector edits').
+        Output: name -> DojoTallies.
+        Side effects: advances generator; autograd when enabled.
+        Exceptions: ValueError for inputs of another shape.
+        """
+        if inputs.shape != self._shape:
+            raise ValueError("a StepProgram runs StepInputs of its own shape only")
+        planned = self._assembly.assembler.assembled_arrays(inputs.batch, generator)
+        embeddings = self._model(planned.batch, planned.groups)
+        return {
+            name: part.grader.grade(
+                part.bank, inputs.lessons[name], embeddings, inputs.batch
+            )
+            for name, part in self._graded.items()
+        }
+
     def _total(
         self, graded: Mapping[GraderName, DojoTallies]
     ) -> tuple[Tensor, dict[GraderName, Tensor]]:
         """The step's total and each bank's normalized ratios (detached).
 
-        Private helper - single consumer is run.
+        Private helper - consumers are run and score.
         Inputs: graded (by bank). Output: (scalar total, name -> [H]).
         Side effects: none beyond autograd. Exceptions: none.
         """
@@ -331,7 +361,7 @@ def _tallies_of(
     """Every bank's per-head tallies, concatenated in the banks' order,
     detached.
 
-    Private helper - single consumer is StepProgram.run.
+    Private helper - consumers are StepProgram.run and StepProgram.score.
     Inputs: banks, graded, normalized, failed. Output: StepTallies.
     Side effects: none. Exceptions: none.
     """

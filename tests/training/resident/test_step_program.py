@@ -5,22 +5,16 @@ weighting, clip and fused AdamW), metric and contrastive dojos alike;
 the bank's other heads do not move at all (masked AdamW); a non-finite
 step moves nothing."""
 
-import copy
 from pathlib import Path
 from typing import Any, Callable
 
 import numpy as np
 import pytest
 import torch
-from torch import nn
 
-from src.dojos.resident.example_feed import DrafterFeed, FeedWindow
-from src.dojos.resident.head_banks import HeadBank, HeadBanks
-from src.dojos.resident.lesson_scopes import ScopeNumbering
+from src.dojos.resident.head_banks import HeadBanks
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
-from src.training.resident.bank_optimizers import BankAdamW
 from src.training.resident.dojo_planning import DojoStepPlanner, PlannedRunner
-from src.training.loss_weighting import LossWeighting
 from src.training.resident.step_program import (
     ProgramAssembly,
     ProgramLearning,
@@ -28,10 +22,7 @@ from src.training.resident.step_program import (
     StepProgram,
 )
 from src.utils.chunk_mods.device_step import DeviceStep
-from src.utils.step_planning.step_input import StepInput
 from src.utils.task_staging import task_staging_for
-from src.training.resident.chunked_model_spec import ResidualMlpHeadSpec
-from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MetricFixture,
     card_dojo,
@@ -39,29 +30,23 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     pick_dojo,
 )
 from tests.encoder_model.chunked.chunk_fakes import CPU
-from tests.training.resident.model_fakes import model_spec
 from tests.training.resident.contrastive_lesson_fakes import dojo_of
-from tests.training.resident.resident_fakes import (
-    chunked_model as _chunked_model,
-    one_dojo_parts,
-    step_shape_of,
-    train_builder,
+from tests.training.resident.resident_fakes import one_dojo_parts, step_shape_of
+from tests.training.resident.step_program_fakes import (
+    BUDGET,
+    ENCODER_LR,
+    EPS,
+    FLOOR,
+    HEAD_INDEX,
+    HEAD_LR,
+    MAX_GRAD_NORM,
+    SEED,
+    STEPS,
+    WEIGHT,
+    ProgramUnderTest,
+    bank_of,
+    chunked_model,
 )
-
-BUDGET = 64
-STEPS = 3
-SEED = 0
-HEAD_INDEX = 1
-ENCODER_LR, HEAD_LR = 1e-2, 3e-2
-
-# Adam's eps for both paths: at the default 1e-8 a gradient that is
-# rounding noise around 0 (an option MLP's shared output bias, which the
-# softmax cancels) takes a full +-lr step in either direction; at 1e-3
-# noise moves nothing and real gradients train as ever
-EPS = 1e-3
-WEIGHT = 2.0
-FLOOR = 1e-3
-MAX_GRAD_NORM = 1.0
 
 DOJOS: dict[str, Callable[[MetricFixture], Any]] = {
     "card": card_dojo,
@@ -72,41 +57,9 @@ DOJOS: dict[str, Callable[[MetricFixture], Any]] = {
 }
 
 
-def chunked_model(tables: Any) -> ChunkedCardModel:
-    """The fake model at the fixtures' embedding width."""
-    head = ResidualMlpHeadSpec(EMBEDDING_DIM, hidden_dim=6, num_blocks=1)
-    return _chunked_model(tables, spec=model_spec(head=head))
-
-
 @pytest.fixture
 def fixture(tmp_path: Path) -> MetricFixture:
     return MetricFixture(tmp_path)
-
-
-def _bank(dojo: Any) -> HeadBank:
-    """Three rows, dojo's in the middle; the others fresh."""
-    head = dojo.head()
-    shape = dojo.head_shape()
-    if head is None:
-        mine = dojo.bank_constants()
-        return HeadBank.of_constants(
-            shape, {"other.0": mine, dojo.name: mine, "other.2": mine}
-        )
-    others = []
-    for seed in (1, 2):
-        other = copy.deepcopy(head)
-        torch.manual_seed(seed)
-        for module in other.modules():
-            reset = getattr(module, "reset_parameters", None)
-            if module is not other and callable(reset):
-                reset()
-        others.append(other)
-    heads: dict[str, nn.Module] = {
-        "other.0": others[0],
-        dojo.name: head,
-        "other.2": others[1],
-    }
-    return HeadBank.of_heads(shape, heads)
 
 
 class _Today:
@@ -154,61 +107,15 @@ class _Today:
         return float(loss.value.detach())
 
 
-class _Program:
-    """The same dojo's steps through a StepProgram over its bank."""
-
-    def __init__(
-        self, parts: Any, dojo: Any, model: ChunkedCardModel, bank: HeadBank
-    ) -> None:
-        writer = dojo.lesson_writer(ScopeNumbering())
-        shape = writer.head_shape
-        step_shape = step_shape_of(
-            parts, {shape.name: shape.budget(parts.limits.max_cards, writer.reads)}
-        )
-        self.target = StepInput.allocate(step_shape, CPU, pinned=False)
-        self.parts, self.dojo, self.bank = parts, dojo, bank
-        (drafter,) = parts.drafters({dojo.name: dojo}, SEED).values()
-        self.feed: DrafterFeed[Any, Any] = DrafterFeed(
-            dojo.name, drafter, writer, HEAD_INDEX
-        )
-        self.feed.on_window(FeedWindow(1, {dojo.name: dojo.drafter_view()}))
-        banks = HeadBanks([bank])
-        encoder = torch.optim.AdamW(
-            model.parameters(), lr=ENCODER_LR, eps=EPS, fused=True
-        )
-        self.program = StepProgram(
-            model,
-            ProgramAssembly(parts.assembler, torch.Generator().manual_seed(SEED)),
-            banks,
-            step_shape,
-            ProgramLearning(
-                encoder,
-                ProgramLoss.of(
-                    LossWeighting({dojo.name: WEIGHT}, FLOOR), MAX_GRAD_NORM
-                ),
-                lambda banks: BankAdamW(banks, eps=EPS),
-            ),
-        )
-
-    def step(self, step: int) -> None:
-        builder = train_builder(self.parts.planner, self.target)
-        self.feed.draw(
-            self.dojo.name, builder, 10**6, np.random.SeedSequence((SEED, step))
-        )
-        self.feed.advance(builder.finish((ENCODER_LR, HEAD_LR)))
-        torch.manual_seed(100 + step)
-        self.program.run(self.target)
-
-
 @pytest.mark.parametrize("kind", list(DOJOS))
 def test_one_dojo_steps_train_as_today(fixture: MetricFixture, kind: str) -> None:
     dojo = DOJOS[kind](fixture)
     parts = one_dojo_parts(fixture, dojo, BUDGET)
-    bank = _bank(dojo)  # copies the head before today's path trains it
+    bank = bank_of(dojo)  # copies the head before today's path trains it
     before = {n: p.detach().clone() for n, p in bank.named_parameters()}
     tables = parts.assembler.tables
     today = _Today(parts, dojo, chunked_model(tables), weight=WEIGHT)
-    program = _Program(parts, dojo, chunked_model(tables), bank)
+    program = ProgramUnderTest(parts, dojo, chunked_model(tables), bank)
 
     # Each step's loss as today's
     for step in range(STEPS):
@@ -243,8 +150,8 @@ def test_one_dojo_steps_train_as_today(fixture: MetricFixture, kind: str) -> Non
 def test_a_non_finite_step_moves_nothing(fixture: MetricFixture) -> None:
     dojo = card_dojo(fixture)
     parts = one_dojo_parts(fixture, dojo, BUDGET)
-    bank = _bank(dojo)
-    program = _Program(parts, dojo, chunked_model(parts.assembler.tables), bank)
+    bank = bank_of(dojo)
+    program = ProgramUnderTest(parts, dojo, chunked_model(parts.assembler.tables), bank)
     model = program.program._model
     weights = [p.detach().clone() for p in (*model.parameters(), *bank.parameters())]
     with torch.no_grad():
@@ -273,7 +180,7 @@ class TestRefusals:
             StepProgram(
                 model,
                 assembly,
-                HeadBanks([_bank(dojo)]),
+                HeadBanks([bank_of(dojo)]),
                 step_shape_of(parts),
                 learning,
             )

@@ -552,7 +552,10 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      StepManifest | None`: a TRAIN builder, the dojo's draw, finish,
      `advance`, the copy. `StepProgram.score(inputs) -> StepTallies`:
      the same forward and graders, no backward, under `no_grad`.
-   - **4c `StepScoring`**: a dojo's VALIDATION or TEST scoring passes
+     *Built (see `src/training/resident/README.md`: `step_feeder.py`;
+     `score` takes the scoring pass's generator).*
+   - **4c `ProgramScoring`** (*built*, `program_scoring.py`, behind
+     `SplitScorer`'s `StepLosses`): a dojo's VALIDATION or TEST scoring passes
      (today's scoring draws and seeds) through the feeder's scoring
      builder and `StepProgram.score`, summed as `LossSums`, behind the
      interface `RoundValidation` already scores through.

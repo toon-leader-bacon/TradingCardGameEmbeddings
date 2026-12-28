@@ -12,7 +12,7 @@ value draws from their device generator.
 """
 
 import hashlib
-from typing import Any, Iterable, Iterator, Mapping, NamedTuple
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Protocol
 
 import numpy as np
 import torch
@@ -114,8 +114,21 @@ def scoring_seeds(
     return np.random.SeedSequence((_scoring_digest(seed, dojo, split), step))
 
 
+class StepLosses(Protocol):
+    """A dojo's scoring pass, step by step (what SplitScorer sums)."""
+
+    def step_losses(
+        self, dojo: str, split: Split, max_examples: int, draws: ScoringDraws
+    ) -> Iterator["ScoredStep"]:
+        """dojo's scoring pass on split: each step's loss and examples.
+        Inputs: dojo, split (not TRAIN), max_examples (>= 1), draws.
+        Output: generator of ScoredStep. Side effects: advances draws;
+        device work. Exceptions: the scorer's."""
+        ...
+
+
 class PlannedScoring:
-    """How dojos are scored: their drafters, one DojoStepPlanner of
+    """Satisfies StepLosses. How dojos are scored: their drafters, one DojoStepPlanner of
     scoring's own (its own bay), the runner and the run's seed."""
 
     def __init__(
@@ -193,22 +206,23 @@ class ScoredStep(NamedTuple):
 
 
 class SplitScorer:
-    """Scores dojos on a split for one run, through the planner
-    (PlannedScoring)."""
+    """Scores dojos on a split for one run, through its StepLosses
+    (PlannedScoring today; ProgramScoring for the step program)."""
 
-    def __init__(self, baseline_floor: float, planned: PlannedScoring) -> None:
+    def __init__(self, baseline_floor: float, losses: StepLosses) -> None:
         """Inputs: baseline_floor (> 0; the scored baseline is clamped to
-            it), planned (scoring's planner and runner).
+            it), losses (the scoring passes: PlannedScoring or
+            ProgramScoring).
         Output: none (constructor). Side effects: none.
         Exceptions: ValueError for baseline_floor <= 0.
 
         Example:
-            >>> scorer = SplitScorer(baseline_floor_of(plan.loss_weighting), planned)
+            >>> scorer = SplitScorer(baseline_floor_of(plan.loss_weighting), losses)
         """
         if not baseline_floor > 0:
             raise ValueError(f"baseline_floor must be > 0, got {baseline_floor}")
         self._baseline_floor = baseline_floor
-        self._planned = planned
+        self._losses = losses
 
     def loss_of(self, sums: LossSums) -> SplitLoss:
         """sums' means, the baseline clamped to the floor (SplitLoss
@@ -254,7 +268,7 @@ class SplitScorer:
 
         # Each step's loss and baseline, weighted by its examples, summed on the device
         with torch.no_grad():
-            for loss, step_examples in self._planned.step_losses(
+            for loss, step_examples in self._losses.step_losses(
                 dojo.name, split, max_examples, draws
             ):
                 weighted_loss = loss.value.float() * step_examples
