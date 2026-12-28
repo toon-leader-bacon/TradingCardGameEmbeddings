@@ -109,7 +109,11 @@ built (never cached).
   `NEGATE` or `SWAP_CLASSES`) and `OptionsShape`. Each checks it fits a
   declaration, lays some examples out as an `ExampleLayout` (rows,
   copies, each row's unit, each unit's example and role) and builds its
-  head from a `HeadSpec`.
+  head from a `HeadSpec`. Each also says how a lesson reads an example
+  (`lesson_reads`: `LessonReads(cards, roles)`, a single card's card
+  index or each unit's deck, roles in read order: the context first for
+  options) and how many reads one needs (`lesson_width(tables)`: 1, 2,
+  or 1 + the most options).
 - `recipes/`: the registered recipes. `recipe_families.py` has one
   factory per family of metric files sharing a schema (each mirrors an
   object-path wrapper base, reads its data constructor's columns, and
@@ -140,6 +144,15 @@ built (never cached).
   StS2 run picks (deck as context; split by run, the card reward may
   skip). `registered_recipes.py` is `METRIC_RECIPES` (106), which the
   resident dojo catalog offers as kinds.
+- `metric_lessons.py`: `MetricLessonWriter`, the dojo's
+  `LessonWriter` for the step program (`MetricDojo.lesson_writer()`,
+  over `head_shape()`): one lesson per kept example. Reads in the
+  shape's order: a card index, a deck read (an add's decks are its
+  draft's non-empty units, in unit order), `EMPTY_UNIT_READ` for a unit
+  without cards, -1 unused. Answers are the host labels' values (S1),
+  flipped by the shape's `LabelFlip` where a pair was swapped, NaN where
+  a masked vector is unobserved; weight 1. A draft of another add is
+  refused by its counts.
 - `metric_task.py`: `MetricTask`, a step's device task data (each bay
   row's unit, -1 for padding, units' examples and roles, the pair swaps,
   each example's label row; the example ids stay on the host in
@@ -161,6 +174,8 @@ built (never cached).
 - `readouts.py`: `Readout[InputsT]` per label kind (table above), each a
   task MLP (`Linear -> GELU -> Linear`) with its TRAIN constants as
   buffers; `example_readout_of` chooses by label; `TrainLabels`.
+  `settings()` names what changes the loss without a parameter (a head
+  shape's settings: the regression's `loss`, huber or mse).
 - `metric_head.py`: `MetricHead(reduction, readout)`, trained, moved and
   reset as one module; `reset_parameters` calls each submodule's own,
   keeping every Parameter object.

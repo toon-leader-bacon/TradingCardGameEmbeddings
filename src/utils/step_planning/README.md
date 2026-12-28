@@ -136,7 +136,8 @@ protocols here (`tests/utils/test_layering.py`).
   answer_shape, answer_dtype, scoped)` by `GraderName`, a `NewType` of
   the class's name; read-only), with `limits` (the planner's) and
   `deck_read(deck)` (`max_cards + deck`: a lesson reads card indices
-  below C and decks above). `BatchArrays`: `StepBuffers`' arrays under
+  below C and decks above; `deck_reads` of an array). `EMPTY_UNIT_READ`
+  (-2) is a read of a unit without cards, -1 an unused read. `BatchArrays`: `StepBuffers`' arrays under
   the step program's names (`card_rows`, `deck_ids`) plus `card_ids`
   (run-wide card indices, -1 for absent cards), `bin_positions` (each
   card's distinct place in the `[bins x 256]` attention layout) and
@@ -172,7 +173,10 @@ protocols here (`tests/utils/test_layering.py`).
   budget (cards, slots, decks, segments, bins, a class's lessons) raises
   `BudgetFull` and changes nothing; on a fresh step the policy's
   `ExamplesDoNotFit` (min_examples past the whole limits) is raised as
-  is, an assembly error. `room()` is a `StepRoom` of what is left.
+  is, an assembly error. `room()` is a `StepRoom` of what is left;
+  `examples_to_peek(min_rows)` is the planner's peek within it (0 when
+  cards or slots are spent); `shape`, `limits` and `finished` are
+  properties.
 - `size_mods.py`: stage 1's two-step Strategy. `SizeMod` (a size
   mod's host form): `decided(cards, earlier, shapes, generator) ->
   ModDecisions` draws its choices for every peeked card, each card's its

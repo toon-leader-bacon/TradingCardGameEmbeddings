@@ -21,7 +21,9 @@ from torch import Tensor, nn
 from src.dojos.resident.metric.example_inputs import GameView, card_lists, row_bounds
 from src.dojos.resident.metric.example_shapes import OptionsShape
 from src.dojos.resident.metric.metric_drafting import MetricDraft, MetricDrafter
+from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.metric.metric_head import MetricHead
+from src.dojos.resident.metric.metric_lessons import MetricLessonWriter
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_task import LabelTensors, MetricTask
 from src.dojos.resident.metric.option_novelty import OptionNovelty, option_novelty_of
@@ -165,6 +167,43 @@ class MetricDojo:
             game_balanced=self._game_balanced,
             seed=seed,
         )
+
+    def head_shape(self) -> HeadShape:
+        """The dojo's head shape: its readout's and reduction's class
+        names, every head parameter's shape, the readout's settings, the
+        label's answer shape and dtype (TRAIN's host labels); unscoped.
+
+        Inputs: none. Output: HeadShape. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> dojo.head_shape().grader
+            'RegressionReadout'
+        """
+        values = self._tables.splits[Split.TRAIN].labels.values
+        return HeadShape.of_head(
+            type(self._head.readout).__name__,
+            type(self._head.reduction).__name__,
+            self._head,
+            self._head.readout.settings(),
+            tuple(values.shape[1:]),
+            torch.from_numpy(values[:0]).dtype,
+            scoped=False,
+        )
+
+    def lesson_writer(self) -> MetricLessonWriter:
+        """A MetricLessonWriter over the dojo's head shape, example shape
+        and host tables; its reads the shape's lesson_width of them.
+
+        Inputs: none. Output: MetricLessonWriter. Side effects: none.
+        Exceptions: as ExampleShape.lesson_width.
+
+        Example:
+            >>> dojo.lesson_writer().reads
+            1
+        """
+        reads = self._shape.lesson_width(self._tables)
+        return MetricLessonWriter(self.head_shape(), self._shape, self._tables, reads)
 
     def drafter_view(self) -> DrafterView:
         """See PlannedDojo: each split's resident label ids.

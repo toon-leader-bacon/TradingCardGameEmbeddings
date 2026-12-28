@@ -68,6 +68,19 @@ class Readout(nn.Module, Generic[InputsT]):
     """A head's readout over its reduction's InputsT (subclasses hold
     their MLPs and TRAIN constants and implement loss)."""
 
+    def settings(self) -> dict[str, str]:
+        """What changes its loss without a parameter (a head shape's
+        settings: plans/step_program.md, "Head banks"); none by default.
+
+        Inputs: none. Output: dict of name -> value. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> readout.settings()
+            {}
+        """
+        return {}
+
     def loss(self, inputs: InputsT, labels: LabelTensors) -> DojoLoss:
         """The order's loss and baseline.
 
@@ -130,6 +143,10 @@ class RegressionReadout(Readout[Tensor]):
         self.register_buffer("std", torch.tensor(float(std)))
         self.register_buffer("location", torch.tensor(float(location)))
         self.mlp = task_mlp(in_size, hidden, 1)
+
+    def settings(self) -> dict[str, str]:
+        """See Readout: the loss kind (huber or mse)."""
+        return {"loss": "huber" if self._huber else "mse"}
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""

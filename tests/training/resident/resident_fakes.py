@@ -42,6 +42,8 @@ from src.utils.step_planning.candidates import (
     Candidates,
     ExampleBounds,
 )
+from src.utils.step_planning.deck_bins import bins_for_cards
+from src.utils.step_planning.step_input import GraderName, LessonBudget, StepShape
 from src.utils.step_planning.step_limits import StepLimits
 from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
 from tests.training.resident.model_fakes import model_spec
@@ -324,3 +326,35 @@ def typed(dojos: Mapping[str, FakeDojo]) -> dict[str, ResidentDojo[Any, Any]]:
     """dojos as the trainer's mapping type."""
     result: dict[str, ResidentDojo[Any, Any]] = dict(dojos)
     return result
+
+
+def one_dojo_parts(fixture: Any, dojo: Any, max_cards: int) -> PlanningParts:
+    """Planning parts for one built dojo over a MetricFixture's context
+    (two_games' chunk snapshots under fixture.root, roomy limits)."""
+    snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
+    tables = RunTables(
+        fixture.context.card_snapshots,
+        snapshots,
+        frozen_encoder(),
+        fixture.context.tables,
+    )
+    return planning_parts_of(
+        {dojo.name: dojo}, tables, roomy_limits(max_cards), DEFAULT_POLICY
+    )
+
+
+def step_shape_of(
+    parts: PlanningParts, lessons: Mapping[GraderName, LessonBudget] | None = None
+) -> StepShape:
+    """A StepShape at parts' limits and segments: a deck per card, bins
+    that never refuse, the given lesson blocks (none by default)."""
+    limits = parts.limits
+    return StepShape(
+        max_slots=limits.max_slots,
+        max_cards=limits.max_cards,
+        max_decks=limits.max_cards,
+        bins=bins_for_cards(limits.max_cards),
+        max_segments=parts.max_segments,
+        vector_mods=parts.vector_mods,
+        lessons=dict(lessons or {}),
+    )

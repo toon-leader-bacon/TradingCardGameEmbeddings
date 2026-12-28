@@ -27,9 +27,7 @@ from src.dojos.resident.contrastive.contrastive_specs import (
 from src.dojos.resident.head_reset_policy import NeverReset
 from src.schema.game_id import GameId
 from src.training.resident.dojo_planning import DojoStepPlanner, PlanningParts
-from src.training.resident.run_assembly import RunTables, planning_parts_of
 from src.training.resident.step_composers import SingleDojoComposer
-from src.utils.step_planning.deck_bins import bins_for_cards
 from src.utils.step_planning.example_cursors import FixedCardsCursor
 from src.utils.step_planning.step_buffers import StepBuffers
 from src.utils.step_planning.step_builder import StepBuilder
@@ -41,9 +39,8 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     pair_dojo,
     two_game_dojo,
 )
-from tests.encoder_model.chunked.chunk_fakes import CPU, frozen_encoder
-from tests.training.resident.resident_fakes import DEFAULT_POLICY, roomy_limits
-from tests.utils.chunk_inputs.chunk_input_fakes import two_games
+from tests.encoder_model.chunked.chunk_fakes import CPU
+from tests.training.resident.resident_fakes import one_dojo_parts, step_shape_of
 
 BUDGET = 64
 STEPS = 3
@@ -91,29 +88,11 @@ def _dojo(fixture: MetricFixture, kind: str) -> Any:
 
 
 def _parts(fixture: MetricFixture, dojo: Any) -> PlanningParts:
-    snapshots = {g: f.chunk_snapshot for g, f in two_games(fixture.root).items()}
-    run_tables = RunTables(
-        fixture.context.card_snapshots,
-        snapshots,
-        frozen_encoder(),
-        fixture.context.tables,
-    )
-    return planning_parts_of(
-        {dojo.name: dojo}, run_tables, roomy_limits(BUDGET), DEFAULT_POLICY
-    )
+    return one_dojo_parts(fixture, dojo, BUDGET)
 
 
 def _shape(parts: PlanningParts) -> StepShape:
-    limits = parts.limits
-    return StepShape(
-        max_slots=limits.max_slots,
-        max_cards=limits.max_cards,
-        max_decks=limits.max_cards,
-        bins=bins_for_cards(limits.max_cards),
-        max_segments=parts.max_segments,
-        vector_mods=parts.vector_mods,
-        lessons={},
-    )
+    return step_shape_of(parts)
 
 
 def _require_equal_layouts(batch: BatchArrays, bay: StepBuffers, cards: int) -> None:

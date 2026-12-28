@@ -164,7 +164,9 @@ class StepPlanner:
         """
         return self._widest[chain_index]
 
-    def examples_to_peek(self, min_rows_per_example: int) -> int:
+    def examples_to_peek(
+        self, min_rows_per_example: int, within: StepLimits | None = None
+    ) -> int:
         """How many examples a step peeks: min(B_max // min_rows, P_max //
         (min_rows x the run's narrowest base-depth card)), at least 1, so
         a high B_max does not grow the pricing work past what P_max can
@@ -174,8 +176,10 @@ class StepPlanner:
         cards may peek fewer examples than B_max would admit (throughput
         only: the rest wait for the next step).
 
-        Inputs: min_rows_per_example (a drafter's, >= 1). Output: int.
-        Side effects: none. Exceptions: ValueError below 1.
+        Inputs: min_rows_per_example (a drafter's, >= 1), within (a room
+            of at most the limits, B_max and P_max read from it; None: the
+            limits). Output: int. Side effects: none.
+        Exceptions: ValueError below 1.
 
         Example:
             >>> # narrowest card 2 slots: min(1024 // 1, 4096 // 2)
@@ -184,8 +188,9 @@ class StepPlanner:
         """
         if min_rows_per_example < 1:
             raise ValueError(f"an example holds >= 1 row, got {min_rows_per_example}")
-        by_cards = self._limits.max_cards // min_rows_per_example
-        by_slots = self._limits.max_slots // (min_rows_per_example * self._narrowest)
+        limits = self._limits if within is None else within
+        by_cards = limits.max_cards // min_rows_per_example
+        by_slots = limits.max_slots // (min_rows_per_example * self._narrowest)
         return max(1, min(by_cards, by_slots))
 
     def plan(

@@ -26,6 +26,7 @@ from src.dojos.resident.metric.example_shapes import (
     ExampleShape,
     GroupPairShape,
     LabelFlip,
+    OptionsShape,
     SingleCardShape,
 )
 from src.dojos.resident.metric.masked_fields import MaskedFields
@@ -40,16 +41,20 @@ from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
 from src.dojos.tensor_tables.columns import (
     ByCardTier,
+    ByGroupColumn,
     ByDeck,
     ByRow,
     CardColumn,
     CardListColumn,
+    ClassLabel,
     DeckColumn,
     DropCard,
     DropExample,
     FloatLabel,
     InputColumn,
     LabelColumn,
+    MaskedVectorLabel,
+    PickIndexLabel,
     Placeholder,
     SplitRule,
 )
@@ -311,4 +316,89 @@ def two_game_dojo(fixture: MetricFixture) -> MetricDojo:
     )
     return fixture.dojo(
         declaration, DeckShape("cards"), frozenset({MTG, GameId.GUNDAM})
+    )
+
+
+def pick_dojo(
+    fixture: MetricFixture, with_context: bool = False, empty_pools: bool = False
+) -> MetricDojo:
+    """Draft picks among TRAIN cards, many drafts (hashed splits); with a
+    pool as context, every other one empty when empty_pools."""
+    pack = [fixture.uuid(row) for row in (3, 9, 10)]
+    count = 30
+    frame = pd.DataFrame(
+        {
+            "pack": [pack] * count,
+            "pick": [fixture.uuid(9)] * count,
+            "pool": [
+                [] if empty_pools and i % 2 else [fixture.uuid(11)]
+                for i in range(count)
+            ],
+            "draft": [f"d{i}" for i in range(count)],
+        }
+    )
+    inputs = [InputColumn("pack", CardListColumn("pack"), DropCard())]
+    if with_context:
+        inputs.append(
+            InputColumn("pool", CardListColumn("pool"), DropCard(), min_cards=0)
+        )
+    declaration = fixture.declaration(
+        "picks" + ("_pool" if with_context else "") + ("_empty" if empty_pools else ""),
+        frame,
+        tuple(inputs),
+        PickIndexLabel("pick", "pack"),
+        ByGroupColumn("draft"),
+        "pack",
+    )
+    shape = OptionsShape("pack", "pool" if with_context else None)
+    return fixture.dojo(declaration, shape)
+
+
+def masked_vector_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Each MTG card with a 3-bucket vector, some buckets unobserved
+    (fewer than 5 samples)."""
+    rows = range(13)
+    frame = pd.DataFrame(
+        {
+            "uuid": [fixture.uuid(row) for row in rows],
+            "v": [[0.1 * row, 0.5, 1.0 - 0.05 * row] for row in rows],
+            "n": [[9, 1 if row % 2 else 9, 9 if row % 3 else 2] for row in rows],
+        }
+    )
+    declaration = fixture.declaration(
+        "card_vector",
+        frame,
+        (InputColumn("card", CardColumn("uuid"), DropExample()),),
+        MaskedVectorLabel("v", "n", size=3, min_sample_count=5),
+        ByCardTier(),
+        "card",
+    )
+    return fixture.dojo(declaration, SingleCardShape("card"))
+
+
+def class_pair_dojo(fixture: MetricFixture) -> MetricDojo:
+    """Deck pairs labelled with which side won, a two-class label whose
+    swap exchanges the classes."""
+    pairs = [(0, 1), (1, 4), (4, 0), (3, 2), (2, 0)]
+    frame = pd.DataFrame(
+        {
+            "a": [fixture.deck(a) for a, _ in pairs],
+            "b": [fixture.deck(b) for _, b in pairs],
+            "won": ["first", "second", "first", "first", "second"],
+        }
+    )
+    declaration = fixture.declaration(
+        "pair_winner",
+        frame,
+        (
+            InputColumn("first", DeckColumn("a"), Placeholder()),
+            InputColumn("second", DeckColumn("b"), Placeholder()),
+        ),
+        ClassLabel("won", ("first", "second")),
+        ByDeck("first"),
+        None,
+        deck_box="main",
+    )
+    return fixture.dojo(
+        declaration, GroupPairShape("first", "second", LabelFlip.SWAP_CLASSES)
     )

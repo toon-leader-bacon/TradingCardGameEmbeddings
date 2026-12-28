@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 from src.schema.game_id import game_index_of
-from src.utils.step_planning.candidates import Candidates
+from src.utils.step_planning.candidates import Candidates, DrawT
 from src.utils.step_planning.deck_bins import DeckBins
 from src.utils.step_planning.slot_budget import ExamplesDoNotFit
 from src.utils.step_planning.slot_layout import lay_out
@@ -30,7 +30,9 @@ from src.utils.step_planning.step_input import (
     GraderName,
     LessonBlock,
     LessonBudget,
+    EMPTY_UNIT_READ,
     StepInput,
+    StepShape,
 )
 from src.utils.step_planning.step_limits import StepLimits
 from src.utils.step_planning.step_planner import PlannedExamples, StepFill, StepPlanner
@@ -229,7 +231,7 @@ class StepBuilder:
         self._finished = False
 
     def add_examples(
-        self, dojo: str, candidates: Candidates[object], seeds: np.random.SeedSequence
+        self, dojo: str, candidates: Candidates[DrawT], seeds: np.random.SeedSequence
     ) -> AddedExamples:
         """Plan a prefix of candidates' examples into what is left of the
         step: the planner prices and admits them against the room (its
@@ -324,6 +326,41 @@ class StepBuilder:
             None if lessons.scope_ids is None else lessons.scope_ids.copy(),
         )
         self._pending.lessons.setdefault(grader, []).append(kept)
+
+    @property
+    def shape(self) -> StepShape:
+        """The target's StepShape. Inputs: none. Output: StepShape. Side
+        effects: none. Exceptions: none."""
+        return self._target.shape
+
+    @property
+    def finished(self) -> bool:
+        """Whether finish ran. Inputs: none. Output: bool. Side effects:
+        none. Exceptions: none."""
+        return self._finished
+
+    @property
+    def limits(self) -> StepLimits:
+        """The planner's (and the step's) limits. Inputs: none. Output:
+        StepLimits. Side effects: none. Exceptions: none."""
+        return self._planner.limits
+
+    def examples_to_peek(self, min_rows_per_example: int) -> int:
+        """How many examples a feed peeks for the room left:
+        StepPlanner.examples_to_peek within the room's cards and slots, 0
+        when either is spent.
+
+        Inputs: min_rows_per_example (>= 1). Output: int (>= 0).
+        Side effects: none. Exceptions: ValueError below 1.
+
+        Example:
+            >>> builder.examples_to_peek(drafter.min_rows_per_example)
+            1024
+        """
+        room = self.room()
+        if room.cards == 0 or room.slots == 0:
+            return 0
+        return self._planner.examples_to_peek(min_rows_per_example, _room_limits(room))
 
     def room(self) -> StepRoom:
         """What is left of every budget. Inputs: none. Output: StepRoom.
@@ -434,8 +471,8 @@ class StepBuilder:
         )
 
     def _require_reads(self, reads: np.ndarray) -> None:
-        """Refuse a read that is neither -1, a card of the step so far, nor
-        a deck read of a deck so far.
+        """Refuse a read that is neither -1, EMPTY_UNIT_READ, a card of the
+        step so far, nor a deck read of a deck so far.
 
         Private helper - single consumer is add_lessons.
         Inputs: reads (int32 [n, R]). Output: none. Side effects: none.
@@ -445,7 +482,9 @@ class StepBuilder:
         cards, decks = self._pending.cards, len(self._bins.deck_sizes)
         card_read = (reads >= 0) & (reads < cards)
         deck_read = (reads >= shape.deck_read(0)) & (reads < shape.deck_read(decks))
-        if not (card_read | deck_read | (reads == -1)).all():
+        if not (
+            card_read | deck_read | (reads == -1) | (reads == EMPTY_UNIT_READ)
+        ).all():
             raise ValueError(
                 f"a lesson reads outside the step's {cards} cards and {decks} decks"
             )
@@ -466,7 +505,7 @@ class StepBuilder:
 def _room_limits(room: StepRoom) -> StepLimits:
     """room's cards and slots as the planner's limits.
 
-    Private helper - single consumer is StepBuilder.add_examples.
+    Private helper - consumers are StepBuilder.add_examples and examples_to_peek.
     Inputs: room. Output: StepLimits. Side effects: none.
     Exceptions: BudgetFull when no card or slot is left.
     """

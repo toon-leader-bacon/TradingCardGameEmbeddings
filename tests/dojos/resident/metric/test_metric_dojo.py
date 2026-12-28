@@ -4,25 +4,14 @@ build context -> built dojos -> drafted steps, losses, scoring and coverage."""
 from pathlib import Path
 
 import numpy as np
-import pandas as pd
 import pytest
 import torch
 
-from src.dojos.resident.metric.example_shapes import (
-    OptionsShape,
-)
 from src.dojos.resident.metric.masked_fields import MaskedFields
-from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.resident.example_order import example_order, slice_ids
 from src.dojos.resident.stage_tier import DojoPart, ExampleSlice, StageTier
-from src.dojos.tensor_tables.columns import (
-    ByGroupColumn,
-    CardListColumn,
-    DropCard,
-    InputColumn,
-    PickIndexLabel,
-)
+from src.dojos.tensor_tables.columns import DropCard
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.schema.game_id import GameId
 from src.schema.splits import Split
@@ -39,6 +28,7 @@ from tests.dojos.resident.metric.metric_dojo_fakes import (
     embeddings,
     loss_of,
     pair_dojo,
+    pick_dojo,
     two_game_dojo,
 )
 
@@ -230,40 +220,11 @@ class TestPairs:
         assert segment.group_sizes[0] == second_lengths[example]
 
 
-def _pick_dojo(fixture: MetricFixture, with_context: bool = False) -> MetricDojo:
-    """Draft picks among TRAIN cards, many drafts (hashed splits)."""
-    pack = [fixture.uuid(row) for row in (3, 9, 10)]
-    count = 30
-    frame = pd.DataFrame(
-        {
-            "pack": [pack] * count,
-            "pick": [fixture.uuid(9)] * count,
-            "pool": [[fixture.uuid(11)]] * count,
-            "draft": [f"d{i}" for i in range(count)],
-        }
-    )
-    inputs = [InputColumn("pack", CardListColumn("pack"), DropCard())]
-    if with_context:
-        inputs.append(
-            InputColumn("pool", CardListColumn("pool"), DropCard(), min_cards=0)
-        )
-    declaration = fixture.declaration(
-        "picks" + ("_pool" if with_context else ""),
-        frame,
-        tuple(inputs),
-        PickIndexLabel("pick", "pack"),
-        ByGroupColumn("draft"),
-        "pack",
-    )
-    shape = OptionsShape("pack", "pool" if with_context else None)
-    return fixture.dojo(declaration, shape)
-
-
 class TestOptions:
     def test_the_baseline_is_uniform_over_the_options(
         self, fixture: MetricFixture
     ) -> None:
-        dojo = _pick_dojo(fixture)
+        dojo = pick_dojo(fixture)
         assert dojo.example_count(Split.TRAIN) > 0
 
         step = drafted(dojo, Split.TRAIN, 3)
@@ -280,17 +241,17 @@ class TestOptions:
         every_row_novel = {MTG: np.ones(rows, dtype=bool)}
         none_novel = {MTG: np.zeros(rows, dtype=bool)}
 
-        picks = _pick_dojo(fixture).option_novelty(Split.TRAIN, every_row_novel)
+        picks = pick_dojo(fixture).option_novelty(Split.TRAIN, every_row_novel)
 
         assert picks is not None and picks.share == 1.0
         assert picks.loss == pytest.approx(np.log(3))
-        assert _pick_dojo(fixture).option_novelty(Split.TRAIN, none_novel) is None
+        assert pick_dojo(fixture).option_novelty(Split.TRAIN, none_novel) is None
         assert card_dojo(fixture).option_novelty(Split.TRAIN, every_row_novel) is None
 
     def test_a_context_is_one_unit_after_the_options(
         self, fixture: MetricFixture
     ) -> None:
-        dojo = _pick_dojo(fixture, with_context=True)
+        dojo = pick_dojo(fixture, with_context=True)
 
         step = drafted(dojo, Split.TRAIN, 2)
 

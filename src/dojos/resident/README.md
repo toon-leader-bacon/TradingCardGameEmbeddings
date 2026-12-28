@@ -48,6 +48,33 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   shape depends on device values, so a training step needs no host sync
   (`tests/dojos/resident/test_sync_free_tasks.py`, one case per kind
   behind a GPU sleep).
+- `head_shapes.py`: `HeadShape(grader, reduction, parameters,
+  settings, answer_shape, answer_dtype, scoped)`, what makes dojo heads
+  one head bank (`plans/step_program.md`): the grader and reduction
+  class names, every head parameter's name and shape (`of_head` reads
+  them off the module, so a context, a skip vector, a pooling query and
+  the hidden width all count), the settings that change grading without
+  a parameter (a readout's `settings()`: a regression's `loss`), and the
+  lessons' answer layout. `name` (every field, `|`-separated) keys the
+  step's lesson block; `budget(count, reads)` is its `LessonBudget`
+  (R is the block's, sized to the most its dojos read: not part of the
+  shape).
+- `example_feed.py`: what step composers draw dojo examples from.
+  `LessonWriter[DraftT]` (`head_shape`, `reads`: the dojo's R,
+  `lessons_of(draft, added, step, head_index)`: one lesson per kept
+  example, as wide as the step's block). `ExampleFeed` (`dojos`,
+  `on_window(FeedWindow(window, views))`, `draw(dojo, builder, limit,
+  seeds) -> int`, `advance(manifest)`) and `DrafterFeed(dojo, drafter,
+  writer, head_index)`, one dojo over today's drafter: `draw` peeks at
+  most limit examples (and no more than the room's cards and the
+  block's lessons left), adds them through the `StepBuilder`, writes
+  the drafter's task for those kept and adds their lessons; a
+  `BudgetFull` add draws 0, a missing block is a KeyError. The cursor
+  moves only in `advance`, by the manifest's draws, which must hold the
+  feed's pending add itself. One draw per dojo per builder; a draw into
+  another builder forgets one dropped unfinished, and refuses after a
+  finished step not yet advanced past. A draw that raises leaves its
+  builder unusable.
 - `pass_cursor.py`: the drafters' shared `ExampleCursor`.
   `PassPlan(length, block_size, block_of)`: every pass's examples, drawn
   in blocks, block `(window, pass, block)` a pure function of its place;

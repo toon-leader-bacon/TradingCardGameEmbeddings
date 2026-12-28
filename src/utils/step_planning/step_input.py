@@ -23,6 +23,7 @@ from dataclasses import dataclass, fields
 from types import MappingProxyType
 from typing import Iterator, Mapping, NewType
 
+import numpy as np
 import torch
 
 from src.utils.step_planning.slot_layout import SlotLayout
@@ -34,6 +35,10 @@ BIN_WIDTH = 256
 # A grader class's name, the key of its lesson budget and block (a type of
 # its own, so a dojo name is never passed for one)
 GraderName = NewType("GraderName", str)
+
+EMPTY_UNIT_READ = -2
+"""A lesson's read of a unit without cards (an empty deck): the grader
+reads its learned placeholder there. -1 is an unused read."""
 
 
 @dataclass(frozen=True)
@@ -123,6 +128,18 @@ class StepShape:
         Inputs: none. Output: StepLimits. Side effects: none.
         Exceptions: none."""
         return StepLimits(self.max_cards, self.max_slots)
+
+    def deck_reads(self, decks: np.ndarray) -> np.ndarray:
+        """deck_read of each of decks (int [n]), int64 [n]. Inputs: decks.
+        Output: np.ndarray. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> shape.deck_reads(np.array([0, 2]))
+            array([1024, 1026])
+        """
+        return self.deck_read(0) + np.asarray(
+            decks, dtype=np.int64
+        )  # one formula: deck_read
 
     def deck_read(self, deck: int) -> int:
         """The read index of deck: max_cards + deck (card reads are card

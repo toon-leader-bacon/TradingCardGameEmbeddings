@@ -326,8 +326,9 @@ StepInput (device set)
                                                                 => E [C_max, D] card embeddings
   -> graders (readout and objective classes): each grades its lessons in one
                    batched call: gather the embeddings each lesson reads (a deck
-                   lesson pools its deck's cards, copies-weighted, inside the
-                   grader); head weights and per-dojo buffers gathered from the
+                   lesson pools its deck's cards inside the grader, as today's
+                   UnitPool: rows alike, copies reach the encoder, not the pool;
+                   an EMPTY_UNIT_READ reads the head's placeholder); head weights and per-dojo buffers gathered from the
                    class's head bank by each lesson's head index
   -> per dojo (segment sums over its lessons): value, baseline, finite flag
   -> loss = sum over dojos of weight_d * value_d / max(baseline_d, floor)   (today's normalisation)
@@ -492,11 +493,12 @@ class Grader(Protocol):                  # RegressionReadout, ..., InfoNceObject
               batch: BatchArrays) -> DojoTallies: ...
         # every lesson of this class in one batched pass; per-dojo state lives in the bank,
         # never on the class
-class HeadBank:                          # one per head shape (class, reduction, hidden, output): its dojos' heads and buffers
+class HeadBank:                          # one per HeadShape (src/dojos/resident/head_shapes.py): its dojos' heads and buffers
     def reset_head(self, dojo: str) -> None: ...    # head and its optimizer state, in place
     def parameters(self) -> Iterator[nn.Parameter]: ...
 class HeadBanks:                         # every class's bank
-    def bank_of(self, grader: type[Grader]) -> HeadBank: ...
+    def bank_of(self, shape: HeadShape) -> HeadBank: ...   # keyed by shape.name; the grader
+        # class comes from shape.grader (a class name) through a registry of grader classes
     def parameters(self) -> Iterator[nn.Parameter]: ...
 ```
 
@@ -509,7 +511,11 @@ the commitment.
 Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
 `SingleDojoComposer`, golden test) is built.
 
-2. **Example feeds and lesson layouts** over today's drafters: each
+2. **Example feeds and lesson layouts** (slice 1 built: `HeadShape`,
+   `ExampleFeed` and `DrafterFeed`, metric lessons; READMEs in
+   `src/dojos/resident/` and `metric/`; next: contrastive lessons, then
+   `serve_from_step`, the card id index and the holdout check) over
+   today's drafters: each
    head shape's lesson layout (reads as card or deck indices, answers as
    values from the host tables: S1), `draw` writing lessons first, then
    `serve_from_step`, the card id → examples index and the per-dojo

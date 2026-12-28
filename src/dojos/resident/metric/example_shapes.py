@@ -51,6 +51,7 @@ from src.dojos.tensor_tables.columns import (
 )
 from src.dojos.tensor_tables.input_tables import CardListInputTable, offsets_of
 from src.dojos.tensor_tables.metric_declaration import MetricDeclaration
+from src.dojos.tensor_tables.split_tables import SplitTables
 
 
 class ExampleLayout(NamedTuple):
@@ -124,6 +125,17 @@ class LabelFlip(StrEnum):
         return values.where(~swapped, other)
 
 
+class LessonReads(NamedTuple):
+    """How a lesson reads its example's units: cards (each unit's one
+    card index, a single-card shape; else each unit's deck read), roles
+    (the read order: every unit of roles[0] in unit order, then of
+    roles[1]; the first role holds at most one unit, -1 when an example
+    has none, so a pick's answer counts the reads after it)."""
+
+    cards: bool
+    roles: tuple[int, ...]
+
+
 class ExampleShape(Protocol):
     """How one declaration's examples are laid out and read."""
 
@@ -160,6 +172,23 @@ class ExampleShape(Protocol):
             TRAIN only, else None).
         Output: ExampleLayout of the E examples.
         Side effects: none. Exceptions: none.
+        """
+        ...
+
+    @property
+    def lesson_reads(self) -> "LessonReads":
+        """How a lesson reads an example's units (plans/step_program.md:
+        a lesson's reads are card indices or deck reads).
+        Inputs: none. Output: LessonReads. Side effects: none.
+        Exceptions: none."""
+        ...
+
+    def lesson_width(self, tables: SplitTables) -> int:
+        """R, the most reads one of tables' examples needs (what assembly
+        sizes the head shape's block to).
+        Inputs: tables (the dojo's host tables, every split).
+        Output: int (>= 1). Side effects: none.
+        Exceptions: ValueError for an input this shape cannot size.
         """
         ...
 
@@ -209,6 +238,15 @@ class SingleCardShape:
         rows = cards.card_rows.astype(np.int64)
         return ExampleLayout(rows, None, units, units, np.zeros_like(units), True)
 
+    @property
+    def lesson_reads(self) -> "LessonReads":
+        """See ExampleShape: the card itself (CardReduction reads the row)."""
+        return LessonReads(cards=True, roles=(0,))
+
+    def lesson_width(self, tables: SplitTables) -> int:
+        """See ExampleShape: 1, the card."""
+        return 1
+
     def head(self, spec: HeadSpec) -> MetricHead[Any]:
         """See ExampleShape: CardReduction and the label's readout."""
         return _example_head(CardReduction(spec.dim), spec)
@@ -252,6 +290,15 @@ class DeckShape:
         return ExampleLayout(
             rows, decks.copies, units, examples, np.zeros_like(examples), False
         )
+
+    @property
+    def lesson_reads(self) -> "LessonReads":
+        """See ExampleShape: the deck."""
+        return LessonReads(cards=False, roles=(0,))
+
+    def lesson_width(self, tables: SplitTables) -> int:
+        """See ExampleShape: 1, the deck."""
+        return 1
 
     def head(self, spec: HeadSpec) -> MetricHead[Any]:
         """See ExampleShape: PooledReduction and the label's readout."""
@@ -315,6 +362,15 @@ class GroupPairShape:
             np.tile(np.array([0, 1], dtype=np.int64), count),
             False,
         )
+
+    @property
+    def lesson_reads(self) -> "LessonReads":
+        """See ExampleShape: first, then second."""
+        return LessonReads(cards=False, roles=(0, 1))
+
+    def lesson_width(self, tables: SplitTables) -> int:
+        """See ExampleShape: 2, both sides."""
+        return 2
 
     def head(self, spec: HeadSpec) -> MetricHead[Any]:
         """See ExampleShape: PairReduction and the label's readout."""
@@ -398,6 +454,23 @@ class OptionsShape:
             roles.astype(np.int64),
             False,
         )
+
+    @property
+    def lesson_reads(self) -> "LessonReads":
+        """See ExampleShape: the context (-1 without one), then each option."""
+        return LessonReads(cards=False, roles=(1, 0))
+
+    def lesson_width(self, tables: SplitTables) -> int:
+        """See ExampleShape: the context's read, then the most options any
+        split's example holds. Exceptions: ValueError for options that
+        are not card lists."""
+        most = 0
+        for table in tables.splits.values():
+            options = table.inputs[self.options]
+            if not isinstance(options, CardListInputTable):
+                raise ValueError(f"the options {self.options!r} are not card lists")
+            most = max(most, int(options.lengths().max(initial=0)))
+        return 1 + most
 
     def head(self, spec: HeadSpec) -> MetricHead[Any]:
         """See ExampleShape: OptionsReduction and OptionChoiceReadout."""
