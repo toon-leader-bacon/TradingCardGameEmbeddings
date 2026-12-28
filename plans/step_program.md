@@ -535,6 +535,39 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    split's `VisibleCards`, one `ScopeNumbering` for the writers, and
    refuses a dojo whose largest unit (deck) can pass `BIN_WIDTH` (256)
    cards, the deck cap.
+   **The new loop (decided 2026-12-28 with the user):** a `StepTrainer`
+   beside `ResidentTrainer` (which stays, as do today's dojo paths, as
+   examples until the refactor earns confidence; then they are deleted),
+   chosen by a run-config switch. Head banks stay in VRAM (no head
+   tiers; active vs inactive dojos is a later increment). A new
+   checkpoint format (model, banks, encoder and bank optimizer state),
+   no backwards compatibility. One dojo per step in step 4 (today's
+   round schedule), `ReservedShares` and double-dipping in step 5.
+   Slices:
+   - **4b `StepFeeder`** (`src/training/resident/step_feeder.py`): the
+     run's feeds (`DrafterFeed` per dojo), its planner, one pinned host
+     `StepInput` and one device set (inline: the training thread plans;
+     the threaded runway moves to `StepInput` with graph mode, step 5),
+     `VisibleCards` per split. `train_step(dojo, seeds, rates) ->
+     StepManifest | None`: a TRAIN builder, the dojo's draw, finish,
+     `advance`, the copy. `StepProgram.score(inputs) -> StepTallies`:
+     the same forward and graders, no backward, under `no_grad`.
+   - **4c `StepScoring`**: a dojo's VALIDATION or TEST scoring passes
+     (today's scoring draws and seeds) through the feeder's scoring
+     builder and `StepProgram.score`, summed as `LossSums`, behind the
+     interface `RoundValidation` already scores through.
+   - **4d `StepTrainer`**: phases, rounds and steps as `ResidentTrainer`
+     (reusing the saturation tracker, diet sampler and round schedule,
+     `PhaseFaults` and the ledger, round scoring, checkpoint selection,
+     head reset policies through `BankAdamW.reset_head`, listeners). The
+     stage manager runs host-only: its policies decide windows and
+     slices as today, and entering a window moves no unit (S1); its
+     budget becomes a host budget later.
+   - **4e checkpoints and assembly**: the new checkpoint; run assembly
+     builds the banks (dojos grouped by head shape), one
+     `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,
+     and refuses a dojo whose largest unit can pass `BIN_WIDTH` cards;
+     the config switch; a short end-to-end CPU run and a short GPU run.
 5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
    then a benchmark against the shake-out's numbers.
 
