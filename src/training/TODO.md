@@ -159,6 +159,15 @@ install) is in `Notes.md`.
 
 ## Resident trainer
 
+- [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
+  The step program keeps one head bank per head shape (grader class,
+  reduction, hidden, output size) and grades every bank in a captured
+  step, so step cost grows with the number of distinct shapes. The
+  shake-out config has 18. Fewer shapes means fewer, larger batched
+  matmuls: standardize `hidden` per grader class and pad or mask output
+  widths where a class allows it (plans/step_program.md, "Head banks: one
+  per head shape"). Measure against the step-5 benchmark first.
+
 Folded from `plans/archive/resident_training.md` and
 `plans/archive/resident_v2_todo.md` (2026-12-20); the built trainer is in
 `src/training/resident/README.md`.
