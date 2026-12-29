@@ -454,7 +454,7 @@ games, decks, labels, selection)`, None when absent), and so is
   the script writes as `vram_probe.json`.
 - `step_composers.py`: `SingleDojoComposer(planner).composed(dojo,
   drafter, cursor, builder, seeds, learning_rates)`, today's one-dojo
-  step on the step program's `StepInput` (`plans/step_program.md`): the
+  step on the step program's `StepInput` (`plans/archive/step_program.md`): the
   same peek, the examples added through a `StepBuilder`, the dojo's task
   written from the kept ones, then the cursor advanced by the manifest's
   `drawn()`; a `ComposedStep(manifest, draft)`, or None once a pass
@@ -607,7 +607,7 @@ games, decks, labels, selection)`, None when absent), and so is
   `score` of `scoring_shape`, default `shape`; `run(..., held=True)`
   skips both optimizers as a non-finite step does, weights, moments and
   step counts unchanged; `generator` is the vector edits';
-  `make_capturable()` marks the encoder AdamW's groups), the step program run eagerly (`plans/step_program.md`;
+  `make_capturable()` marks the encoder AdamW's groups), the step program run eagerly (`plans/archive/step_program.md`;
   `ProgramEngine` runs it). `run(inputs, dojos=None)` takes one
   `StepInput` device set and the dojos with lessons in it (its
   manifest's `lesson_dojos()`): `PlannedAssembler.assembled_arrays` (its

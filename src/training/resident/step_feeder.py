@@ -1,5 +1,5 @@
 """StepFeeder: the step program's planning side, inline on the training
-thread (plans/step_program.md, build step 4b).
+thread (plans/archive/step_program.md, build step 4b).
 
 It holds the run's example feeds (one per dojo), its StepPlanner, and
 per step shape (training; scoring when it differs, last paragraph) one

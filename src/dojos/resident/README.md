@@ -50,7 +50,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   behind a GPU sleep).
 - `head_shapes.py`: `HeadShape(grader, reduction, parameters,
   settings, answer_shape, answer_dtype, scoped)`, what makes dojo heads
-  one head bank (`plans/step_program.md`): the grader and reduction
+  one head bank (`plans/archive/step_program.md`): the grader and reduction
   class names, every head parameter's name and shape (`of_head` reads
   them off the module, so a context, a skip vector, a pooling query and
   the hidden width all count), the settings that change grading without
@@ -101,7 +101,7 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   adding dojo's chains, so its fields may be masked or jittered for
   that dojo: a harder example, never a leak.
 - `head_banks.py`: `HeadBank`, one head shape's heads stacked
-  (`plans/step_program.md`). `of_heads(shape, {dojo: module})` stacks
+  (`plans/archive/step_program.md`). `of_heads(shape, {dojo: module})` stacks
   each parameter and buffer by its dotted name into `[heads, ...]`
   (a head of another shape is a `ValueError`); `head_index(dojo)`,
   `parameter_of(name)`, `constant_of(name)`, `has_parameter(name)`;

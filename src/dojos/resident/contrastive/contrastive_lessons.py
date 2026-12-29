@@ -1,5 +1,5 @@
 """Contrastive lessons: a contrastive dojo's kept examples as lesson rows
-of its head shape (plans/step_program.md, build step 2; S1: answers
+of its head shape (plans/archive/step_program.md, build step 2; S1: answers
 travel with the step as values written on the host).
 
 One lesson per example. Its reads are the example's units, in its lesson

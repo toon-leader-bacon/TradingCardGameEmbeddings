@@ -1,5 +1,5 @@
 """ProgramEngine: the step program's training steps behind the StepEngine
-seam (step_engines.py; plans/step_program.md, build step 4d).
+seam (step_engines.py; plans/archive/step_program.md, build step 4d).
 
 Inline: each step is built when it is taken. The parts' StepComposer
 fills it for the trainer's order (DojoOrderComposer: the scheduled

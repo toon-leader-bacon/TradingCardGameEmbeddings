@@ -1,4 +1,4 @@
-"""Lesson budgets per head shape for mixed steps (plans/step_program.md,
+"""Lesson budgets per head shape for mixed steps (plans/archive/step_program.md,
 build step 5a): fixed at run assembly, one step shape for the run.
 
 A shape's expected card share is how often each phase's diet draws one

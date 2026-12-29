@@ -7,7 +7,7 @@ far: the run's forest shape tables, and the planner over them: the cut,
 base-depth pointers, stage 1 (the size-changing mods), stage 2 (the
 pointer mods) and stage 3's host half (each vector mod's slots); the
 device stage that gathers and edits comes next. It also holds the step
-program's input (`plans/step_program.md`, build step 1): `StepInput`,
+program's input (`plans/archive/step_program.md`, build step 1): `StepInput`,
 one fixed-shape step of decks and singles plus lessons, written only
 through `StepBuilder` over the same planner. Host only (numpy); it reads X's
 layout from `../chunk_inputs/` (`ChunkTables`) and the chunk snapshots,

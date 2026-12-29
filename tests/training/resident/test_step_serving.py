@@ -1,4 +1,4 @@
-"""Serving from the step (plans/step_program.md, component 2): a deck
+"""Serving from the step (plans/archive/step_program.md, component 2): a deck
 dojo draws, a single-card metric dojo serves lessons that the step's
 cards answer; the holdout check refuses reads of hidden cards."""
 

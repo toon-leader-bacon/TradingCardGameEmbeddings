@@ -1,5 +1,5 @@
 """Metric graders: the metric readouts' lessons graded over a head bank
-(plans/step_program.md, build step 3). Each mirrors its readout's loss
+(plans/archive/step_program.md, build step 3). Each mirrors its readout's loss
 and baseline (`readouts.py`) lesson by lesson, so a one-dojo step grades
 as today's DojoLoss does.
 

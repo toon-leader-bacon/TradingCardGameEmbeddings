@@ -1,4 +1,4 @@
-"""ProgramScoring's golden test (plans/step_program.md, build step 4c): a
+"""ProgramScoring's golden test (plans/archive/step_program.md, build step 4c): a
 dojo's scoring pass through the feeder and StepProgram.score sums the
 loss, baseline and examples PlannedScoring does, at the same weights,
 metric and contrastive dojos alike; scoring moves no weight and no

@@ -1,5 +1,5 @@
 """Metric lessons: a metric dojo's kept examples as lesson rows of its
-head shape (plans/step_program.md, build step 2; S1: answers travel with
+head shape (plans/archive/step_program.md, build step 2; S1: answers travel with
 the step as values, read from the host label tables).
 
 One lesson per example. Its reads follow the shape's LessonReads, in

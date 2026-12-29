@@ -19,7 +19,7 @@ which is deterministic on the GPU (index_add's atomic adds are not, so a
 run would not repeat bit for bit). segment_reduce works through each
 segment serially, so the padding (often most of P) is cut into pieces:
 as one segment it cost 3.6 ms a step at P 24,576 on the RX 6800, in
-pieces 0.1 ms (plans/step_program.md, "Measured"). The
+pieces 0.1 ms (plans/archive/step_program.md, "Measured"). The
 offsets' values are checked where they are written (the planner's
 StepBuffers, the model's embed), never on the device.
 """

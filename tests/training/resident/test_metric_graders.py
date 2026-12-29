@@ -1,5 +1,5 @@
 """Metric graders over head banks equal today's DojoLoss
-(plans/step_program.md, build step 3): every kind's one-dojo step,
+(plans/archive/step_program.md, build step 3): every kind's one-dojo step,
 graded through a bank of three heads (the dojo's in the middle), gives
 today's task_loss value, baseline and embedding gradient."""
 

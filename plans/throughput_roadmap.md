@@ -50,5 +50,17 @@ it starts; this file only keeps the order and the starting numbers.
    "Later: graph capture". Packed slots give fixed shapes. It needs
    steps 2 and 3 first.
 
+**Update 2026-12-29.** Step 4 is built in another form: the step
+program (`plans/archive/step_program.md`), one step shape for every
+dojo, mixed steps (`reserved_shares`) and `step: mode: graph`, behind
+`run: engine: program`. Its 5c benchmark on p0_smoke: mixed graph 33
+ms/step, ~32k cards/s, ~19k examples graded/s, against the runway's
+~12-14 ms, ~72k and ~48k. Step 3 needs a fresh look: the program engine
+composes inline (19.3 ms a mixed step, overlapped with the replay), so
+the open question is a planner thread or process for composing, not for
+the runway. Next order (`src/training/TODO.md`, "Resident trainer"):
+fewer head banks, cheaper composing, the shares' wasted room, then the
+parity experiment.
+
 Set aside: assembly time (~3 min a run; the user's call, a non-issue for long
 runs). Rotation policy: `src/training/TODO.md`, for a later architect session.

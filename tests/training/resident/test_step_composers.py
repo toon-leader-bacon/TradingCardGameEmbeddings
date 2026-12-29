@@ -1,6 +1,6 @@
 """Golden test for SingleDojoComposer: today's one-dojo steps, planned
 through StepBuilder into a StepInput, equal DojoStepPlanner's bays under
-the same seeds (plans/step_program.md, build step 1).
+the same seeds (plans/archive/step_program.md, build step 1).
 
 Compared: every StepBuffers array (chunk ids, weights, vector selections,
 card offsets, rows, copies, absent, the segment arrays), the real cards'

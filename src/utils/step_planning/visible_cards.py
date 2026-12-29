@@ -1,5 +1,5 @@
 """VisibleCards: which run-wide cards a step's lessons may read
-(plans/step_program.md, component 2: the holdout is checked per grading
+(plans/archive/step_program.md, component 2: the holdout is checked per grading
 dojo). A step holds one split's examples (TRAIN and VALIDATION never
 share a step), so one mask per step: every card whose holdout tier the
 split may see. StepBuilder.add_lessons refuses a lesson reading any

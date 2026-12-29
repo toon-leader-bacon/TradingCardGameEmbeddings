@@ -1,5 +1,5 @@
 """StepInput: one step's whole input to the step program, at fixed shape
-(plans/step_program.md, "Contract manifest"): the batch (what gets
+(plans/archive/step_program.md, "Contract manifest"): the batch (what gets
 embedded: decks and singles of cards, their slots, their bin positions)
 and the lessons (what gets graded, one block per grader class), plus
 the step's learning rates.

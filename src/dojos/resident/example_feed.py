@@ -1,5 +1,5 @@
 """Example feeds: what a step composer draws dojo examples from
-(plans/step_program.md, component 2).
+(plans/archive/step_program.md, component 2).
 
 A feed serves examples to its dojos: draw adds a dojo's next examples
 from its cursor to a step, with one lesson each, written by the dojo's

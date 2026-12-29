@@ -1,4 +1,4 @@
-"""How a phase's StepProgram runs its TRAIN steps (plans/step_program.md,
+"""How a phase's StepProgram runs its TRAIN steps (plans/archive/step_program.md,
 build step 5b; `step: mode:`): the StepRunner Strategy.
 
 EagerRunner calls the program on each step, grading only the step's

@@ -1,5 +1,5 @@
 """Serving from the step: a dojo's examples that cards already in a step
-answer (plans/step_program.md, component 2: serve_from_step).
+answer (plans/archive/step_program.md, component 2: serve_from_step).
 
 CardExampleIndex maps card codes ((game index << 32) | snapshot row, as
 StepCards.codes) to a window's resident examples about that card.

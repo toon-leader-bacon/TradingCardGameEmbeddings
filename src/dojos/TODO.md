@@ -136,7 +136,7 @@
 
 - [ ] **The same card as its own negative (mixed steps).** Once a step
   mixes dojos and every instance row is in the contrastive negative pool
-  (`plans/step_program.md`), Bear-in-deck-A can be a negative of
+  (`plans/archive/step_program.md`), Bear-in-deck-A can be a negative of
   Bear-in-deck-B, which pushes a card away from itself. Likely minor;
   worth checking for very common cards (basic lands). The self-pairs
   dojo already pulls a card's contexts and mods together. Options, as a

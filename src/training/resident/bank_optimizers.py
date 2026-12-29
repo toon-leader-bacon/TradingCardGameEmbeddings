@@ -1,4 +1,4 @@
-"""BankAdamW: the head banks' masked AdamW (plans/step_program.md,
+"""BankAdamW: the head banks' masked AdamW (plans/archive/step_program.md,
 component 7). One AdamW state per bank parameter, stacked like the bank
 ([H, ...]), and a step count per head. A step moves only the heads whose
 dojos had lessons (their tallies' weights > 0): a head without lessons

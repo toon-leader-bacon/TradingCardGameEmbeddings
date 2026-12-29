@@ -1,4 +1,4 @@
-"""Tests for DrafterFeed over metric dojos (plans/step_program.md, build
+"""Tests for DrafterFeed over metric dojos (plans/archive/step_program.md, build
 step 2): a draw's lessons hold today's task and labels.
 
 Equivalence, step by step against DojoStepPlanner under one seed: each

@@ -1,4 +1,4 @@
-"""StepProgram's golden test (plans/step_program.md, build step 4): one-dojo
+"""StepProgram's golden test (plans/archive/step_program.md, build step 4): one-dojo
 steps through the step program leave the encoder and the dojo's head
 exactly where today's path does (PlannedRunner's loss, TrainingStep's
 weighting, clip and fused AdamW), metric and contrastive dojos alike;

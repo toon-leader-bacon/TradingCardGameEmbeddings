@@ -1,4 +1,4 @@
-"""The StepEngine seam (plans/step_program.md, build step 4d): what a
+"""The StepEngine seam (plans/archive/step_program.md, build step 4d): what a
 training step is, behind one Strategy, so ResidentTrainer's phases,
 rounds, faults, validation, checkpoints and logs are shared.
 

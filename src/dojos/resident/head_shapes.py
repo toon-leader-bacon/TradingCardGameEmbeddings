@@ -1,5 +1,5 @@
 """HeadShape: what makes two dojo heads batchable as one head bank
-(plans/step_program.md, "Head banks: one per head shape").
+(plans/archive/step_program.md, "Head banks: one per head shape").
 
 A head bank is one batched pass, so it holds heads of one shape: the
 grader class (the readout or objective), the reduction class, every

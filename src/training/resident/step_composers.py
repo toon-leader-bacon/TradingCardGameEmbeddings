@@ -1,5 +1,5 @@
 """Step composers: what goes into a step, written through a StepBuilder
-(plans/step_program.md, component 4).
+(plans/archive/step_program.md, component 4).
 
 SingleDojoComposer (build step 1; kept as the golden mirror, archived
 with DojoStepPlanner): today's one-dojo step (one cursor's

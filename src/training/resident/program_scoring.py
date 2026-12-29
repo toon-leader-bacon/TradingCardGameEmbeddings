@@ -1,5 +1,5 @@
 """ProgramScoring: dojos scored through the step program
-(plans/step_program.md, build step 4c).
+(plans/archive/step_program.md, build step 4c).
 
 The scoring passes PlannedScoring runs, on the step program's path: the
 same scoring draws (the pass's order from their host generator, each

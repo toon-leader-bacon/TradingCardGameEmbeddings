@@ -1,4 +1,4 @@
-"""Graph mode (plans/step_program.md, build step 5b): a held step learns
+"""Graph mode (plans/archive/step_program.md, build step 5b): a held step learns
 nothing; StepGraph's refusals and broken state; on a GPU, graph steps
 equal eager ones bitwise (deterministic algorithms) through the trainer.
 """

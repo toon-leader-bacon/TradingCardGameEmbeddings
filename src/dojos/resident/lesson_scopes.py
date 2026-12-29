@@ -1,5 +1,5 @@
 """Lesson scopes: which lessons a scoped grader compares a lesson with
-(plans/step_program.md, component 7: contrastive comparison sets).
+(plans/archive/step_program.md, component 7: contrastive comparison sets).
 
 A scoped dojo's lessons all carry one scope id; a scoped grader compares
 a lesson only with lessons of its id. The setting is per dojo

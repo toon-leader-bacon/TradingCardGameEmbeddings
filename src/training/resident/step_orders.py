@@ -1,4 +1,4 @@
-"""What one training step trains (plans/step_program.md, build step 5a).
+"""What one training step trains (plans/archive/step_program.md, build step 5a).
 
 A StepOrder is the trainer's request to a StepEngine: a DojoOrder (one
 dojo, the round schedule's draw: every engine that does not mix) or a

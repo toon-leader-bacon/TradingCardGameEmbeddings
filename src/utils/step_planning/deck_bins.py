@@ -1,5 +1,5 @@
 """DeckBins: decks packed whole into fixed attention bins
-(plans/step_program.md, "Attention in bins").
+(plans/archive/step_program.md, "Attention in bins").
 
 Each bin holds BIN_WIDTH card positions. A deck of two or more cards goes
 whole into one bin, first fit in the order decks are added; a single (a

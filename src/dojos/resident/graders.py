@@ -1,4 +1,4 @@
-"""Graders: what grades a step's lessons (plans/step_program.md,
+"""Graders: what grades a step's lessons (plans/archive/step_program.md,
 component 7). One grader per head shape's grader class (a metric readout
 or a contrastive objective): it grades every lesson of its block in one
 batched pass over the bank and returns each dojo's tallies; per-dojo

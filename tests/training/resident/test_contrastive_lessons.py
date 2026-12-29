@@ -1,4 +1,4 @@
-"""Tests for contrastive lessons through DrafterFeed (plans/step_program.md,
+"""Tests for contrastive lessons through DrafterFeed (plans/archive/step_program.md,
 build step 2): a draw's lessons hold today's task.
 
 Equivalence, step by step against DojoStepPlanner under one seed: each

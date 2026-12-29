@@ -159,13 +159,24 @@ install) is in `Notes.md`.
 
 ## Resident trainer
 
+- [ ] **Mixed steps vs the runway: speed work, then parity (2026-12-29).**
+  The step-5 benchmark (plans/archive/step_program.md, 5c): mixed graph
+  steps grade ~19k examples/s against the runway's ~48k, and ~32k
+  cards/s against ~72k. In order: fewer head banks (the item below;
+  most of the ~30 ms GPU step is 18 banks graded), cheaper composing
+  (19.3 ms a step on the host, hidden behind the replay today, the next
+  limit), the room the shares waste (0.59 examples a card vs 0.67; the
+  two watch items below). Then the parity experiment: per-dojo
+  validation loss against wall time at equal budgets. The user may go
+  back to the runway path if the metrics do not show the refactor was
+  worth it.
 - [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
   The step program keeps one head bank per head shape (grader class,
   reduction, hidden, output size) and grades every bank in a captured
   step, so step cost grows with the number of distinct shapes. The
   shake-out config has 18. Fewer shapes means fewer, larger batched
   matmuls: standardize `hidden` per grader class and pad or mask output
-  widths where a class allows it (plans/step_program.md, "Head banks: one
+  widths where a class allows it (plans/archive/step_program.md, "Head banks: one
   per head shape"). Measure against the step-5 benchmark first.
 - [ ] **Mixed steps: examples wider than their share (watch, then
   brainstorm; 2026-12-29).** A `reserved_shares` draw may take B / k
@@ -352,6 +363,21 @@ Folded from `plans/archive/resident_training.md` and
     show how much expansion helps;
   - if profiling shows the host stage 2 too slow, see
     `plans/step_planner.md`, "Open".
+
+## Later: dense contrastive lessons (2026-12-28, from the step program plan)
+
+Not in this build. A deck is a rich source of positives and the whole
+step is a pool of negatives; standard contrastive methods use both:
+- whole-deck lessons with every in-deck pair positive (SupCon, Khosla
+  et al. 2020, arXiv:2004.11362): a ragged layout or padding to a max
+  k, and a SupCon grader over the same similarity matrix;
+- a memory bank of negatives from earlier steps (MoCo, He et al. 2019,
+  arXiv:1911.05722): head-bank state, like the temperature buffer;
+- hard-negative weighting (Robinson et al. 2020, arXiv:2010.04592):
+  grader-internal;
+- cost guard: compute similarities once over the step's unique card
+  rows and map lessons onto them by masks, so cost scales with unique
+  cards, not reads.
 
 ## Binder mods
 

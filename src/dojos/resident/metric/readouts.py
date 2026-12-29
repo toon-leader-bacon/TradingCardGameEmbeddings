@@ -70,7 +70,7 @@ class Readout(nn.Module, Generic[InputsT]):
 
     def settings(self) -> dict[str, str]:
         """What changes its loss without a parameter (a head shape's
-        settings: plans/step_program.md, "Head banks"); none by default.
+        settings: plans/archive/step_program.md, "Head banks"); none by default.
 
         Inputs: none. Output: dict of name -> value. Side effects: none.
         Exceptions: none.

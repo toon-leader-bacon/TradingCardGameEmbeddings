@@ -1,5 +1,5 @@
 """grader_of: a head shape's grader, from its grader and reduction class
-names (the one place they are matched; plans/step_program.md, the
+names (the one place they are matched; plans/archive/step_program.md, the
 contract manifest's HeadBanks): the metric readouts' and the
 contrastive objectives'.
 """

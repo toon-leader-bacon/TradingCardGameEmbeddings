@@ -1,4 +1,4 @@
-"""The step program's run assembly (plans/step_program.md, build step 4e):
+"""The step program's run assembly (plans/archive/step_program.md, build step 4e):
 a ProgramEngine over a run's built parts, for `run: engine: program`.
 
 Over the trainer parts run assembly built (the model, the dojos, their

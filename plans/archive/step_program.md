@@ -1,5 +1,11 @@
 # Step program: one graph for every dojo, mixed and double-dipped steps
 
+**Archived 2026-12-29: built** (build steps 1-5 on `chunk_refactor`).
+Current state is in `src/training/resident/README.md`,
+`src/dojos/resident/README.md` and `src/utils/step_planning/README.md`;
+source docstrings still cite this file's component numbers. Its "Later:
+dense contrastive lessons" section moved to `src/training/TODO.md`.
+
 Status: draft for discussion (2026-12-25; architect-critic pre-pass folded
 in; vocabulary fixed 2026-12-27). It replaces `plans/process_runway.md`
 (superseded) as step 3 of `plans/throughput_roadmap.md` and merges step 4,
@@ -634,8 +640,17 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      live in its pool). A failed capture is a `CaptureFault` (a
      `RunwayFault`: the run stops). Graph vs eager (every bank graded) is
      bitwise under deterministic algorithms, mixed and one_dojo.
-   - **5c benchmark**: p0_smoke-sized runs, eager and graph, against the
-     runway's numbers (a dev measurement, not an experiment).
+   - **5c benchmark**: *done* (2026-12-29, p0_smoke, dev measurement;
+     runs `data/runs/dev_step_program/b2_*`). Steady ms/step, cards/s,
+     examples graded/s: runway ~12-14, ~72k, ~48k; program one_dojo eager
+     25, ~40k, ~27k; one_dojo graph 529 (every bank graded; not a use
+     case); mixed eager 74, ~14k, ~8.4k; mixed graph 33, ~32k, ~19k.
+     Mixed graph host timers: composing 19.3 ms (overlapped with the
+     replay), waiting on the GPU 9.1. Serving gave 21.5% of mixed steps'
+     graded examples; examples per card 0.59 mixed vs 0.67 runway. The
+     runway reached a subset of the 115 dojos in 300 steps, mixed steps
+     all. Parity (validation loss against wall time) is an experiment,
+     not run.
    Found on the first GPU run (2026-12-28, p0_smoke at `run: engine:
    program`, 18 head shapes): every step graded all 18 banks at B
    lessons each, about 5% of the lesson slots real, 0.53 s/step against
@@ -644,21 +659,6 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    grade every bank (`dojos=None`), so it needs block budgets from the
    composer's shares (summing near B), not B per shape: graph mode and
    `ReservedShares` land together. Timing reruns wait for step 5.
-
-## Later: dense contrastive lessons (TODO, 2026-12-28)
-
-Not in this build. A deck is a rich source of positives and the whole
-step is a pool of negatives; standard contrastive methods use both:
-- whole-deck lessons with every in-deck pair positive (SupCon, Khosla
-  et al. 2020, arXiv:2004.11362): a ragged layout or padding to a max
-  k, and a SupCon grader over the same similarity matrix;
-- a memory bank of negatives from earlier steps (MoCo, He et al. 2019,
-  arXiv:1911.05722): head-bank state, like the temperature buffer;
-- hard-negative weighting (Robinson et al. 2020, arXiv:2010.04592):
-  grader-internal;
-- cost guard: compute similarities once over the step's unique card
-  rows and map lessons onto them by masks, so cost scales with unique
-  cards, not reads.
 
 ## Open questions
 

@@ -1,4 +1,4 @@
-"""The StepEngine seam's golden test (plans/step_program.md, build step
+"""The StepEngine seam's golden test (plans/archive/step_program.md, build step
 4d): one short plan through ResidentTrainer with the RunwayEngine (today's
 path) and with the ProgramEngine (the step program over head banks) gives
 the same round reports and leaves the encoder in the same place, a metric

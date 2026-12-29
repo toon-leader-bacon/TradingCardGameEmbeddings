@@ -1,5 +1,5 @@
 """StepProgram: one training step over a StepInput, every dojo's lessons
-in it (plans/step_program.md, component 7; build steps 4 and 5: called
+in it (plans/archive/step_program.md, component 7; build steps 4 and 5: called
 eagerly, or captured and replayed by step_graph.py's StepGraph).
 
 run: the batch assembled from the device set's arrays -> the model's card

@@ -1,4 +1,4 @@
-"""The `step:` section's types (plans/step_program.md, build step 5a):
+"""The `step:` section's types (plans/archive/step_program.md, build step 5a):
 which StepComposer fills the step program's TRAIN steps.
 
     step:

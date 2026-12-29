@@ -1,5 +1,5 @@
 """Head banks: one per head shape, holding every dojo's head of that
-shape stacked (plans/step_program.md, "Head banks": one per head shape).
+shape stacked (plans/archive/step_program.md, "Head banks": one per head shape).
 
 A bank's parameters and buffers are its dojos' head modules', each
 stacked on a new leading axis: parameter `readout.mlp.0.weight` of

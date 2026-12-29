@@ -1,5 +1,5 @@
 """ReservedShares (mixed steps' composer), its settings, and the lesson
-budgets fixed from the diet (plans/step_program.md, build step 5a).
+budgets fixed from the diet (plans/archive/step_program.md, build step 5a).
 
 Fake feeds record what each draw and serve was allowed; the composer
 reads only the builder's limits.

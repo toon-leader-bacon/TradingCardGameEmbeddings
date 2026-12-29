@@ -1,5 +1,5 @@
 """The contrastive dojos' graders over a headless HeadBank (its one
-constant: each dojo's `temperature`), plans/step_program.md build step 3.
+constant: each dojo's `temperature`), plans/archive/step_program.md build step 3.
 
 InfoNceGrader and TeacherKlGrader compute one similarity matrix over a
 block's units (every read of every lesson, flat), never a loop over

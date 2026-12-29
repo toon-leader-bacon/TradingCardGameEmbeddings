@@ -1,4 +1,4 @@
-"""StepBuilder: the only writer of a StepInput (plans/step_program.md,
+"""StepBuilder: the only writer of a StepInput (plans/archive/step_program.md,
 component 3). Composers and feeds add examples (whole peeks, through
 today's StepPlanner) and lessons; finish lays the step out into the
 pinned StepInput and returns its StepManifest.

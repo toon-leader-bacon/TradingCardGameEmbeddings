@@ -93,7 +93,7 @@ class DojoStepPlanner:
     """Plans dojo steps into one bay of its own. step_composers.py's
     SingleDojoComposer repeats its flow on the step program's StepInput
     (held equal by a golden test); this class is retired when the feeder
-    moves to StepInput (plans/step_program.md, build step 4)."""
+    moves to StepInput (plans/archive/step_program.md, build step 4)."""
 
     def __init__(self, parts: PlanningParts, pinned: bool = False) -> None:
         """Inputs: parts, pinned (a page-locked bay, for non-blocking

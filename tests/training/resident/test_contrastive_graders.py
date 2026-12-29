@@ -1,5 +1,5 @@
 """Contrastive graders over headless banks equal today's DojoLoss
-(plans/step_program.md, build step 3): every style's one-dojo step,
+(plans/archive/step_program.md, build step 3): every style's one-dojo step,
 graded through a bank of three dojos' temperatures (the dojo's in the
 middle), gives today's task_loss value, baseline and embedding
 gradient; and scopes keep lessons of different scope ids apart."""

@@ -177,7 +177,7 @@ class ExampleShape(Protocol):
 
     @property
     def lesson_reads(self) -> "LessonReads":
-        """How a lesson reads an example's units (plans/step_program.md:
+        """How a lesson reads an example's units (plans/archive/step_program.md:
         a lesson's reads are card indices or deck reads).
         Inputs: none. Output: LessonReads. Side effects: none.
         Exceptions: none."""
