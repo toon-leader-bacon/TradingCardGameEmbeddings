@@ -1,6 +1,6 @@
 # Process runway: planning in planner processes
 
-Status: **superseded 2026-12-25** by `plans/step_program.md` (graph capture removes most of the contention this targeted; kept for reference). Was: draft for discussion (2026-12-24). Step 3 of `plans/throughput_roadmap.md`;
+Status: **superseded 2026-12-25** by `plans/archive/step_program.md` (graph capture removes most of the contention this targeted; kept for reference). Was: draft for discussion (2026-12-24). Step 3 of `plans/throughput_roadmap.md`;
 step 4 (graph capture) builds on it.
 
 ## Goal
