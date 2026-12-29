@@ -7,7 +7,7 @@ import torch
 from src.training.plan import FaultPolicy
 from src.training.resident._phase_faults import PhaseFaults
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.resident_step import StepOptimizers
+from src.training.resident.resident_step import StepOptimizers, clear_gradients
 from tests.training.resident.resident_fakes import phase
 
 CPU = torch.device("cpu")
@@ -30,7 +30,9 @@ class TestRecordFailure:
         optimizers, weight = _encoder_optimizers()
         weight.sum().backward()
 
-        faults.record_failure("a", RuntimeError("boom"), optimizers)
+        faults.record_failure(
+            "a", RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a", "b"))
+        )
 
         assert weight.grad is None
         assert faults.ledger.log_window().failed == {"a": 1}
@@ -39,7 +41,9 @@ class TestRecordFailure:
         faults = PhaseFaults(phase("a"), POLICY, CPU)
         optimizers, _ = _encoder_optimizers()
 
-        faults.record_failure("a", RuntimeError("boom"), optimizers)
+        faults.record_failure(
+            "a", RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a",))
+        )
 
         assert "[p] step on 'a' failed: boom" in caplog.text
 

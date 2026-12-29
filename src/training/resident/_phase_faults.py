@@ -9,11 +9,11 @@ run may give up.
 
 import gc
 import logging
+from typing import Callable
 
 import torch
 
 from src.training.plan import FaultPolicy, Phase
-from src.training.resident.resident_step import StepOptimizers, clear_gradients
 from src.training.resident.step_ledger import StepLedger, fault_verdict
 
 logger = logging.getLogger(__name__)
@@ -41,19 +41,20 @@ class PhaseFaults:
         return frozenset(self._quarantined)
 
     def record_failure(
-        self, name: str, failure: Exception, optimizers: StepOptimizers
+        self, name: str, failure: Exception, clear_gradients: Callable[[], None]
     ) -> None:
         """Count a raising step as dojo name's failure, log it, and free
         its gradients and memory. Call outside the except block: inside it
         the traceback still pins the failed step's tensors.
 
-        Inputs: name (the step's dojo), failure, optimizers (the phase's).
+        Inputs: name (the step's dojo), failure, clear_gradients (the
+            engine's: drops the step's gradients).
         Output: none.
         Side effects: ledger; gradients cleared; gc and the device cache.
         Exceptions: none (a failed cleanup is logged).
 
         Example:
-            >>> faults.record_failure("deck_pairs", error, state.optimizers)
+            >>> faults.record_failure("deck_pairs", error, engine.clear_gradients)
         """
         self.ledger.record_exception(name)
         logger.warning(
@@ -65,7 +66,7 @@ class PhaseFaults:
         )
         del failure
         try:
-            clear_gradients(optimizers, self._phase.dojo_names)
+            clear_gradients()
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()

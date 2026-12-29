@@ -208,6 +208,19 @@ class StepProgram:
             failed = torch.zeros((), dtype=torch.bool, device=self._device)
             return _tallies_of(self._banks, graded, normalized, failed)
 
+    def clear_gradients(self) -> None:
+        """Drop every gradient the model and the banks hold (after a step
+        that raised mid-way; run clears its own).
+
+        Inputs: none. Output: none. Side effects: gradients set to None.
+        Exceptions: none.
+
+        Example:
+            >>> program.clear_gradients()
+        """
+        self._model.zero_grad(set_to_none=True)
+        self._bank_optimizer.zero_grad()
+
     def tallies(self) -> StepTallies:
         """The last run's tallies.
 

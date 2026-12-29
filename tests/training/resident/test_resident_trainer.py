@@ -287,9 +287,9 @@ class TestRun:
         # The third step (attempt 2) set the rates last
         multiplier = schedule.multiplier(2, steps.max_steps)
         head = run.parts.heads.optimizer_of("a")
-        assert head is not None and state.optimizers.encoder is not None
+        assert head is not None and state.encoder is not None
         assert head.param_groups[0]["lr"] == pytest.approx(steps.head_lr * multiplier)
-        encoder_lr = state.optimizers.encoder.param_groups[0]["lr"]
+        encoder_lr = state.encoder.param_groups[0]["lr"]
         assert encoder_lr == pytest.approx(steps.encoder_lr * multiplier)
         assert multiplier < 1.0
 

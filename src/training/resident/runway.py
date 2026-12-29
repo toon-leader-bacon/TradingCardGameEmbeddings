@@ -14,6 +14,8 @@ once that copy is over. Every take must be released before the next.
 from dataclasses import dataclass
 from typing import Mapping, Protocol
 
+import numpy as np
+
 from src.dojos.resident.planned_dojo import DrafterView
 from src.training.resident.dojo_planning import PlannedStep
 from src.training.resident.step_copies import CopyEvent
@@ -38,6 +40,20 @@ class StepRequest:
         """(phase_index, step): requests are planned in this order.
         Inputs: none. Output: tuple. Side effects: none. Exceptions: none."""
         return (self.phase_index, self.step)
+
+
+def training_seeds(seed: int, phase_index: int, step: int) -> np.random.SeedSequence:
+    """A training step's mod seeds: (the run's seed, the phase's index in
+    the plan, the step's index in the phase), whichever engine builds it.
+
+    Inputs: seed, phase_index, step. Output: SeedSequence.
+    Side effects: none. Exceptions: none.
+
+    Example:
+        >>> training_seeds(0, 1, 17).entropy
+        (0, 1, 17)
+    """
+    return np.random.SeedSequence((seed, phase_index, step))
 
 
 class RunwayFault(RuntimeError):

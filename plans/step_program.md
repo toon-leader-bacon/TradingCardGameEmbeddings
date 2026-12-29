@@ -559,13 +559,30 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      (today's scoring draws and seeds) through the feeder's scoring
      builder and `StepProgram.score`, summed as `LossSums`, behind the
      interface `RoundValidation` already scores through.
-   - **4d `StepTrainer`**: phases, rounds and steps as `ResidentTrainer`
-     (reusing the saturation tracker, diet sampler and round schedule,
-     `PhaseFaults` and the ledger, round scoring, checkpoint selection,
-     head reset policies through `BankAdamW.reset_head`, listeners). The
-     stage manager runs host-only: its policies decide windows and
-     slices as today, and entering a window moves no unit (S1); its
-     budget becomes a host budget later.
+   - **4d the `StepEngine` seam** (*built*: see `src/training/resident/README.md`;
+     the user chose, 2026-12-28, one shared
+     loop over a second copy): `ResidentTrainer` keeps phases, rounds,
+     faults, validation, sweeps, round scoring, checkpoints and logs;
+     what a step is moves behind a Strategy, `StepEngine`
+     (`step_engines.py`): `depth` (steps requested ahead), `scorer`
+     (the run's `SplitScorer`), `open_phase(phase, phase_index,
+     encoder)`, `has_head(dojo)`, `train_heads()`, `request(StepRequest)`, `take(dojo, step, rates,
+     ledger) -> int` (examples kept), `clear_gradients()`,
+     `leave_window()` (before a decided window is entered),
+     `enter_window(window, views)`, `read_counts() -> RunwayCounts`,
+     `reset_head(dojo) -> bool`, `stop()`. `RunwayEngine`
+     (`runway_engine.py`) is today's path moved out of the trainer
+     unchanged (runway, copies, `TrainingStep`, `PlannedScoring`, head
+     optimizers); `ProgramEngine` (`program_engine.py`) is the feeder,
+     one `StepProgram` per phase (the phase's encoder optimizer and
+     clip) over the run's banks and one `BankAdamW` kept across phases,
+     `ProgramScoring` through it, `BankAdamW.reset_head`. The trainer
+     builds a `RunwayEngine` unless its parts name an engine.
+     `PhaseFaults.record_failure` takes the engine's gradient clearing.
+     The stage manager runs as today (dojo units still move: the views
+     follow residency; a host-only stage manager is later). Until 4e a
+     `ProgramEngine` run takes no checkpointer. Golden test: a short
+     plan through both engines gives the same round reports.
    - **4e checkpoints and assembly**: the new checkpoint; run assembly
      builds the banks (dojos grouped by head shape), one
      `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,

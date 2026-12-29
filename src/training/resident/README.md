@@ -484,7 +484,8 @@ games, decks, labels, selection)`, None when absent), and so is
   with a blocking copy on the compute stream.
 - `runway.py`: the runway seam. `StepRequest(phase_index, step, dojo,
   window)` (`place` = (phase index, step), the order requests are
-  planned in), `RunwayStep(request, planned)`, `RunwayCounts(taken,
+  planned in), `training_seeds(seed, phase_index, step)` (a training
+  step's mod seeds, for every engine), `RunwayStep(request, planned)`, `RunwayCounts(taken,
   starved, ready_plans)` (`mean_ready`), `RunwayFault` (the runway
   itself failed: stopped, its planner thread died, or asked out of
   order) and the `Runway` protocol: `request(request)`, `take(step)`
@@ -646,30 +647,62 @@ games, decks, labels, selection)`, None when absent), and so is
   baseline floored).
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
   dojos, planning, stage, heads, head_resets, scoring=RoundScoring(),
-  selection=DietLossSelection()), TrainerSettings(log_every, sweep,
-  planner_runway=2), checkpointer, listeners).run()`. Every dojo trains
-  through the runway (a `ThreadedRunway` of depth `planner_runway`, or
-  at 0 an `InlineRunway`) and is scored through `PlannedScoring`. The
-  trainer keeps the step it takes and the schedule's next
-  `planner_runway` steps requested, never past the schedule, so nothing
-  is queued at round end (sweeps, scoring and unit moves never run
-  beside a plan); the first take of each schedule is therefore starved.
-  It numbers every training window it enters, run-wide from 0
-  (`open_phase`'s and each decided one; a sweep's re-entry does not
-  count), cancels the runway's queue before entering a decided window,
-  and sends the runway the views of the dojos the window trains. Each
-  log window adds the runway's starved takes and mean ready plans. A
-  `RunwayFault` ends the run (it is not a dojo's step failure); the
-  runway stops however the run ends. The constructor refuses a dojo
-  without chain-table entries (early: the runway's drafters would refuse
-  it at the first window), a `head_resets` not naming exactly the dojos, a dojo built under
-  another holdout, a plan name that is no dojo, a head
-  reset policy on a headless dojo, a phase freezing the encoder that
-  trains a headless dojo (its steps would train nothing), and a
-  selection scalar no round scorer declares. Two private files beside
-  it hold parts of a phase: `_phase_checkpoints.py` (the per-round best
-  and latest saves) and `_phase_faults.py` (failed steps, fault
+  selection=DietLossSelection(), engine=None), TrainerSettings(log_every,
+  sweep, planner_runway=2), checkpointer, listeners).run()`. What a step
+  is belongs to the run's `StepEngine` (`step_engines.py`): by default a
+  `RunwayEngine` over the parts (`planner_runway` deep), or the
+  `ProgramEngine` the parts name. The trainer keeps the step it takes
+  and the schedule's next `engine.depth` steps requested, never past the
+  schedule, so nothing is queued at round end (sweeps, scoring and unit
+  moves never run beside a plan); with a threaded runway the first take
+  of each schedule is therefore starved. It numbers every training
+  window it enters, run-wide from 0 (`open_phase`'s and each decided
+  one; a sweep's re-entry does not count), has the engine drop its queue
+  (`leave_window`) before entering a decided window, and gives the
+  engine the views of the dojos the window trains (`enter_window`). It
+  makes each phase's encoder AdamW and opens the phase in the engine;
+  the schedule's `LearningRates` go with each `take`. Each log window
+  adds the engine's starved takes and mean ready plans. A `RunwayFault`
+  ends the run (it is not a dojo's step failure); the engine stops
+  however the run ends. The constructor refuses a dojo without
+  chain-table entries (early: the drafters would refuse it at the first
+  window), a `head_resets` not naming exactly the dojos, a dojo built
+  under another holdout, a plan name that is no dojo, a dojo the engine
+  does not know, a head reset policy on a dojo the engine calls
+  headless, a phase freezing the encoder that trains a headless dojo
+  (its steps would train nothing), a selection scalar no round scorer
+  declares, and (until the step program's checkpoint format) an
+  explicit engine with a checkpointer. Two private files beside it hold
+  parts of a phase: `_phase_checkpoints.py` (the per-round best and
+  latest saves) and `_phase_faults.py` (failed steps, fault
   counters and quarantine).
+- `step_engines.py`: the `StepEngine` protocol (`depth`, `scorer`,
+  `open_phase(phase, phase_index, encoder)`, `has_head(dojo)`,
+  `train_heads()`, `request(StepRequest)`, `take(dojo, step, rates,
+  ledger) -> int`, `clear_gradients()`, `leave_window()`,
+  `enter_window(window, views)`, `read_counts()`, `reset_head(dojo) ->
+  bool`, `stop()`; its call order in the module docstring) and
+  `LearningRates(encoder, heads)`.
+- `runway_engine.py`: `RunwayEngine(model, dojos, planning, heads,
+  loss_weighting, seed, planner_runway)`, today's steps: the runway (a
+  `ThreadedRunway` of depth `planner_runway`, or at 0 an
+  `InlineRunway`) plans each requested dojo step, `TrainingStep` trains
+  it over the dojo's own head (`HeadOptimizers`, rates set per step),
+  `PlannedScoring` scores; `reset_head` resets the dojo's head and
+  renews its optimizer.
+- `program_engine.py`: `ProgramEngine(ProgramParts(model, feeder, banks,
+  assembly, feeds, dojos), loss_weighting, seed)`, the step program's
+  steps, inline (`depth` 0): `take` builds the dojo's step with the
+  `StepFeeder` (its mod seeds `runway.training_seeds(seed, phase index,
+  step)`, the runway's cursors' own), the open phase's `StepProgram` runs it, and the dojo's row of
+  the tallies goes to the ledger. One `StepProgram` per phase (its
+  encoder optimizer and clip) over the run's banks and one `BankAdamW`
+  kept across phases; scoring is `ProgramScoring` through the engine
+  (`score`, the open program's); `reset_head` is `BankAdamW.reset_head`
+  (False for a headless bank); banks hold no mode-dependent layers, so
+  `train_heads` does nothing. The dojos must be the trainer's own. A
+  short plan trains and scores as the `RunwayEngine` does
+  (`tests/training/resident/test_step_engines.py`).
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
   windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in
   force during the round, in order; the sweep's `RoundReport` and the

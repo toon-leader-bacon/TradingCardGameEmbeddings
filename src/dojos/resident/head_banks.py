@@ -166,6 +166,13 @@ class HeadBank(nn.Module):
         return self._dojos
 
     @property
+    def headless(self) -> bool:
+        """Whether it holds no trained weights (constants only, as a
+        contrastive bank's temperatures). Inputs: none. Output: bool.
+        Side effects: none. Exceptions: none."""
+        return next(self.parameters(), None) is None
+
+    @property
     def head_count(self) -> int:
         """H. Inputs: none. Output: int. Side effects: none.
         Exceptions: none."""

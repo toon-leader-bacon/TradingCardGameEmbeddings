@@ -15,7 +15,9 @@ between a train_step and its run, as the trainer keeps nothing planned
 ahead at round end.
 """
 
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Protocol
+
+import torch
 
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.example_feed import DrafterFeed
@@ -23,7 +25,19 @@ from src.dojos.resident.planned_dojo import PlannedDojo
 from src.schema.splits import Split
 from src.training.resident.scoring import ScoredStep, ScoringDraws, scoring_seeds
 from src.training.resident.step_feeder import StepFeeder
-from src.training.resident.step_program import StepProgram
+from src.training.resident.step_program import StepTallies
+from src.utils.step_planning.step_input import StepInput
+
+
+class ProgramGrader(Protocol):
+    """Grades a step without training: StepProgram, or an engine's open
+    phase's program."""
+
+    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
+        """inputs graded, the vector edits drawing from generator.
+        Inputs: inputs (a device set), generator. Output: StepTallies.
+        Side effects: advances generator. Exceptions: the grader's."""
+        ...
 
 
 class ProgramScoring:
@@ -33,13 +47,14 @@ class ProgramScoring:
     def __init__(
         self,
         feeder: StepFeeder,
-        program: StepProgram,
+        program: ProgramGrader,
         feeds: Mapping[str, DrafterFeed[Any, Any]],
         dojos: Mapping[str, PlannedDojo[Any, Any]],
         seed: int,
     ) -> None:
         """Inputs: feeder (the run's: its visible cards cover the scored
-            splits), program (the run's), feeds (dojo name -> its feed),
+            splits), program (what grades the steps: the run's
+            StepProgram or its engine), feeds (dojo name -> its feed),
             dojos (the same names: their views), seed (the run's).
         Output: none. Side effects: none.
         Exceptions: ValueError unless feeds and dojos name the same dojos,

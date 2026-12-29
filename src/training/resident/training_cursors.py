@@ -13,15 +13,13 @@ planner is idle).
 
 from typing import Any, Mapping
 
-import numpy as np
-
 from src.dojos.resident.planned_dojo import DrafterView, PlannedDojo, StepDrafter
 from src.training.resident.dojo_planning import (
     DojoStepPlanner,
     PlannedStep,
     PlanningParts,
 )
-from src.training.resident.runway import StepRequest
+from src.training.resident.runway import StepRequest, training_seeds
 from src.utils.step_planning.example_cursors import CursorState, ExampleCursor
 
 
@@ -94,7 +92,7 @@ class TrainingCursors:
             >>> runway_step = cursors.planned(request, planner)
         """
         cursor = self._cursor_for(request)
-        seeds = np.random.SeedSequence((self._seed, request.phase_index, request.step))
+        seeds = training_seeds(self._seed, request.phase_index, request.step)
         planned = planner.planned(self._drafters[request.dojo], cursor, seeds)
         if planned is None:
             raise ValueError(f"dojo {request.dojo!r}'s TRAIN cursor ended")

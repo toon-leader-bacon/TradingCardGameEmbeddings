@@ -1,0 +1,327 @@
+"""ProgramEngine: the step program's training steps behind the StepEngine
+seam (step_engines.py; plans/step_program.md, build step 4d).
+
+Inline: each step is built when it is taken. The StepFeeder builds the
+scheduled dojo's step (one dojo per step, its seeds the runway
+cursors' training_seeds) and copies it to
+its device set; the phase's StepProgram trains it over the run's head
+banks, which stay in VRAM. One BankAdamW serves every phase (head state
+is kept across phases, as the head optimizers are); each phase gets its
+own StepProgram (its encoder optimizer and clip). Scoring is
+ProgramScoring through the open phase's program, between steps only.
+"""
+
+import logging
+from dataclasses import dataclass
+from typing import Any, Mapping, NamedTuple
+
+import torch
+
+from src.dojos.resident.example_feed import DrafterFeed, FeedWindow
+from src.dojos.resident.head_banks import HeadBank, HeadBanks
+from src.dojos.resident.planned_dojo import DrafterView, PlannedDojo
+from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
+from src.training.loss_weighting import LossWeighting, baseline_floor_of
+from src.training.plan import Phase
+from src.training.resident.bank_optimizers import BankAdamW
+from src.training.resident.program_scoring import ProgramScoring
+from src.training.resident.runway import RunwayCounts, StepRequest, training_seeds
+from src.training.resident.scoring import SplitScorer
+from src.training.resident.step_engines import LearningRates
+from src.training.resident.step_feeder import StepFeeder
+from src.training.resident.step_ledger import StepLedger
+from src.training.resident.step_program import (
+    ProgramAssembly,
+    ProgramLearning,
+    ProgramLoss,
+    StepProgram,
+    StepTallies,
+)
+from src.utils.step_planning.step_input import StepInput
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, eq=False)
+class ProgramParts:
+    """What run assembly builds for a ProgramEngine. model: on the
+    device. feeder: over feeds. banks: every dojo's head row, on the
+    device. assembly: the batch assembly. feeds, dojos: by dojo name, the
+    same names (the views and the scoring cursors); dojos must be the
+    trainer's own objects (TrainerParts.dojos), which the StageManager
+    moves, so scoring views follow residency."""
+
+    model: ChunkedCardModel
+    feeder: StepFeeder
+    banks: HeadBanks
+    assembly: ProgramAssembly
+    feeds: Mapping[str, DrafterFeed[Any, Any]]
+    dojos: Mapping[str, PlannedDojo[Any, Any]]
+
+
+class _OpenPhase(NamedTuple):
+    """The phase in progress: its program and its index in the plan."""
+
+    program: StepProgram
+    phase_index: int
+
+
+class ProgramEngine:
+    """Satisfies StepEngine and ProgramScoring's ProgramGrader: steps built
+    by the feeder, trained and scored by the open phase's StepProgram."""
+
+    def __init__(
+        self, parts: ProgramParts, loss_weighting: LossWeighting | None, seed: int
+    ) -> None:
+        """Inputs: parts, loss_weighting (the plan's; None: raw losses),
+            seed (the plan's).
+        Output: none. Side effects: builds the banks' BankAdamW.
+        Exceptions: ValueError when a dojo has no head row in the banks,
+            or as ProgramScoring.
+
+        Example:
+            >>> engine = ProgramEngine(parts, plan.loss_weighting, plan.seed)
+        """
+        self._parts = parts
+        self._weighting = loss_weighting
+        self._seed = seed
+        self._rows = _bank_rows(parts.banks, parts.dojos)
+        self._bank_optimizer = BankAdamW(parts.banks)
+        self._open_phase: _OpenPhase | None = None
+        self._taken = 0
+        self._scorer = SplitScorer(
+            baseline_floor_of(loss_weighting),
+            ProgramScoring(parts.feeder, self, parts.feeds, parts.dojos, seed),
+        )
+
+    @property
+    def depth(self) -> int:
+        """See StepEngine: 0 (inline).
+
+        Example:
+            >>> engine.depth
+            0
+        """
+        return 0
+
+    @property
+    def scorer(self) -> SplitScorer:
+        """See StepEngine: ProgramScoring's.
+
+        Example:
+            >>> engine.scorer.summed(dojo, Split.VALIDATION, 500, draws)
+        """
+        return self._scorer
+
+    def open_phase(
+        self, phase: Phase, phase_index: int, encoder: torch.optim.Optimizer | None
+    ) -> None:
+        """See StepEngine: the phase's StepProgram (encoder, the plan's
+        weighting with the phase's clip, the run's BankAdamW).
+
+        Example:
+            >>> engine.open_phase(phase, 0, encoder)
+        """
+        parts = self._parts
+        learning = ProgramLearning(
+            encoder,
+            ProgramLoss.of(self._weighting, phase.max_grad_norm),
+            self._shared_bank_optimizer,
+        )
+        program = StepProgram(
+            parts.model,
+            parts.assembly,
+            parts.banks,
+            parts.feeder.device_set.shape,
+            learning,
+        )
+        self._open_phase = _OpenPhase(program, phase_index)
+
+    def has_head(self, dojo: str) -> bool:
+        """See StepEngine: whether the dojo's bank holds trained weights.
+
+        Example:
+            >>> engine.has_head("rarity.mtg")
+            True
+        """
+        return not self._row_of(dojo).headless
+
+    def train_heads(self) -> None:
+        """See StepEngine: nothing (banks hold no mode-dependent layers:
+        their graders are functional over stacked weights).
+
+        Example:
+            >>> engine.train_heads()
+        """
+
+    def request(self, request: StepRequest) -> None:
+        """See StepEngine: nothing (each step is built when taken).
+
+        Example:
+            >>> engine.request(StepRequest(0, 17, "rarity.mtg", 1))
+        """
+
+    def take(
+        self, dojo: str, step: int, rates: LearningRates, ledger: StepLedger
+    ) -> int:
+        """See StepEngine: the feeder's step of dojo, the program's run,
+        the dojo's row of its tallies into ledger. A dojo that draws
+        nothing (nothing fit the step) takes no step: 0, logged at debug;
+        the runway's path raises for an ended TRAIN cursor instead, which
+        a training cursor never is.
+
+        Example:
+            >>> engine.take("rarity.mtg", 17, LearningRates(3e-4, 3e-3), ledger)
+        """
+        program, phase_index = self._open()
+        feeder = self._parts.feeder
+
+        # The step, built and on its way to the device set
+        seeds = training_seeds(self._seed, phase_index, step)
+        manifest = feeder.train_step(dojo, seeds, (rates.encoder, rates.heads))
+        if manifest is None:
+            logger.debug("step %d drew nothing of %r", step, dojo)
+            return 0
+        self._taken += 1
+        for added in manifest.adds:
+            ledger.record_fill(added.dojo, added.fill)
+
+        # Train on it, then count the dojo's row
+        program.run(feeder.device_set)
+        _record_row(ledger, dojo, program.tallies())
+        return manifest.drawn()[dojo]
+
+    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
+        """ProgramGrader: the open phase's program's score.
+
+        Inputs: inputs, generator. Output: StepTallies.
+        Side effects: as StepProgram.score.
+        Exceptions: RuntimeError before open_phase.
+
+        Example:
+            >>> engine.score(feeder.device_set, draws.device)
+        """
+        return self._open().program.score(inputs, generator)
+
+    def clear_gradients(self) -> None:
+        """See StepEngine: the model's and the banks' (none before a phase).
+
+        Example:
+            >>> engine.clear_gradients()
+        """
+        if self._open_phase is not None:
+            self._open_phase.program.clear_gradients()
+
+    def leave_window(self) -> None:
+        """See StepEngine: nothing (no step is drawn ahead).
+
+        Example:
+            >>> engine.leave_window()
+        """
+
+    def enter_window(self, window: int, views: Mapping[str, DrafterView]) -> None:
+        """See StepEngine: the feeder's feeds start over views.
+
+        Example:
+            >>> engine.enter_window(3, {"rarity.mtg": dojo.drafter_view()})
+        """
+        self._parts.feeder.on_window(FeedWindow(window, views))
+
+    def read_counts(self) -> RunwayCounts:
+        """See StepEngine: the steps taken since the last read (never
+        starved, nothing planned ahead).
+
+        Example:
+            >>> engine.read_counts().starved
+            0
+        """
+        result = RunwayCounts(self._taken, 0, 0)
+        self._taken = 0
+        return result
+
+    def reset_head(self, dojo: str) -> bool:
+        """See StepEngine: BankAdamW.reset_head on the dojo's row; False
+        for a headless bank.
+
+        Example:
+            >>> engine.reset_head("rarity.mtg")
+            True
+        """
+        bank = self._row_of(dojo)
+        if bank.headless:
+            return False
+        self._bank_optimizer.reset_head(bank, dojo)
+        return True
+
+    def stop(self) -> None:
+        """See StepEngine: nothing to stop (no planner thread).
+
+        Example:
+            >>> engine.stop()
+        """
+
+    def _open(self) -> _OpenPhase:
+        """The open phase.
+
+        Private helper - consumers are take and score.
+        Inputs: none. Output: _OpenPhase. Side effects: none.
+        Exceptions: RuntimeError before open_phase.
+        """
+        if self._open_phase is None:
+            raise RuntimeError("no phase is open (open_phase first)")
+        return self._open_phase
+
+    def _row_of(self, dojo: str) -> HeadBank:
+        """dojo's bank, for the engine's own dojos only (a bank row of a dojo
+        it has no feed for is not trained by it).
+
+        Private helper - consumers are has_head and reset_head.
+        Inputs: dojo. Output: HeadBank. Side effects: none.
+        Exceptions: KeyError for a dojo outside ProgramParts.dojos.
+        """
+        if dojo not in self._parts.dojos:
+            raise KeyError(f"{dojo!r} is not the engine's")
+        return self._rows[dojo]
+
+    def _shared_bank_optimizer(self, banks: HeadBanks) -> BankAdamW:
+        """ProgramLearning's bank optimizer factory: the run's one
+        BankAdamW, for the run's banks only.
+
+        Private helper - single consumer is open_phase (through
+            StepProgram). Inputs: banks. Output: BankAdamW.
+        Side effects: none. Exceptions: ValueError for other banks.
+        """
+        if banks is not self._parts.banks:
+            raise ValueError("the run's bank optimizer serves the run's banks only")
+        return self._bank_optimizer
+
+
+def _bank_rows(
+    banks: HeadBanks, dojos: Mapping[str, PlannedDojo[Any, Any]]
+) -> dict[str, HeadBank]:
+    """Each dojo's bank (the one holding its head row).
+
+    Private helper - single caller is ProgramEngine.__init__.
+    Inputs: banks, dojos. Output: dojo name -> HeadBank.
+    Side effects: none. Exceptions: ValueError for a dojo in no bank.
+    """
+    result = {dojo: bank for bank in banks for dojo in bank.dojos}
+    missing = sorted(set(dojos) - set(result))
+    if missing:
+        raise ValueError(f"dojos {missing} have no head row in the banks")
+    return result
+
+
+def _record_row(ledger: StepLedger, dojo: str, tallies: StepTallies) -> None:
+    """Count dojo's row of a step's tallies: its value and normalized
+    value, failed when the step was skipped.
+
+    Private helper - single caller is ProgramEngine.take.
+    Inputs: ledger, dojo, tallies. Output: none.
+    Side effects: the ledger (device ops only). Exceptions: ValueError
+    for a dojo outside the tallies.
+    """
+    row = tallies.dojos.index(dojo)
+    ledger.record_step(
+        dojo, tallies.values[row], tallies.normalized[row], tallies.failed
+    )

@@ -15,16 +15,17 @@ checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
 one of the dojo's failures; fault decisions are made at round end.
 
-Every dojo trains through the runway and is scored through the planner
-(the parts' planning). The runway is threaded (planner_runway steps
-planned ahead) or, at planner_runway 0, inline; the trainer keeps the
-round schedule's next planner_runway steps requested ahead of the one it
-takes, never past the schedule, so nothing is queued at round end. The
-trainer numbers every training window it enters, run-wide (open_phase's
-and every decided one), and gives the runway the window's dojos' views
-right after entering; before entering a decided window it cancels the
-steps requested ahead (they were drawn for the old window), and the
-schedule's redraw requests anew. The runway stops when the run ends.
+What a step is belongs to the run's StepEngine (step_engines.py):
+RunwayEngine (today's: the runway plans each dojo step, TrainingStep
+trains it over the dojo's own head; the default) or ProgramEngine (the
+step program over the head banks; TrainerParts.engine). The trainer
+keeps the round schedule's next engine.depth steps requested ahead of
+the one it takes, never past the schedule, so nothing is queued at round
+end. It numbers every training window it enters, run-wide (open_phase's
+and every decided one), and gives the engine the window's dojos' views
+right after entering; before entering a decided window the engine drops
+the steps requested ahead (they were drawn for the old window), and the
+schedule's redraw requests anew. The engine stops when the run ends.
 """
 
 import enum
@@ -43,7 +44,6 @@ from src.training.diet.diet_sampler import DietSampler, diet_sampler_for
 from src.training.diet.round_schedule import RoundSchedule, draw_round_schedule
 from src.training.diet.saturation_tracker import SaturationTracker
 from src.training.plan import Phase, TrainingPlan
-from src.training.loss_weighting import baseline_floor_of
 from src.training.recording.reports import (
     CheckpointRecord,
     DojoStatus,
@@ -63,30 +63,19 @@ from src.training.resident._phase_checkpoints import (
     RoundReports,
     SavedParts,
 )
-from src.training.resident.dojo_planning import PlannedRunner, PlanningParts
+from src.training.resident.dojo_planning import PlanningParts
 from src.training.resident.head_optimizers import HeadOptimizers
-from src.training.resident.inline_runway import InlineRunway
-from src.training.resident.step_copies import (
-    SIDE_COPY_SETS,
-    bays_pinned_for,
-    step_copies_for,
-)
 from src.training.resident.runway import (
     DEFAULT_PLANNER_RUNWAY,
-    Runway,
     RunwayFault,
     StepRequest,
 )
-from src.training.resident.threaded_runway import ThreadedRunway
+from src.training.resident.runway_engine import RunwayEngine
+from src.training.resident.step_engines import LearningRates, StepEngine
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 from src.training.resident.resident_records import (
     ResidentRoundRecord,
     ResidentRunListener,
-)
-from src.training.resident.resident_step import (
-    PlannedTraining,
-    StepOptimizers,
-    TrainingStep,
 )
 from src.training.resident.round_validation import (
     RoundValidation,
@@ -94,12 +83,10 @@ from src.training.resident.round_validation import (
     ValidationSettings,
 )
 from src.training.resident.round_scoring import RoundScoring
-from src.training.resident.scoring import PlannedScoring, SplitScorer
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
 from src.training.resident.step_ledger import WindowFill
 from src.training.resident.staging_spec import SweepSpec
-from src.utils.task_staging import task_staging_for
 
 logger = logging.getLogger(__name__)
 _GIB = 2**30
@@ -118,7 +105,12 @@ class TrainerParts:
     selection: how a swept round becomes a phase's best (the diet loss by
         default).
     planning: the dojos' planner parts (its chain table covers every dojo;
-        its limits' B_max is the run's B).
+        its limits' B_max is the run's B; every engine's steps share
+        them).
+    engine: what a step is (None: a RunwayEngine over these parts, with
+        settings.planner_runway; a ProgramEngine is built by run assembly
+        over the same dojos, and takes no checkpointer until the step
+        program's checkpoint format lands).
     """
 
     model: ChunkedCardModel
@@ -129,12 +121,14 @@ class TrainerParts:
     head_resets: Mapping[str, HeadResetPolicy]
     scoring: RoundScoring = field(default_factory=RoundScoring)
     selection: CheckpointSelection = field(default_factory=DietLossSelection)
+    engine: StepEngine | None = None
 
 
 class TrainerSettings(NamedTuple):
     """log_every: steps between log lines. sweep: when sweeps run and how
     much of each dojo they score. planner_runway: steps planned ahead of
-    the one training (>= 0; 0 plans each step on the training thread).
+    the one training (>= 0; 0 plans each step on the training thread;
+    read by the default RunwayEngine only).
     (B, cards per step, is the planner's B_max:
     TrainerParts.planning.limits.)"""
 
@@ -148,7 +142,8 @@ class _PhaseState:
     """One phase in progress (mutable: the trainer's own bookkeeping).
 
     round_windows: the training windows in force this round, in order
-    (the current one is the StageManager's). optimizers: the phase's. tracker,
+    (the current one is the StageManager's). encoder: the phase's encoder
+    optimizer (None: frozen). tracker,
     sampler: the phase's diet. faults: its device counters and quarantined
     dojos (_phase_faults.py). phase_index: its place in the plan (the
     runway's step seeds). step_attempts: for
@@ -157,7 +152,7 @@ class _PhaseState:
     """
 
     phase: Phase
-    optimizers: StepOptimizers
+    encoder: torch.optim.Optimizer | None
     tracker: SaturationTracker
     sampler: DietSampler
     faults: PhaseFaults
@@ -227,14 +222,32 @@ class ResidentTrainer:
             encoder trains a headless dojo (its steps would train
             nothing), a dojo has no chain-table entries in the planning
             parts (checked here, before the first window, though the
-            runway's drafters refuse it too), or settings are out of
-            range.
+            runway's drafters refuse it too), settings are out of
+            range, a dojo is not the engine's, or an explicit engine
+            comes with a checkpointer.
 
         Example:
             >>> settings = TrainerSettings(200, SweepSpec(every_rounds=5))
             >>> trainer = ResidentTrainer(plan, parts, settings, ckpt, [])
         """
-        _require_consistent(plan, parts, settings)
+        engine = parts.engine
+        if engine is not None and checkpointer is not None:
+            raise ValueError(
+                "an explicit engine takes no checkpointer yet (the step program's "
+                "checkpoint format is build step 4e)"
+            )
+        if engine is None:
+            engine = RunwayEngine(
+                parts.model,
+                parts.dojos,
+                parts.planning,
+                parts.heads,
+                plan.loss_weighting,
+                plan.seed,
+                settings.planner_runway,
+            )
+        self._engine = engine
+        _require_consistent(plan, parts, settings, engine)
         self._plan = plan
         self._parts = parts
         self._settings = settings
@@ -247,29 +260,12 @@ class ResidentTrainer:
             listeners,
         )
         self._device = next(parts.model.parameters()).device
-        generator = _training_generator(plan.seed, self._device)
-        # One runway for training, scoring's own bay; one task stager for
-        # both (a slot per step set, plus the one being written)
-        staging = task_staging_for(
-            self._device, parts.planning.limits.max_cards, SIDE_COPY_SETS + 1
-        )
-        planned_runner = PlannedRunner(parts.model, parts.planning.assembler, staging)
-        self._runway = _runway_of(
-            parts, settings.planner_runway, plan.seed, self._device
-        )
-        copies = step_copies_for(
-            parts.planning.limits, parts.planning.vector_mods, self._device
-        )
-        training = PlannedTraining(self._runway, copies, planned_runner)
-        scoring = PlannedScoring(parts.planning, parts.dojos, planned_runner, plan.seed)
         self._window_number = -1
-        self._step = TrainingStep(plan.loss_weighting, generator, training)
-        scorer = SplitScorer(baseline_floor_of(plan.loss_weighting), scoring)
         self._validation = RoundValidation(
             parts.model,
             parts.dojos,
             parts.stage,
-            scorer,
+            engine.scorer,
             ValidationSettings(plan.seed, settings.sweep),
         )
         self._schedule_rng = random.Random(plan.seed)
@@ -296,7 +292,7 @@ class ResidentTrainer:
         started = time.monotonic()
 
         # Each phase in turn; a phase that saved nothing keeps the earlier
-        # best. The runway's planner stops however the run ends
+        # best. The engine's planning stops however the run ends
         try:
             for phase_index, phase in enumerate(self._plan.phases):
                 state = self._opened_phase(phase, phase_index)
@@ -307,17 +303,18 @@ class ResidentTrainer:
                     stopped_early_reason = outcome.stopped_early_reason
                     break
         finally:
-            self._runway.stop()
+            self._engine.stop()
         return TrainingResult(report, best, stopped_early_reason)
 
     def _opened_phase(self, phase: Phase, phase_index: int) -> _PhaseState:
         """Open the phase in the StageManager (its first window entered,
-        numbered and sent to the runway), freeze or unfreeze the encoder,
-        and make the phase's optimizers, tracker, sampler and faults.
+        numbered and sent to the engine), freeze or unfreeze the encoder,
+        make the phase's encoder optimizer and open the phase in the
+        engine; then the phase's tracker, sampler and faults.
 
         Private helper - single caller is run.
         Inputs: phase, phase_index. Output: _PhaseState.
-        Side effects: moves units; the runway's cursors; sets
+        Side effects: moves units; the engine's cursors and phase; sets
             requires_grad; logs.
         Exceptions: none.
         """
@@ -336,6 +333,7 @@ class ResidentTrainer:
             encoder = torch.optim.AdamW(
                 parts.model.parameters(), lr=phase.encoder_lr, fused=True
             )
+        self._engine.open_phase(phase, phase_index, encoder)
         logger.info(
             "[%s] window: training %s, scoring %s; encoder %s",
             phase.name,
@@ -345,7 +343,7 @@ class ResidentTrainer:
         )
         return _PhaseState(
             phase=phase,
-            optimizers=StepOptimizers(encoder, parts.heads),
+            encoder=encoder,
             tracker=SaturationTracker(phase.saturation, phase.dojo_names),
             sampler=diet_sampler_for(phase.diet_rule),
             faults=PhaseFaults(phase, self._plan.faults, self._device),
@@ -383,7 +381,7 @@ class ResidentTrainer:
             # Saved before head resets: a checkpoint holds the heads its round scored
             self._notify(state, reports)
             best = self._checkpoints.checkpointed(
-                reports, best, state.optimizers.encoder, state.phase.dojo_names
+                reports, best, state.encoder, state.phase.dojo_names
             )
             self._reset_heads(state, report, round_index)
 
@@ -488,7 +486,7 @@ class ResidentTrainer:
         stage = self._parts.stage
         names = schedule.dojo_names
         for name in names:
-            # This step and the next planner_runway ones are requested
+            # This step and the next engine.depth ones are requested
             requested = self._requested_ahead(state, names, taken, requested)
             examples = self._attempted_step(state, name)
             taken += 1
@@ -509,22 +507,22 @@ class ResidentTrainer:
         self, state: _PhaseState, names: Sequence[str], taken: int, requested: int
     ) -> int:
         """Request names' steps from requested on, through the one
-        planner_runway steps after names[taken] (never past names).
+        engine.depth steps after names[taken] (never past names).
         Never past the schedule, so nothing is queued at round end: the
         sweeps, scoring, candidates and unit moves there never run beside
-        a plan (scoring shares the runway's StepPlanner).
+        a plan (scoring shares the engine's planner and step slots).
 
         Private helper - single caller is _steps_until_window_change.
         Inputs: state (step_attempts: names[taken]'s step), names (the
             schedule's dojos), taken (the next step's index in names),
             requested (names already requested: >= taken).
         Output: names requested now (> taken).
-        Side effects: the runway's queue.
-        Exceptions: as Runway.request.
+        Side effects: the engine's queue.
+        Exceptions: as StepEngine.request.
         """
-        through = min(len(names), taken + self._settings.planner_runway + 1)
+        through = min(len(names), taken + self._engine.depth + 1)
         for index in range(requested, through):
-            self._runway.request(
+            self._engine.request(
                 StepRequest(
                     state.phase_index,
                     state.step_attempts + index - taken,
@@ -563,35 +561,32 @@ class ResidentTrainer:
 
     def _set_train_modes(self, phase: Phase) -> None:
         """Train mode only where weights train: the model when the phase
-        trains the encoder (eval otherwise), every head.
+        trains the encoder (eval otherwise), the engine's heads.
 
         Private helper - single caller is _train_round.
         Inputs: phase. Output: none. Side effects: module modes.
         Exceptions: none.
         """
         self._parts.model.train(phase.encoder_trainable)
-        for dojo in self._parts.dojos.values():
-            head = dojo.head()
-            if head is not None:
-                head.train()
+        self._engine.train_heads()
 
     def _logged_window(self, state: _PhaseState, window_started: float) -> float:
         """Log the ledger's window: per dojo its steps, failures and mean
         losses, and its slot use (the mean share of P_max laid out and
         of B_max kept, the expansions refused and examples topped up);
         the window's seconds per step (wall clock between two
-        synchronizing reads), and the runway's starved takes and ready
+        synchronizing reads), and the engine's starved takes and ready
         plans.
 
         Private helper - consumers are _train_round and
             _steps_until_window_change.
         Inputs: state, window_started (time.monotonic() at the window's
             start). Output: the next window's start.
-        Side effects: one device read; resets the runway's counts; logs.
+        Side effects: one device read; resets the engine's counts; logs.
         Exceptions: none.
         """
         window = state.faults.ledger.log_window()
-        counts = self._runway.read_counts()
+        counts = self._engine.read_counts()
         now = time.monotonic()
         steps = sum(window.steps.values())
         if steps == 0:
@@ -640,33 +635,27 @@ class ResidentTrainer:
         )
 
     def _attempted_step(self, state: _PhaseState, name: str) -> int:
-        """Set the step's learning rates and take it; a raising step is
-        counted as the dojo's failure and its gradients and memory freed.
+        """The step's learning rates from the schedule, then the engine's
+        take; a raising step is counted as the dojo's failure and its
+        gradients and memory freed.
 
         Private helper - single caller is _steps_until_window_change.
         Inputs: state, name (the scheduled dojo).
         Output: the step's kept examples (0 when the step raised).
-        Side effects: as TrainingStep.take; step counters.
-        Exceptions: RunwayFault (the runway, not the step, failed: no
+        Side effects: as StepEngine.take; step counters.
+        Exceptions: RunwayFault (the engine, not the step, failed: no
             later step can be planned); KeyboardInterrupt propagates.
         """
         phase = state.phase
         multiplier = phase.lr_schedule.multiplier(state.step_attempts, phase.max_steps)
-        if state.optimizers.encoder is not None:
-            for group in state.optimizers.encoder.param_groups:
-                group["lr"] = phase.encoder_lr * multiplier
-        state.optimizers.heads.set_learning_rate(phase.head_lr * multiplier)
+        rates = LearningRates(phase.encoder_lr * multiplier, phase.head_lr * multiplier)
 
         failure: Exception | None = None
         examples = 0
         try:
-            # The step was requested ahead; TrainingStep takes it
-            examples = self._step.take(
-                self._parts.dojos[name],
-                state.optimizers,
-                phase.max_grad_norm,
-                state.faults.ledger,
-                state.step_attempts,
+            # The step was requested ahead; the engine takes it
+            examples = self._engine.take(
+                name, state.step_attempts, rates, state.faults.ledger
             )
         except RunwayFault:
             raise
@@ -676,7 +665,7 @@ class ResidentTrainer:
         # pins the failed step's tensors, so an out-of-memory would not free
         state.step_attempts += 1
         if failure is not None:
-            state.faults.record_failure(name, failure, state.optimizers)
+            state.faults.record_failure(name, failure, self._engine.clear_gradients)
         return examples
 
     def _validated_round(self, state: _PhaseState, round_index: int) -> _ValidatedRound:
@@ -812,28 +801,28 @@ class ResidentTrainer:
             self._log_window(state, window)
 
     def _enter_training(self, window: TrainingWindow) -> None:
-        """Cancel the runway's requests (drawn for the old window), enter
-        window in the StageManager, then number it for the runway.
+        """Drop the engine's requests (drawn for the old window), enter
+        window in the StageManager, then number it for the engine.
 
         Private helper - consumers are _steps_until_window_change and
             _send_candidates.
         Inputs: window (one the StageManager decided). Output: none.
-        Side effects: the runway's queue and cursors; moves units; as
+        Side effects: the engine's queue and cursors; moves units; as
             _number_window.
         Exceptions: torch.OutOfMemoryError from a move (the number does
             not move).
         """
-        self._runway.cancel_pending()
+        self._engine.leave_window()
         self._parts.stage.enter_training(window)
         self._number_window(window)
 
     def _number_window(self, window: TrainingWindow) -> None:
-        """window, just entered, gets the next run-wide number; the runway
+        """window, just entered, gets the next run-wide number; the engine
         gets the views of the planned dojos it trains.
 
         Private helper - consumers are _opened_phase and _enter_training.
         Inputs: window. Output: none.
-        Side effects: the window number; the runway's cursors.
+        Side effects: the window number; the engine's cursors.
         Exceptions: none.
         """
         self._window_number += 1
@@ -842,7 +831,7 @@ class ResidentTrainer:
             for name, dojo in self._parts.dojos.items()
             if name in window.trained
         }
-        self._runway.send_views(views, self._window_number)
+        self._engine.enter_window(self._window_number, views)
 
     def _reset_heads(
         self, state: _PhaseState, report: RoundReport, round_index: int
@@ -852,7 +841,8 @@ class ResidentTrainer:
 
         Private helper - single caller is _run_phase.
         Inputs: state, report, round_index. Output: none.
-        Side effects: resets heads; replaces their optimizers; logs.
+        Side effects: resets heads and their optimizer state (the
+            engine's); logs.
         Exceptions: none.
         """
         for name in state.phase.dojo_names:
@@ -865,12 +855,8 @@ class ResidentTrainer:
                 round_index, newly_saturated
             ):
                 continue
-            dojo = self._parts.dojos[name]
-            head = dojo.head()
-            if head is None:
+            if not self._engine.reset_head(name):
                 continue
-            dojo.reset_head()
-            self._parts.heads.renew(name, head)
             logger.info(
                 "[%s] round %d: reset the head of %r",
                 state.phase.name,
@@ -989,13 +975,17 @@ def _phase_outcome(
 
 
 def _require_consistent(
-    plan: TrainingPlan, parts: TrainerParts, settings: TrainerSettings
+    plan: TrainingPlan,
+    parts: TrainerParts,
+    settings: TrainerSettings,
+    engine: StepEngine,
 ) -> None:
     """Raise unless plan, parts and settings fit (see ResidentTrainer's
     constructor exceptions).
 
     Private helper - single caller is ResidentTrainer.__init__.
-    Inputs: plan, parts, settings. Output: none. Side effects: none.
+    Inputs: plan, parts, settings, engine (the run's: who has a head).
+    Output: none. Side effects: none.
     Exceptions: ValueError naming the first problem.
     """
     if settings.log_every < 1:
@@ -1008,7 +998,7 @@ def _require_consistent(
             f"{sorted(parts.dojos)}"
         )
     _require_plan_dojos(plan, parts.dojos)
-    _require_trainable_heads(plan, parts)
+    _require_trainable_heads(plan, parts, engine)
     missing = sorted(set(parts.dojos) - set(parts.planning.chains))
     if missing:
         raise ValueError(f"the planner has no chain-table entries for {missing}")
@@ -1046,63 +1036,39 @@ def _require_plan_dojos(
             )
 
 
-def _require_trainable_heads(plan: TrainingPlan, parts: TrainerParts) -> None:
-    """Raise if a head reset policy sits on a headless dojo, or a phase
+def _require_trainable_heads(
+    plan: TrainingPlan, parts: TrainerParts, engine: StepEngine
+) -> None:
+    """Raise if a dojo is not the engine's, a head reset policy sits on a
+    headless dojo (by the engine: a dojo head or a bank row), or a phase
     freezing the encoder trains a headless dojo.
 
     Private helper - single caller is _require_consistent.
-    Inputs: plan, parts. Output: none. Side effects: none.
+    Inputs: plan, parts, engine. Output: none. Side effects: none.
     Exceptions: ValueError naming the dojo or phase.
     """
-    dojos = parts.dojos
+    headed: dict[str, bool] = {}
+    for name in parts.dojos:
+        try:
+            headed[name] = engine.has_head(name)
+        except KeyError:
+            raise ValueError(f"dojo {name!r} is not the engine's") from None
+
     # A head reset needs a head; a frozen-encoder step needs one too
     for name, policy in parts.head_resets.items():
-        if dojos[name].head() is None and not isinstance(policy, NeverReset):
+        if not headed[name] and not isinstance(policy, NeverReset):
             raise ValueError(
                 f"dojo {name!r} has no head, so its head_reset must be never"
             )
     for phase in plan.phases:
         if phase.encoder_trainable:
             continue
-        headless = sorted(
-            name for name in phase.dojo_names if dojos[name].head() is None
-        )
+        headless = sorted(name for name in phase.dojo_names if not headed[name])
         if headless:
             raise ValueError(
                 f"phase {phase.name!r} freezes the encoder, so headless dojos "
                 f"{headless} would train nothing"
             )
-
-
-def _runway_of(
-    parts: TrainerParts, planner_runway: int, seed: int, device: torch.device
-) -> Runway:
-    """The run's runway: inline at planner_runway 0, else threaded with
-    that depth; its bays pinned on a GPU (non-blocking copies).
-
-    Private helper - single caller is ResidentTrainer.__init__.
-    Inputs: parts, planner_runway (>= 0), seed (the plan's), device (the
-        model's). Output: Runway.
-    Side effects: builds the dojos' drafters and bays.
-    Exceptions: as InlineRunway and ThreadedRunway.
-    """
-    pinned = bays_pinned_for(device)
-    if planner_runway == 0:
-        return InlineRunway(parts.planning, parts.dojos, seed, pinned)
-    return ThreadedRunway(parts.planning, parts.dojos, seed, planner_runway, pinned)
-
-
-def _training_generator(seed: int, device: torch.device) -> torch.Generator:
-    """The run's training steps' device generator (the vector edits'
-    value draws), seeded from seed. Host draws are the cursors' own.
-
-    Private helper - single caller is ResidentTrainer.__init__.
-    Inputs: seed, device. Output: torch.Generator on device.
-    Side effects: none. Exceptions: none.
-    """
-    generator = torch.Generator(device=device)
-    generator.manual_seed(seed)
-    return generator
 
 
 def _trained_label(window: TrainingWindow, name: str) -> str:
