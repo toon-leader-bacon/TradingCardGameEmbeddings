@@ -212,6 +212,19 @@ class StepManifest:
             result[added.dojo] = result.get(added.dojo, 0) + added.fill.examples_kept
         return result
 
+    def lesson_dojos(self) -> frozenset[str]:
+        """The dojos whose lessons the step holds: every add's and every
+        served dojo's (StepProgram grades only their banks).
+
+        Inputs: none. Output: frozenset of dojo names. Side effects: none.
+        Exceptions: none.
+
+        Example:
+            >>> manifest.lesson_dojos()
+            frozenset({'rarity.mtg'})
+        """
+        return frozenset(added.dojo for added in self.adds) | frozenset(self.served)
+
 
 @dataclass
 class _Pending:

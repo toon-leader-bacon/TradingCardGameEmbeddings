@@ -594,6 +594,14 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      the config switch; a short end-to-end CPU run and a short GPU run.
 5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
    then a benchmark against the shake-out's numbers.
+   Found on the first GPU run (2026-12-28, p0_smoke at `run: engine:
+   program`, 18 head shapes): every step graded all 18 banks at B
+   lessons each, about 5% of the lesson slots real, 0.53 s/step against
+   the runway's 0.017 (backward ~0.6 s of it). Eager now grades only the
+   step's banks (`run(inputs, manifest.lesson_dojos())`). Graph mode must
+   grade every bank (`dojos=None`), so it needs block budgets from the
+   composer's shares (summing near B), not B per shape: graph mode and
+   `ReservedShares` land together. Timing reruns wait for step 5.
 
 ## Later: dense contrastive lessons (TODO, 2026-12-28)
 

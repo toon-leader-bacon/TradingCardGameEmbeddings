@@ -15,7 +15,7 @@ between a train_step and its run, as the trainer keeps nothing planned
 ahead at round end.
 """
 
-from typing import Any, Iterator, Mapping, Protocol
+from typing import Any, Collection, Iterator, Mapping, Protocol
 
 import torch
 
@@ -33,9 +33,13 @@ class ProgramGrader(Protocol):
     """Grades a step without training: StepProgram, or an engine's open
     phase's program."""
 
-    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
-        """inputs graded, the vector edits drawing from generator.
-        Inputs: inputs (a device set), generator. Output: StepTallies.
+    def score(
+        self, inputs: StepInput, generator: torch.Generator, dojos: Collection[str]
+    ) -> StepTallies:
+        """inputs graded, the vector edits drawing from generator; only
+        dojos' banks graded (StepProgram.score).
+        Inputs: inputs (a device set), generator, dojos (its manifest's
+            lesson_dojos). Output: StepTallies.
         Side effects: advances generator. Exceptions: the grader's."""
         ...
 
@@ -105,7 +109,9 @@ class ProgramScoring:
             )
             if manifest is None:
                 return
-            tallies = self._program.score(self._feeder.device_set, draws.device)
+            tallies = self._program.score(
+                self._feeder.device_set, draws.device, manifest.lesson_dojos()
+            )
             row = tallies.dojos.index(dojo)
             loss = DojoLoss(tallies.values[row], tallies.baselines[row])
             yield ScoredStep(loss, manifest.drawn()[dojo])

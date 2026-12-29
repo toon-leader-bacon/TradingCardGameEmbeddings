@@ -552,10 +552,14 @@ games, decks, labels, selection)`, None when absent), and so is
   blocking copies. `StepOptimizers(encoder | None, heads)`.
 - `step_program.py`: `StepProgram(model, assembly, banks, shape,
   learning)`, the step program run eagerly (`plans/step_program.md`;
-  not yet wired into the trainer). `run(inputs)` takes one `StepInput`
-  device set: `PlannedAssembler.assembled_arrays` (its decks the
-  attention groups), the model's card embeddings, each head bank's
-  grader (`grader_of`) over its lesson block, each dojo's value over its
+  `ProgramEngine` runs it). `run(inputs, dojos=None)` takes one
+  `StepInput` device set and the dojos with lessons in it (its
+  manifest's `lesson_dojos()`): `PlannedAssembler.assembled_arrays` (its
+  decks the attention groups), the model's card embeddings, the grader
+  (`grader_of`) of each bank holding one of those dojos over its lesson
+  block (every bank when `dojos` is None, the fixed shape graph capture
+  needs; an ungraded bank tallies as one without lessons, and
+  `BankAdamW` skips it), each dojo's value over its
   floored baseline, the total over dojos with lessons (weight times the
   ratio under loss weighting, the raw value without, as
   `TrainingStep`), backward, clip over the model and the banks, the
@@ -567,7 +571,7 @@ games, decks, labels, selection)`, None when absent), and so is
   `ProgramLearning(encoder, loss, banks)` (`ProgramLoss.of(weighting,
   max_grad_norm)`; the encoder optimizer must hold exactly the model's
   trainable parameters, or be None with none). `score(inputs,
-  generator)` is the same forward and graders under `no_grad`, the
+  generator, dojos=None)` is the same forward and graders under `no_grad`, the
   vector edits drawing from generator (a scoring pass's own): no
   backward, no optimizer, the step's `StepTallies`. One-dojo steps train
   as today's path (`tests/training/resident/test_step_program.py`).

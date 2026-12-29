@@ -41,7 +41,8 @@ from src.training.resident.resident_trainer import (
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
 from src.training.resident.step_feeder import StepFeeder
-from src.training.resident.step_program import ProgramAssembly
+from src.training.resident.step_program import ProgramAssembly, StepProgram
+from src.utils.step_planning.step_builder import StepManifest
 from src.utils.step_planning.visible_cards import VisibleCards
 from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
 from tests.dojos.resident.metric.metric_dojo_fakes import MetricFixture, card_dojo
@@ -269,3 +270,46 @@ def test_a_program_run_saves_its_banks_in_latest(tmp_path: Path) -> None:
     assert set(state) == {"encoder_optimizer", "banks", "bank_optimizer"}
     steps = state["bank_optimizer"]["steps"]
     assert sum(float(count.sum()) for count in steps.values()) > 0
+
+
+def test_grading_the_steps_banks_trains_as_grading_every_bank(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Two banks (metric, contrastive), one dojo a step: one bank skipped each step
+    skipping = _Run(MetricFixture(tmp_path / "skipping"), DOJOS, None)
+    every = _Run(MetricFixture(tmp_path / "every"), DOJOS, skipping)
+    skipping_engine = skipping.program_engine()
+    graded_banks: list[int] = []
+    graded_step = StepProgram._graded_step
+
+    def counted(self: StepProgram, *args: Any) -> Any:
+        result = graded_step(self, *args)
+        graded_banks.append(len(result))
+        return result
+
+    monkeypatch.setattr(StepProgram, "_graded_step", counted)
+    expected = skipping.trained(skipping_engine)
+    assert graded_banks and set(graded_banks) == {1}
+    monkeypatch.setattr(StepProgram, "_graded_step", graded_step)
+
+    # None: StepProgram grades every bank (the fixed shape)
+    monkeypatch.setattr(StepManifest, "lesson_dojos", lambda self: None)
+    every_engine = every.program_engine()
+    actual = every.trained(every_engine)
+
+    assert [r.step for r in actual] == [r.step for r in expected]
+    for mine, theirs in zip(actual, expected, strict=True):
+        for name, loss in theirs.per_dojo_validation_loss.items():
+            got = mine.per_dojo_validation_loss[name]
+            assert got.loss == pytest.approx(loss.loss, rel=1e-6, abs=1e-7), name
+    for mine, theirs in zip(
+        every.model.parameters(), skipping.model.parameters(), strict=True
+    ):
+        torch.testing.assert_close(mine, theirs, rtol=1e-5, atol=1e-6)
+    banks = every_engine.head_state()["banks"]
+    for key, value in skipping_engine.head_state()["banks"].items():
+        torch.testing.assert_close(banks[key], value, rtol=1e-5, atol=1e-6)
+    # A skipped bank's heads take no optimizer step
+    steps = every_engine.head_state()["bank_optimizer"]["steps"]
+    for name, counts in skipping_engine.head_state()["bank_optimizer"]["steps"].items():
+        assert counts.tolist() == steps[name].tolist(), name

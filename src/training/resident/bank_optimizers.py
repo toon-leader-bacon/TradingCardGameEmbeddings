@@ -70,10 +70,12 @@ class BankAdamW:
         """One masked step of every bank with gradients.
 
         Inputs: moved (bank shape name -> bool [H], the heads with
-            lessons this step; every bank's), lr (0-dim float tensor on
-            the banks' device), failed (bool scalar: no head moves).
+            lessons this step; a bank absent from it, one the step did
+            not grade, does not move and costs nothing), lr (0-dim float
+            tensor on the banks' device), failed (bool scalar: no head
+            moves).
         Output: none. Side effects: updates parameters, state and counts
-            in place. Exceptions: KeyError for a bank missing from moved.
+            in place. Exceptions: none.
 
         Example:
             >>> optimizer.step({name: tallies.weights > 0}, inputs.learning_rates[1], failed)
@@ -82,6 +84,8 @@ class BankAdamW:
         with torch.no_grad():
             for bank in self._trained:
                 name = bank.shape.name
+                if name not in moved:
+                    continue
                 heads = moved[name] & ~failed
                 steps = self._steps[name] + heads.to(self._steps[name].dtype)
                 self._steps[name].copy_(steps)

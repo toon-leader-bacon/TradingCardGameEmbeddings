@@ -167,6 +167,18 @@ def test_a_non_finite_step_moves_nothing(fixture: MetricFixture) -> None:
 
 
 class TestRefusals:
+    def test_a_step_for_no_dojo_is_refused(self, fixture: MetricFixture) -> None:
+        dojo = card_dojo(fixture)
+        parts = one_dojo_parts(fixture, dojo, BUDGET)
+        program = ProgramUnderTest(
+            parts, dojo, chunked_model(parts.assembler.tables), bank_of(dojo)
+        )
+
+        with pytest.raises(ValueError, match="no dojo"):
+            program.program.run(program.target, frozenset())
+        with pytest.raises(KeyError):
+            program.program.run(program.target, {"unknown.mtg"})
+
     def test_banks_and_blocks_must_pair_up(self, fixture: MetricFixture) -> None:
         dojo = card_dojo(fixture)
         parts = one_dojo_parts(fixture, dojo, BUDGET)

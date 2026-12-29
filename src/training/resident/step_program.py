@@ -2,7 +2,9 @@
 in it (plans/step_program.md, component 7; build step 4: eager).
 
 run: the batch assembled from the device set's arrays -> the model's card
-embeddings -> each head bank's grader over its lesson block -> each
+embeddings -> the grader of each bank with lessons this step (run's and
+score's dojos, the manifest's lesson_dojos; every bank when None, the
+fixed shape graph capture needs) over its lesson block -> each
 dojo's ratio value / max(baseline, floor) (today's normalisation) -> the
 total over the dojos with lessons (weight times ratio under loss
 weighting, the raw value without, as TrainingStep) -> backward -> clip
@@ -17,7 +19,7 @@ bank_optimizer().reset_head, which clears its optimizer state too.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Mapping, NamedTuple
+from typing import Callable, Collection, Mapping, NamedTuple
 
 import torch
 from torch import Tensor
@@ -156,25 +158,34 @@ class StepProgram:
             )
             for bank in banks
         }
+        self._bank_of = {dojo: bank.shape.name for bank in banks for dojo in bank.dojos}
+        self._without_lessons = {
+            bank.shape.name: _without_lessons(bank.head_count, device) for bank in banks
+        }
         self._tallies: StepTallies | None = None
 
-    def run(self, inputs: StepInput) -> None:
-        """One step: forward, every grader, backward, clip, both
+    def run(self, inputs: StepInput, dojos: Collection[str] | None = None) -> None:
+        """One step: forward, the graders, backward, clip, both
         optimizers (skipped on the device when non-finite). The tallies
         are kept only when the call returns.
 
         Inputs: inputs (a device set of shape, readable on the current
-            stream). Output: none.
+            stream), dojos (the dojos with lessons in inputs, its
+            manifest's lesson_dojos: only their banks are graded and
+            stepped, the rest tally as without lessons, as grading their
+            empty blocks would; None grades every bank, the fixed shape
+            graph capture needs). Output: none.
         Side effects: updates the model's and banks' weights and optimizer
             state; clears gradients; advances the generator; keeps the
             step's tallies.
-        Exceptions: ValueError for inputs of another shape; whatever the
-            model or a grader raises.
+        Exceptions: ValueError for inputs of another shape or an empty
+            dojos; KeyError for a dojo in no bank; whatever the model or
+            a grader raises.
 
         Example:
-            >>> program.run(device_set)
+            >>> program.run(device_set, manifest.lesson_dojos())
         """
-        graded = self._graded_step(inputs, self._assembly.generator)
+        graded = self._graded_step(inputs, self._assembly.generator, dojos)
 
         # The step's loss over the dojos with lessons; backward and clip
         total, normalized = self._total(graded)
@@ -186,27 +197,32 @@ class StepProgram:
 
         # Both optimizers, skipped on the device when failed
         self._step_optimizers(inputs, graded, failed)
-        self._tallies = _tallies_of(self._banks, graded, normalized, failed)
+        self._tallies = self._tallies_of(graded, normalized, failed)
 
-    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
+    def score(
+        self,
+        inputs: StepInput,
+        generator: torch.Generator,
+        dojos: Collection[str] | None = None,
+    ) -> StepTallies:
         """A scoring step: the same forward and graders under no_grad, no
         backward, no optimizer (the model's mode is the caller's).
 
         Inputs: inputs (a device set of shape), generator (the vector
             edits' value draws: a scoring pass's own, so scoring draws the
-            same every round). Output: its StepTallies
+            same every round), dojos (as run's). Output: its StepTallies
             (failed False: a scoring step trains nothing; finite per
             dojo). Side effects: advances generator.
         Exceptions: as run.
 
         Example:
-            >>> program.score(device_set, draws.device).values
+            >>> program.score(device_set, draws.device, manifest.lesson_dojos()).values
         """
         with torch.no_grad():
-            graded = self._graded_step(inputs, generator)
+            graded = self._graded_step(inputs, generator, dojos)
             _, normalized = self._total(graded)
             failed = torch.zeros((), dtype=torch.bool, device=self._device)
-            return _tallies_of(self._banks, graded, normalized, failed)
+            return self._tallies_of(graded, normalized, failed)
 
     def clear_gradients(self) -> None:
         """Drop every gradient the model and the banks hold (after a step
@@ -246,18 +262,31 @@ class StepProgram:
         return self._bank_optimizer
 
     def _graded_step(
-        self, inputs: StepInput, generator: torch.Generator
+        self,
+        inputs: StepInput,
+        generator: torch.Generator,
+        dojos: Collection[str] | None,
     ) -> dict[GraderName, DojoTallies]:
-        """inputs' card embeddings, then every bank's grading of its block.
+        """inputs' card embeddings, then the grading of each named dojo's
+        bank's block (every bank's when dojos is None).
 
         Private helper - consumers are run and score.
-        Inputs: inputs, generator (the vector edits').
-        Output: name -> DojoTallies.
+        Inputs: inputs, generator (the vector edits'), dojos (as run's).
+        Output: name -> DojoTallies, the graded banks' only.
         Side effects: advances generator; autograd when enabled.
-        Exceptions: ValueError for inputs of another shape.
+        Exceptions: ValueError for inputs of another shape or an empty
+            dojos (a step with nothing to grade); KeyError for a dojo in
+            no bank.
         """
         if inputs.shape != self._shape:
             raise ValueError("a StepProgram runs StepInputs of its own shape only")
+        if dojos is not None and not dojos:
+            raise ValueError("a step graded for no dojo has nothing to grade")
+        names = (
+            set(self._graded)
+            if dojos is None
+            else {self._bank_of[dojo] for dojo in dojos}
+        )
         planned = self._assembly.assembler.assembled_arrays(inputs.batch, generator)
         embeddings = self._model(planned.batch, planned.groups)
         return {
@@ -265,6 +294,7 @@ class StepProgram:
                 part.bank, inputs.lessons[name], embeddings, inputs.batch
             )
             for name, part in self._graded.items()
+            if name in names
         }
 
     def _total(
@@ -288,8 +318,41 @@ class StepProgram:
             normalized[name] = ratios.detach()
         return total, normalized
 
+    def _tallies_of(
+        self,
+        graded: Mapping[GraderName, DojoTallies],
+        normalized: Mapping[GraderName, Tensor],
+        failed: Tensor,
+    ) -> StepTallies:
+        """Every bank's per-head tallies, concatenated in the banks' order,
+        detached; a bank the step did not grade tallies as one without
+        lessons (zeros, finite).
+
+        Private helper - consumers are run and score.
+        Inputs: graded and normalized (the graded banks'), failed.
+        Output: StepTallies. Side effects: none. Exceptions: none.
+        """
+        rows = [
+            (
+                (graded[bank.shape.name], normalized[bank.shape.name])
+                if bank.shape.name in graded
+                else self._without_lessons[bank.shape.name]
+            )
+            for bank in self._banks
+        ]
+        return StepTallies(
+            dojos=tuple(dojo for bank in self._banks for dojo in bank.dojos),
+            values=torch.cat([tallies.values.detach() for tallies, _ in rows]),
+            baselines=torch.cat([tallies.baselines.detach() for tallies, _ in rows]),
+            normalized=torch.cat([ratios for _, ratios in rows]),
+            counted=torch.cat([tallies.weights > 0 for tallies, _ in rows]),
+            finite=torch.cat([tallies.finite for tallies, _ in rows]),
+            failed=failed.detach(),
+        )
+
     def _stepped_parameters(self) -> list[torch.nn.Parameter]:
-        """The model's trainable parameters and every trained bank's.
+        """The model's trainable parameters and every trained bank's (an
+        ungraded bank's have no gradient; clipping skips them).
 
         Private helper - single consumer is run.
         Inputs: none. Output: list. Side effects: none. Exceptions: none.
@@ -309,7 +372,8 @@ class StepProgram:
         gradient cleared (the model's directly).
 
         Private helper - single consumer is run.
-        Inputs: inputs, graded, failed (bool scalar). Output: none.
+        Inputs: inputs, graded (the graded banks'), failed (bool scalar).
+        Output: none.
         Side effects: optimizer steps; clears gradients. Exceptions: none.
         """
         encoder = self._learning.encoder
@@ -320,6 +384,7 @@ class StepProgram:
             setattr(encoder, "found_inf", failed.float())
             encoder.step()
         self._model.zero_grad(set_to_none=True)
+        # Only the graded banks move (BankAdamW skips the rest)
         moved = {name: tallies.weights > 0 for name, tallies in graded.items()}
         self._bank_optimizer.step(moved, inputs.learning_rates[HEAD_RATE], failed)
         self._bank_optimizer.zero_grad()
@@ -365,26 +430,14 @@ def _dojo_weights(
     return torch.tensor(values, dtype=torch.float32, device=device)
 
 
-def _tallies_of(
-    banks: HeadBanks,
-    graded: Mapping[GraderName, DojoTallies],
-    normalized: Mapping[GraderName, Tensor],
-    failed: Tensor,
-) -> StepTallies:
-    """Every bank's per-head tallies, concatenated in the banks' order,
-    detached.
+def _without_lessons(heads: int, device: torch.device) -> tuple[DojoTallies, Tensor]:
+    """An ungraded bank's tallies and normalized ratios: what grading its
+    empty block gives (zero values, baselines and weights; finite).
 
-    Private helper - consumers are StepProgram.run and StepProgram.score.
-    Inputs: banks, graded, normalized, failed. Output: StepTallies.
+    Private helper - single consumer is StepProgram._tallies_of.
+    Inputs: heads (the bank's H), device. Output: (DojoTallies, [H] zeros).
     Side effects: none. Exceptions: none.
     """
-    names = [bank.shape.name for bank in banks]
-    return StepTallies(
-        dojos=tuple(dojo for bank in banks for dojo in bank.dojos),
-        values=torch.cat([graded[n].values.detach() for n in names]),
-        baselines=torch.cat([graded[n].baselines.detach() for n in names]),
-        normalized=torch.cat([normalized[n] for n in names]),
-        counted=torch.cat([graded[n].weights > 0 for n in names]),
-        finite=torch.cat([graded[n].finite for n in names]),
-        failed=failed.detach(),
-    )
+    zeros = torch.zeros(heads, device=device)
+    finite = torch.ones(heads, dtype=torch.bool, device=device)
+    return DojoTallies(zeros, zeros, zeros, finite), zeros

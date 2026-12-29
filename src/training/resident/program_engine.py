@@ -13,7 +13,7 @@ ProgramScoring through the open phase's program, between steps only.
 
 import logging
 from dataclasses import dataclass
-from typing import Any, Mapping, NamedTuple
+from typing import Any, Collection, Mapping, NamedTuple
 
 import torch
 
@@ -200,21 +200,23 @@ class ProgramEngine:
             ledger.record_fill(added.dojo, added.fill)
 
         # Train on it, then count the dojo's row
-        program.run(feeder.device_set)
+        program.run(feeder.device_set, manifest.lesson_dojos())
         _record_row(ledger, dojo, program.tallies())
         return manifest.drawn()[dojo]
 
-    def score(self, inputs: StepInput, generator: torch.Generator) -> StepTallies:
+    def score(
+        self, inputs: StepInput, generator: torch.Generator, dojos: Collection[str]
+    ) -> StepTallies:
         """ProgramGrader: the open phase's program's score.
 
-        Inputs: inputs, generator. Output: StepTallies.
+        Inputs: inputs, generator, dojos. Output: StepTallies.
         Side effects: as StepProgram.score.
         Exceptions: RuntimeError before open_phase.
 
         Example:
-            >>> engine.score(feeder.device_set, draws.device)
+            >>> engine.score(feeder.device_set, draws.device, manifest.lesson_dojos())
         """
-        return self._open().program.score(inputs, generator)
+        return self._open().program.score(inputs, generator, dojos)
 
     def clear_gradients(self) -> None:
         """See StepEngine: the model's and the banks' (none before a phase).
