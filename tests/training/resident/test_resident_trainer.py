@@ -19,7 +19,6 @@ from src.dojos.resident.head_reset_policy import (
     ResetEveryRounds,
     ResetOnSaturation,
 )
-from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.resident.stage_tier import DojoPart, StageTier
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.evaluation.device_scoring.game_scores import SelectionScalar
@@ -80,8 +79,6 @@ class _Checkpointer:
     def save(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
@@ -91,8 +88,7 @@ class _Checkpointer:
     def save_latest(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
+        head_state: Mapping[str, Any],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,

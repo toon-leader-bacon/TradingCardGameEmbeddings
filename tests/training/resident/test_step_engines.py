@@ -21,11 +21,18 @@ from src.dojos.resident.example_feed import DrafterFeed
 from src.dojos.resident.head_banks import HeadBank, HeadBanks
 from src.dojos.resident.head_reset_policy import NeverReset
 from src.dojos.resident.lesson_scopes import ScopeNumbering
+from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.training.plan import TrainingPlan
 from src.training.recording.reports import RoundReport
+from src.training.resident.chunked_model_spec import ResidualMlpHeadSpec
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.program_engine import ProgramEngine, ProgramParts
+from src.training.resident.resident_checkpointer import (
+    LATEST_DIRECTORY,
+    STATE_FILE,
+    DirectoryResidentCheckpointer,
+)
 from src.training.resident.resident_trainer import (
     ResidentTrainer,
     TrainerParts,
@@ -36,9 +43,11 @@ from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
 from src.training.resident.step_feeder import StepFeeder
 from src.training.resident.step_program import ProgramAssembly
 from src.utils.step_planning.visible_cards import VisibleCards
+from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
 from tests.dojos.resident.metric.metric_dojo_fakes import MetricFixture, card_dojo
 from tests.encoder_model.chunked.chunk_fakes import CPU
 from tests.training.resident.contrastive_lesson_fakes import dojo_of
+from tests.training.resident.model_fakes import model_spec
 from tests.training.resident.resident_fakes import (
     dojos_parts,
     phase,
@@ -211,16 +220,6 @@ def test_both_engines_train_and_score_alike(tmp_path: Path) -> None:
 
 
 class TestRefusals:
-    def test_an_explicit_engine_takes_no_checkpointer(
-        self, fixture: MetricFixture
-    ) -> None:
-        run = _Run(fixture, DOJOS, None)
-        checkpointer: Any = object()  # any checkpointer is refused
-        with pytest.raises(ValueError, match="checkpointer"):
-            ResidentTrainer(
-                run.plan, run.parts(run.program_engine()), SETTINGS, checkpointer, []
-            )
-
     def test_a_dojo_outside_the_engine_is_refused(self, tmp_path: Path) -> None:
         run = _Run(MetricFixture(tmp_path / "one"), {"card": card_dojo}, None)
         engine = run.program_engine()
@@ -233,3 +232,40 @@ class TestRefusals:
         engine = run.program_engine(fed=frozenset({"card_value.mtg"}))
         with pytest.raises(ValueError, match="not the engine's"):
             ResidentTrainer(run.plan, run.parts(engine), SETTINGS, None, [])
+
+
+def test_the_program_engine_head_state_holds_banks_and_their_optimizer(
+    fixture: MetricFixture,
+) -> None:
+    run = _Run(fixture, DOJOS, None)
+    engine = run.program_engine()
+
+    state = engine.head_state()
+
+    assert set(state) == {"banks", "bank_optimizer"}
+    assert any(key.endswith("readout__std") for key in state["banks"])  # constants
+    assert any(key.endswith("temperature") for key in state["banks"])
+    optimizer = state["bank_optimizer"]
+    assert set(optimizer) == {"steps", "averages", "squares", "hyperparameters"}
+    assert list(optimizer["steps"]) == list(optimizer["averages"])
+
+
+def test_a_program_run_saves_its_banks_in_latest(tmp_path: Path) -> None:
+    run = _Run(MetricFixture(tmp_path / "data"), DOJOS, None)
+    directory = tmp_path / "run"
+    directory.mkdir()
+    head = ResidualMlpHeadSpec(EMBEDDING_DIM, hidden_dim=6, num_blocks=1)
+    games = {name: frozenset({GameId.MTG}) for name in run.dojos}
+    checkpointer = DirectoryResidentCheckpointer(
+        directory, model_spec(head=head), games
+    )
+    trainer = ResidentTrainer(
+        run.plan, run.parts(run.program_engine()), SETTINGS, checkpointer, []
+    )
+
+    trainer.run()
+
+    state = torch.load(directory / LATEST_DIRECTORY / STATE_FILE)
+    assert set(state) == {"encoder_optimizer", "banks", "bank_optimizer"}
+    steps = state["bank_optimizer"]["steps"]
+    assert sum(float(count.sum()) for count in steps.values()) > 0

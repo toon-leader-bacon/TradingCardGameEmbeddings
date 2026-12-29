@@ -5,8 +5,10 @@ Each checkpoint is written by save_chunked_model through
 replace_directory (a crash never leaves a half-written one). Retention as
 the object trainer: `<phase>_round<NNNN>/` holds the phase's best round
 (a new best deletes the previous one);
-`latest/` also holds state.pt (the encoder optimizer's state, every dojo
-head's weights and every head optimizer's state). No resume in v1. Every
+`latest/` also holds state.pt: the encoder optimizer's state beside the
+engine's head state (StepEngine.head_state: the dojo heads and their
+optimizers on the runway's path; the head banks and BankAdamW on the
+step program's). No resume in v1. Every
 checkpoint records the games trained so far: the games of the diet dojos
 of every phase up to and including the round's, less the held-out games
 (a dojo may read one, but it has no TRAIN rows to train on).
@@ -17,7 +19,6 @@ from typing import Any, Mapping, Protocol
 
 import torch
 
-from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.schema.game_id import GameId
 from src.training.plan import TrainingPlan
@@ -26,7 +27,6 @@ from src.utils.directory_swap import replace_directory
 from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.resident.chunked_checkpoint import ENCODER_FILE, save_chunked_model
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
-from src.training.resident.head_optimizers import HeadOptimizers
 
 STATE_FILE = "state.pt"
 LATEST_DIRECTORY = "latest"
@@ -38,16 +38,14 @@ class ResidentCheckpointer(Protocol):
     def save(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
     ) -> CheckpointRecord:
         """Save report's round as a phase best.
 
-        Inputs: the run's parts (optimizer None when the phase trains no
-            encoder), plan, report.
+        Inputs: model, optimizer (the encoder's; None when the phase
+            trains no encoder), plan, report.
         Output: CheckpointRecord. Side effects: writes files.
         Exceptions: OSError.
         """
@@ -56,15 +54,15 @@ class ResidentCheckpointer(Protocol):
     def save_latest(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
+        head_state: Mapping[str, Any],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
     ) -> CheckpointRecord:
         """Save report's round as latest/, with state.pt.
 
-        Inputs: as save. Output: CheckpointRecord. Side effects: writes
+        Inputs: as save, and head_state (the engine's: saved beside the
+            encoder optimizer's state). Output: CheckpointRecord. Side effects: writes
             files. Exceptions: OSError.
         """
         ...
@@ -95,8 +93,6 @@ class DirectoryResidentCheckpointer:
     def save(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
@@ -111,7 +107,7 @@ class DirectoryResidentCheckpointer:
         Output: CheckpointRecord(directory, directory/encoder.pt, report).
 
         Example:
-            >>> record = checkpointer.save(model, heads, dojos, optimizer, plan, report)
+            >>> record = checkpointer.save(model, optimizer, plan, report)
         """
         directory = round_directory(self._run_directory, report)
         self._write(directory, model, plan, report.phase, state=None)
@@ -121,22 +117,21 @@ class DirectoryResidentCheckpointer:
     def save_latest(
         self,
         model: ChunkedCardModel,
-        heads: HeadOptimizers,
-        dojos: Mapping[str, ResidentDojo[Any, Any]],
+        head_state: Mapping[str, Any],
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
     ) -> CheckpointRecord:
         """report's round into `latest/`, with state.pt.
 
-        Inputs, side effects, exceptions: as ResidentCheckpointer.save.
+        Inputs, side effects, exceptions: as ResidentCheckpointer.save_latest.
         Output: CheckpointRecord(latest, latest/encoder.pt, report).
 
         Example:
-            >>> checkpointer.save_latest(model, heads, dojos, optimizer, plan, report)
+            >>> checkpointer.save_latest(model, engine.head_state(), optimizer, plan, report)
         """
         directory = self._run_directory / LATEST_DIRECTORY
-        state = _training_state(heads, dojos, optimizer)
+        state = _training_state(head_state, optimizer)
         self._write(directory, model, plan, report.phase, state)
         return _record_of(directory, report)
 
@@ -189,31 +184,23 @@ def _trained_games(
 
 
 def _training_state(
-    heads: HeadOptimizers,
-    dojos: Mapping[str, ResidentDojo[Any, Any]],
-    optimizer: torch.optim.Optimizer | None,
+    head_state: Mapping[str, Any], optimizer: torch.optim.Optimizer | None
 ) -> dict[str, Any]:
-    """state.pt's contents: {"encoder_optimizer": state_dict or None,
-    "heads": {dojo: head state_dict}, "head_optimizers":
-    heads.state_dict()}, after a device synchronize (benched state may
+    """state.pt's contents: {"encoder_optimizer": state_dict or None} and
+    head_state's entries, after a device synchronize (benched state may
     still be copying).
 
     Private helper - single caller is save_latest.
-    Inputs: heads, dojos, optimizer. Output: dict.
-    Side effects: synchronizes the device. Exceptions: none.
+    Inputs: head_state, optimizer. Output: dict.
+    Side effects: synchronizes the device.
+    Exceptions: ValueError when head_state names "encoder_optimizer".
     """
+    if "encoder_optimizer" in head_state:
+        raise ValueError("a head state may not name the encoder optimizer")
     if torch.cuda.is_available():
         torch.cuda.synchronize()
-    head_states: dict[str, Any] = {}
-    for name, dojo in dojos.items():
-        head = dojo.head()
-        if head is not None:
-            head_states[name] = head.state_dict()
-    return {
-        "encoder_optimizer": None if optimizer is None else optimizer.state_dict(),
-        "heads": head_states,
-        "head_optimizers": heads.state_dict(),
-    }
+    encoder = None if optimizer is None else optimizer.state_dict()
+    return {"encoder_optimizer": encoder, **head_state}
 
 
 def _record_of(directory: Path, report: RoundReport) -> CheckpointRecord:

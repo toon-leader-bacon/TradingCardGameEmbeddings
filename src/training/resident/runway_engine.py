@@ -148,6 +148,21 @@ class RunwayEngine:
             if head is not None:
                 head.train()
 
+    def head_state(self) -> Mapping[str, Any]:
+        """See StepEngine: {"heads": each dojo head's state_dict (headless
+        dojos absent), "head_optimizers": their optimizers' state}.
+
+        Example:
+            >>> sorted(engine.head_state())
+            ['head_optimizers', 'heads']
+        """
+        heads = {
+            name: head.state_dict()
+            for name, dojo in self._dojos.items()
+            if (head := dojo.head()) is not None
+        }
+        return {"heads": heads, "head_optimizers": self._heads.state_dict()}
+
     def request(self, request: StepRequest) -> None:
         """See StepEngine: the runway's queue.
 

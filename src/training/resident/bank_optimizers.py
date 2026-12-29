@@ -15,7 +15,7 @@ entry point for a trained bank; HeadBank.reset_head alone keeps stale
 moments). State is not yet checkpointed (the trainer's slice).
 """
 
-from typing import Mapping, NamedTuple
+from typing import Any, Mapping, NamedTuple
 
 import torch
 from torch import Tensor
@@ -132,6 +132,29 @@ class BankAdamW:
             12
         """
         return [p for bank in self._trained for p in bank.parameters()]
+
+    def state_dict(self) -> dict[str, Any]:
+        """Its state for a checkpoint: {"steps": bank name -> per-head step
+        counts, "averages" and "squares": bank name -> one tensor per bank
+        parameter (in parameters() order), "hyperparameters": betas, eps,
+        weight decay}. The tensors are its own (not copies).
+
+        Inputs: none. Output: dict. Side effects: none. Exceptions: none.
+
+        Example:
+            >>> sorted(optimizer.state_dict())
+            ['averages', 'hyperparameters', 'squares', 'steps']
+        """
+        return {
+            "steps": dict(self._steps),
+            "averages": {name: list(state) for name, state in self._averages.items()},
+            "squares": {name: list(state) for name, state in self._squares.items()},
+            "hyperparameters": {
+                "betas": self._betas,
+                "eps": self._eps,
+                "weight_decay": self._weight_decay,
+            },
+        }
 
     def reset_head(self, bank: HeadBank, dojo: str) -> None:
         """dojo's head re-initialised in bank, its state and count cleared

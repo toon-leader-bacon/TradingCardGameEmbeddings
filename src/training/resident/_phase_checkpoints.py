@@ -7,11 +7,10 @@ logged, never raised: a failed save leaves the phase's best unchanged.
 """
 
 import logging
-from typing import Any, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 import torch
 
-from src.dojos.resident.resident_dojo import ResidentDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.plan import TrainingPlan
 from src.training.recording.reports import CheckpointRecord, RoundReport
@@ -20,7 +19,6 @@ from src.training.resident.checkpoint_selection import (
     CheckpointSelection,
     SelectionEntry,
 )
-from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 
 logger = logging.getLogger(__name__)
@@ -48,12 +46,12 @@ class PhaseBest(NamedTuple):
 
 
 class SavedParts(NamedTuple):
-    """What every checkpoint holds besides the optimizer: the model, the
-    heads' optimizers and the dojos (their heads)."""
+    """What every checkpoint holds besides the optimizer: the model, and
+    for latest/ the engine's head state (head_state: StepEngine.head_state,
+    read at each save)."""
 
     model: ChunkedCardModel
-    heads: HeadOptimizers
-    dojos: Mapping[str, ResidentDojo[Any, Any]]
+    head_state: Callable[[], Mapping[str, Any]]
 
 
 class PhaseCheckpoints:
@@ -126,8 +124,9 @@ class PhaseCheckpoints:
                 _log_new_best(self._selection, entry, record)
 
         try:
+            saved = self._saved
             checkpointer.save_latest(
-                *self._saved, optimizer, self._plan, reports.resident
+                saved.model, saved.head_state(), optimizer, self._plan, reports.resident
             )
         except Exception:
             logger.error("latest checkpoint save failed", exc_info=True)
@@ -148,7 +147,7 @@ class PhaseCheckpoints:
         Exceptions: none.
         """
         try:
-            record = checkpointer.save(*self._saved, optimizer, self._plan, report)
+            record = checkpointer.save(self._saved.model, optimizer, self._plan, report)
         except Exception:
             logger.error("checkpoint save failed", exc_info=True)
             return None

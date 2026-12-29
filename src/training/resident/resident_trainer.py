@@ -109,8 +109,7 @@ class TrainerParts:
         them).
     engine: what a step is (None: a RunwayEngine over these parts, with
         settings.planner_runway; a ProgramEngine is built by run assembly
-        over the same dojos, and takes no checkpointer until the step
-        program's checkpoint format lands).
+        over the same dojos).
     """
 
     model: ChunkedCardModel
@@ -223,19 +222,13 @@ class ResidentTrainer:
             nothing), a dojo has no chain-table entries in the planning
             parts (checked here, before the first window, though the
             runway's drafters refuse it too), settings are out of
-            range, a dojo is not the engine's, or an explicit engine
-            comes with a checkpointer.
+            range, or a dojo is not the engine's.
 
         Example:
             >>> settings = TrainerSettings(200, SweepSpec(every_rounds=5))
             >>> trainer = ResidentTrainer(plan, parts, settings, ckpt, [])
         """
         engine = parts.engine
-        if engine is not None and checkpointer is not None:
-            raise ValueError(
-                "an explicit engine takes no checkpointer yet (the step program's "
-                "checkpoint format is build step 4e)"
-            )
         if engine is None:
             engine = RunwayEngine(
                 parts.model,
@@ -254,7 +247,7 @@ class ResidentTrainer:
         self._listeners = listeners
         self._checkpoints = PhaseCheckpoints(
             checkpointer,
-            SavedParts(parts.model, parts.heads, parts.dojos),
+            SavedParts(parts.model, engine.head_state),
             plan,
             parts.selection,
             listeners,

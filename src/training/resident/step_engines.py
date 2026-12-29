@@ -12,10 +12,11 @@ train_heads; per step, request (the step and the ones ahead, up to
 depth) then take; around a decided window, leave_window, the
 StageManager's move, enter_window; at round end, read_counts, the
 scorer, reset_head; after a raising step, clear_gradients; at the end,
-stop. has_head answers the trainer's checks at construction.
+stop. has_head answers the trainer's checks at construction; head_state
+is read at each latest/ save.
 """
 
-from typing import Mapping, NamedTuple, Protocol
+from typing import Any, Mapping, NamedTuple, Protocol
 
 import torch
 
@@ -71,6 +72,14 @@ class StepEngine(Protocol):
     def train_heads(self) -> None:
         """Put the trained heads in train mode (round validation puts them
         in eval). Inputs: none. Output: none. Side effects: module modes.
+        Exceptions: none."""
+        ...
+
+    def head_state(self) -> Mapping[str, Any]:
+        """The heads' training state for a checkpoint's state.pt (weights
+        and optimizer state; any keys but "encoder_optimizer").
+        Inputs: none. Output: name -> state (tensors may be on the device:
+        the checkpointer synchronizes). Side effects: none.
         Exceptions: none."""
         ...
 

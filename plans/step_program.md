@@ -580,10 +580,12 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      builds a `RunwayEngine` unless its parts name an engine.
      `PhaseFaults.record_failure` takes the engine's gradient clearing.
      The stage manager runs as today (dojo units still move: the views
-     follow residency; a host-only stage manager is later). Until 4e a
-     `ProgramEngine` run takes no checkpointer. Golden test: a short
+     follow residency; a host-only stage manager is later). Golden test: a short
      plan through both engines gives the same round reports.
-   - **4e checkpoints and assembly**: the new checkpoint; run assembly
+   - **4e checkpoints and assembly**: the new checkpoint (*built*: each
+     engine's `head_state()` beside the encoder optimizer in
+     `latest/state.pt`; banks and `BankAdamW.state_dict()` on the step
+     program's path); run assembly
      builds the banks (dojos grouped by head shape), one
      `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,
      and refuses a dojo whose largest unit can pass `BIN_WIDTH` cards;

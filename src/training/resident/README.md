@@ -600,7 +600,8 @@ games, decks, labels, selection)`, None when absent), and so is
   step count per head; `step(moved, lr, failed)` moves only heads with
   lessons (no momentum, decay or count otherwise) and none when failed;
   `reset_head(bank, dojo)` redraws the head and clears its row; headless
-  banks are skipped. Not yet checkpointed.
+  banks are skipped. `state_dict()` (per-head counts, moments and
+  hyperparameters) goes into `latest/state.pt`; no load yet.
 - `step_copies.py`: how a training step's bay reaches the device
   (Strategy `StepCopies`: `copied(bay) -> CopiedStep(step, landed)`,
   then `finished(copied)` after the step's last kernel).
@@ -671,15 +672,15 @@ games, decks, labels, selection)`, None when absent), and so is
   does not know, a head reset policy on a dojo the engine calls
   headless, a phase freezing the encoder that trains a headless dojo
   (its steps would train nothing), a selection scalar no round scorer
-  declares, and (until the step program's checkpoint format) an
-  explicit engine with a checkpointer. Two private files beside it hold
+  declares. Two private files beside it hold
   parts of a phase: `_phase_checkpoints.py` (the per-round best and
   latest saves) and `_phase_faults.py` (failed steps, fault
   counters and quarantine).
 - `step_engines.py`: the `StepEngine` protocol (`depth`, `scorer`,
   `open_phase(phase, phase_index, encoder)`, `has_head(dojo)`,
   `train_heads()`, `request(StepRequest)`, `take(dojo, step, rates,
-  ledger) -> int`, `clear_gradients()`, `leave_window()`,
+  ledger) -> int`, `head_state()` (for `latest/state.pt`),
+  `clear_gradients()`, `leave_window()`,
   `enter_window(window, views)`, `read_counts()`, `reset_head(dojo) ->
   bool`, `stop()`; its call order in the module docstring) and
   `LearningRates(encoder, heads)`.
@@ -711,12 +712,15 @@ games, decks, labels, selection)`, None when absent), and so is
   `on_resident_round`), beside the object path's `RoundReport`.
 - `resident_checkpointer.py`: `DirectoryResidentCheckpointer(
   run_directory, spec, dojo_games)` (each checkpoint records the games
-  of the diet dojos of every phase up to its round's): `save` writes a phase's new best to
+  of the diet dojos of every phase up to its round's): `save(model,
+  optimizer, plan, report)` writes a phase's new best to
   `<phase>_round<NNNN>/` (the chunked checkpoint files) and deletes the
-  previous one; `save_latest` writes `latest/` with `state.pt` (the
-  encoder optimizer's state, every head's weights and every head
-  optimizer's state). Written through `replace_directory`. No resume
-  yet.
+  previous one; `save_latest(model, head_state, optimizer, plan,
+  report)` writes `latest/` with `state.pt` (the encoder optimizer's
+  state beside the engine's `head_state`: the dojo heads and their
+  optimizers on the runway's path, the head banks and `BankAdamW`'s
+  state on the step program's; a head state naming `encoder_optimizer`
+  is refused). Written through `replace_directory`. No resume yet.
 
 The `model:` section's shape is read and written in one place,
 `../config_parsing/chunked_model_parsing.py`: `parse_chunked_model`

@@ -154,6 +154,19 @@ class ProgramEngine:
             >>> engine.train_heads()
         """
 
+    def head_state(self) -> Mapping[str, Any]:
+        """See StepEngine: {"banks": the head banks' state_dict (every
+        dojo's row, constants included), "bank_optimizer": BankAdamW's}.
+
+        Example:
+            >>> sorted(engine.head_state())
+            ['bank_optimizer', 'banks']
+        """
+        return {
+            "banks": self._parts.banks.state_dict(),
+            "bank_optimizer": self._bank_optimizer.state_dict(),
+        }
+
     def request(self, request: StepRequest) -> None:
         """See StepEngine: nothing (each step is built when taken).
 
