@@ -159,17 +159,31 @@ install) is in `Notes.md`.
 
 ## Resident trainer
 
-- [ ] **Mixed steps vs the runway: speed work, then parity (2026-12-29).**
-  The step-5 benchmark (plans/archive/step_program.md, 5c): mixed graph
-  steps grade ~19k examples/s against the runway's ~48k, and ~32k
-  cards/s against ~72k. In order: fewer head banks (the item below;
-  most of the ~30 ms GPU step is 18 banks graded), cheaper composing
-  (19.3 ms a step on the host, hidden behind the replay today, the next
-  limit), the room the shares waste (0.59 examples a card vs 0.67; the
-  two watch items below). Then the parity experiment: per-dojo
-  validation loss against wall time at equal budgets. The user may go
-  back to the runway path if the metrics do not show the refactor was
-  worth it.
+- [ ] **Mixed steps: speed work (2026-12-29).** The parity pilot
+  (experiments/2026-12-29_step_program_parity, open as the speed work's
+  record) found mixed graph steps beat the runway on validation loss at
+  equal wall time on two seeds, so the refactor stays; they run at 0.25x
+  the runway's throughput at B 1,024 (27.5 vs 6.8 ms a step). The
+  profile there splits a step's host time: composing 43% (the host
+  planner and chunk mods inside the feeds' draws), graph replay 37%
+  (the host waits in `replay` for the GPU), the step ledger ~11%. Step
+  time is mostly fixed cost (B 4,096: 46 ms, 0.59x the runway's cards/s).
+  Candidates, roughly by gain for the work:
+  - overlap composing step n+1 with step n's replay (a planner thread or
+    process; up to ~10 ms of ~28);
+  - vectorize the ledger's per-dojo device counters (`StepLedger.record_step`,
+    `_count_failure`: ~10 small ops per dojo row per step, ~1.5 ms);
+  - cheaper composing (planner and chunk mods per example);
+  - fewer head banks (the item below);
+  - the room the shares waste (0.59 examples a card vs 0.67; the two
+    watch items below).
+- [ ] **VRAM probe is not conservative for mixed steps at large B
+  (2026-12-29).** In the parity notebook's batch-size survey, B 4,096
+  peaked at 17.20 GiB reserved on a 15.98 GiB device against the probe's
+  worst case of 15.24 GiB, and evaluation slowed 3x (probably shared
+  system memory). The probe measures a runway step; make it measure the
+  program engine's step (mixed shares, the captured graph, the scoring
+  set) when `run.engine` is program.
 - [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
   The step program keeps one head bank per head shape (grader class,
   reduction, hidden, output size) and grades every bank in a captured
