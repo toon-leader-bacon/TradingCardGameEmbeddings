@@ -535,10 +535,11 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    split's `VisibleCards`, one `ScopeNumbering` for the writers, and
    refuses a dojo whose largest unit (deck) can pass `BIN_WIDTH` (256)
    cards, the deck cap.
-   **The new loop (decided 2026-12-28 with the user):** a `StepTrainer`
-   beside `ResidentTrainer` (which stays, as do today's dojo paths, as
-   examples until the refactor earns confidence; then they are deleted),
-   chosen by a run-config switch. Head banks stay in VRAM (no head
+   **The new loop (decided 2026-12-28 with the user):** the step
+   program's engine beside today's, in one shared `ResidentTrainer`
+   loop (4d; the old engine and today's dojo paths stay as examples
+   until the refactor earns confidence; then they are deleted), chosen
+   by a run-config switch (`run: engine:`). Head banks stay in VRAM (no head
    tiers; active vs inactive dojos is a later increment). A new
    checkpoint format (model, banks, encoder and bank optimizer state),
    no backwards compatibility. One dojo per step in step 4 (today's
@@ -585,7 +586,8 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    - **4e checkpoints and assembly**: the new checkpoint (*built*: each
      engine's `head_state()` beside the encoder optimizer in
      `latest/state.pt`; banks and `BankAdamW.state_dict()` on the step
-     program's path); run assembly
+     program's path); run assembly (*built*: `program_assembly.py`,
+     `run: engine: program`; left: a short GPU run)
      builds the banks (dojos grouped by head shape), one
      `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,
      and refuses a dojo whose largest unit can pass `BIN_WIDTH` cards;

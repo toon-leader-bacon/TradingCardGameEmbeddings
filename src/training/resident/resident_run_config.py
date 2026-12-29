@@ -15,6 +15,7 @@ wrong are refused before anything loads.
       slot_budget: 16384          # P: chunk slots per step, shared by its cards
       expansion_reserve: 0.2      # share of P kept for ExpandFields (optional; default 0.2)
       planner_runway: 2           # optional: steps planned ahead (0: inline)
+      engine: runway              # optional: runway (default) or program (the step program)
     seed: 0
     eval_examples_per_dojo: 2000
     holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}
@@ -33,6 +34,7 @@ wrong are refused before anything loads.
     scoring: {...}                # optional: config_parsing/scoring_parsing.py
 """
 
+import enum
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -96,6 +98,15 @@ from src.utils.chunk_mods.chunk_slot_mods import BorrowSource, BorrowSpec
 _MIB = 2**20
 
 
+class StepEngineKind(enum.Enum):
+    """Which StepEngine trains the run: runway (today's path: the runway
+    and each dojo's own head) or program (the step program over the
+    head banks)."""
+
+    RUNWAY = "runway"
+    PROGRAM = "program"
+
+
 @dataclass(frozen=True)
 class RunSettings:
     """The `run:` section.
@@ -116,7 +127,9 @@ class RunSettings:
         step's activations or a round's scoring, whichever is larger (they
         never overlap); assembly refuses scoring that does not fit.
     planner_runway: steps the planner thread plans ahead of the training
-        step (>= 0; 0 plans each step on the training thread; default 2).
+        step (>= 0; 0 plans each step on the training thread; default 2;
+        the runway engine's only).
+    engine: which StepEngine trains (default runway).
     """
 
     run_directory: Path
@@ -128,6 +141,7 @@ class RunSettings:
     slot_budget: int
     slot_policy: ReservedExpansion = ReservedExpansion(DEFAULT_EXPANSION_RESERVE)
     planner_runway: int = DEFAULT_PLANNER_RUNWAY
+    engine: StepEngineKind = StepEngineKind.RUNWAY
 
     def __post_init__(self) -> None:
         """Inputs: none. Output: none. Side effects: none.
@@ -433,6 +447,10 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
     slot_budget = section.required("slot_budget", int)
     reserve = section.optional("expansion_reserve", float, DEFAULT_EXPANSION_RESERVE)
     planner_runway = section.optional("planner_runway", int, DEFAULT_PLANNER_RUNWAY)
+    engine_name = section.optional("engine", str, StepEngineKind.RUNWAY.value)
+    engine = construct_at(
+        section.location_of("engine"), lambda: StepEngineKind(engine_name)
+    )
     section.reject_unread_keys()
     return construct_at(
         section.where,
@@ -446,6 +464,7 @@ def _parse_run_settings(section: ConfigSection) -> RunSettings:
             slot_budget,
             ReservedExpansion(reserve),
             planner_runway,
+            engine,
         ),
     )
 

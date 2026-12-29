@@ -704,6 +704,20 @@ games, decks, labels, selection)`, None when absent), and so is
   `train_heads` does nothing. The dojos must be the trainer's own. A
   short plan trains and scores as the `RunwayEngine` does
   (`tests/training/resident/test_step_engines.py`).
+- `program_assembly.py`: `program_engine_of(plan, model, dojos,
+  planning, card_snapshots, deck_tables)`, the `ProgramEngine` run
+  assembly builds for `run: engine: program`: one `ScopeNumbering`, each
+  dojo's lesson writer and `DrafterFeed` (the runway's drafters, under
+  the plan's seed), one head bank per head shape (dojos in config order,
+  stacked from their heads, or from their constants when none has one;
+  moved to the device), one lesson block per bank (B lessons of the most
+  reads its dojos take), every split's `VisibleCards` under the holdout,
+  the `StepFeeder`, and the assembly generator seeded from the plan's
+  seed. It refuses a dojo that writes no lessons (only metric and
+  contrastive dojos do), a head shape mixing headed and headless dojos,
+  a writer of another shape than its dojo's, and a dojo reading a deck
+  table whose largest deck passes `BIN_WIDTH` cards. Run assembly's VRAM
+  probe still measures the runway's step.
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
   windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in
   force during the round, in order; the sweep's `RoundReport` and the
@@ -763,6 +777,7 @@ run:
   slot_budget: 16384            # P_max: chunk slots per step, shared by its cards
   expansion_reserve: 0.2        # optional: share of P_max kept for ExpandFields
   planner_runway: 2             # optional: steps planned ahead (0: on the training thread)
+  engine: runway                # optional: runway (default) or program (the step program's engine)
 seed: 0
 eval_examples_per_dojo: 2000
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}

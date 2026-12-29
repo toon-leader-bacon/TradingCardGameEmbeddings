@@ -66,7 +66,8 @@ from src.training.resident.round_scoring import (
     RoundScoring,
 )
 from src.training.config_parsing.scoring_parsing import ScoringConfig
-from src.training.resident.resident_run_config import ResidentRunConfig
+from src.training.resident.program_assembly import program_engine_of
+from src.training.resident.resident_run_config import ResidentRunConfig, StepEngineKind
 from src.training.resident.resident_trainer import TrainerParts
 from src.training.resident.run_chains import run_chains_of
 from src.training.resident.shared_suite_building import shared_suites_of
@@ -168,12 +169,16 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         table (its novelty baseline); on CUDA, the VRAM probe
         (vram_probe.py: one full-shape step, the model's state cloned to
         the host and restored, the peak stats reset, the allocator's
-        cache emptied; logged).
+        cache emptied; logged; the probe step is the runway's, so with
+        run: engine: program it measures today's step beside the banks);
+        with run: engine: program, the ProgramEngine
+        (program_assembly.py).
     Exceptions: as open_run_tables; ValueError for key statistics that do
         not fit the run, a built dojo another than its spec's, a dojo
         whose smallest step cannot fit the step limits, a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
-        not fit X; VramProbeError (a ValueError) when the probe step's
+        not fit X; as program_engine_of (a dojo the step program cannot
+        train, a deck over BIN_WIDTH cards); VramProbeError (a ValueError) when the probe step's
         peak, the StageManager's room and the activation reserve pass
         the device's memory; torch.OutOfMemoryError when the probe step
         alone does not fit; whatever a dojo's build, a label parquet or
@@ -223,6 +228,19 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
     parts = _trainer_parts(
         config, model, dojos, run_tables, deck_tables.built(), scoring
     )
+
+    # The step program's engine, when the run asks for it (the banks on
+    # the device before the probe)
+    if config.run.engine is StepEngineKind.PROGRAM:
+        engine = program_engine_of(
+            config.plan,
+            model,
+            dojos,
+            parts.planning,
+            run_tables.card_snapshots,
+            deck_tables.built(),
+        )
+        parts = dataclasses.replace(parts, engine=engine)
 
     # One full-shape step, measured: a run that cannot fit fails here
     reading = _probed_vram(parts, config.run.activation_reserve_bytes)

@@ -1,0 +1,151 @@
+"""program_engine_of: the step program's engine over a run's built parts
+trains as the hand-built one (test_step_engines.py), its banks one per
+head shape at the dojos' own rows, every split's cards under the
+holdout; dojos it cannot train and decks over a bin are refused."""
+
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from src.dojos.resident.metric.example_shapes import SingleCardShape
+from src.dojos.resident.metric.metric_dojo import MetricDojo
+from src.dojos.tensor_tables.columns import (
+    ByCardTier,
+    CardColumn,
+    DropExample,
+    FloatLabel,
+    InputColumn,
+)
+from src.schema.game_id import GameId
+from src.schema.splits import Split
+from src.training.resident import program_assembly
+from src.training.resident.program_assembly import program_engine_of
+from src.training.resident.resident_trainer import ResidentTrainer
+from tests.dojos.resident.metric.metric_dojo_fakes import (
+    MetricFixture,
+    card_dojo,
+    deck_dojo,
+)
+from tests.training.resident.contrastive_lesson_fakes import dojo_of
+from tests.training.resident.resident_fakes import FakeDojo
+from tests.training.resident.test_step_engines import DOJOS, SETTINGS, _Run
+
+
+def _assembled(run: _Run, fixture: MetricFixture, dojos: Any = None) -> Any:
+    return program_engine_of(
+        run.plan,
+        run.model,
+        run.dojos if dojos is None else dojos,
+        run.planning,
+        fixture.context.card_snapshots,
+        fixture.context.deck_tables.built(),
+    )
+
+
+def test_the_assembled_engine_trains_as_the_hand_built_one(tmp_path: Path) -> None:
+    by_hand = _Run(MetricFixture(tmp_path / "hand"), DOJOS, None)
+    fixture = MetricFixture(tmp_path / "assembled")
+    assembled = _Run(fixture, DOJOS, by_hand)
+
+    expected = by_hand.trained(by_hand.program_engine())
+    actual = assembled.trained(_assembled(assembled, fixture))
+
+    assert [r.step for r in actual] == [r.step for r in expected]
+    for mine, theirs in zip(actual, expected, strict=True):
+        for name, loss in theirs.per_dojo_validation_loss.items():
+            got = mine.per_dojo_validation_loss[name]
+            assert got.loss == pytest.approx(loss.loss, rel=1e-5, abs=1e-6), name
+
+
+def _second_card_dojo(fixture: MetricFixture) -> MetricDojo:
+    """card_dojo's shape under another name: its bank is card_dojo's."""
+    frame = pd.DataFrame(
+        {
+            "uuid": [fixture.uuid(row) for row in range(13)],
+            "v": [float(-r) for r in range(13)],
+        }
+    )
+    declaration = fixture.declaration(
+        "card_negated",
+        frame,
+        (InputColumn("card", CardColumn("uuid"), DropExample()),),
+        FloatLabel("v"),
+        ByCardTier(),
+        "card",
+    )
+    return fixture.dojo(
+        declaration, SingleCardShape("card"), frozenset({GameId.MTG}), None
+    )
+
+
+def test_banks_group_dojos_by_head_shape(tmp_path: Path) -> None:
+    fixture = MetricFixture(tmp_path)
+    builders = {
+        "card": card_dojo,
+        "card_negated": _second_card_dojo,
+        "deck": deck_dojo,
+        "single_card": lambda f: dojo_of(f, "single_card"),
+    }
+    run = _Run(fixture, builders, None)
+    engine = _assembled(run, fixture)
+
+    banks = list(engine._parts.banks)
+    by_dojo = {dojo: bank for bank in banks for dojo in bank.dojos}
+    assert set(by_dojo) == set(run.dojos)
+    assert len(banks) == len({d.head_shape().name for d in run.dojos.values()})
+    for name, dojo in run.dojos.items():
+        assert by_dojo[name].shape == dojo.head_shape()
+        assert engine.has_head(name) == (dojo.head() is not None)
+    shared = by_dojo["card_value.mtg"]
+    assert shared is by_dojo["card_negated.mtg"] and shared.head_count == 2
+    feeds = engine._parts.feeds
+    rows = {feeds[name]._head_index for name in ("card_value.mtg", "card_negated.mtg")}
+    assert rows == {0, 1}
+
+
+def test_every_split_sees_its_holdout_tiers(tmp_path: Path) -> None:
+    fixture = MetricFixture(tmp_path)
+    run = _Run(fixture, DOJOS, None)
+    engine = _assembled(run, fixture)
+
+    visible = engine._parts.feeder._visible
+    holdout = run.plan.holdout
+    for split in Split:
+        snapshot = fixture.context.card_snapshots
+        expected = np.concatenate(
+            [
+                snapshot[game].tier_mask(holdout, holdout.visible_tiers(split))
+                for game in run.planning.planner.shapes.card_counts
+            ]
+        )
+        assert visible[split].mask.tolist() == expected.tolist()
+
+
+class TestRefusals:
+    def test_a_dojo_without_lessons_is_refused(self, tmp_path: Path) -> None:
+        fixture = MetricFixture(tmp_path)
+        run = _Run(fixture, {"card": card_dojo}, None)
+        dojos = dict(run.dojos) | {"fake": FakeDojo("fake", 4)}
+        with pytest.raises(ValueError, match="writes no lessons"):
+            _assembled(run, fixture, dojos)
+
+    def test_a_deck_over_a_bin_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fixture = MetricFixture(tmp_path)
+        run = _Run(fixture, {"deck": deck_dojo}, None)
+        monkeypatch.setattr(program_assembly, "BIN_WIDTH", 1)
+        with pytest.raises(ValueError, match="largest deck"):
+            _assembled(run, fixture)
+
+
+def test_a_program_run_trains_through_the_trainer(tmp_path: Path) -> None:
+    fixture = MetricFixture(tmp_path)
+    run = _Run(fixture, DOJOS, None)
+    trainer = ResidentTrainer(
+        run.plan, run.parts(_assembled(run, fixture)), SETTINGS, None, []
+    )
+    trainer.run()
