@@ -10,6 +10,7 @@ from src.training.resident.step_spec import (
     ComposerSettings,
     DojoOrderSettings,
     ShareSettings,
+    StepMode,
     StepSettings,
 )
 
@@ -28,11 +29,28 @@ def parse_step_settings(section: ConfigSection) -> StepSettings:
         >>> parse_step_settings(top.optional_section("step")).composer
         DojoOrderSettings()
     """
-    result = StepSettings()
+    composer: ComposerSettings = DojoOrderSettings()
     if section.has("composer"):
-        result = StepSettings(_composer_of(section.required_section("composer")))
+        composer = _composer_of(section.required_section("composer"))
+    mode = _mode_of(section)
     section.reject_unread_keys()
-    return result
+    return StepSettings(composer, mode)
+
+
+def _mode_of(section: ConfigSection) -> StepMode:
+    """The section's mode (eager when absent).
+
+    Private helper - single caller is parse_step_settings.
+    Inputs: section. Output: StepMode. Side effects: marks mode read.
+    Exceptions: ValueError naming the location for another value.
+    """
+    value = section.optional("mode", str, StepMode.EAGER.value)
+    try:
+        return StepMode(value)
+    except ValueError:
+        raise ValueError(
+            f"{section.location_of('mode')}: unknown mode {value!r} (eager or graph)"
+        ) from None
 
 
 def _composer_of(section: ConfigSection) -> ComposerSettings:

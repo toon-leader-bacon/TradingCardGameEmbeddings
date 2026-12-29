@@ -46,7 +46,7 @@ from src.training.resident.step_composers import (
     ReservedShares,
     StepComposer,
 )
-from src.training.resident.step_spec import DojoOrderSettings, StepSettings
+from src.training.resident.step_spec import DojoOrderSettings, StepMode, StepSettings
 from src.training.resident.step_program import ProgramAssembly
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.utils.step_planning.deck_bins import bins_for_cards
@@ -130,6 +130,7 @@ def program_engine_of(
         feeds,
         lesson_dojos,
         composition.composer,
+        _mode_of(step, device),
     )
     return ProgramEngine(parts, plan.loss_weighting, plan.seed)
 
@@ -194,6 +195,28 @@ def _composition_of(
     serving = [dojo for bank in banks for dojo in bank.dojos if dojo in dojos]
     composer = ReservedShares(feeds, dojos, serving, settings)
     return _Composition(composer, lessons, max(segments, planning.max_segments))
+
+
+def _mode_of(step: StepSettings, device: torch.device) -> StepMode:
+    """The step section's mode, refused off a GPU for graph; graph mode
+    over one_dojo steps is warned (every bank graded at B lessons a
+    step: the blocks are sized for mixed steps).
+
+    Private helper - single caller is program_engine_of.
+    Inputs: step, device (the model's). Output: StepMode.
+    Side effects: may log a warning. Exceptions: ValueError for graph
+        mode off a GPU.
+    """
+    if step.mode is not StepMode.GRAPH:
+        return step.mode
+    if device.type != "cuda":
+        raise ValueError(f"step: mode: graph captures on a GPU only, not {device}")
+    if isinstance(step.composer, DojoOrderSettings):
+        logger.warning(
+            "step: mode: graph over one_dojo steps grades every bank at B lessons "
+            "a step; reserved_shares sizes the blocks for it"
+        )
+    return step.mode
 
 
 def _server_of(dojo: LessonDojo) -> MetricCardServer | None:

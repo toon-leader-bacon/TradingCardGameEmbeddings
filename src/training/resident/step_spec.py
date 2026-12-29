@@ -2,6 +2,7 @@
 which StepComposer fills the step program's TRAIN steps.
 
     step:
+      mode: eager                         # default; graph: TRAIN steps captured and replayed
       composer: {kind: one_dojo}          # default: the round schedule's dojo a step
       # or
       composer:
@@ -16,6 +17,16 @@ only.
 """
 
 from dataclasses import dataclass
+from enum import Enum
+
+
+class StepMode(Enum):
+    """How the step program runs a TRAIN step: EAGER calls it; GRAPH
+    replays one captured graph of it (every bank graded; scoring stays
+    eager)."""
+
+    EAGER = "eager"
+    GRAPH = "graph"
 
 
 @dataclass(frozen=True)
@@ -60,6 +71,8 @@ ComposerSettings = DojoOrderSettings | ShareSettings
 @dataclass(frozen=True)
 class StepSettings:
     """The `step:` section. composer: which StepComposer fills the step
-    program's TRAIN steps (default one_dojo)."""
+    program's TRAIN steps (default one_dojo). mode: eager (default) or
+    graph."""
 
     composer: ComposerSettings = DojoOrderSettings()
+    mode: StepMode = StepMode.EAGER

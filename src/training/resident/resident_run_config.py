@@ -86,7 +86,7 @@ from src.training.config_parsing.teacher_parsing import (
 )
 from src.training.model_spec import FeatureCacheSpec
 from src.training.plan import FaultPolicy, TrainingPlan
-from src.training.resident.step_spec import DojoOrderSettings, StepSettings
+from src.training.resident.step_spec import DojoOrderSettings, StepMode, StepSettings
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.runway import DEFAULT_PLANNER_RUNWAY
@@ -286,18 +286,19 @@ def parse_resident_run_config(
 
 
 def _require_program_composer(step: StepSettings, run: RunSettings, where: str) -> None:
-    """Refuse a composer other than one_dojo unless run: engine: program
-    (the runway trains one dojo a step).
+    """Refuse a composer other than one_dojo, or graph mode, unless run:
+    engine: program (the runway trains one eager dojo a step).
 
     Private helper - single caller is parse_resident_run_config.
     Inputs: step, run, where. Output: none. Side effects: none.
     Exceptions: ValueError naming where.
     """
-    if (
-        not isinstance(step.composer, DojoOrderSettings)
-        and run.engine is not StepEngineKind.PROGRAM
-    ):
+    if run.engine is StepEngineKind.PROGRAM:
+        return
+    if not isinstance(step.composer, DojoOrderSettings):
         raise ValueError(f"{where}.composer: mixed steps need run: engine: program")
+    if step.mode is not StepMode.EAGER:
+        raise ValueError(f"{where}.mode: graph mode needs run: engine: program")
 
 
 def _require_rooted_whole_cards(

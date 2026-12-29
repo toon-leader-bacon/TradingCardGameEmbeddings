@@ -1,5 +1,6 @@
 """StepProgram: one training step over a StepInput, every dojo's lessons
-in it (plans/step_program.md, component 7; build step 4: eager).
+in it (plans/step_program.md, component 7; build steps 4 and 5: called
+eagerly, or captured and replayed by step_graph.py's StepGraph).
 
 run: the batch assembled from the device set's arrays -> the model's card
 embeddings -> the grader of each bank with lessons this step (run's and
@@ -114,7 +115,8 @@ class _GradedBank(NamedTuple):
 
 
 class StepProgram:
-    """The step program, eager: run one StepInput's step."""
+    """The step program: run one StepInput's step (called eagerly, or
+    captured by a StepGraph: held runs, its generator, capturable)."""
 
     def __init__(
         self,
@@ -170,17 +172,24 @@ class StepProgram:
         }
         self._tallies: StepTallies | None = None
 
-    def run(self, inputs: StepInput, dojos: Collection[str] | None = None) -> None:
+    def run(
+        self,
+        inputs: StepInput,
+        dojos: Collection[str] | None = None,
+        held: bool = False,
+    ) -> None:
         """One step: forward, the graders, backward, clip, both
-        optimizers (skipped on the device when non-finite). The tallies
-        are kept only when the call returns.
+        optimizers (skipped on the device when non-finite, or when held).
+        The tallies are kept only when the call returns.
 
         Inputs: inputs (a device set of shape, readable on the current
             stream), dojos (the dojos with lessons in inputs, its
             manifest's lesson_dojos: only their banks are graded and
             stepped, the rest tally as without lessons, as grading their
             empty blocks would; None grades every bank, the fixed shape
-            graph capture needs). Output: none.
+            graph capture needs), held (skip both optimizers as for a
+            non-finite step: weights, moments and step counts unchanged;
+            a graph's warm-up). Output: none.
         Side effects: updates the model's and banks' weights and optimizer
             state; clears gradients; advances the generator; keeps the
             step's tallies.
@@ -201,6 +210,8 @@ class StepProgram:
             self._stepped_parameters(), self._learning.loss.max_grad_norm
         )
         failed = ~(torch.isfinite(total) & torch.isfinite(norm))
+        if held:
+            failed = torch.ones_like(failed)
 
         # Both optimizers, skipped on the device when failed
         self._step_optimizers(inputs, graded, failed)
@@ -231,6 +242,29 @@ class StepProgram:
             _, normalized = self._total(graded)
             failed = torch.zeros((), dtype=torch.bool, device=self._device)
             return self._tallies_of(graded, normalized, failed)
+
+    @property
+    def generator(self) -> torch.Generator:
+        """The vector edits' generator (a graph registers it).
+        Inputs: none. Output: torch.Generator. Side effects: none.
+        Exceptions: none."""
+        return self._assembly.generator
+
+    def make_capturable(self) -> None:
+        """The encoder's fused AdamW made capturable (graph capture needs
+        it); nothing for a frozen encoder.
+
+        Inputs: none. Output: none.
+        Side effects: the encoder's param groups. Exceptions: none.
+
+        Example:
+            >>> program.make_capturable()
+        """
+        encoder = self._learning.encoder
+        if encoder is None:
+            return
+        for group in encoder.param_groups:
+            group["capturable"] = True
 
     def clear_gradients(self) -> None:
         """Drop every gradient the model and the banks hold (after a step

@@ -478,6 +478,21 @@ games, decks, labels, selection)`, None when absent), and so is
   lesson block with cards left counts in `underfilled_steps`, warned at
   the 1st, 2nd, 4th, ... such step (the budgets' diet shares below the
   window's: `src/training/TODO.md`).
+- `step_graph.py`: how a phase's program runs TRAIN steps, the
+  `StepRunner` Strategy (`run(lessons)`, `release()`): `EagerRunner`
+  calls `StepProgram.run` over the step's lesson dojos' banks;
+  `StepGraph(program, inputs, warmups=3)` (`step: mode: graph`, a GPU
+  only) warms the real step up on a side stream (held, every bank
+  graded; the vector edits' and the default CUDA generators restored
+  after, so graph step 1 draws what eager step 1 would), captures one
+  run (every bank, the generator registered) and replays it from then
+  on, over the feeder's one device set. The model's mode is the
+  phase's at capture, gradients live in the graph's pool, and nothing
+  may swap a tensor the graph reads while its phase is open. A warm-up or
+  capture that raises breaks the graph: `CaptureFault`, a `RunwayFault`
+  (the run stops). Graph and eager steps (every bank graded) are
+  bitwise equal under `torch.use_deterministic_algorithms`
+  (`tests/training/resident/test_step_graph.py`).
 - `step_orders.py`: what one step trains, the trainer's request to its
   engine: `DojoOrder(dojo)` (the round schedule's draw) or
   `MixOrder(active)` (the window's active dojos, non-empty);
@@ -589,7 +604,10 @@ games, decks, labels, selection)`, None when absent), and so is
   blocking copies. `StepOptimizers(encoder | None, heads)`.
 - `step_program.py`: `StepProgram(model, assembly, banks, shape,
   learning, scoring_shape=None)` (`run` takes StepInputs of `shape`,
-  `score` of `scoring_shape`, default `shape`), the step program run eagerly (`plans/step_program.md`;
+  `score` of `scoring_shape`, default `shape`; `run(..., held=True)`
+  skips both optimizers as a non-finite step does, weights, moments and
+  step counts unchanged; `generator` is the vector edits';
+  `make_capturable()` marks the encoder AdamW's groups), the step program run eagerly (`plans/step_program.md`;
   `ProgramEngine` runs it). `run(inputs, dojos=None)` takes one
   `StepInput` device set and the dojos with lessons in it (its
   manifest's `lesson_dojos()`): `PlannedAssembler.assembled_arrays` (its
@@ -715,7 +733,9 @@ games, decks, labels, selection)`, None when absent), and so is
   those dojos every step (no schedule, nothing requested ahead). The
   examples the engine reports per dojo go to `StageManager.record_steps`;
   a step that raises counts as a failure of every dojo of its order. Each log window
-  adds the engine's starved takes and mean ready plans. A `RunwayFault`
+  adds the engine's starved takes and mean ready plans; its line counts
+  trainer steps (seconds per step) beside dojo-steps (a mixed step
+  counts each of its dojos). A `RunwayFault`
   ends the run (it is not a dojo's step failure); the engine stops
   however the run ends. The constructor refuses a dojo without
   chain-table entries (early: the drafters would refuse it at the first
@@ -745,8 +765,10 @@ games, decks, labels, selection)`, None when absent), and so is
   `PlannedScoring` scores; `reset_head` resets the dojo's head and
   renews its optimizer. It never mixes: `take` refuses a `MixOrder`.
 - `program_engine.py`: `ProgramEngine(ProgramParts(model, feeder, banks,
-  assembly, feeds, dojos, composer), loss_weighting, seed)`, the step
-  program's steps, inline (`depth` 0; `mixes` is the composer's):
+  assembly, feeds, dojos, composer, mode=EAGER), loss_weighting, seed)`,
+  the step program's steps, inline (`depth` 0; `mixes` is the
+  composer's; each phase's TRAIN steps through its `StepRunner` by
+  `mode`, the previous phase's released, and the open one's in `stop`):
   `take` builds the order's step with the `StepFeeder` and the composer
   (its seeds `runway.training_seeds(seed, phase index, step)`, the
   runway's cursors' own), the open phase's `StepProgram` runs it over
@@ -777,7 +799,8 @@ games, decks, labels, selection)`, None when absent), and so is
   training mix), each metric dojo's `card_server()` on its feed (None for
   one that cannot serve), every split's `VisibleCards` under the
   holdout, the `StepFeeder`, and the assembly generator seeded from the
-  plan's seed. It refuses a dojo that writes no lessons (only metric and
+  plan's seed. `step: mode: graph` is refused off a GPU, and warned
+  over `one_dojo` steps (every bank graded at B lessons). It refuses a dojo that writes no lessons (only metric and
   contrastive dojos do), a head shape mixing headed and headless dojos,
   and a writer of another shape than its dojo's. Every drawable deck
   fits one bin: `DeckTable` keeps decks over `MAX_DECK_CARDS` (=
@@ -844,6 +867,7 @@ run:
   planner_runway: 2             # optional: steps planned ahead (0: on the training thread)
   engine: runway                # optional: runway (default) or program (the step program's engine)
 step:                           # optional, run: engine: program only (step_spec.py)
+  mode: eager                   # optional: eager (default) or graph (TRAIN steps captured, a GPU)
   composer: {kind: reserved_shares, draws_per_step: 8, serve_limit: 128, serve_per_card: 1, lesson_slack: 1.5}
 seed: 0
 eval_examples_per_dojo: 2000

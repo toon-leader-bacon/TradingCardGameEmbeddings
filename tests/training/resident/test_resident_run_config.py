@@ -39,6 +39,7 @@ from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.step_spec import (
     DojoOrderSettings,
     ShareSettings,
+    StepMode,
     StepSettings,
 )
 from src.training.resident.resident_run_config import (
@@ -259,6 +260,14 @@ class TestStepSection:
         assert config.run.engine is StepEngineKind.PROGRAM
         assert config.step.composer == ShareSettings(draws_per_step=4, lesson_slack=2.0)
 
+    def test_graph_mode_on_the_program_engine(self) -> None:
+        document = _with(["run", "engine"], "program")
+        document["step"] = {"mode": "graph"}
+        assert _parse(document).step.mode is StepMode.GRAPH
+        document["step"] = {"mode": "fast"}
+        with pytest.raises(ValueError, match="step.mode.*unknown mode"):
+            _parse(document)
+
     def test_a_knob_out_of_range_names_its_place(self) -> None:
         document = _with(["run", "engine"], "program")
         document["step"] = {
@@ -287,6 +296,7 @@ class TestRefuses:
             ),
             (_with(["step"], {"composer": {"kind": "mystery"}}), "unknown composer"),
             (_with(["step"], {"surprise": 1}), "surprise"),
+            (_with(["step"], {"mode": "graph"}), "graph mode needs run: engine"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),
             (_with(["held_out_dojos"], ["ghost"]), "ghost"),

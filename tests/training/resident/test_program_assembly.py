@@ -24,7 +24,7 @@ from src.schema.splits import Split
 from src.training.resident.program_assembly import program_engine_of
 from src.training.resident.resident_trainer import ResidentTrainer
 from src.training.resident.step_composers import DojoOrderComposer, ReservedShares
-from src.training.resident.step_spec import ShareSettings, StepSettings
+from src.training.resident.step_spec import ShareSettings, StepMode, StepSettings
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MetricFixture,
     card_dojo,
@@ -193,3 +193,10 @@ class TestComposers:
 
         trainer = ResidentTrainer(run.plan, run.parts(engine), SETTINGS, None, [])
         trainer.run()
+
+    def test_graph_mode_is_refused_off_a_gpu(self, tmp_path: Path) -> None:
+        fixture = MetricFixture(tmp_path)
+        run = _Run(fixture, DOJOS, None)
+        step = StepSettings(ShareSettings(), StepMode.GRAPH)
+        with pytest.raises(ValueError, match="GPU only"):
+            _assembled(run, fixture, step=step)

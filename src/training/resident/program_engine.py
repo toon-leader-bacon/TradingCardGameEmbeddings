@@ -35,6 +35,8 @@ from src.training.resident.scoring import SplitScorer
 from src.training.resident.step_composers import StepComposer
 from src.training.resident.step_engines import LearningRates
 from src.training.resident.step_feeder import StepFeeder
+from src.training.resident.step_graph import EagerRunner, StepGraph, StepRunner
+from src.training.resident.step_spec import StepMode
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.step_orders import StepOrder
 from src.training.resident.step_program import (
@@ -57,7 +59,8 @@ class ProgramParts:
     same names (the views and the scoring cursors); dojos must be the
     trainer's own objects (TrainerParts.dojos), which the StageManager
     moves, so scoring views follow residency. composer: fills each
-    TRAIN step (over the same feeds)."""
+    TRAIN step (over the same feeds). mode: how each phase's program runs
+    TRAIN steps (step_graph.py; graph on a GPU only)."""
 
     model: ChunkedCardModel
     feeder: StepFeeder
@@ -66,13 +69,16 @@ class ProgramParts:
     feeds: Mapping[str, DrafterFeed[Any, Any]]
     dojos: Mapping[str, PlannedDojo[Any, Any]]
     composer: StepComposer
+    mode: StepMode = StepMode.EAGER
 
 
 class _OpenPhase(NamedTuple):
-    """The phase in progress: its program and its index in the plan."""
+    """The phase in progress: its program, its index in the plan, and
+    the runner its TRAIN steps go through."""
 
     program: StepProgram
     phase_index: int
+    runner: StepRunner
 
 
 class ProgramEngine:
@@ -136,8 +142,9 @@ class ProgramEngine:
         self, phase: Phase, phase_index: int, encoder: torch.optim.Optimizer | None
     ) -> None:
         """See StepEngine: the phase's StepProgram (encoder, the plan's
-        weighting with the phase's clip, the run's BankAdamW); the
-        composer gets the phase's diet sampler.
+        weighting with the phase's clip, the run's BankAdamW) and its
+        runner by mode (the previous phase's released); the composer gets
+        the phase's diet sampler.
 
         Example:
             >>> engine.open_phase(phase, 0, encoder)
@@ -157,7 +164,10 @@ class ProgramEngine:
             parts.feeder.scoring_set.shape,
         )
         parts.composer.open_phase(diet_sampler_for(phase.diet_rule))
-        self._open_phase = _OpenPhase(program, phase_index)
+        self._release_runner()
+        self._open_phase = _OpenPhase(
+            program, phase_index, _runner_of(parts.mode, program, parts.feeder)
+        )
 
     def has_head(self, dojo: str) -> bool:
         """See StepEngine: whether the dojo's bank holds trained weights.
@@ -209,7 +219,7 @@ class ProgramEngine:
             >>> engine.take(DojoOrder("rarity.mtg"), 17, LearningRates(3e-4, 3e-3), ledger)
             {'rarity.mtg': 512}
         """
-        program, phase_index = self._open()
+        program, phase_index, runner = self._open()
         feeder, composer = self._parts.feeder, self._parts.composer
 
         # The step, composed and on its way to the device set
@@ -227,7 +237,7 @@ class ProgramEngine:
 
         # Train on it, then count every lesson dojo's row
         lessons = manifest.lesson_dojos()
-        program.run(feeder.device_set, lessons)
+        runner.run(lessons)
         _record_rows(ledger, sorted(lessons), program.tallies())
         return manifest.drawn()
 
@@ -296,11 +306,23 @@ class ProgramEngine:
         return True
 
     def stop(self) -> None:
-        """See StepEngine: nothing to stop (no planner thread).
+        """See StepEngine: no planner thread; the open phase's runner is
+        released (a graph's pool goes with the phase's program).
 
         Example:
             >>> engine.stop()
         """
+        self._release_runner()
+
+    def _release_runner(self) -> None:
+        """Release the open phase's runner, if a phase is open.
+
+        Private helper - consumers are open_phase and stop.
+        Inputs: none. Output: none. Side effects: as StepRunner.release.
+        Exceptions: none.
+        """
+        if self._open_phase is not None:
+            self._open_phase.runner.release()
 
     def _open(self) -> _OpenPhase:
         """The open phase.
@@ -372,3 +394,16 @@ def _record_rows(
         row = tallies.dojos.index(dojo)
         blamed = tallies.failed & (~tallies.finite[row] | none_blamed)
         ledger.record_step(dojo, tallies.values[row], tallies.normalized[row], blamed)
+
+
+def _runner_of(mode: StepMode, program: StepProgram, feeder: StepFeeder) -> StepRunner:
+    """The phase's runner over the feeder's device set: EagerRunner, or a
+    StepGraph for graph mode.
+
+    Private helper - single caller is ProgramEngine.open_phase.
+    Inputs: mode, program, feeder. Output: StepRunner.
+    Side effects: none. Exceptions: as StepGraph (a device set off a GPU).
+    """
+    if mode is StepMode.GRAPH:
+        return StepGraph(program, feeder.device_set)
+    return EagerRunner(program, feeder.device_set)

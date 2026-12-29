@@ -172,11 +172,13 @@ class _PhaseState:
 
 @dataclass
 class _StepLog:
-    """The round's log windows: steps taken this round, and when the
-    current log window started (time.monotonic())."""
+    """The round's log windows: steps taken this round, how many of them
+    the last log line counted, and when the current log window started
+    (time.monotonic())."""
 
     started: float
     taken: int = 0
+    logged: int = 0
 
 
 class _PhaseEnd(enum.Enum):
@@ -461,7 +463,7 @@ class ResidentTrainer:
                 taken = self._steps_until_window_change(state, schedule, log)
             remaining -= taken
         if log.taken % self._settings.log_every != 0:
-            self._logged_window(state, log.started)
+            self._logged_window(state, log)
 
     def _active_dojo_names(self, state: _PhaseState) -> list[str]:
         """The window's active dojos: the tracker's ACTIVE ones it trains,
@@ -543,7 +545,7 @@ class ResidentTrainer:
         """
         log.taken += 1
         if log.taken % self._settings.log_every == 0:
-            log.started = self._logged_window(state, log.started)
+            self._logged_window(state, log)
         window = self._parts.stage.record_steps(examples)
         if window is None:
             return False
@@ -618,31 +620,38 @@ class ResidentTrainer:
         self._parts.model.train(phase.encoder_trainable)
         self._engine.train_heads()
 
-    def _logged_window(self, state: _PhaseState, window_started: float) -> float:
-        """Log the ledger's window: per dojo its steps, failures and mean
-        losses, and its slot use (the mean share of P_max laid out and
-        of B_max kept, the expansions refused and examples topped up);
-        the window's seconds per step (wall clock between two
-        synchronizing reads), and the engine's starved takes and ready
-        plans.
+    def _logged_window(self, state: _PhaseState, log: _StepLog) -> None:
+        """Log the ledger's window: the trainer steps since the last line
+        and their seconds per step (wall clock between two synchronizing
+        reads), the dojo-steps they held (a mixed step counts each dojo),
+        the engine's starved takes and ready plans; per dojo its steps,
+        failures and mean losses, and its slot use (the mean share of
+        P_max laid out and of B_max kept, the expansions refused and
+        examples topped up).
 
         Private helper - consumers are _train_round and _after_step.
-        Inputs: state, window_started (time.monotonic() at the window's
-            start). Output: the next window's start.
-        Side effects: one device read; resets the engine's counts; logs.
+        Inputs: state, log (its window's start and steps; advanced).
+        Output: none.
+        Side effects: one device read; resets the engine's counts; logs;
+            log's started and logged.
         Exceptions: none.
         """
         window = state.faults.ledger.log_window()
         counts = self._engine.read_counts()
         now = time.monotonic()
-        steps = sum(window.steps.values())
-        if steps == 0:
-            return now
+        steps = log.taken - log.logged
+        started = log.started
+        log.started, log.logged = now, log.taken
+        dojo_steps = sum(window.steps.values())
+        if steps == 0 or dojo_steps == 0:
+            return
         logger.info(
-            "[%s] %d steps, %.3f s/step; planner starved %d of %d, %.2f plans ready",
+            "[%s] %d steps (%d dojo-steps), %.3f s/step; planner starved %d of %d, "
+            "%.2f plans ready",
             state.phase.name,
             steps,
-            (now - window_started) / steps,
+            dojo_steps,
+            (now - started) / steps,
             counts.starved,
             counts.taken,
             counts.mean_ready,
@@ -659,7 +668,6 @@ class ResidentTrainer:
             fill = window.fills.get(name)
             if fill is not None:
                 self._log_fill(fill)
-        return now
 
     def _log_fill(self, fill: WindowFill) -> None:
         """One log line of a dojo's slot use in a log window: the mean

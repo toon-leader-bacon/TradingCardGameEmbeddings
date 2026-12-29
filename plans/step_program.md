@@ -293,7 +293,8 @@ Decides what goes into a step, by calling feeds and the builder.
 
 Per step:
 1. take a `StepInput` slot;
-2. copy it (pinned, side stream) into the next of two fixed device sets.
+2. copy it (pinned, side stream) into the fixed device set (one set and
+   one graph as built in 5b; the two-set design below is kept for 5c).
    The learning rates travel in it: writing a Python float into a device
    tensor is a pageable copy, which syncs on this ROCm setup;
 3. replay the step program on that set;
@@ -473,13 +474,18 @@ class StepComposer(Protocol):
 # release(step, landed); read_counts(); stop()   (cancel_pending and send_views removed)
 
 # src/training/resident/step_program.py: the feeder -> graph boundary
-class StepProgram:                       # BUILT eager (build step 4a): mode joins in build step 5
+class StepProgram:                       # BUILT (build steps 4a, 5)
     def __init__(self, model: ChunkedCardModel, assembly: ProgramAssembly, banks: HeadBanks,
-                 shape: StepShape, learning: ProgramLearning) -> None: ...
+                 shape: StepShape, learning: ProgramLearning,
+                 scoring_shape: StepShape | None = None) -> None: ...
         # assembly: assembler and vector-edit generator; learning: encoder AdamW, ProgramLoss.of
         # (weighting, max_grad_norm), the BankAdamW factory (built over the program's banks)
-    def run(self, inputs: StepInput) -> None: ...   # replay (graph) or call (eager); no host sync
+    def run(self, inputs: StepInput, dojos=None, held=False) -> None: ...   # no host sync
     def tallies(self) -> StepTallies: ...           # per dojo: value, baseline, finite; read per log window
+    generator: torch.Generator                      # the vector edits' (a graph registers it)
+    def make_capturable(self) -> None: ...          # the encoder AdamW's groups
+# src/training/resident/step_graph.py: StepRunner (run(lessons), release()) = EagerRunner |
+# StepGraph (captured once per phase, replayed; CaptureFault on a failed capture)
 
 # src/dojos/resident/graders.py: what the graders share. A grader is an instance per head
 # shape, built by grader_of(shape) (grader_registry.py) from the shape's grader and
@@ -616,16 +622,18 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      the window's shares are counted and warned (exact sizing with graph
      mode); scoring steps are their own workflow with their own shape (B
      lessons a block). Watch items in `src/training/TODO.md`.
-   - **5b graph mode** behind `step.mode: graph | eager` (default eager):
-     persistent gradients (zeroed, not set to None), the encoder's fused
-     AdamW capturable, every bank graded (`dojos=None`), two device sets
-     (the feeder copies into the set of the graph that just finished),
-     warm-up at lr 0 on a side stream then optimizer state reset, the
-     generator registered, two graphs sharing one pool; `reset_head` in
-     place at fixed addresses. Scoring stays eager on its own shape and set
-     (`StepFeeder.scoring_set`, B lessons a block); only TRAIN steps are
-     captured. Equivalence on the GPU: graph vs eager
-     bitwise under `torch.use_deterministic_algorithms`.
+   - **5b graph mode**: *built* (see `src/training/resident/README.md`:
+     `step_graph.py`, `step: mode: graph`). Deviations from the earlier
+     text, decided in the build (2026-12-29): one device set and one
+     graph, not two (side streams never overlap compute on this GPU; the
+     host still builds step n+1 while step n runs; the spike measured
+     ~0.1 ms a step for the serialized copy: check in 5c); warm-up runs
+     held (the optimizers skip as for a non-finite step) with both
+     generators snapshotted and restored, instead of lr 0 then a state
+     reset; gradients set to None inside the graph as eager does (they
+     live in its pool). A failed capture is a `CaptureFault` (a
+     `RunwayFault`: the run stops). Graph vs eager (every bank graded) is
+     bitwise under deterministic algorithms, mixed and one_dojo.
    - **5c benchmark**: p0_smoke-sized runs, eager and graph, against the
      runway's numbers (a dev measurement, not an experiment).
    Found on the first GPU run (2026-12-28, p0_smoke at `run: engine:
