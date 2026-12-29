@@ -62,6 +62,9 @@ def main() -> None:
             base, "runway_long", LONG_STEPS_PER_ROUND, 0, "runway", None
         ),
         "runway_seed1": _arm(base, "runway_seed1", STEPS_PER_ROUND, 1, "runway", None),
+        # Added 2026-12-29 after the first queue: a same-seed repeat of the
+        # control, to tell run-to-run divergence from a harness difference
+        "runway_repeat": _arm(base, "runway_repeat", STEPS_PER_ROUND, 0, "runway", None),
     }
     for name, config in arms.items():
         path = ROOT / "configs" / f"{name}.yaml"

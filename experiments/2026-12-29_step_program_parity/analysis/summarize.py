@@ -31,7 +31,7 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 ROOT = Path("experiments/2026-12-29_step_program_parity")
 RUNS = Path("data/runs/2026-12-29_step_program_parity")
-ARMS = ["runway", "one_eager", "mixed_graph", "runway_long", "runway_seed1"]
+ARMS = ["runway", "one_eager", "mixed_graph", "runway_long", "runway_seed1", "runway_repeat"]
 CARDS_PER_STEP = 1024
 BAND_FLOOR = 0.008
 HARNESS_TOLERANCE = 0.002

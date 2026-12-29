@@ -93,6 +93,7 @@ earlier round's validation and scoring time.
 | `mixed_graph` (M) | program | reserved_shares, graph | 0 | 12 x 500 = 6,000 | `configs/mixed_graph.yaml` |
 | `runway_long` | runway | - | 0 | 12 x 1,250 = 15,000 | `configs/runway_long.yaml` |
 | `runway_seed1` | runway | - | 1 | 12 x 500 = 6,000 | `configs/runway_seed1.yaml` |
+| `runway_repeat` (added 12-29, see Log) | runway | - | 0 | 12 x 500 = 6,000 | `configs/runway_repeat.yaml` |
 
 Every round is swept (`staging.sweep.every_rounds: 1`), so every round
 is validated, scored (deck AUC) and checkpointed. `runway_long`'s 2.5x
@@ -236,6 +237,54 @@ built; what else it changes is listed under confounds. The critic also
 asked for `analysis/summarize.py` to be written with these rules before
 results are read, and for the folder to be committed before the first
 arm.
+
+### 2026-12-29 14:45 · Queue stopped for low memory; 2 of 5 arms done
+
+What: the queue (`logs/queue.log`) ran `runway` (14:10-14:19, exit 0)
+and `one_eager` (14:19-14:29, exit 0). `mixed_graph` was stopped by this
+experiment's RAM watchdog at 14:33:43 (exit 99: free RAM 2.83 GB, under
+the 3 GB floor), about 30 s into training. `runway_long` was stopped the
+same way at 14:38:34 during startup (2.44 GB free). Claude Code's own
+memory protection then stopped the queue during `runway_seed1`'s
+startup (about 14:43). No run process was left alive; 16.6 GB was free
+afterwards.
+Why: every run's Python process peaked at 11.6-14.6 GB working set
+(`logs/<arm>.resources.csv`), about twice the 7.5 GiB the README's
+environment figures give; the queue's 12 GB start check passed with 16-18
+GB free, leaving 2-4 GB. The watchdog's child columns read 0 (it watches
+the venv launcher, not the real process). Not fixed yet: waiting on the
+user before any retry.
+Seen (interim, from `analysis/summarize.py` on the two finished arms;
+verdicts wait for every arm):
+- `one_eager` does **not** match `runway` to float rounding: diet loss
+  0.9877 vs 0.9873 at round 0, already apart at round 1 (1.0286 vs
+  1.0329), 0.8691 vs 0.8930 at round 11 (gap 0.024, over the 0.002
+  tolerance). The gap is spread unevenly: Battle Spirits Saga's dojos
+  account for the largest per-dojo differences. Mean deck AUC agrees
+  closely (0.6866 vs 0.6847). The runway's own curve moves by up to 0.04
+  between neighbouring rounds (0.8981 -> 0.9395 -> 0.8828, rounds 7-9),
+  so this config's diet loss is much noisier than the knob sweeps' 0.004
+  SD suggested. Whether this is a harness difference or run-to-run
+  divergence needs a same-seed repeat of the runway.
+- Throughput at `log_every` 250: runway 7.8 ms/step (84k examples
+  graded/s), one_eager 21.7 ms/step (30k/s); the dev benchmark's runway
+  (13 ms) was slowed by logging every 50 steps.
+
+### 2026-12-29 · Retry, with a same-seed repeat of the control
+
+What: the user closed other apps (24.4 GB free) and approved a retry.
+The stopped attempts are kept aside (`mixed_graph/run_attempt1_memstop`,
+`logs/<arm>.attempt1.*`). Rerunning `mixed_graph`, `runway_long` and
+`runway_seed1`, plus one new arm, `runway_repeat`: `runway`'s config at
+seed 0 in its own folder. Same commit for every arm; `runway` and
+`one_eager` are not rerun.
+Why: `one_eager` diverged from `runway` beyond the harness tolerance
+(previous entry). If `runway_repeat` also differs from `runway` by a
+similar amount, the training path is not deterministic run to run at
+this config and the gap is noise, not a harness bug; if it matches
+`runway` closely, the harness difference is real and is looked for.
+This is a design change after seeing an interim result, made to
+interpret Check O; the verdict rules for P1, P2 and H are unchanged.
 
 ## Results
 
