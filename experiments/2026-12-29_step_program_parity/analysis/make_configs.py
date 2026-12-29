@@ -1,0 +1,73 @@
+"""Write this experiment's launch configs from the shake-out's p0_smoke config.
+
+Every arm is p0_smoke (every dojo kind over the 15 games, 152 diet dojos)
+with a longer budget, a sweep every round (so every round is validated,
+scored and checkpointed), and the engine settings of its arm (see the
+notebook's Method).
+
+    python experiments/2026-12-29_step_program_parity/analysis/make_configs.py
+"""
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ROOT = Path("experiments/2026-12-29_step_program_parity")
+RUNS = "data/runs/2026-12-29_step_program_parity"
+SOURCE = Path("experiments/2026-12-23_resident_v2_shakeout/configs/p0_smoke.yaml")
+
+ROUNDS = 12
+STEPS_PER_ROUND = 500
+# The runway's steps per round when matched to the mixed graph arm's wall
+# time: 33 ms vs 13 ms per step in the 2026-12-29 dev benchmark, so 2.5x.
+LONG_STEPS_PER_ROUND = 1250
+LOG_EVERY = 250
+
+
+def _arm(
+    base: dict[str, Any],
+    name: str,
+    steps_per_round: int,
+    seed: int,
+    engine: str,
+    step: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """One arm: base with its run directory, budget, seed and engine."""
+    result = copy.deepcopy(base)
+    result["run"]["run_directory"] = f"{RUNS}/{name}/run"
+    result["run"]["log_every"] = LOG_EVERY
+    result["run"]["engine"] = engine
+    result["seed"] = seed
+    phase = result["phases"][0]
+    phase["steps_per_round"] = steps_per_round
+    phase["max_rounds"] = ROUNDS
+    result["staging"]["sweep"]["every_rounds"] = 1
+    if step is not None:
+        result["step"] = step
+    return result
+
+
+def main() -> None:
+    """Write configs/<arm>.yaml for every arm."""
+    base = yaml.safe_load(SOURCE.read_text(encoding="utf-8"))
+    one = {"composer": {"kind": "one_dojo"}, "mode": "eager"}
+    mixed = {"composer": {"kind": "reserved_shares"}, "mode": "graph"}
+    arms = {
+        "runway": _arm(base, "runway", STEPS_PER_ROUND, 0, "runway", None),
+        "one_eager": _arm(base, "one_eager", STEPS_PER_ROUND, 0, "program", one),
+        "mixed_graph": _arm(base, "mixed_graph", STEPS_PER_ROUND, 0, "program", mixed),
+        "runway_long": _arm(
+            base, "runway_long", LONG_STEPS_PER_ROUND, 0, "runway", None
+        ),
+        "runway_seed1": _arm(base, "runway_seed1", STEPS_PER_ROUND, 1, "runway", None),
+    }
+    for name, config in arms.items():
+        path = ROOT / "configs" / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        print(path)
+
+
+if __name__ == "__main__":
+    main()
