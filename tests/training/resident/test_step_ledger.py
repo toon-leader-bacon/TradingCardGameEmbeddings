@@ -79,7 +79,18 @@ class TestWindowFill:
 
         window = ledger.log_window()
 
-        assert window.fills == {"a": WindowFill(2, 5.0, 15.0, 4.0, 1, 3)}
+        assert window.fills == {"a": WindowFill(2, 5.0, 15.0, 4.0, 1, 3, 10, 0)}
+
+    def test_served_examples_are_counted_beside_the_kept(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+        ledger.record_fill("a", _fill(4, 10, 6, 0, 0))
+        ledger.record_served("a", 3)
+        ledger.record_served("b", 5)  # served only: no planned step
+
+        fills = ledger.log_window().fills
+
+        assert (fills["a"].examples, fills["a"].served) == (4, 3)
+        assert fills["b"] == WindowFill(0, 0.0, 0.0, 0.0, 0, 0, 0, 5)
 
     def test_a_fill_is_counted_beside_a_step_that_raised(self) -> None:
         ledger = StepLedger(("a",), POLICY, CPU)

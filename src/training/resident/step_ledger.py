@@ -48,7 +48,10 @@ class WindowFill(NamedTuple):
     counted); per step, mean_cards (kept card rows), mean_slots (real
     slots, weight > 0) and mean_slots_left (P_max less the slots laid
     out: what shows a tight P_max); summed, topped_up (examples the
-    top-up pass added) and expansions_refused."""
+    top-up pass added), expansions_refused, examples (kept: what the
+    cursor moved by) and served (examples served from other dojos'
+    cards, one lesson each; a served-only dojo has steps 0 and means
+    0)."""
 
     steps: int
     mean_cards: float
@@ -56,6 +59,8 @@ class WindowFill(NamedTuple):
     mean_slots_left: float
     topped_up: int
     expansions_refused: int
+    examples: int = 0
+    served: int = 0
 
 
 class RoundFaults(NamedTuple):
@@ -163,6 +168,19 @@ class StepLedger:
         """
         self._fills[self._index[dojo]].add(fill)
 
+    def record_served(self, dojo: str, examples: int) -> None:
+        """Count examples served to dojo from a step's cards (host sums,
+        no device work).
+
+        Inputs: dojo, examples (>= 0).
+        Output: none. Side effects: updates the window's served sum.
+        Exceptions: KeyError for an unknown dojo.
+
+        Example:
+            >>> ledger.record_served("decks.mtg", 12)
+        """
+        self._fills[self._index[dojo]].served += examples
+
     def record_exception(self, dojo: str) -> None:
         """Count one failed step of dojo that raised (a device add).
 
@@ -246,7 +264,7 @@ class StepLedger:
         fills = {
             name: sums.window_fill()
             for name, sums in zip(self._names, self._fills)
-            if sums.steps > 0
+            if sums.steps > 0 or sums.served > 0
         }
 
         # A new window
@@ -293,6 +311,8 @@ class _FillSums:
         self.slots_left = 0
         self.topped_up = 0
         self.expansions_refused = 0
+        self.examples = 0
+        self.served = 0
 
     def add(self, fill: StepFill) -> None:
         """Count one planned step's fill.
@@ -307,22 +327,26 @@ class _FillSums:
         self.slots_left += fill.slots_left
         self.topped_up += fill.examples_topped_up
         self.expansions_refused += fill.expansions_refused
+        self.examples += fill.examples_kept
 
     def window_fill(self) -> WindowFill:
-        """The sums as a WindowFill (means over steps; steps >= 1).
+        """The sums as a WindowFill (means over steps, 0 when no step was
+        planned: a served-only dojo).
 
         Private helper - single caller is StepLedger.log_window.
         Inputs: none. Output: WindowFill. Side effects: none.
         Exceptions: none.
         """
-        steps = self.steps
+        steps = max(self.steps, 1)
         return WindowFill(
-            steps,
+            self.steps,
             self.cards / steps,
             self.slots / steps,
             self.slots_left / steps,
             self.topped_up,
             self.expansions_refused,
+            self.examples,
+            self.served,
         )
 
 

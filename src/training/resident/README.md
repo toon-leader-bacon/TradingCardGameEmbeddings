@@ -688,9 +688,13 @@ games, decks, labels, selection)`, None when absent), and so is
   device: the log window's loss sums (good steps only), and the failure
   runs (per dojo and run-wide, with their round peaks) and per-dojo
   phase totals; and on the host, each planned step's `StepFill`
-  (`record_fill(dojo, fill)`), read as `LogWindow.fills`: per dojo a
-  `WindowFill(steps, mean_cards, mean_slots, mean_slots_left,
-  topped_up, expansions_refused)`. `log_window()` and `round_faults()`
+  (`record_fill(dojo, fill)`) and examples served from a step's cards
+  (`record_served(dojo, examples)`), read as `LogWindow.fills`: per dojo
+  a `WindowFill(steps, mean_cards, mean_slots, mean_slots_left,
+  topped_up, expansions_refused, examples, served)` (a served-only dojo
+  has steps 0). The trainer logs each dojo's examples graded (kept and
+  served) and their rate per wall-clock second in its window: the
+  signal rate to compare engines by, beside cards per step. `log_window()` and `round_faults()`
   are the only device reads, one copy each. A test runs steps under `torch.cuda.set_sync_debug_mode(
   "error")` on the GPU. `fault_verdict(faults, policy)` applies the object
   trainer's `FaultPolicy` limits (reached at equality).

@@ -452,6 +452,14 @@ def test_mixed_steps_with_serving_record_every_lesson_dojo(
         rows.append(sorted(dojos))
         record_rows(ledger, dojos, tallies)
 
+    served: list[str] = []
+    record_served = StepLedger.record_served
+
+    def serving(self: StepLedger, dojo: str, examples: int) -> None:
+        served.extend([dojo] * examples)
+        record_served(self, dojo, examples)
+
+    monkeypatch.setattr(StepLedger, "record_served", serving)
     drawn: list[set[str]] = []
     record_steps = StageManager.record_steps
 
@@ -474,6 +482,8 @@ def test_mixed_steps_with_serving_record_every_lesson_dojo(
         "card_value.mtg" in row and "card_value.mtg" not in took
         for row, took in zip(rows, drawn, strict=True)
     )
+    # The ledger counts the served examples for the log's graded rate
+    assert "card_value.mtg" in served
 
 
 def test_a_raising_mixed_step_fails_every_dojo_of_its_order(

@@ -234,6 +234,8 @@ class ProgramEngine:
         self._taken += 1
         for added in manifest.adds:
             ledger.record_fill(added.dojo, added.fill)
+        for dojo, served in manifest.served.items():
+            ledger.record_served(dojo, len(served))
 
         # Train on it, then count every lesson dojo's row
         lessons = manifest.lesson_dojos()

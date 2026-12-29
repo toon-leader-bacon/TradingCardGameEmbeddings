@@ -667,26 +667,37 @@ class ResidentTrainer:
             )
             fill = window.fills.get(name)
             if fill is not None:
-                self._log_fill(fill)
+                self._log_fill(fill, now - started)
 
-    def _log_fill(self, fill: WindowFill) -> None:
-        """One log line of a dojo's slot use in a log window: the mean
-        share of P_max laid out (real slots beside it) and of B_max kept,
-        the expansions refused and examples topped up.
+    def _log_fill(self, fill: WindowFill, seconds: float) -> None:
+        """Two log lines of a dojo's fill in a log window: the mean share
+        of P_max laid out (real slots beside it) and of B_max kept, the
+        expansions refused and examples topped up; then the examples it
+        graded (kept and served) and their rate over the window's wall
+        clock (each graded example is one lesson or more).
 
         Private helper - single caller is _logged_window.
-        Inputs: fill. Output: none. Side effects: logs.
+        Inputs: fill, seconds (the window's wall clock, > 0).
+        Output: none. Side effects: logs.
         Exceptions: none.
         """
         limits = self._parts.planning.limits
+        if fill.steps > 0:
+            logger.info(
+                "    slots %.1f%% of P laid out (%.1f%% real), cards %.1f%% of B; "
+                "%d expansions refused, %d examples topped up",
+                100 * (1 - fill.mean_slots_left / limits.max_slots),
+                100 * fill.mean_slots / limits.max_slots,
+                100 * fill.mean_cards / limits.max_cards,
+                fill.expansions_refused,
+                fill.topped_up,
+            )
+        graded = fill.examples + fill.served
         logger.info(
-            "    slots %.1f%% of P laid out (%.1f%% real), cards %.1f%% of B; "
-            "%d expansions refused, %d examples topped up",
-            100 * (1 - fill.mean_slots_left / limits.max_slots),
-            100 * fill.mean_slots / limits.max_slots,
-            100 * fill.mean_cards / limits.max_cards,
-            fill.expansions_refused,
-            fill.topped_up,
+            "    examples graded %d (%d served), %.0f/s",
+            graded,
+            fill.served,
+            graded / max(seconds, 1e-9),
         )
 
     def _attempted_step(
