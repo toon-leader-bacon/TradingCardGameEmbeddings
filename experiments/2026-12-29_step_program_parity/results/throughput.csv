@@ -1,0 +1,7 @@
+arm,s_per_step,cards_per_s,examples_graded_per_s,steady_windows,startup_s,mean_evaluation_s
+runway,0.0078,131575,83823,23,294,11.7
+one_eager,0.0217,47293,30129,23,216,18.7
+mixed_graph,0.0275,37207,22506,23,220,17.9
+runway_long,0.0070,146286,93421,59,166,11.1
+runway_seed1,0.0070,146286,93294,23,171,11.1
+runway_repeat,0.0068,150013,95569,23,165,11.0

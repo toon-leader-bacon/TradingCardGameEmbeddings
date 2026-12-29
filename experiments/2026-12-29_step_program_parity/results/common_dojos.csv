@@ -1,0 +1,4 @@
+arm,dojos_trained,diet_loss_all,dojos_common,diet_loss_common,diet_loss_untrained_by_runway
+runway,133,0.8930,132,0.8378,1.2570
+mixed_graph,152,0.6426,132,0.6140,0.8311
+runway_long,144,0.7729,132,0.7393,0.9951
