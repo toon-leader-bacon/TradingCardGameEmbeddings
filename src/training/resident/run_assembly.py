@@ -178,7 +178,7 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         whose smallest step cannot fit the step limits, a fixed part or a
         phase's window over the VRAM budget, or a scoring set that does
         not fit X; as program_engine_of (a dojo the step program cannot
-        train, a deck over BIN_WIDTH cards); VramProbeError (a ValueError) when the probe step's
+        train); VramProbeError (a ValueError) when the probe step's
         peak, the StageManager's room and the activation reserve pass
         the device's memory; torch.OutOfMemoryError when the probe step
         alone does not fit; whatever a dojo's build, a label parquet or
@@ -238,7 +238,6 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
             dojos,
             parts.planning,
             run_tables.card_snapshots,
-            deck_tables.built(),
         )
         parts = dataclasses.replace(parts, engine=engine)
 

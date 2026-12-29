@@ -715,8 +715,9 @@ games, decks, labels, selection)`, None when absent), and so is
   the `StepFeeder`, and the assembly generator seeded from the plan's
   seed. It refuses a dojo that writes no lessons (only metric and
   contrastive dojos do), a head shape mixing headed and headless dojos,
-  a writer of another shape than its dojo's, and a dojo reading a deck
-  table whose largest deck passes `BIN_WIDTH` cards. Run assembly's VRAM
+  and a writer of another shape than its dojo's. Every drawable deck
+  fits one bin: `DeckTable` keeps decks over `MAX_DECK_CARDS` (=
+  `BIN_WIDTH`) out of every split. Run assembly's VRAM
   probe still measures the runway's step.
 - `resident_records.py`: `ResidentRoundRecord(phase, round_index,
   windows, sweep, tiers, vram_peak_bytes, scores)` (the training windows in

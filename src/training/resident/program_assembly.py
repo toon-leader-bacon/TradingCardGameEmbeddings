@@ -9,14 +9,13 @@ in config order, stacked from their own heads (or, for a headless shape,
 their constants) and moved to the device; one lesson block per bank,
 sized to B lessons of the most reads any of its dojos takes; the visible
 cards of every split under the plan's holdout; the StepFeeder; the
-assembly over X with a generator seeded from the plan's seed. A dojo
-reading a deck table whose largest deck passes BIN_WIDTH cards is refused
-(its step could never place that deck in one bin).
+assembly over X with a generator seeded from the plan's seed. Every deck
+a dojo can draw fits one bin: DeckTable keeps decks over MAX_DECK_CARDS
+(= BIN_WIDTH) out of every split.
 """
 
 from typing import Any, Mapping
 
-import numpy as np
 import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
@@ -27,8 +26,6 @@ from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.resident_dojo import ResidentDojo
-from src.dojos.tensor_tables.deck_source import DeckSourceId
-from src.dojos.tensor_tables.deck_table import DeckTable
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
 from src.schema.splits import Split
@@ -39,7 +36,7 @@ from src.training.resident.step_feeder import StepFeeder
 from src.training.resident.step_program import ProgramAssembly
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.utils.step_planning.deck_bins import bins_for_cards
-from src.utils.step_planning.step_input import BIN_WIDTH, GraderName, StepShape
+from src.utils.step_planning.step_input import GraderName, StepShape
 from src.utils.step_planning.visible_cards import VisibleCards
 
 # The dojo kinds that write lessons for the step program
@@ -52,27 +49,24 @@ def program_engine_of(
     dojos: Mapping[str, ResidentDojo[Any, Any]],
     planning: PlanningParts,
     card_snapshots: Mapping[GameId, CardSnapshot],
-    deck_tables: Mapping[DeckSourceId, DeckTable],
 ) -> ProgramEngine:
     """The run's ProgramEngine (module docstring).
 
     Inputs: plan (its seed, holdout and loss weighting), model (on the
         device), dojos (every built dojo, config order: the trainer's
         own), planning (their planner parts), card_snapshots (every run
-        game's), deck_tables (every table the dojos read).
+        game's).
     Output: ProgramEngine. Side effects: copies the dojos' heads into
         the banks on the device; allocates the feeder's step slots.
     Exceptions: ValueError for a dojo of a kind the step program does not
-        train, a head shape mixing headed and headless dojos, a writer of
-        another head shape than its dojo's, or a deck
-        over BIN_WIDTH cards; as ProgramEngine.
+        train, a head shape mixing headed and headless dojos, or a writer of
+        another head shape than its dojo's; as ProgramEngine.
 
     Example:
-        >>> engine = program_engine_of(plan, model, dojos, planning, snapshots, tables)
+        >>> engine = program_engine_of(plan, model, dojos, planning, snapshots)
     """
     device = next(model.parameters()).device
     lesson_dojos = _lesson_dojos(dojos)
-    _require_decks_fit(lesson_dojos, deck_tables)
 
     # The writers, one numbering for the run; the banks by head shape
     scopes = ScopeNumbering()
@@ -248,27 +242,3 @@ def _visible_cards(
         }
         result[split] = VisibleCards.of_games(split, masks, shapes)
     return result
-
-
-def _require_decks_fit(
-    dojos: Mapping[str, LessonDojo], deck_tables: Mapping[DeckSourceId, DeckTable]
-) -> None:
-    """Refuse a dojo reading a deck table with a deck over BIN_WIDTH cards.
-
-    Private helper - single caller is program_engine_of.
-    Inputs: dojos, deck_tables (every table the dojos read).
-    Output: none. Side effects: reads the tables' host offsets.
-    Exceptions: ValueError naming the dojo, the source and the size;
-        KeyError for a source without a table.
-    """
-    largest: dict[DeckSourceId, int] = {}
-    for name, dojo in dojos.items():
-        for source in sorted(dojo.deck_sources(), key=str):
-            if source not in largest:
-                offsets = deck_tables[source].offsets.cpu().numpy()
-                largest[source] = int(np.diff(offsets).max(initial=0))
-            if largest[source] > BIN_WIDTH:
-                raise ValueError(
-                    f"dojo {name!r} reads {source}, whose largest deck has "
-                    f"{largest[source]} cards; a step bins decks of at most {BIN_WIDTH}"
-                )

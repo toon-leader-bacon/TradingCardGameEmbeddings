@@ -14,8 +14,14 @@ on the host only (host_copies, gathered in the same per-block pass), for
 metric deck inputs; ids_of maps deck uuids to deck ids.
 
 Each deck's split is computed once (the shelf's DeckSplitIndex, cached on
-disk). Host copies of the offsets and visible counts make every size a
-host decision. A table is a StageManager unit of its own: dojos refer to
+disk). A deck of more than MAX_DECK_CARDS distinct cards is in no
+split's list (NO_SPLIT: no dojo draws it, its id stays), because a step
+packs each deck whole into one attention bin of BIN_WIDTH positions
+(an interim cap, decided 2026-12-28: src/data_refinement/deck_box/TODO.md;
+it drops 2 of MTG's 7.16M decks, and none of any other game's).
+
+Host copies of the offsets and visible counts make every size a host
+decision. A table is a StageManager unit of its own: dojos refer to
 its decks by id, never copy them, and read its device tensors through
 the table at each step (move_to replaces them).
 
@@ -25,6 +31,7 @@ built() hands every table to the StageManager; after that it refuses a
 new source (a table built later would be outside the StageManager).
 """
 
+import logging
 from functools import cached_property
 from pathlib import Path
 from typing import Mapping, NamedTuple, Protocol
@@ -45,6 +52,12 @@ from src.schema.game_id import GameId
 from src.schema.holdout import TIER_ORDER, HoldoutSpec
 from src.schema.splits import NO_SPLIT, SPLIT_ORDER, Split
 from src.utils.device_copy import pinned_host_tensor
+from src.utils.step_planning.step_input import BIN_WIDTH
+
+_LOGGER = logging.getLogger(__name__)
+
+# The most distinct cards a deck may hold to be drawn: one attention bin
+MAX_DECK_CARDS = BIN_WIDTH
 
 # Entries ordered per block of decks: the build's per-entry temporaries
 # are one block long, beside the full-length int32 card rows it returns
@@ -175,6 +188,7 @@ class DeckTable:
         Output: DeckTable, PINNED.
         Side effects: one tier lookup per card row, a few vectorized
             passes over the entries (about 176M for MTG's main box).
+            Decks over MAX_DECK_CARDS are in no split (logged).
         Exceptions: ValueError if split_index numbers another snapshot,
             or holdout's visible tiers do not nest in TIER_ORDER.
 
@@ -196,8 +210,8 @@ class DeckTable:
             offsets, deck_snapshot.card_indices, deck_snapshot.card_counts, ranks
         )
 
-        # Per split: its decks, and each deck's visible prefix
-        split_decks = {split: split_index.rows_of(split) for split in Split}
+        # Per split: its decks (none over the cap), each deck's visible prefix
+        split_decks = _capped_split_decks(source, offsets, split_index)
         visible = {
             split: _visible_counts(rank_counts, limit)
             for split, limit in rank_limits.items()
@@ -530,6 +544,33 @@ def _tier_ordered_rows(
         copies[start:stop] = np.asarray(card_counts[start:stop])[local_order]
         rank_counts[first:last] = counts
     return card_rows, copies, rank_counts
+
+
+def _capped_split_decks(
+    source: DeckSourceId, offsets: np.ndarray, split_index: DeckSplitIndex
+) -> dict[Split, np.ndarray]:
+    """Each split's deck ids, without the decks of more than
+    MAX_DECK_CARDS distinct cards (module docstring).
+
+    Private helper - single caller is DeckTable.of.
+    Inputs: source (for the log), offsets (int64 [decks + 1]),
+        split_index. Output: Split -> int64 deck ids (ascending).
+    Side effects: logs how many decks the cap took, when any.
+    Exceptions: none.
+    """
+    wide = np.diff(offsets) > MAX_DECK_CARDS
+    result: dict[Split, np.ndarray] = {}
+    for split in Split:
+        rows = split_index.rows_of(split)
+        result[split] = rows[~wide[rows]]
+    if wide.any():
+        _LOGGER.info(
+            "deck source %s: %d decks over %d distinct cards are in no split",
+            source.label(),
+            int(wide.sum()),
+            MAX_DECK_CARDS,
+        )
+    return result
 
 
 def _deck_blocks(offsets: np.ndarray, max_entries: int) -> list[tuple[int, int]]:

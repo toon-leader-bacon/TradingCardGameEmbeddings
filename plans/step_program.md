@@ -533,8 +533,8 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
    owns their optimizer state, and `reset_head` clears a dojo's there.
    Assembly also builds each step
    split's `VisibleCards`, one `ScopeNumbering` for the writers, and
-   refuses a dojo whose largest unit (deck) can pass `BIN_WIDTH` (256)
-   cards, the deck cap.
+   keeps decks over `BIN_WIDTH` (256) cards out of every split (the deck
+   cap, in `DeckTable`; interim, `src/data_refinement/deck_box/TODO.md`).
    **The new loop (decided 2026-12-28 with the user):** the step
    program's engine beside today's, in one shared `ResidentTrainer`
    loop (4d; the old engine and today's dojo paths stay as examples
@@ -590,7 +590,7 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      `run: engine: program`; left: a short GPU run)
      builds the banks (dojos grouped by head shape), one
      `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,
-     and refuses a dojo whose largest unit can pass `BIN_WIDTH` cards;
+     and the deck cap (*built*, in `DeckTable`);
      the config switch; a short end-to-end CPU run and a short GPU run.
 5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
    then a benchmark against the shake-out's numbers.

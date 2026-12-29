@@ -1,5 +1,34 @@
 # TODO
 
+## Top: decks wider than one attention bin (decided as an interim, 2026-12-28)
+
+The step program packs each deck whole into one attention bin of
+`BIN_WIDTH` = 256 card positions (`src/utils/step_planning/step_input.py`).
+Real decks can be wider: MTG's main box has 2 of 7.16M decks over 256
+distinct cards (the largest 292; 890 over 128; p99.9 is 100). No other
+game's deck passes 107.
+
+**Interim decision:** `DeckTable.of` (`src/dojos/tensor_tables/deck_table.py`)
+puts any deck of more than `MAX_DECK_CARDS` (= `BIN_WIDTH`) distinct
+cards in no split, so no dojo draws it, for both training engines; the
+deck box and snapshots keep every deck. The run log names the count.
+
+Revisit with these options, each with costs:
+
+- **Keep the training-side cap** (today): the box stays complete and
+  publishable; 2 decks are lost to training, and the cap moves with any
+  change to `BIN_WIDTH`.
+- **Wider bins** (512): no deck lost; attention per bin is about 4x
+  bigger and the step's attention about 2x, paid by every step for 2 decks.
+- **Cap or split in the deck box or snapshot build**: one place, visible
+  in the data; breaks the "full end-state decks only" rule, and a split
+  deck is no longer one deck.
+- **A wide-deck path in the step** (a deck over a bin spans two bins, or
+  is sliced like `cross_slice`): no loss; more step code and shapes.
+
+Decide once the corpus grows (a commander-style or cube source could
+make wide decks common rather than 2 in 7M).
+
 ## New deck sources
 
 Flat decks only (a `card_nocab_uuids` multiset), per `GenericDeck`'s

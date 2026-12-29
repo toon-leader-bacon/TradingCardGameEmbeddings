@@ -21,7 +21,7 @@ from src.dojos.tensor_tables import deck_table
 from src.dojos.tensor_tables.deck_source import DeckSourceId
 from src.dojos.tensor_tables.deck_table import DeckTable, DeckTables
 from src.schema.game_id import GameId
-from src.schema.splits import Split
+from src.schema.splits import NO_SPLIT, Split
 from tests.dojos.tensor_tables.deck_table_fakes import (
     DECK_SPLITS,
     DECKS,
@@ -174,6 +174,20 @@ class TestDeckTable:
         uuids = uuids[[2, 0, len(DECKS)]]
 
         assert table.ids_of(uuids).tolist() == [2, 0, -1]
+
+    def test_decks_over_the_cap_are_in_no_split(
+        self, cards: CardSnapshot, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        snapshot = deck_snapshot(cards)
+        sizes = [len(deck) for deck in DECKS]  # 6, 2, 0, 4
+        monkeypatch.setattr(deck_table, "MAX_DECK_CARDS", 2)
+        table = DeckTable.of(MTG, snapshot, deck_splits(snapshot), HOLDOUT, CPU)
+
+        kept = {d for split in Split for d in table.split_decks[split].tolist()}
+        assert kept == {1, 2}
+        assert table.deck_count == len(sizes)
+        wide = [0, 3]
+        assert wide and all(table.split_codes[d] == NO_SPLIT for d in wide)
 
     def test_split_codes_follow_the_deck_split(self, table: DeckTable) -> None:
         codes = [SPLIT_CODES[split] for split in DECK_SPLITS]

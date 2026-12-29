@@ -1,7 +1,7 @@
 """program_engine_of: the step program's engine over a run's built parts
 trains as the hand-built one (test_step_engines.py), its banks one per
 head shape at the dojos' own rows, every split's cards under the
-holdout; dojos it cannot train and decks over a bin are refused."""
+holdout; dojos it cannot train are refused."""
 
 from pathlib import Path
 from typing import Any
@@ -21,7 +21,6 @@ from src.dojos.tensor_tables.columns import (
 )
 from src.schema.game_id import GameId
 from src.schema.splits import Split
-from src.training.resident import program_assembly
 from src.training.resident.program_assembly import program_engine_of
 from src.training.resident.resident_trainer import ResidentTrainer
 from tests.dojos.resident.metric.metric_dojo_fakes import (
@@ -41,7 +40,6 @@ def _assembled(run: _Run, fixture: MetricFixture, dojos: Any = None) -> Any:
         run.dojos if dojos is None else dojos,
         run.planning,
         fixture.context.card_snapshots,
-        fixture.context.deck_tables.built(),
     )
 
 
@@ -131,15 +129,6 @@ class TestRefusals:
         dojos = dict(run.dojos) | {"fake": FakeDojo("fake", 4)}
         with pytest.raises(ValueError, match="writes no lessons"):
             _assembled(run, fixture, dojos)
-
-    def test_a_deck_over_a_bin_is_refused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        fixture = MetricFixture(tmp_path)
-        run = _Run(fixture, {"deck": deck_dojo}, None)
-        monkeypatch.setattr(program_assembly, "BIN_WIDTH", 1)
-        with pytest.raises(ValueError, match="largest deck"):
-            _assembled(run, fixture)
 
 
 def test_a_program_run_trains_through_the_trainer(tmp_path: Path) -> None:

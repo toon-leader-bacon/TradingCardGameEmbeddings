@@ -23,7 +23,10 @@ into typed per-split tables (`MetricDeclaration` -> `Tensorizer` ->
 - `deck_table.py`:
   - `DeckTable`: one source's decks in CSR form. Host, read-only:
     `host_offsets` (int64 `[decks + 1]`), `split_decks` (per split, the
-    deck ids in it, ascending), `split_codes` (each deck's split as a
+    deck ids in it, ascending; a deck of more than `MAX_DECK_CARDS` =
+    `BIN_WIDTH` (256) distinct cards is in none, logged at build: one
+    step bin holds a deck whole; interim, see
+    `src/data_refinement/deck_box/TODO.md`), `split_codes` (each deck's split as a
     `SPLIT_ORDER` code), `host_visible_counts` (per split, int32
     `[decks]`), `host_copies` (uint8 `[entries]`, each entry's copy
     count, host only), and `host_card_rows` (a view of the pinned card
