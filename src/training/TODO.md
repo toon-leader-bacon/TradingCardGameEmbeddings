@@ -167,6 +167,31 @@ install) is in `Notes.md`.
   matmuls: standardize `hidden` per grader class and pad or mask output
   widths where a class allows it (plans/step_program.md, "Head banks: one
   per head shape"). Measure against the step-5 benchmark first.
+- [ ] **Mixed steps: examples wider than their share (watch, then
+  brainstorm; 2026-12-29).** A `reserved_shares` draw may take B / k
+  cards and P / k slots; a first example past that is admitted past its
+  share (one example at most) and logged as a WARNING by `StepBuilder`
+  ("passed this add's share"). Count those warnings on real runs (which
+  dojos, how wide) before choosing a fix: shares floored at a dojo's
+  widest example, fewer draws per step for deck dojos, or slicing wide
+  decks.
+- [ ] **Mixed steps: lesson blocks under the window's shares (watch;
+  2026-12-29).** Blocks are sized at assembly from each phase's whole
+  diet; a window training fewer dojos draws each more often, so a block
+  fills before the step's cards. `ReservedShares` counts those steps
+  (`underfilled_steps`) and warns at the 1st, 2nd, 4th, ... Exact sizing
+  is due with graph mode (fixed blocks, every bank graded): size per
+  window, or from the smallest active subset.
+  The count takes any full block with a card left, so a step a few cards
+  short of B counts too: read the warnings' cards-left before concluding.
+  On the first mixed GPU run, note host and device memory: scoring adds a
+  second pinned slot and device set (B lessons a block).
+- [ ] **Scoring steps as their own workflow (later; 2026-12-29).**
+  VALIDATION and TEST steps already use their own step shape (B lessons a
+  block, one dojo a step, no diet shares, no backward, no mods). A later
+  step: relaxed mixing for scoring (several dojos' scoring passes
+  sharing a step, serving from its cards) where scores stay independent
+  of what shares the step.
 
 Folded from `plans/archive/resident_training.md` and
 `plans/archive/resident_v2_todo.md` (2026-12-20); the built trainer is in

@@ -11,6 +11,7 @@ runway's. They compute apart (batched head matmuls, BankAdamW), so losses
 are compared within float tolerance, steps and statuses exactly."""
 
 import copy
+import dataclasses
 from pathlib import Path
 from typing import Any, Callable
 
@@ -38,10 +39,24 @@ from src.training.resident.resident_trainer import (
     TrainerParts,
     TrainerSettings,
 )
+from src.training.resident import program_engine as program_engine_module
+from src.training.resident._phase_faults import PhaseFaults
+from src.training.resident.program_engine import _record_rows
 from src.training.resident.stage_manager import StageManager
+from src.training.resident.step_ledger import StepLedger
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
 from src.training.resident.step_feeder import StepFeeder
-from src.training.resident.step_program import ProgramAssembly, StepProgram
+from src.training.resident.step_composers import (
+    DojoOrderComposer,
+    ReservedShares,
+    StepComposer,
+)
+from src.training.resident.step_spec import ShareSettings
+from src.training.resident.step_program import (
+    ProgramAssembly,
+    StepProgram,
+    StepTallies,
+)
 from src.utils.step_planning.step_builder import StepManifest
 from src.utils.step_planning.visible_cards import VisibleCards
 from tests.dojos.resident.contrastive.contrastive_fakes import EMBEDDING_DIM
@@ -144,9 +159,12 @@ class _Run:
         trainer.run()
         return self.reports.rounds
 
-    def program_engine(self, fed: frozenset[str] | None = None) -> ProgramEngine:
+    def program_engine(
+        self, fed: frozenset[str] | None = None, shares: ShareSettings | None = None
+    ) -> ProgramEngine:
         """The run's ProgramEngine: a bank row for every dojo, feeds for
-        those in fed (None: all)."""
+        those in fed (None: all); mixed steps by ReservedShares when shares
+        is given, else one dojo a step."""
         fed_dojos = {n: d for n, d in self.dojos.items() if fed is None or n in fed}
         writers = {
             name: dojo.lesson_writer(ScopeNumbering())
@@ -155,7 +173,9 @@ class _Run:
         drafters = self.planning.drafters(self.dojos, SEED)
         banks = HeadBanks([_bank(dojo) for dojo in self.dojos.values()])
         feeds: dict[str, DrafterFeed[Any, Any]] = {
-            name: DrafterFeed(name, drafters[name], writer, 0)
+            name: DrafterFeed(
+                name, drafters[name], writer, 0, _server(fed_dojos[name], shares)
+            )
             for name, writer in writers.items()
         }
         shape = step_shape_of(
@@ -167,6 +187,10 @@ class _Run:
                 for writer in writers.values()
             },
         )
+        if shares is not None:
+            # Each draw adds its dojo's segments (as program_assembly sizes them)
+            segments = sum(len(dojo.chains().train) for dojo in fed_dojos.values())
+            shape = dataclasses.replace(shape, max_segments=segments)
         shapes = self.planning.planner.shapes
         visible = {
             split: VisibleCards.every_card(split, shapes)
@@ -176,8 +200,31 @@ class _Run:
         assembly = ProgramAssembly(
             self.planning.assembler, torch.Generator().manual_seed(SEED)
         )
-        parts = ProgramParts(self.model, feeder, banks, assembly, feeds, fed_dojos)
+        parts = ProgramParts(
+            self.model,
+            feeder,
+            banks,
+            assembly,
+            feeds,
+            fed_dojos,
+            _composer_of(feeds, fed_dojos, shares),
+        )
         return ProgramEngine(parts, self.plan.loss_weighting, SEED)
+
+
+def _server(dojo: Any, shares: ShareSettings | None) -> Any:
+    """dojo's card server in a mixed run (a metric single-card dojo's)."""
+    if shares is None or not hasattr(dojo, "card_server"):
+        return None
+    return dojo.card_server()
+
+
+def _composer_of(
+    feeds: dict[str, Any], dojos: dict[str, Any], shares: ShareSettings | None
+) -> StepComposer:
+    if shares is None:
+        return DojoOrderComposer(feeds)
+    return ReservedShares(feeds, dojos, list(dojos), shares)
 
 
 def _bank(dojo: Any) -> HeadBank:
@@ -313,3 +360,146 @@ def test_grading_the_steps_banks_trains_as_grading_every_bank(
     steps = every_engine.head_state()["bank_optimizer"]["steps"]
     for name, counts in skipping_engine.head_state()["bank_optimizer"]["steps"].items():
         assert counts.tolist() == steps[name].tolist(), name
+
+
+def test_mixed_steps_train_every_drawn_dojo_and_count_each(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _Run(MetricFixture(tmp_path), DOJOS, None)
+    engine = run.program_engine(shares=ShareSettings(draws_per_step=8, serve_limit=0))
+    counted: list[dict[str, int]] = []
+    record_steps = StageManager.record_steps
+    rows: list[str] = []
+    record_row = StepLedger.record_step
+
+    def counting(self: StageManager, examples: Any) -> Any:
+        counted.append(dict(examples))
+        return record_steps(self, examples)
+
+    def recording(self: StepLedger, dojo: str, *args: Any) -> None:
+        rows.append(dojo)
+        record_row(self, dojo, *args)
+
+    monkeypatch.setattr(StageManager, "record_steps", counting)
+    monkeypatch.setattr(StepLedger, "record_step", recording)
+    before = [p.detach().clone() for p in run.model.parameters()]
+
+    reports = run.trained(engine)
+
+    assert engine.mixes
+    assert [r.step for r in reports] == [4, 8]
+    assert len(counted) == 8
+    assert any(len(examples) == 2 for examples in counted)
+    assert all(set(examples) <= set(run.dojos) for examples in counted)
+    # Nothing served: a step's lesson dojos are its drawn ones, a ledger row each
+    assert sorted(rows) == sorted(d for examples in counted for d in examples)
+    assert any(not torch.equal(p, q) for p, q in zip(run.model.parameters(), before))
+
+
+class _Rows:
+    def __init__(self) -> None:
+        self.blamed: dict[str, bool] = {}
+
+    def record_step(self, dojo: str, value: Any, normalized: Any, failed: Any) -> None:
+        self.blamed[dojo] = bool(failed)
+
+
+def _tallies(finite: list[bool], failed: bool) -> StepTallies:
+    n = len(finite)
+    return StepTallies(
+        dojos=("a", "b", "c")[:n],
+        values=torch.zeros(n),
+        baselines=torch.ones(n),
+        normalized=torch.zeros(n),
+        counted=torch.ones(n, dtype=torch.bool),
+        finite=torch.tensor(finite),
+        failed=torch.tensor(failed),
+    )
+
+
+@pytest.mark.parametrize(
+    "finite, failed, blamed",
+    [
+        ([True, False, True], True, {"a": False, "b": True}),
+        ([True, True, True], True, {"a": True, "b": True}),  # a non-finite norm
+        ([True, True, True], False, {"a": False, "b": False}),
+    ],
+)
+def test_a_skipped_mixed_step_blames_its_non_finite_dojos(
+    finite: list[bool], failed: bool, blamed: dict[str, bool]
+) -> None:
+    rows = _Rows()
+    _record_rows(rows, ["a", "b"], _tallies(finite, failed))  # type: ignore[arg-type]
+    assert rows.blamed == blamed
+
+
+def test_mixed_steps_with_serving_record_every_lesson_dojo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _Run(MetricFixture(tmp_path), DOJOS, None)
+    engine = run.program_engine(shares=ShareSettings(draws_per_step=4, serve_limit=8))
+    lessons: list[list[str]] = []
+    rows: list[list[str]] = []
+    lesson_dojos = StepManifest.lesson_dojos
+    record_rows = program_engine_module._record_rows
+
+    def noted(self: StepManifest) -> Any:
+        result = lesson_dojos(self)
+        lessons.append(sorted(result))
+        return result
+
+    def recorded(ledger: Any, dojos: Any, tallies: Any) -> None:
+        rows.append(sorted(dojos))
+        record_rows(ledger, dojos, tallies)
+
+    drawn: list[set[str]] = []
+    record_steps = StageManager.record_steps
+
+    def counting(self: StageManager, examples: Any) -> Any:
+        drawn.append(set(examples))
+        return record_steps(self, examples)
+
+    monkeypatch.setattr(StepManifest, "lesson_dojos", noted)
+    monkeypatch.setattr(program_engine_module, "_record_rows", recorded)
+    monkeypatch.setattr(StageManager, "record_steps", counting)
+
+    reports = run.trained(engine)
+
+    assert [r.step for r in reports] == [4, 8]
+    assert engine._parts.feeds["card_value.mtg"].serves("card_value.mtg")
+    assert len(rows) == 8
+    assert all(row in lessons for row in rows)
+    # Some step grades the served dojo without having drawn it
+    assert any(
+        "card_value.mtg" in row and "card_value.mtg" not in took
+        for row, took in zip(rows, drawn, strict=True)
+    )
+
+
+def test_a_raising_mixed_step_fails_every_dojo_of_its_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = _Run(MetricFixture(tmp_path), DOJOS, None)
+    engine = run.program_engine(shares=ShareSettings(serve_limit=0))
+    charged: list[list[str]] = []
+    record_failure = PhaseFaults.record_failure
+    run_step = StepProgram.run
+    calls = [0]
+
+    def failing(self: StepProgram, *args: Any) -> None:
+        calls[0] += 1
+        if calls[0] == 2:
+            raise RuntimeError("a step that raises")
+        run_step(self, *args)
+
+    def charging(self: PhaseFaults, names: Any, *args: Any) -> None:
+        charged.append(list(names))
+        record_failure(self, names, *args)
+
+    monkeypatch.setattr(StepProgram, "run", failing)
+    monkeypatch.setattr(PhaseFaults, "record_failure", charging)
+
+    run.trained(engine)
+
+    assert len(charged) == 1
+    assert sorted(charged[0]) == sorted(run.dojos)

@@ -110,7 +110,7 @@ class ProgramScoring:
             if manifest is None:
                 return
             tallies = self._program.score(
-                self._feeder.device_set, draws.device, manifest.lesson_dojos()
+                self._feeder.scoring_set, draws.device, manifest.lesson_dojos()
             )
             row = tallies.dojos.index(dojo)
             loss = DojoLoss(tallies.values[row], tallies.baselines[row])

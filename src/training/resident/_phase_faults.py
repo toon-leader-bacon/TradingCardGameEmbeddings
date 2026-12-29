@@ -9,7 +9,7 @@ run may give up.
 
 import gc
 import logging
-from typing import Callable
+from typing import Callable, Sequence
 
 import torch
 
@@ -41,26 +41,31 @@ class PhaseFaults:
         return frozenset(self._quarantined)
 
     def record_failure(
-        self, name: str, failure: Exception, clear_gradients: Callable[[], None]
+        self,
+        names: Sequence[str],
+        failure: Exception,
+        clear_gradients: Callable[[], None],
     ) -> None:
-        """Count a raising step as dojo name's failure, log it, and free
-        its gradients and memory. Call outside the except block: inside it
-        the traceback still pins the failed step's tensors.
+        """Count a raising step as a failure of each of names (the step's
+        order: one dojo, or a mixed step's active dojos), log it once, and
+        free its gradients and memory once. Call outside the except block:
+        inside it the traceback still pins the failed step's tensors.
 
-        Inputs: name (the step's dojo), failure, clear_gradients (the
+        Inputs: names (non-empty), failure, clear_gradients (the
             engine's: drops the step's gradients).
         Output: none.
         Side effects: ledger; gradients cleared; gc and the device cache.
         Exceptions: none (a failed cleanup is logged).
 
         Example:
-            >>> faults.record_failure("deck_pairs", error, engine.clear_gradients)
+            >>> faults.record_failure(["deck_pairs"], error, engine.clear_gradients)
         """
-        self.ledger.record_exception(name)
+        for name in names:
+            self.ledger.record_exception(name)
         logger.warning(
-            "[%s] step on %r failed: %s",
+            "[%s] step on %s failed: %s",
             self._phase.name,
-            name,
+            repr(names[0]) if len(names) == 1 else f"{len(names)} dojos",
             failure,
             exc_info=failure,
         )

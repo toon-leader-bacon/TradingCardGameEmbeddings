@@ -160,8 +160,12 @@ protocols here (`tests/utils/test_layering.py`).
 - `step_builder.py`: `StepBuilder(planner, target, visible)`, the only
   writer of a host `StepInput`, one per step, of one split (`visible`'s,
   `split`). `add_examples(dojo, candidates,
-  seeds)` plans a peek through `StepPlanner.planned_examples` against
-  the room left (the slot-budget policy and host stages unchanged; each
+  seeds, ceiling=None)` plans a peek through `StepPlanner.planned_examples` against
+  the room left (its cards and slots capped by the `StepLimits` ceiling,
+  when given: one add's share of a mixed step; a ceiling never refuses
+  the add's first example: when nothing fits under it, the add is
+  planned again within that example's cards and the room's slots, one
+  example at most, and a WARNING is logged) (the slot-budget policy and host stages unchanged; each
   add needs its own seeds), then places the kept groups as decks into
   bins; it returns `AddedExamples(dojo, fill, cards, decks)` (ranges in
   the step; `adds` lists them so far). `add_lessons(grader, LessonRows)`
@@ -183,8 +187,8 @@ protocols here (`tests/utils/test_layering.py`).
   lessons) raises `BudgetFull` and changes nothing; on a fresh step the
   policy's `ExamplesDoNotFit` (min_examples past the whole limits) is
   raised as is, an assembly error. `room()` is a `StepRoom` of what is
-  left; `examples_to_peek(min_rows)` is the planner's peek within it (0
-  when cards or slots are spent); `shape`, `limits` and `finished` are
+  left; `examples_to_peek(min_rows, ceiling=None)` is the planner's peek
+  within it, capped likewise (0 when cards or slots are spent); `shape`, `limits` and `finished` are
   properties.
 - `visible_cards.py`: `VisibleCards(split, mask)`, the run-wide cards a
   step's split may see (`of_games(split, masks, shapes)` joins per-game

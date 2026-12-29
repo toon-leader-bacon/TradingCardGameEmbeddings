@@ -37,6 +37,7 @@ from src.training.resident.step_copies import (
 )
 from src.training.resident.step_engines import LearningRates
 from src.training.resident.step_ledger import StepLedger
+from src.training.resident.step_orders import StepOrder, as_dojo_order
 from src.training.resident.threaded_runway import ThreadedRunway
 from src.utils.task_staging import task_staging_for
 
@@ -97,6 +98,16 @@ class RunwayEngine:
             baseline_floor_of(loss_weighting),
             PlannedScoring(planning, dojos, runner, seed),
         )
+
+    @property
+    def mixes(self) -> bool:
+        """See StepEngine: False (one dojo a step).
+
+        Example:
+            >>> engine.mixes
+            False
+        """
+        return False
 
     @property
     def depth(self) -> int:
@@ -172,22 +183,25 @@ class RunwayEngine:
         self._runway.request(request)
 
     def take(
-        self, dojo: str, step: int, rates: LearningRates, ledger: StepLedger
-    ) -> int:
+        self, order: StepOrder, step: int, rates: LearningRates, ledger: StepLedger
+    ) -> Mapping[str, int]:
         """See StepEngine: the rates set on the optimizers, then
-        TrainingStep.take of the runway's step.
+        TrainingStep.take of the runway's step of the order's dojo.
 
         Example:
-            >>> engine.take("decks.mtg", 17, LearningRates(3e-4, 3e-3), ledger)
+            >>> engine.take(DojoOrder("decks.mtg"), 17, LearningRates(3e-4, 3e-3), ledger)
+            {'decks.mtg': 1024}
         """
+        dojo = as_dojo_order(order).dojo
         phase, optimizers = self._open()
         if optimizers.encoder is not None:
             for group in optimizers.encoder.param_groups:
                 group["lr"] = rates.encoder
         optimizers.heads.set_learning_rate(rates.heads)
-        return self._step.take(
+        examples = self._step.take(
             self._dojos[dojo], optimizers, phase.max_grad_norm, ledger, step
         )
+        return {dojo: examples}
 
     def clear_gradients(self) -> None:
         """See StepEngine: the phase's optimizers' gradients (none before

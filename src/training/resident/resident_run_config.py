@@ -32,6 +32,7 @@ wrong are refused before anything loads.
     staging: {...}                # optional: config_parsing/staging_parsing.py
     loss_weights: {...}           # optional, with baseline_floor, weight_by_baseline
     scoring: {...}                # optional: config_parsing/scoring_parsing.py
+    step: {composer: {kind: reserved_shares}}  # optional, run: engine: program only (step_spec.py)
 """
 
 import enum
@@ -54,6 +55,7 @@ from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
 from src.training.config_parsing.chunked_model_parsing import parse_chunked_model
 from src.training.config_parsing.config_document import ConfigDocument
+from src.training.config_parsing.step_parsing import parse_step_settings
 from src.training.config_parsing.config_section import (
     ConfigSection,
     build_flat_dataclass,
@@ -84,6 +86,7 @@ from src.training.config_parsing.teacher_parsing import (
 )
 from src.training.model_spec import FeatureCacheSpec
 from src.training.plan import FaultPolicy, TrainingPlan
+from src.training.resident.step_spec import DojoOrderSettings, StepSettings
 from src.training.resident.chunked_model_spec import ChunkedModelSpec
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
 from src.training.resident.runway import DEFAULT_PLANNER_RUNWAY
@@ -190,6 +193,8 @@ class ResidentRunConfig:
         section): no round scoring, the best chosen by the diet loss.
     shared_augmentations: which chains the shared suites are (defaults:
         each game's built-in suite, no every-card suite).
+    step: the step program's composer (default one_dojo; anything else
+        only with run: engine: program).
     """
 
     run: RunSettings
@@ -203,6 +208,7 @@ class ResidentRunConfig:
     teachers: Mapping[str, TeacherViews]
     scoring: ScoringConfig | None = None
     shared_augmentations: SharedAugmentations = DEFAULT_SHARED_AUGMENTATIONS
+    step: StepSettings = StepSettings()
 
 
 def parse_resident_run_config(
@@ -260,6 +266,8 @@ def parse_resident_run_config(
     _require_known_teachers(dojos, teachers, top.location_of("dojos"))
     dojo_games = frozenset(game for spec in dojos for game in spec.games)
     scoring = parse_scoring(top, dojo_games, holdout)
+    step = parse_step_settings(top.optional_section("step"))
+    _require_program_composer(step, run, top.location_of("step"))
     top.reject_unread_keys()
     return ResidentRunConfig(
         run,
@@ -273,7 +281,23 @@ def parse_resident_run_config(
         teachers,
         scoring,
         shared,
+        step,
     )
+
+
+def _require_program_composer(step: StepSettings, run: RunSettings, where: str) -> None:
+    """Refuse a composer other than one_dojo unless run: engine: program
+    (the runway trains one dojo a step).
+
+    Private helper - single caller is parse_resident_run_config.
+    Inputs: step, run, where. Output: none. Side effects: none.
+    Exceptions: ValueError naming where.
+    """
+    if (
+        not isinstance(step.composer, DojoOrderSettings)
+        and run.engine is not StepEngineKind.PROGRAM
+    ):
+        raise ValueError(f"{where}.composer: mixed steps need run: engine: program")
 
 
 def _require_rooted_whole_cards(

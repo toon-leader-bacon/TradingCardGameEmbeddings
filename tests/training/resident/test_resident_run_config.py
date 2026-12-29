@@ -36,8 +36,14 @@ from src.training.config_parsing.resident_dojo_parsing import (
     parse_head_reset,
 )
 from src.training.resident.dojo_catalog import RESIDENT_DOJO_KINDS
+from src.training.resident.step_spec import (
+    DojoOrderSettings,
+    ShareSettings,
+    StepSettings,
+)
 from src.training.resident.resident_run_config import (
     ResidentRunConfig,
+    StepEngineKind,
     parse_resident_run_config,
 )
 from src.utils.step_planning.slot_budget import ReservedExpansion
@@ -234,6 +240,34 @@ class TestBaseDepths:
         assert config.model.canonical_depth == depth
 
 
+class TestStepSection:
+    def test_the_default_is_one_dojo_on_the_runway(self) -> None:
+        config = _parse(DOCUMENT)
+        assert config.run.engine is StepEngineKind.RUNWAY
+        assert config.step == StepSettings(DojoOrderSettings())
+
+    def test_reserved_shares_on_the_program_engine(self) -> None:
+        document = _with(["run", "engine"], "program")
+        document["step"] = {
+            "composer": {
+                "kind": "reserved_shares",
+                "draws_per_step": 4,
+                "lesson_slack": 2,
+            }
+        }
+        config = _parse(document)
+        assert config.run.engine is StepEngineKind.PROGRAM
+        assert config.step.composer == ShareSettings(draws_per_step=4, lesson_slack=2.0)
+
+    def test_a_knob_out_of_range_names_its_place(self) -> None:
+        document = _with(["run", "engine"], "program")
+        document["step"] = {
+            "composer": {"kind": "reserved_shares", "draws_per_step": 0}
+        }
+        with pytest.raises(ValueError, match="step.composer.*draws_per_step"):
+            _parse(document)
+
+
 class TestRefuses:
     @pytest.mark.parametrize(
         "document, match",
@@ -246,6 +280,13 @@ class TestRefuses:
             (_with(["run", "slot_budget"], 0), "slot_budget"),
             (_with(["run", "expansion_reserve"], 1.0), "expansion_reserve"),
             (_with(["run", "planner_runway"], -1), "planner_runway"),
+            (_with(["run", "engine"], "fast"), "engine"),
+            (
+                _with(["step"], {"composer": {"kind": "reserved_shares"}}),
+                "need run: engine: program",
+            ),
+            (_with(["step"], {"composer": {"kind": "mystery"}}), "unknown composer"),
+            (_with(["step"], {"surprise": 1}), "surprise"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),
             (_with(["held_out_dojos"], ["ghost"]), "ghost"),

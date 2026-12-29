@@ -23,6 +23,8 @@ from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.training.resident.program_assembly import program_engine_of
 from src.training.resident.resident_trainer import ResidentTrainer
+from src.training.resident.step_composers import DojoOrderComposer, ReservedShares
+from src.training.resident.step_spec import ShareSettings, StepSettings
 from tests.dojos.resident.metric.metric_dojo_fakes import (
     MetricFixture,
     card_dojo,
@@ -33,13 +35,19 @@ from tests.training.resident.resident_fakes import FakeDojo
 from tests.training.resident.test_step_engines import DOJOS, SETTINGS, _Run
 
 
-def _assembled(run: _Run, fixture: MetricFixture, dojos: Any = None) -> Any:
+def _assembled(
+    run: _Run,
+    fixture: MetricFixture,
+    dojos: Any = None,
+    step: StepSettings = StepSettings(),
+) -> Any:
     return program_engine_of(
         run.plan,
         run.model,
         run.dojos if dojos is None else dojos,
         run.planning,
         fixture.context.card_snapshots,
+        step,
     )
 
 
@@ -138,3 +146,50 @@ def test_a_program_run_trains_through_the_trainer(tmp_path: Path) -> None:
         run.plan, run.parts(_assembled(run, fixture)), SETTINGS, None, []
     )
     trainer.run()
+
+
+class TestComposers:
+    def test_one_dojo_keeps_b_lessons_and_one_dojos_segments(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = MetricFixture(tmp_path)
+        run = _Run(fixture, DOJOS, None)
+        engine = _assembled(run, fixture)
+
+        shape = engine._parts.feeder.device_set.shape
+        assert isinstance(engine._parts.composer, DojoOrderComposer)
+        assert not engine.mixes
+        assert shape.max_segments == run.planning.max_segments
+        assert {b.count for b in shape.lessons.values()} == {
+            run.planning.limits.max_cards
+        }
+        assert engine._parts.feeder.scoring_set is engine._parts.feeder.device_set
+
+    def test_reserved_shares_sizes_blocks_and_segments_for_the_mix(
+        self, tmp_path: Path
+    ) -> None:
+        fixture = MetricFixture(tmp_path)
+        run = _Run(fixture, DOJOS, None)
+        settings = ShareSettings(draws_per_step=8, serve_limit=0, lesson_slack=1.0)
+        engine = _assembled(run, fixture, step=StepSettings(settings))
+
+        shape = engine._parts.feeder.device_set.shape
+        chains = sum(len(dojo.chains().train) for dojo in run.dojos.values())
+        assert isinstance(engine._parts.composer, ReservedShares)
+        assert engine.mixes
+        assert shape.max_segments == chains
+        # Two dojos of one shape each, drawn alike: about half the step each
+        max_cards = run.planning.limits.max_cards
+        for budget in shape.lessons.values():
+            assert budget.count < max_cards
+        # Scoring steps keep their own shape: B lessons a block, one dojo's segments
+        scoring = engine._parts.feeder.scoring_set.shape
+        assert {b.count for b in scoring.lessons.values()} == {max_cards}
+        assert scoring.max_segments == run.planning.max_segments
+
+        # The single-card metric dojo serves from the step's cards
+        feeds = engine._parts.feeds
+        assert feeds["card_value.mtg"].serves("card_value.mtg")
+
+        trainer = ResidentTrainer(run.plan, run.parts(engine), SETTINGS, None, [])
+        trainer.run()

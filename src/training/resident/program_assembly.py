@@ -9,11 +9,16 @@ in config order, stacked from their own heads (or, for a headless shape,
 their constants) and moved to the device; one lesson block per bank,
 sized to B lessons of the most reads any of its dojos takes; the visible
 cards of every split under the plan's holdout; the StepFeeder; the
-assembly over X with a generator seeded from the plan's seed. Every deck
+assembly over X with a generator seeded from the plan's seed; the
+composer the `step:` section names (DojoOrderComposer, every block B
+lessons; ReservedShares, blocks sized by lesson_budgets.py, serving in
+bank order then config order). Every deck
 a dojo can draw fits one bin: DeckTable keeps decks over MAX_DECK_CARDS
 (= BIN_WIDTH) out of every split.
 """
 
+import logging
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 import torch
@@ -25,6 +30,8 @@ from src.dojos.resident.head_banks import HeadBank, HeadBanks
 from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.metric.metric_dojo import MetricDojo
+from src.dojos.resident.metric.metric_serving import MetricCardServer
+from src.dojos.resident.planned_dojo import StepDrafter
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.schema.game_id import GameId
 from src.schema.holdout import HoldoutSpec
@@ -33,11 +40,20 @@ from src.training.plan import TrainingPlan
 from src.training.resident.dojo_planning import PlanningParts
 from src.training.resident.program_engine import ProgramEngine, ProgramParts
 from src.training.resident.step_feeder import StepFeeder
+from src.training.resident.lesson_budgets import lesson_budgets_of_shares
+from src.training.resident.step_composers import (
+    DojoOrderComposer,
+    ReservedShares,
+    StepComposer,
+)
+from src.training.resident.step_spec import DojoOrderSettings, StepSettings
 from src.training.resident.step_program import ProgramAssembly
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.utils.step_planning.deck_bins import bins_for_cards
 from src.utils.step_planning.step_input import GraderName, StepShape
 from src.utils.step_planning.visible_cards import VisibleCards
+
+logger = logging.getLogger(__name__)
 
 # The dojo kinds that write lessons for the step program
 LessonDojo = MetricDojo | ContrastiveDojo[Any]
@@ -49,13 +65,14 @@ def program_engine_of(
     dojos: Mapping[str, ResidentDojo[Any, Any]],
     planning: PlanningParts,
     card_snapshots: Mapping[GameId, CardSnapshot],
+    step: StepSettings = StepSettings(),
 ) -> ProgramEngine:
     """The run's ProgramEngine (module docstring).
 
     Inputs: plan (its seed, holdout and loss weighting), model (on the
         device), dojos (every built dojo, config order: the trainer's
         own), planning (their planner parts), card_snapshots (every run
-        game's).
+        game's), step (the config's `step:` section).
     Output: ProgramEngine. Side effects: copies the dojos' heads into
         the banks on the device; allocates the feeder's step slots.
     Exceptions: ValueError for a dojo of a kind the step program does not
@@ -74,18 +91,35 @@ def program_engine_of(
     _require_writer_shapes(lesson_dojos, writers)
     banks = HeadBanks(_banks_of(lesson_dojos)).to(device)
 
-    # Each dojo's feed at its head's row, the runway's drafters
+    # Each dojo's feed at its head's row, the runway's drafters, its server
     drafters = planning.drafters(lesson_dojos, plan.seed)
     rows = {dojo: bank.head_index(dojo) for bank in banks for dojo in bank.dojos}
     feeds: dict[str, DrafterFeed[Any, Any]] = {
-        name: DrafterFeed(name, drafters[name], writer, rows[name])
+        name: DrafterFeed(
+            name, drafters[name], writer, rows[name], _server_of(lesson_dojos[name])
+        )
         for name, writer in writers.items()
     }
 
-    # The feeder over the step's shape, every split's visible cards
-    shape = _step_shape(planning, writers)
+    # The composer and its share of the step's shape
+    composition = _composition_of(
+        step, plan, lesson_dojos, drafters, writers, feeds, banks, planning
+    )
+
+    # The feeder over the TRAIN steps' shape and the scoring steps' own
+    # (one dojo a step, B lessons a block: a score never depends on the mix)
+    max_cards = planning.limits.max_cards
+    shape = _step_shape(
+        planning, writers, composition.lessons, composition.max_segments
+    )
+    scoring_shape = _step_shape(
+        planning,
+        writers,
+        {name: max_cards for name in composition.lessons},
+        planning.max_segments,
+    )
     visible = _visible_cards(planning, card_snapshots, plan.holdout)
-    feeder = StepFeeder(planning.planner, feeds, shape, visible, device)
+    feeder = StepFeeder(planning.planner, feeds, shape, visible, device, scoring_shape)
     generator = torch.Generator(device=device)
     generator.manual_seed(plan.seed)
     parts = ProgramParts(
@@ -95,8 +129,84 @@ def program_engine_of(
         ProgramAssembly(planning.assembler, generator),
         feeds,
         lesson_dojos,
+        composition.composer,
     )
     return ProgramEngine(parts, plan.loss_weighting, plan.seed)
+
+
+@dataclass(frozen=True)
+class _Composition:
+    """The composer and what it needs of the step's shape: each head
+    shape's lessons and the segments a step may hold."""
+
+    composer: StepComposer
+    lessons: dict[GraderName, int]
+    max_segments: int
+
+
+def _composition_of(
+    step: StepSettings,
+    plan: TrainingPlan,
+    dojos: Mapping[str, LessonDojo],
+    drafters: Mapping[str, StepDrafter[Any, Any]],
+    writers: Mapping[str, LessonWriter[Any]],
+    feeds: Mapping[str, DrafterFeed[Any, Any]],
+    banks: HeadBanks,
+    planning: PlanningParts,
+) -> _Composition:
+    """The step section's composer and its share of the step's shape.
+
+    one_dojo: B lessons per head shape, the planner's segments (one
+    dojo's). reserved_shares: lesson_budgets.py's lessons (logged), and
+    segments for the draws_per_step dojos with the most train chains
+    (each draw adds its dojo's segments; serving adds none).
+
+    Private helper - single caller is program_engine_of.
+    Inputs: step, plan, dojos, drafters (their min_rows_per_example),
+        writers, feeds, banks (the serving order), planning (B, S).
+    Output: _Composition.
+    Side effects: logs the budgets; reads TRAIN counts (the samplers').
+    Exceptions: as lesson_budgets_of_shares and ReservedShares.
+    """
+    max_cards = planning.limits.max_cards
+    shapes = {name: writer.head_shape.name for name, writer in writers.items()}
+    settings = step.composer
+    if isinstance(settings, DojoOrderSettings):
+        lessons = {name: max_cards for name in shapes.values()}
+        return _Composition(DojoOrderComposer(feeds), lessons, planning.max_segments)
+
+    # The blocks from the diets' expected shares
+    min_rows = {name: drafters[name].min_rows_per_example for name in dojos}
+    servers = {name for name, feed in feeds.items() if feed.serves(name)}
+    lessons = lesson_budgets_of_shares(
+        plan, dojos, shapes, min_rows, servers, settings, max_cards
+    )
+    logger.info(
+        "mixed steps: lesson budgets %s (%d in all, B %d)",
+        lessons,
+        sum(lessons.values()),
+        max_cards,
+    )
+
+    # Segments for the widest draws; serving in bank order
+    chains = sorted((len(dojo.chains().train) for dojo in dojos.values()), reverse=True)
+    segments = sum(chains[: settings.draws_per_step])
+    serving = [dojo for bank in banks for dojo in bank.dojos if dojo in dojos]
+    composer = ReservedShares(feeds, dojos, serving, settings)
+    return _Composition(composer, lessons, max(segments, planning.max_segments))
+
+
+def _server_of(dojo: LessonDojo) -> MetricCardServer | None:
+    """dojo's CardServer for serving from a step's cards: a single-card
+    metric dojo's (MetricDojo.card_server); None for any other.
+
+    Private helper - single caller is program_engine_of.
+    Inputs: dojo. Output: MetricCardServer or None.
+    Side effects: none. Exceptions: none.
+    """
+    if isinstance(dojo, MetricDojo):
+        return dojo.card_server()
+    return None
 
 
 def _lesson_dojos(
@@ -188,14 +298,19 @@ def _require_writer_shapes(
 
 
 def _step_shape(
-    planning: PlanningParts, writers: Mapping[str, LessonWriter[Any]]
+    planning: PlanningParts,
+    writers: Mapping[str, LessonWriter[Any]],
+    lessons: Mapping[GraderName, int],
+    max_segments: int,
 ) -> StepShape:
-    """Every step's shape: the planner's limits and segments, a deck per
-    card at most, bins for any B cards, one block per head shape of B
+    """A step shape: the planner's limits, max_segments, a deck per card
+    at most, bins for any B cards, one block per head shape of its
     lessons of the most reads its dojos take.
 
     Private helper - single caller is program_engine_of.
-    Inputs: planning, writers. Output: StepShape. Side effects: none.
+    Inputs: planning, writers, lessons (shape name -> lessons),
+        max_segments.
+    Output: StepShape. Side effects: none.
     Exceptions: as StepShape and HeadShape.budget.
     """
     limits = planning.limits
@@ -210,10 +325,10 @@ def _step_shape(
         max_cards=limits.max_cards,
         max_decks=limits.max_cards,
         bins=bins_for_cards(limits.max_cards),
-        max_segments=planning.max_segments,
+        max_segments=max_segments,
         vector_mods=planning.vector_mods,
         lessons={
-            name: shape.budget(limits.max_cards, reads[name])
+            name: shape.budget(lessons[name], reads[name])
             for name, shape in shapes.items()
         },
     )

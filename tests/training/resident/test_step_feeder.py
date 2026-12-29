@@ -2,6 +2,7 @@
 (the device set on a CPU), each the step a hand-built StepBuilder makes;
 StepProgram.score grades a step without moving any weight."""
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,8 @@ from src.dojos.resident.example_feed import EVERY_EXAMPLE, DrafterFeed, FeedWind
 from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.schema.splits import Split
 from src.training.resident.step_feeder import StepFeeder
+from src.training.resident.step_composers import DojoOrderComposer
+from src.training.resident.step_orders import DojoOrder
 from src.utils.step_planning.step_input import StepInput
 from src.utils.step_planning.visible_cards import VisibleCards
 from tests.dojos.resident.metric.metric_dojo_fakes import MetricFixture, card_dojo
@@ -78,12 +81,22 @@ def _arrays(step: StepInput) -> list[torch.Tensor]:
     return list(step._tensors())
 
 
+def _dojo_step(
+    feeder: StepFeeder, feed: Any, dojo: str, seeds: np.random.SeedSequence
+) -> Any:
+    """The feeder's TRAIN step of dojo's examples, as ProgramEngine takes it."""
+    composer = DojoOrderComposer({dojo: feed})
+    return feeder.train_step(
+        lambda builder: composer.compose(DojoOrder(dojo), builder, seeds), RATES
+    )
+
+
 def test_each_step_is_the_hand_built_one(fixture: MetricFixture) -> None:
     fed = _Fed(fixture)
     for step in range(3):
         seeds = (SEED, step)
-        manifest = fed.feeder.train_step(
-            fed.dojo.name, np.random.SeedSequence(seeds), RATES
+        manifest = _dojo_step(
+            fed.feeder, fed.feeds[0], fed.dojo.name, np.random.SeedSequence(seeds)
         )
         drawn = fed.by_hand(np.random.SeedSequence(seeds))
 
@@ -97,7 +110,7 @@ def test_each_step_is_the_hand_built_one(fixture: MetricFixture) -> None:
 
 def test_on_a_cpu_the_device_set_is_the_slot(fixture: MetricFixture) -> None:
     fed = _Fed(fixture)
-    fed.feeder.train_step(fed.dojo.name, np.random.SeedSequence(0), RATES)
+    _dojo_step(fed.feeder, fed.feeds[0], fed.dojo.name, np.random.SeedSequence(0))
     assert float(fed.feeder.device_set.learning_rates[0]) == pytest.approx(ENCODER_LR)
 
 
@@ -118,7 +131,9 @@ def test_on_a_gpu_the_device_set_holds_each_step(fixture: MetricFixture) -> None
     fed.feeds[0].on_window(view)
     fed.feeds[1].on_window(view)
     for step in range(3):
-        feeder.train_step(fed.dojo.name, np.random.SeedSequence((SEED, step)), RATES)
+        _dojo_step(
+            feeder, fed.feeds[0], fed.dojo.name, np.random.SeedSequence((SEED, step))
+        )
         fed.by_hand(np.random.SeedSequence((SEED, step)))
         torch.cuda.current_stream().synchronize()
         for mine, theirs in zip(
@@ -129,7 +144,9 @@ def test_on_a_gpu_the_device_set_holds_each_step(fixture: MetricFixture) -> None
 
 
 class TestScoringSteps:
-    def _scoring(self, fixture: MetricFixture) -> tuple[_Fed, StepFeeder]:
+    def _scoring(
+        self, fixture: MetricFixture, scoring_shape: Any = None
+    ) -> tuple[_Fed, StepFeeder]:
         fed = _Fed(fixture)
         shapes = fed.parts.planner.shapes
         visible = {
@@ -137,9 +154,55 @@ class TestScoringSteps:
             for s in (Split.TRAIN, Split.VALIDATION)
         }
         feeder = StepFeeder(
-            fed.parts.planner, {fed.dojo.name: fed.feeds[0]}, fed.shape, visible, CPU
+            fed.parts.planner,
+            {fed.dojo.name: fed.feeds[0]},
+            fed.shape,
+            visible,
+            CPU,
+            scoring_shape,
         )
         return fed, feeder
+
+    def test_scoring_shares_the_training_set_when_the_shapes_agree(
+        self, fixture: MetricFixture
+    ) -> None:
+        _, feeder = self._scoring(fixture)
+        assert feeder.scoring_set is feeder.device_set
+
+    def test_a_scoring_shape_of_its_own_gets_its_own_set(
+        self, fixture: MetricFixture
+    ) -> None:
+        fed = _Fed(fixture)
+        (name,) = fed.shape.lessons
+        smaller = dataclasses.replace(fed.shape.lessons[name], count=1)
+        training = dataclasses.replace(fed.shape, lessons={name: smaller})
+        feeder = StepFeeder(
+            fed.parts.planner,
+            {fed.dojo.name: fed.feeds[0]},
+            training,
+            {
+                s: VisibleCards.every_card(s, fed.parts.planner.shapes)
+                for s in (Split.TRAIN, Split.VALIDATION)
+            },
+            CPU,
+            fed.shape,
+        )
+        feed = fed.feeds[0]
+        cursor = feed.scoring_cursor(
+            fed.dojo.drafter_view(), Split.VALIDATION, 50, np.random.default_rng(0)
+        )
+
+        manifest = feeder.scoring_step(
+            Split.VALIDATION,
+            lambda builder: feed.draw_scored(
+                builder, cursor, np.random.SeedSequence(0)
+            ),
+        )
+
+        assert feeder.scoring_set is not feeder.device_set
+        assert feeder.scoring_set.shape == fed.shape
+        assert manifest is not None
+        assert manifest.drawn()[fed.dojo.name] > 1  # past the training block's 1
 
     def test_a_draw_keeping_nothing_is_no_step(self, fixture: MetricFixture) -> None:
         _, feeder = self._scoring(fixture)
@@ -192,10 +255,11 @@ class TestRefusals:
                 fed.parts.planner, {"other": fed.feeds[0]}, fed.shape, visible, CPU
             )
 
-    def test_an_unfed_dojo_is_a_key_error(self, fixture: MetricFixture) -> None:
+    def test_a_step_that_adds_nothing_is_not_taken(
+        self, fixture: MetricFixture
+    ) -> None:
         fed = _Fed(fixture)
-        with pytest.raises(KeyError):
-            fed.feeder.train_step("other", np.random.SeedSequence(0), RATES)
+        assert fed.feeder.train_step(lambda builder: 0, RATES) is None
 
 
 def test_score_grades_as_run_and_moves_nothing(fixture: MetricFixture) -> None:

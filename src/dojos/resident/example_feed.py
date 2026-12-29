@@ -37,6 +37,7 @@ from src.utils.step_planning.step_builder import (
 )
 from src.schema.splits import Split
 from src.utils.step_planning.step_input import GraderName, StepShape
+from src.utils.step_planning.step_limits import StepLimits
 
 DraftT_contra = TypeVar("DraftT_contra", contravariant=True)
 DraftT = TypeVar("DraftT")
@@ -109,13 +110,19 @@ class ExampleFeed(Protocol):
         ...
 
     def draw(
-        self, dojo: str, builder: StepBuilder, limit: int, seeds: np.random.SeedSequence
+        self,
+        dojo: str,
+        builder: StepBuilder,
+        limit: int,
+        seeds: np.random.SeedSequence,
+        ceiling: StepLimits | None = None,
     ) -> int:
-        """Add dojo's next examples (at most limit, as many as fit) and
-        their lessons to builder.
+        """Add dojo's next examples (at most limit, as many as fit within
+        ceiling) and their lessons to builder.
 
         Inputs: dojo (one of its dojos), builder (the step's, open),
-            limit (>= 1), seeds (this draw's: mod draws).
+            limit (>= 1), seeds (this draw's: mod draws), ceiling (the
+            most cards and slots the draw may take; None: the room).
         Output: examples added (0 when none fit or the pass ended).
         Side effects: builder's pending step; nothing on a 0.
         Exceptions: ValueError for a dojo it does not serve, no window
@@ -230,10 +237,15 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         self._drawn = None
 
     def draw(
-        self, dojo: str, builder: StepBuilder, limit: int, seeds: np.random.SeedSequence
+        self,
+        dojo: str,
+        builder: StepBuilder,
+        limit: int,
+        seeds: np.random.SeedSequence,
+        ceiling: StepLimits | None = None,
     ) -> int:
         """See ExampleFeed: a peek of at most limit examples (fewer when
-        the room's cards or the head shape's lessons are short), added
+        the room's cards (within ceiling) or the head shape's lessons are short), added
         through builder, then one lesson per kept example; a BudgetFull
         from the add is a 0. The peek is capped at the lessons left, so
         add_lessons cannot run out after the add.
@@ -243,7 +255,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
             512
         """
         cursor = self._drawable_cursor(dojo, builder)
-        added = self._added_with_lessons(cursor, builder, limit, seeds)
+        added = self._added_with_lessons(cursor, builder, limit, seeds, ceiling)
         if added is None:
             return 0
         self._drawn = PendingDraw(builder, added)
@@ -365,15 +377,16 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         builder: StepBuilder,
         limit: int,
         seeds: np.random.SeedSequence,
+        ceiling: StepLimits | None = None,
     ) -> AddedExamples | None:
         """A peek of at most limit of cursor's examples (fewer when the
-        room's cards or the block's lessons are short), added through
-        builder, then one lesson per kept example; None when nothing was
-        peeked or the add was BudgetFull.
+        room's cards within ceiling or the block's lessons are short),
+        added through builder, then one lesson per kept example; None
+        when nothing was peeked or the add was BudgetFull.
 
         Private helper - consumers are draw and draw_scored.
-        Inputs: cursor, builder, limit, seeds. Output: AddedExamples or
-            None. Side effects: builder's pending step.
+        Inputs: cursor, builder, limit, seeds, ceiling (None: the room).
+        Output: AddedExamples or None. Side effects: builder's pending step.
         Exceptions: as the builder and the drafter.
         """
         name = self._block_name(builder)
@@ -381,7 +394,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         # The peek: at most limit, the cards' room and the lessons left
         peek = min(
             limit,
-            builder.examples_to_peek(self._drafter.min_rows_per_example),
+            builder.examples_to_peek(self._drafter.min_rows_per_example, ceiling),
             builder.room().lessons[name],
         )
         if peek < 1:
@@ -391,7 +404,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
             return None
 
         # The examples, then their lessons
-        added = _added_or_none(builder, self._dojo, candidates, seeds)
+        added = _added_or_none(builder, self._dojo, candidates, seeds, ceiling)
         if added is None:
             return None
         draft = self._drafter.write_task(
@@ -488,15 +501,16 @@ def _added_or_none(
     dojo: str,
     candidates: Candidates[DrawT],
     seeds: np.random.SeedSequence,
+    ceiling: StepLimits | None,
 ) -> AddedExamples | None:
     """builder.add_examples, None on BudgetFull (the step unchanged).
 
     Private helper - single consumer is DrafterFeed._added_with_lessons. Inputs:
-    builder, dojo, candidates, seeds. Output: AddedExamples or None.
+    builder, dojo, candidates, seeds, ceiling. Output: AddedExamples or None.
     Side effects: builder's pending step. Exceptions: the builder's
     others.
     """
     try:
-        return builder.add_examples(dojo, candidates, seeds)
+        return builder.add_examples(dojo, candidates, seeds, ceiling)
     except BudgetFull:
         return None

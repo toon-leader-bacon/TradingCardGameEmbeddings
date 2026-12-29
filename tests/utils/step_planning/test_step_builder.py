@@ -240,6 +240,50 @@ class TestExamples:
             )
 
 
+class TestCeilings:
+    def test_a_ceiling_caps_the_add_below_the_room(self, tmp_path: Path) -> None:
+        builder, _ = _builder(tmp_path)
+        added = builder.add_examples(
+            "a", _candidates([1] * 12, [3, 3, 3, 3]), _seeds(0), StepLimits(7, 256)
+        )
+        assert added.fill.examples_kept == 2  # 6 cards of the 7 allowed
+
+    def test_a_ceiling_never_refuses_the_first_example(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        builder, _ = _builder(tmp_path)
+        with caplog.at_level("WARNING"):
+            added = builder.add_examples(
+                "a", _candidates([1] * 20, [10, 10]), _seeds(0), StepLimits(4, 256)
+            )
+        assert added.fill.examples_kept == 1  # that one example, no more
+        assert builder.room().cards == _LIMITS.max_cards - 10
+        assert "passed this add's share" in caplog.text
+
+    def test_a_slot_refused_first_example_is_admitted_alone(
+        self, tmp_path: Path
+    ) -> None:
+        builder, _ = _builder(tmp_path)
+        added = builder.add_examples(
+            "a", _candidates([1] * 12, [3, 3, 3, 3]), _seeds(0), StepLimits(30, 1)
+        )
+        assert added.fill.examples_kept == 1  # cards fit the share, slots did not
+
+    def test_past_a_ceiling_the_room_still_refuses(self, tmp_path: Path) -> None:
+        builder, _ = _builder(tmp_path)
+        builder.add_examples("a", _candidates([1] * 30, [10, 10, 10]), _seeds(0))
+        with pytest.raises(BudgetFull):
+            builder.add_examples(
+                "b", _candidates([1] * 5, [5]), _seeds(1), StepLimits(1, 256)
+            )
+
+    def test_the_peek_is_at_least_one_under_a_tight_ceiling(
+        self, tmp_path: Path
+    ) -> None:
+        builder, _ = _builder(tmp_path)
+        assert builder.examples_to_peek(10, StepLimits(1, 1)) >= 1
+
+
 class TestLessons:
     def test_lessons_are_written_then_padded(self, tmp_path: Path) -> None:
         builder, target = _builder(tmp_path)

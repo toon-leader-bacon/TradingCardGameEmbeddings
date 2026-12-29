@@ -238,6 +238,7 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
             dojos,
             parts.planning,
             run_tables.card_snapshots,
+            config.step,
         )
         parts = dataclasses.replace(parts, engine=engine)
 

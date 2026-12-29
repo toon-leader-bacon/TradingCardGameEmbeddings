@@ -454,15 +454,19 @@ step at 100 dojos), a distant nice-to-have for custom heads.
 # seeds), serves(dojo), serve_from_step(dojo, builder, limit, per_card, seeds),
 # on_window, advance; every dojo's lesson_writer(scopes: ScopeNumbering).
 
-# src/training/resident/step_composers.py: the research surface (Strategy)
+# src/training/resident/step_composers.py: the research surface (Strategy). BUILT (5a)
 class StepComposer(Protocol):
-    def compose(self, feeds: Mapping[str, ExampleFeed], builder: StepBuilder,
-                shares: DietShares, seeds: SeedSequence) -> None: ...
-ComposerSpec = ReservedSharesSpec | ...   # discriminated union on `kind`; composer_of(spec) -> StepComposer
+    mixes: bool                          # takes MixOrders (else DojoOrders)
+    def open_phase(self, sampler: DietSampler) -> None: ...
+    def compose(self, order: StepOrder, builder: StepBuilder,
+                seeds: SeedSequence) -> int: ...   # added: examples and served lessons
+# StepOrder = DojoOrder(dojo) | MixOrder(active) (step_orders.py); the `step: composer:`
+# union ComposerSettings = DojoOrderSettings | ShareSettings (step_spec.py), built into
+# DojoOrderComposer(feeds) | ReservedShares(feeds, members, serving_order, settings)
 # DojoScoring: the fixed scoring composer (one dojo per step, negatives scoped to the dojo)
 
-# src/training/resident/stage_manager.py (changed)
-# record_step(counts: Mapping[str, int]) -> TrainingWindow | None   # at plan time, planning side
+# src/training/resident/stage_manager.py (changed, BUILT)
+# record_steps(examples: Mapping[str, int]) -> TrainingWindow | None
 
 # src/training/resident/runway.py (changed)
 # StepRequest(phase_index, step, window); take(step) -> RunwayStep(request, slot: StepInput, manifest)
@@ -592,8 +596,38 @@ Build step 1 (`StepInput`, `StepBuilder`, `StepManifest`,
      `ScopeNumbering`, the writers and feeds, `VisibleCards` per split,
      and the deck cap (*built*, in `DeckTable`);
      the config switch; a short end-to-end CPU run and a short GPU run.
-5. **Graph mode** behind `step.mode`, then the `ReservedShares` composer,
-   then a benchmark against the shake-out's numbers.
+5. **Mixed steps, then graph mode, then a benchmark** against the
+   shake-out's numbers. Decided 2026-12-28 with the user (option 2):
+   every step holds every head shape at its share, so a captured graph
+   has no wasted blocks; the trainer hands the composer the window's
+   active dojos instead of picking one dojo a step, and per-dojo counts,
+   statuses and quarantine come from each step's manifest. Head-shape
+   standardization is a later performance item (`src/training/TODO.md`).
+   Slices:
+   - **5a mixed steps (eager)**: *built* (see `src/training/resident/README.md`:
+     `step_orders.py`, `step_composers.py`'s `ReservedShares`,
+     `step_spec.py`, `lesson_budgets.py`, the trainer's `MixOrder`
+     steps, `StageManager.record_steps`; the builder's and feeds' draw
+     ceiling). Every TRAIN step of `step: composer: {kind:
+     reserved_shares}` is a mix of the window's active dojos; segments
+     are sized for the `draws_per_step` dojos with the most chains.
+     Decided 2026-12-29 with the user: a share never refuses a draw's
+     first example (admitted past it, a WARNING each time); blocks under
+     the window's shares are counted and warned (exact sizing with graph
+     mode); scoring steps are their own workflow with their own shape (B
+     lessons a block). Watch items in `src/training/TODO.md`.
+   - **5b graph mode** behind `step.mode: graph | eager` (default eager):
+     persistent gradients (zeroed, not set to None), the encoder's fused
+     AdamW capturable, every bank graded (`dojos=None`), two device sets
+     (the feeder copies into the set of the graph that just finished),
+     warm-up at lr 0 on a side stream then optimizer state reset, the
+     generator registered, two graphs sharing one pool; `reset_head` in
+     place at fixed addresses. Scoring stays eager on its own shape and set
+     (`StepFeeder.scoring_set`, B lessons a block); only TRAIN steps are
+     captured. Equivalence on the GPU: graph vs eager
+     bitwise under `torch.use_deterministic_algorithms`.
+   - **5c benchmark**: p0_smoke-sized runs, eager and graph, against the
+     runway's numbers (a dev measurement, not an experiment).
    Found on the first GPU run (2026-12-28, p0_smoke at `run: engine:
    program`, 18 head shapes): every step graded all 18 banks at B
    lessons each, about 5% of the lesson slots real, 0.53 s/step against

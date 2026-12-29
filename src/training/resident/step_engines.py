@@ -14,6 +14,10 @@ StageManager's move, enter_window; at round end, read_counts, the
 scorer, reset_head; after a raising step, clear_gradients; at the end,
 stop. has_head answers the trainer's checks at construction; head_state
 is read at each latest/ save.
+
+What a step trains is its StepOrder (step_orders.py, build step 5a): a
+DojoOrder from the round schedule for an engine that does not mix, a
+MixOrder over the window's active dojos for one that does (depth 0).
 """
 
 from typing import Any, Mapping, NamedTuple, Protocol
@@ -25,6 +29,7 @@ from src.training.plan import Phase
 from src.training.resident.runway import RunwayCounts, StepRequest
 from src.training.resident.scoring import SplitScorer
 from src.training.resident.step_ledger import StepLedger
+from src.training.resident.step_orders import StepOrder
 
 
 class LearningRates(NamedTuple):
@@ -36,7 +41,14 @@ class LearningRates(NamedTuple):
 
 
 class StepEngine(Protocol):
-    """Takes a run's training steps, one dojo each, and scores its dojos."""
+    """Takes a run's training steps and scores its dojos."""
+
+    @property
+    def mixes(self) -> bool:
+        """Whether take wants a MixOrder (True; depth is then 0) or a
+        DojoOrder. Inputs: none. Output: bool. Side effects: none.
+        Exceptions: none."""
+        ...
 
     @property
     def depth(self) -> int:
@@ -91,16 +103,20 @@ class StepEngine(Protocol):
         ...
 
     def take(
-        self, dojo: str, step: int, rates: LearningRates, ledger: StepLedger
-    ) -> int:
-        """Take the requested step step of dojo: train on it (weights move
-        unless it is non-finite) and count it in ledger.
-        Inputs: dojo, step (the phase's step index), rates, ledger.
-        Output: the step's kept examples (what the StageManager counts).
+        self, order: StepOrder, step: int, rates: LearningRates, ledger: StepLedger
+    ) -> Mapping[str, int]:
+        """Take step step for order (requested ahead when a DojoOrder):
+        train on it (weights move unless it is non-finite) and count its
+        dojos in ledger.
+        Inputs: order (a MixOrder exactly when mixes), step (the phase's
+        step index), rates, ledger.
+        Output: kept examples per dojo that drew (what the StageManager
+        counts; empty for a step that drew nothing).
         Side effects: weights, optimizer state, the ledger, the engine's
-        cursors. Exceptions: RunwayFault (the engine itself failed: the
-        run stops); anything else is the step's own failure (the trainer
-        counts it and calls clear_gradients)."""
+        cursors. Exceptions: TypeError for the other order kind;
+        RunwayFault (the engine itself failed: the run stops); anything
+        else is the step's own failure (the trainer counts it for every
+        dojo of the order and calls clear_gradients)."""
         ...
 
     def clear_gradients(self) -> None:

@@ -18,8 +18,10 @@ lessons for examples served from those cards, which the manifest
 records apart from the draws (they move no cursor).
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping
+
+import logging
 
 import numpy as np
 import torch
@@ -45,6 +47,8 @@ from src.utils.step_planning.visible_cards import HoldoutRefused, VisibleCards
 
 # A card id that is no card (Unknown rows, padding), as batch.card_ids holds it
 ABSENT_CARD = -1
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class BudgetFull(Exception):
@@ -310,7 +314,11 @@ class StepBuilder:
         self._finished = False
 
     def add_examples(
-        self, dojo: str, candidates: Candidates[DrawT], seeds: np.random.SeedSequence
+        self,
+        dojo: str,
+        candidates: Candidates[DrawT],
+        seeds: np.random.SeedSequence,
+        ceiling: StepLimits | None = None,
     ) -> AddedExamples:
         """Plan a prefix of candidates' examples into what is left of the
         step: the planner prices and admits them against the room (its
@@ -319,7 +327,12 @@ class StepBuilder:
 
         Inputs: dojo (whose examples), candidates (a peek), seeds (this
             add's own: two adds into one step need different seeds, or the
-            second repeats the first's mod draws).
+            second repeats the first's mod draws), ceiling (the most cards
+            and slots this add may take, below the room's; None: the room).
+            A ceiling never refuses the add's first example: when nothing
+            fits under it, the add is planned again within the first
+            example's cards and the room's slots (that one example at
+            most), logged as a warning.
         Output: AddedExamples (fill.examples_kept may be below the peek's).
         Side effects: the pending step (nothing is written to target).
         Exceptions: BudgetFull if no example fits the room, the segments
@@ -333,7 +346,7 @@ class StepBuilder:
             >>> added = builder.add_examples("rarity.mtg", cursor.peek(n), seeds)
         """
         self._require_open()
-        room = self.room()
+        room = _capped(self.room(), ceiling)
 
         # Validate: room for the segments, then plan against the room
         if len(candidates.segments) > room.segments:
@@ -341,15 +354,21 @@ class StepBuilder:
                 f"{len(candidates.segments)} segments, {room.segments} left"
             )
         try:
-            planned = self._planner.planned_examples(
-                candidates, seeds, _room_limits(room)
+            planned = self._planned_within(dojo, candidates, seeds, room)
+        except BudgetFull:
+            if ceiling is None:
+                raise
+            # The ceiling never refuses the first example: that one, past it
+            room = self._room_for_first(candidates)
+            planned = self._planned_within(dojo, candidates, seeds, room)
+            _LOGGER.warning(
+                "%s: its first example (%d cards) passed this add's share "
+                "(%d cards, %d slots); admitted past it",
+                dojo,
+                int(candidates.cards_per_example()[0]),
+                ceiling.max_cards,
+                ceiling.max_slots,
             )
-        except ExamplesDoNotFit as refusal:
-            if not self._pending.plans:
-                raise  # nothing added yet: the step itself is too small
-            raise BudgetFull(str(refusal)) from refusal
-        if planned.fill.examples_kept == 0:
-            raise BudgetFull(f"no example of {dojo!r} fits the room left")
 
         # The kept groups are decks: they must fit the deck budget and bins
         deck_sizes = np.concatenate([s.group_sizes for s in planned.segments])
@@ -480,12 +499,61 @@ class StepBuilder:
         StepLimits. Side effects: none. Exceptions: none."""
         return self._planner.limits
 
-    def examples_to_peek(self, min_rows_per_example: int) -> int:
-        """How many examples a feed peeks for the room left:
-        StepPlanner.examples_to_peek within the room's cards and slots, 0
-        when either is spent.
+    def _planned_within(
+        self,
+        dojo: str,
+        candidates: Candidates[DrawT],
+        seeds: np.random.SeedSequence,
+        room: StepRoom,
+    ) -> PlannedExamples:
+        """The planner's plan of candidates within room.
 
-        Inputs: min_rows_per_example (>= 1). Output: int (>= 0).
+        Private helper - single consumer is add_examples.
+        Inputs: dojo, candidates, seeds, room. Output: PlannedExamples
+            (at least one example kept).
+        Side effects: none (the planner's host stages run).
+        Exceptions: BudgetFull when no example fits; ExamplesDoNotFit on a
+            fresh step planned in its whole room (the step itself is too
+            small: an assembly error); the planner's others.
+        """
+        try:
+            planned = self._planner.planned_examples(
+                candidates, seeds, _room_limits(room)
+            )
+        except ExamplesDoNotFit as refusal:
+            if not self._pending.plans and room == self.room():
+                raise  # nothing added yet, no ceiling: the step itself is too small
+            raise BudgetFull(str(refusal)) from refusal
+        if planned.fill.examples_kept == 0:
+            raise BudgetFull(f"no example of {dojo!r} fits the room left")
+        return planned
+
+    def _room_for_first(self, candidates: Candidates[DrawT]) -> StepRoom:
+        """The room an add whose first example passes ceiling plans in:
+        the first example's cards (at least 1; never past the room's) and
+        the room's slots, so that example at most is kept (with any
+        card-less examples beside it), whether the ceiling's cards or its
+        slots refused it.
+
+        Private helper - single consumer is add_examples.
+        Inputs: candidates (non-empty). Output: StepRoom.
+        Side effects: none. Exceptions: none.
+        """
+        room = self.room()
+        first = int(candidates.cards_per_example()[0])
+        return replace(room, cards=min(room.cards, max(1, first)))
+
+    def examples_to_peek(
+        self, min_rows_per_example: int, ceiling: StepLimits | None = None
+    ) -> int:
+        """How many examples a feed peeks for the room left:
+        StepPlanner.examples_to_peek within the room's cards and slots
+        (capped by ceiling, as add_examples'; at least one example when
+        the uncapped room peeks any, as a ceiling never refuses the first),
+        0 when the room's cards or slots are spent.
+
+        Inputs: min_rows_per_example (>= 1), ceiling (None: the room).
+        Output: int (>= 0).
         Side effects: none. Exceptions: ValueError below 1.
 
         Example:
@@ -495,7 +563,9 @@ class StepBuilder:
         room = self.room()
         if room.cards == 0 or room.slots == 0:
             return 0
-        return self._planner.examples_to_peek(min_rows_per_example, _room_limits(room))
+        capped = _capped(room, ceiling)
+        limits = _room_limits(capped)
+        return max(1, self._planner.examples_to_peek(min_rows_per_example, limits))
 
     def room(self) -> StepRoom:
         """What is left of every budget. Inputs: none. Output: StepRoom.
@@ -702,6 +772,23 @@ class StepBuilder:
             raise ValueError(
                 "the step is finished: build the next one with a new builder"
             )
+
+
+def _capped(room: StepRoom, ceiling: StepLimits | None) -> StepRoom:
+    """room with its cards and slots at most ceiling's (room itself for
+    None).
+
+    Private helper - consumers are StepBuilder.add_examples and examples_to_peek.
+    Inputs: room, ceiling. Output: StepRoom. Side effects: none.
+    Exceptions: none.
+    """
+    if ceiling is None:
+        return room
+    return replace(
+        room,
+        cards=min(room.cards, ceiling.max_cards),
+        slots=min(room.slots, ceiling.max_slots),
+    )
 
 
 def _room_limits(room: StepRoom) -> StepLimits:

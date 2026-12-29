@@ -240,12 +240,31 @@ class StageManager:
             >>> if window is not None:
             ...     stage.enter_training(window)
         """
+        return self.record_steps({dojo: examples})
+
+    def record_steps(self, examples: Mapping[str, int]) -> TrainingWindow | None:
+        """record_step for a mixed step: every dojo's kept examples
+        counted, then the policy consulted once.
+
+        Inputs: examples (dojo -> its kept examples; each a trained dojo
+            of the current window, >= 0; may be empty).
+        Output: as record_step.
+        Side effects: as record_step; nothing counted when any is refused.
+        Exceptions: as record_step.
+
+        Example:
+            >>> window = stage.record_steps({"decks.mtg": 12, "rarity.mtg": 200})
+        """
         state = self._undecided()
-        if dojo not in state.drawn:
-            raise ValueError(f"{dojo!r} is not in the phase's diet {list(state.diet)}")
-        if examples < 0:
-            raise ValueError(f"a step draws >= 0 examples, got {examples}")
-        state.drawn[dojo] += examples
+        for dojo, count in examples.items():
+            if dojo not in state.drawn:
+                raise ValueError(
+                    f"{dojo!r} is not in the phase's diet {list(state.diet)}"
+                )
+            if count < 0:
+                raise ValueError(f"a step draws >= 0 examples, got {count}")
+        for dojo, count in examples.items():
+            state.drawn[dojo] += count
         return self._consulted(state)
 
     def set_candidates(self, candidates: frozenset[str]) -> TrainingWindow | None:

@@ -31,18 +31,30 @@ class TestRecordFailure:
         weight.sum().backward()
 
         faults.record_failure(
-            "a", RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a", "b"))
+            ["a"], RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a", "b"))
         )
 
         assert weight.grad is None
         assert faults.ledger.log_window().failed == {"a": 1}
+
+    def test_a_mixed_step_fails_every_dojo_of_its_order(self, caplog) -> None:
+        faults = PhaseFaults(phase("a", "b"), POLICY, CPU)
+        cleared: list[int] = []
+
+        faults.record_failure(
+            ["a", "b"], RuntimeError("boom"), lambda: cleared.append(1)
+        )
+
+        assert faults.ledger.log_window().failed == {"a": 1, "b": 1}
+        assert cleared == [1]
+        assert "[p] step on 2 dojos failed: boom" in caplog.text
 
     def test_failure_is_logged_with_phase_and_dojo(self, caplog) -> None:
         faults = PhaseFaults(phase("a"), POLICY, CPU)
         optimizers, _ = _encoder_optimizers()
 
         faults.record_failure(
-            "a", RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a",))
+            ["a"], RuntimeError("boom"), lambda: clear_gradients(optimizers, ("a",))
         )
 
         assert "[p] step on 'a' failed: boom" in caplog.text

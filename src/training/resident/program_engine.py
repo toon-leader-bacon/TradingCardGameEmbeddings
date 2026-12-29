@@ -1,13 +1,17 @@
 """ProgramEngine: the step program's training steps behind the StepEngine
 seam (step_engines.py; plans/step_program.md, build step 4d).
 
-Inline: each step is built when it is taken. The StepFeeder builds the
-scheduled dojo's step (one dojo per step, its seeds the runway
-cursors' training_seeds) and copies it to
-its device set; the phase's StepProgram trains it over the run's head
+Inline: each step is built when it is taken. The parts' StepComposer
+fills it for the trainer's order (DojoOrderComposer: the scheduled
+dojo's examples; ReservedShares: a mix over the window's active dojos),
+its seeds the runway cursors' training_seeds; the StepFeeder finishes
+it and copies it to its device set; the phase's StepProgram trains it over the run's head
 banks, which stay in VRAM. One BankAdamW serves every phase (head state
 is kept across phases, as the head optimizers are); each phase gets its
-own StepProgram (its encoder optimizer and clip). Scoring is
+own StepProgram (its encoder optimizer and clip). Every dojo with
+lessons in a step gets a ledger row; a skipped (non-finite) step is
+blamed on its non-finite dojos, or on all of them when none is (a
+non-finite gradient norm). Scoring is
 ProgramScoring through the open phase's program, between steps only.
 """
 
@@ -22,14 +26,17 @@ from src.dojos.resident.head_banks import HeadBank, HeadBanks
 from src.dojos.resident.planned_dojo import DrafterView, PlannedDojo
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.loss_weighting import LossWeighting, baseline_floor_of
+from src.training.diet.diet_sampler import diet_sampler_for
 from src.training.plan import Phase
 from src.training.resident.bank_optimizers import BankAdamW
 from src.training.resident.program_scoring import ProgramScoring
 from src.training.resident.runway import RunwayCounts, StepRequest, training_seeds
 from src.training.resident.scoring import SplitScorer
+from src.training.resident.step_composers import StepComposer
 from src.training.resident.step_engines import LearningRates
 from src.training.resident.step_feeder import StepFeeder
 from src.training.resident.step_ledger import StepLedger
+from src.training.resident.step_orders import StepOrder
 from src.training.resident.step_program import (
     ProgramAssembly,
     ProgramLearning,
@@ -49,7 +56,8 @@ class ProgramParts:
     device. assembly: the batch assembly. feeds, dojos: by dojo name, the
     same names (the views and the scoring cursors); dojos must be the
     trainer's own objects (TrainerParts.dojos), which the StageManager
-    moves, so scoring views follow residency."""
+    moves, so scoring views follow residency. composer: fills each
+    TRAIN step (over the same feeds)."""
 
     model: ChunkedCardModel
     feeder: StepFeeder
@@ -57,6 +65,7 @@ class ProgramParts:
     assembly: ProgramAssembly
     feeds: Mapping[str, DrafterFeed[Any, Any]]
     dojos: Mapping[str, PlannedDojo[Any, Any]]
+    composer: StepComposer
 
 
 class _OpenPhase(NamedTuple):
@@ -95,6 +104,16 @@ class ProgramEngine:
         )
 
     @property
+    def mixes(self) -> bool:
+        """See StepEngine: the composer's.
+
+        Example:
+            >>> engine.mixes
+            True
+        """
+        return self._parts.composer.mixes
+
+    @property
     def depth(self) -> int:
         """See StepEngine: 0 (inline).
 
@@ -117,7 +136,8 @@ class ProgramEngine:
         self, phase: Phase, phase_index: int, encoder: torch.optim.Optimizer | None
     ) -> None:
         """See StepEngine: the phase's StepProgram (encoder, the plan's
-        weighting with the phase's clip, the run's BankAdamW).
+        weighting with the phase's clip, the run's BankAdamW); the
+        composer gets the phase's diet sampler.
 
         Example:
             >>> engine.open_phase(phase, 0, encoder)
@@ -134,7 +154,9 @@ class ProgramEngine:
             parts.banks,
             parts.feeder.device_set.shape,
             learning,
+            parts.feeder.scoring_set.shape,
         )
+        parts.composer.open_phase(diet_sampler_for(phase.diet_rule))
         self._open_phase = _OpenPhase(program, phase_index)
 
     def has_head(self, dojo: str) -> bool:
@@ -175,34 +197,39 @@ class ProgramEngine:
         """
 
     def take(
-        self, dojo: str, step: int, rates: LearningRates, ledger: StepLedger
-    ) -> int:
-        """See StepEngine: the feeder's step of dojo, the program's run,
-        the dojo's row of its tallies into ledger. A dojo that draws
-        nothing (nothing fit the step) takes no step: 0, logged at debug;
-        the runway's path raises for an ended TRAIN cursor instead, which
-        a training cursor never is.
+        self, order: StepOrder, step: int, rates: LearningRates, ledger: StepLedger
+    ) -> Mapping[str, int]:
+        """See StepEngine: the composer's step for order through the
+        feeder, the program's run over its lesson dojos, each one's row
+        into ledger. A step that adds nothing (nothing fit) is not taken:
+        {}, logged at debug; the runway's path raises for an ended TRAIN
+        cursor instead, which a training cursor never is.
 
         Example:
-            >>> engine.take("rarity.mtg", 17, LearningRates(3e-4, 3e-3), ledger)
+            >>> engine.take(DojoOrder("rarity.mtg"), 17, LearningRates(3e-4, 3e-3), ledger)
+            {'rarity.mtg': 512}
         """
         program, phase_index = self._open()
-        feeder = self._parts.feeder
+        feeder, composer = self._parts.feeder, self._parts.composer
 
-        # The step, built and on its way to the device set
+        # The step, composed and on its way to the device set
         seeds = training_seeds(self._seed, phase_index, step)
-        manifest = feeder.train_step(dojo, seeds, (rates.encoder, rates.heads))
+        manifest = feeder.train_step(
+            lambda builder: composer.compose(order, builder, seeds),
+            (rates.encoder, rates.heads),
+        )
         if manifest is None:
-            logger.debug("step %d drew nothing of %r", step, dojo)
-            return 0
+            logger.debug("step %d added nothing for %r", step, order)
+            return {}
         self._taken += 1
         for added in manifest.adds:
             ledger.record_fill(added.dojo, added.fill)
 
-        # Train on it, then count the dojo's row
-        program.run(feeder.device_set, manifest.lesson_dojos())
-        _record_row(ledger, dojo, program.tallies())
-        return manifest.drawn()[dojo]
+        # Train on it, then count every lesson dojo's row
+        lessons = manifest.lesson_dojos()
+        program.run(feeder.device_set, lessons)
+        _record_rows(ledger, sorted(lessons), program.tallies())
+        return manifest.drawn()
 
     def score(
         self, inputs: StepInput, generator: torch.Generator, dojos: Collection[str]
@@ -327,16 +354,21 @@ def _bank_rows(
     return result
 
 
-def _record_row(ledger: StepLedger, dojo: str, tallies: StepTallies) -> None:
-    """Count dojo's row of a step's tallies: its value and normalized
-    value, failed when the step was skipped.
+def _record_rows(
+    ledger: StepLedger, dojos: Collection[str], tallies: StepTallies
+) -> None:
+    """Count each of dojos' rows of a step's tallies: its value and
+    normalized value; failed for the dojos a skipped step blames (its
+    non-finite lesson dojos, or all of dojos when none is non-finite).
 
     Private helper - single caller is ProgramEngine.take.
-    Inputs: ledger, dojo, tallies. Output: none.
-    Side effects: the ledger (device ops only). Exceptions: ValueError
-    for a dojo outside the tallies.
+    Inputs: ledger, dojos (the step's lesson dojos), tallies.
+    Output: none. Side effects: the ledger (device ops only).
+    Exceptions: ValueError for a dojo outside the tallies.
     """
-    row = tallies.dojos.index(dojo)
-    ledger.record_step(
-        dojo, tallies.values[row], tallies.normalized[row], tallies.failed
-    )
+    # A dojo without lessons tallies finite, so the step's all() is its lesson dojos'
+    none_blamed = tallies.finite.all()
+    for dojo in dojos:
+        row = tallies.dojos.index(dojo)
+        blamed = tallies.failed & (~tallies.finite[row] | none_blamed)
+        ledger.record_step(dojo, tallies.values[row], tallies.normalized[row], blamed)

@@ -123,13 +123,16 @@ class StepProgram:
         banks: HeadBanks,
         shape: StepShape,
         learning: ProgramLearning,
+        scoring_shape: StepShape | None = None,
     ) -> None:
         """Inputs: model, assembly, banks (one per lesson block of shape,
-            on the assembler's device), shape (every StepInput's),
-            learning.
+            on the assembler's device), shape (every trained StepInput's),
+            learning, scoring_shape (every scored StepInput's, its blocks
+            shape's; None: shape).
         Output: none. Side effects: builds the banks' optimizer; copies
             the loss weights to the device once.
-        Exceptions: ValueError when banks and shape's blocks differ, the
+        Exceptions: ValueError when banks and shape's (or scoring_shape's)
+            blocks differ, the
             encoder optimizer does not hold exactly the model's trainable
             parameters, or there is none while a parameter wants grad;
             UnknownGrader as grader_of.
@@ -139,15 +142,18 @@ class StepProgram:
         """
         # Validate: banks and blocks pair up; the encoder is the model's
         named = {bank.shape.name for bank in banks}
-        if named != set(shape.lessons):
-            raise ValueError(
-                f"banks {sorted(named)} and lesson blocks {sorted(shape.lessons)} differ"
-            )
+        scoring_shape = shape if scoring_shape is None else scoring_shape
+        for blocks in (shape.lessons, scoring_shape.lessons):
+            if named != set(blocks):
+                raise ValueError(
+                    f"banks {sorted(named)} and lesson blocks {sorted(blocks)} differ"
+                )
         _require_encoder_of(model, learning.encoder)
         device = assembly.assembler.device
         self._model = model
         self._assembly = assembly
         self._shape = shape
+        self._scoring_shape = scoring_shape
         self._learning = learning
         self._device = device
         self._banks = banks
@@ -185,6 +191,7 @@ class StepProgram:
         Example:
             >>> program.run(device_set, manifest.lesson_dojos())
         """
+        _require_shape(inputs, self._shape, "trains")
         graded = self._graded_step(inputs, self._assembly.generator, dojos)
 
         # The step's loss over the dojos with lessons; backward and clip
@@ -208,9 +215,9 @@ class StepProgram:
         """A scoring step: the same forward and graders under no_grad, no
         backward, no optimizer (the model's mode is the caller's).
 
-        Inputs: inputs (a device set of shape), generator (the vector
-            edits' value draws: a scoring pass's own, so scoring draws the
-            same every round), dojos (as run's). Output: its StepTallies
+        Inputs: inputs (a device set of scoring_shape), generator (the
+            vector edits' value draws: a scoring pass's own, so scoring
+            draws the same every round), dojos (as run's). Output: its StepTallies
             (failed False: a scoring step trains nothing; finite per
             dojo). Side effects: advances generator.
         Exceptions: as run.
@@ -218,6 +225,7 @@ class StepProgram:
         Example:
             >>> program.score(device_set, draws.device, manifest.lesson_dojos()).values
         """
+        _require_shape(inputs, self._scoring_shape, "scores")
         with torch.no_grad():
             graded = self._graded_step(inputs, generator, dojos)
             _, normalized = self._total(graded)
@@ -274,12 +282,9 @@ class StepProgram:
         Inputs: inputs, generator (the vector edits'), dojos (as run's).
         Output: name -> DojoTallies, the graded banks' only.
         Side effects: advances generator; autograd when enabled.
-        Exceptions: ValueError for inputs of another shape or an empty
-            dojos (a step with nothing to grade); KeyError for a dojo in
-            no bank.
+        Exceptions: ValueError for an empty dojos (a step with nothing to
+            grade); KeyError for a dojo in no bank.
         """
-        if inputs.shape != self._shape:
-            raise ValueError("a StepProgram runs StepInputs of its own shape only")
         if dojos is not None and not dojos:
             raise ValueError("a step graded for no dojo has nothing to grade")
         names = (
@@ -441,3 +446,15 @@ def _without_lessons(heads: int, device: torch.device) -> tuple[DojoTallies, Ten
     zeros = torch.zeros(heads, device=device)
     finite = torch.ones(heads, dtype=torch.bool, device=device)
     return DojoTallies(zeros, zeros, zeros, finite), zeros
+
+
+def _require_shape(inputs: StepInput, shape: StepShape, doing: str) -> None:
+    """Raise unless inputs are of shape (the one a program trains, or the
+    one it scores).
+
+    Private helper - consumers are StepProgram.run and StepProgram.score.
+    Inputs: inputs, shape, doing ("trains" or "scores", for the message).
+    Output: none. Side effects: none. Exceptions: ValueError.
+    """
+    if inputs.shape != shape:
+        raise ValueError(f"a StepProgram {doing} StepInputs of its own shape only")

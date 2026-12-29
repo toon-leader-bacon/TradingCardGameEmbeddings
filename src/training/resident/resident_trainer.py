@@ -2,9 +2,11 @@
 object trainer, over its TrainingPlan.
 
 A round is a heartbeat of steps_per_round steps: its schedule is drawn
-over the training window's active dojos, and each step reports its
-examples to the StageManager; when that changes the window, the rest of
-the round is drawn over the new one. Round end, in order: the fault
+over the training window's active dojos (one DojoOrder a step), or, for
+an engine that mixes, every step is one MixOrder over those dojos (the
+engine's composer picks the mix; step_orders.py); each step reports its
+examples per dojo to the StageManager; when that changes the window, the
+rest of the round is drawn over the new one. Round end, in order: the fault
 counters (a phase that gives up stops, with no sweep); the resident
 validation of the window's dojos; the sweep, when due (round_validation.py);
 one saturation update (losses of dojos outside the window are idle);
@@ -13,7 +15,8 @@ listeners; checkpoints (the best judged on swept rounds only, by the
 parts' CheckpointSelection; the latest every round); head resets (after every save, so a
 checkpoint holds the heads its round scored); the new candidates to the
 StageManager. A Python exception in a step ends that step and counts as
-one of the dojo's failures; fault decisions are made at round end.
+a failure of every dojo of its order; fault decisions are made at round
+end.
 
 What a step is belongs to the run's StepEngine (step_engines.py):
 RunwayEngine (today's: the runway plans each dojo step, TrainingStep
@@ -72,6 +75,12 @@ from src.training.resident.runway import (
 )
 from src.training.resident.runway_engine import RunwayEngine
 from src.training.resident.step_engines import LearningRates, StepEngine
+from src.training.resident.step_orders import (
+    DojoOrder,
+    MixOrder,
+    StepOrder,
+    dojos_of,
+)
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
 from src.training.resident.resident_records import (
     ResidentRoundRecord,
@@ -422,7 +431,7 @@ class ResidentTrainer:
 
         Private helper - single caller is _run_phase.
         Inputs: state. Output: none.
-        Side effects: trains; may move units (StageManager.record_step);
+        Side effects: trains; may move units (StageManager.record_steps);
             advances the draws and schedule rng; logs.
         Exceptions: none for a failing step (counted in the ledger);
             torch.OutOfMemoryError from a window change's move;
@@ -433,33 +442,62 @@ class ResidentTrainer:
         log = _StepLog(time.monotonic())
         remaining = state.phase.steps_per_round
 
-        # Draw over the window's active dojos; a window change redraws the rest
+        # Over the window's active dojos; a window change redraws the rest
         while remaining > 0:
-            schedule = self._drawn_schedule(state, remaining)
-            if schedule is None:
+            active = self._active_dojo_names(state)
+            if not active:
                 break
-            remaining -= self._steps_until_window_change(state, schedule, log)
+            if self._engine.mixes:
+                taken = self._mixed_steps_until_window_change(
+                    state, MixOrder(tuple(active)), remaining, log
+                )
+            else:
+                schedule = draw_round_schedule(
+                    state.sampler,
+                    [self._parts.dojos[name] for name in active],
+                    remaining,
+                    self._schedule_rng,
+                )
+                taken = self._steps_until_window_change(state, schedule, log)
+            remaining -= taken
         if log.taken % self._settings.log_every != 0:
             self._logged_window(state, log.started)
 
-    def _drawn_schedule(self, state: _PhaseState, steps: int) -> RoundSchedule | None:
-        """steps draws over the window's active dojos, or None when none is
-        active.
+    def _active_dojo_names(self, state: _PhaseState) -> list[str]:
+        """The window's active dojos: the tracker's ACTIVE ones it trains,
+        less the quarantined (the tracker's order).
 
         Private helper - single caller is _train_round.
-        Inputs: state, steps (>= 1). Output: RoundSchedule or None.
-        Side effects: advances the schedule rng. Exceptions: as
-            draw_round_schedule.
+        Inputs: state. Output: list (empty when none is active).
+        Side effects: none. Exceptions: none.
         """
         window = self._parts.stage.training_window
-        active = [
-            self._parts.dojos[name]
+        return [
+            name
             for name in state.tracker.active_dojo_names()
             if name in window.trained and name not in state.faults.quarantined
         ]
-        if not active:
-            return None
-        return draw_round_schedule(state.sampler, active, steps, self._schedule_rng)
+
+    def _mixed_steps_until_window_change(
+        self, state: _PhaseState, order: MixOrder, steps: int, log: _StepLog
+    ) -> int:
+        """Take up to steps mixed steps of order, each reported to the
+        StageManager, stopping after the step that changed the window
+        (nothing is requested ahead: a mixing engine is inline).
+
+        Private helper - single caller is _train_round.
+        Inputs: state, order, steps (>= 1), log (advanced in place).
+        Output: steps taken (>= 1).
+        Side effects: as _attempted_step and _after_step.
+        Exceptions: as _after_step; RunwayFault.
+        """
+        taken = 0
+        while taken < steps:
+            examples = self._attempted_step(state, order)
+            taken += 1
+            if self._after_step(state, examples, log):
+                break
+        return taken
 
     def _steps_until_window_change(
         self, state: _PhaseState, schedule: RoundSchedule, log: _StepLog
@@ -476,25 +514,42 @@ class ResidentTrainer:
             RunwayFault.
         """
         taken = requested = 0
-        stage = self._parts.stage
         names = schedule.dojo_names
         for name in names:
             # This step and the next engine.depth ones are requested
             requested = self._requested_ahead(state, names, taken, requested)
-            examples = self._attempted_step(state, name)
+            examples = self._attempted_step(state, DojoOrder(name))
             taken += 1
-            log.taken += 1
-            if log.taken % self._settings.log_every == 0:
-                log.started = self._logged_window(state, log.started)
 
             # A new window ends this schedule (its requests ahead cancelled);
             # the caller draws the rest
-            window = stage.record_step(name, examples)
-            if window is not None:
-                self._enter_training(window)
-                self._record_window(state, window)
+            if self._after_step(state, examples, log):
                 break
         return taken
+
+    def _after_step(
+        self, state: _PhaseState, examples: Mapping[str, int], log: _StepLog
+    ) -> bool:
+        """A taken step's log line when due, then its examples counted by
+        the StageManager; a window it decides is entered.
+
+        Private helper - consumers are _steps_until_window_change and
+        _mixed_steps_until_window_change.
+        Inputs: state, examples (per dojo that drew), log (advanced).
+        Output: whether the window changed.
+        Side effects: logs; may change the StageManager's window (appended
+            to state.round_windows).
+        Exceptions: torch.OutOfMemoryError from a window change's move.
+        """
+        log.taken += 1
+        if log.taken % self._settings.log_every == 0:
+            log.started = self._logged_window(state, log.started)
+        window = self._parts.stage.record_steps(examples)
+        if window is None:
+            return False
+        self._enter_training(window)
+        self._record_window(state, window)
+        return True
 
     def _requested_ahead(
         self, state: _PhaseState, names: Sequence[str], taken: int, requested: int
@@ -529,7 +584,7 @@ class ResidentTrainer:
         """Record a window the StageManager entered mid-round: the round's
         windows, a log line.
 
-        Private helper - single caller is _steps_until_window_change.
+        Private helper - single caller is _after_step.
         Inputs: state, window. Output: none.
         Side effects: state; logs. Exceptions: none.
         """
@@ -571,8 +626,7 @@ class ResidentTrainer:
         synchronizing reads), and the engine's starved takes and ready
         plans.
 
-        Private helper - consumers are _train_round and
-            _steps_until_window_change.
+        Private helper - consumers are _train_round and _after_step.
         Inputs: state, window_started (time.monotonic() at the window's
             start). Output: the next window's start.
         Side effects: one device read; resets the engine's counts; logs.
@@ -627,14 +681,17 @@ class ResidentTrainer:
             fill.topped_up,
         )
 
-    def _attempted_step(self, state: _PhaseState, name: str) -> int:
+    def _attempted_step(
+        self, state: _PhaseState, order: StepOrder
+    ) -> Mapping[str, int]:
         """The step's learning rates from the schedule, then the engine's
-        take; a raising step is counted as the dojo's failure and its
-        gradients and memory freed.
+        take; a raising step is counted as a failure of every dojo of its
+        order and its gradients and memory freed.
 
-        Private helper - single caller is _steps_until_window_change.
-        Inputs: state, name (the scheduled dojo).
-        Output: the step's kept examples (0 when the step raised).
+        Private helper - consumers are _steps_until_window_change and
+        _mixed_steps_until_window_change.
+        Inputs: state, order (the scheduled dojo's, or the mix's).
+        Output: the step's kept examples per dojo (empty when it raised).
         Side effects: as StepEngine.take; step counters.
         Exceptions: RunwayFault (the engine, not the step, failed: no
             later step can be planned); KeyboardInterrupt propagates.
@@ -644,11 +701,11 @@ class ResidentTrainer:
         rates = LearningRates(phase.encoder_lr * multiplier, phase.head_lr * multiplier)
 
         failure: Exception | None = None
-        examples = 0
+        examples: Mapping[str, int] = {}
         try:
-            # The step was requested ahead; the engine takes it
+            # A DojoOrder's step was requested ahead; the engine takes it
             examples = self._engine.take(
-                name, state.step_attempts, rates, state.faults.ledger
+                order, state.step_attempts, rates, state.faults.ledger
             )
         except RunwayFault:
             raise
@@ -658,7 +715,9 @@ class ResidentTrainer:
         # pins the failed step's tensors, so an out-of-memory would not free
         state.step_attempts += 1
         if failure is not None:
-            state.faults.record_failure(name, failure, self._engine.clear_gradients)
+            state.faults.record_failure(
+                dojos_of(order), failure, self._engine.clear_gradients
+            )
         return examples
 
     def _validated_round(self, state: _PhaseState, round_index: int) -> _ValidatedRound:
@@ -989,6 +1048,10 @@ def _require_consistent(
         raise ValueError(
             f"head_resets names {sorted(parts.head_resets)}, but the dojos are "
             f"{sorted(parts.dojos)}"
+        )
+    if engine.mixes and engine.depth != 0:
+        raise ValueError(
+            f"a mixing engine requests nothing ahead, got depth {engine.depth}"
         )
     _require_plan_dojos(plan, parts.dojos)
     _require_trainable_heads(plan, parts, engine)

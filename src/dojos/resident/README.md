@@ -64,13 +64,14 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   `lessons_of(draft, added, step, head_index)`: one lesson per kept
   example, as wide as the step's block). `ExampleFeed` (`dojos`,
   `on_window(FeedWindow(window, views))`, `draw(dojo, builder, limit,
-  seeds) -> int`, `serves(dojo)`, `serve_from_step(dojo, builder,
+  seeds, ceiling=None) -> int`, `serves(dojo)`, `serve_from_step(dojo, builder,
   limit, per_card, seeds) -> int`, `advance(manifest)`) and
   `DrafterFeed(dojo, drafter, writer, head_index, server=None)`, one
   dojo over today's drafter (a server of another head shape than the
   writer's is refused): `draw` peeks at
-  most limit examples (and no more than the room's cards and the
-  block's lessons left), adds them through the `StepBuilder`, writes
+  most limit examples (and no more than the room's cards, within an
+  optional `StepLimits` ceiling on this add's cards and slots (a mixed
+  step's share), and the block's lessons left), adds them through the `StepBuilder`, writes
   the drafter's task for those kept and adds their lessons; a
   `BudgetFull` add draws 0, a missing block is a KeyError (`EVERY_EXAMPLE`
   is the limit that takes all the room fits). The TRAIN cursor

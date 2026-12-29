@@ -179,8 +179,10 @@ round loop.
   policy's shortest slice) does not fit (so every dojo's scoring subset
   also fits alone) and a first window the policy refuses
   (`FixedWindow`: the whole phase). `open_phase` builds the phase's
-  fresh policy and enters its first window; `record_step(dojo,
-  examples)` after every step and `set_candidates(candidates)` at round
+  fresh policy and enters its first window; `record_steps(examples)`
+  (dojo -> examples kept; every count checked before any is counted,
+  the policy consulted once; `record_step(dojo, examples)` is one
+  dojo's) after every step and `set_candidates(candidates)` at round
   end (the diet dojos neither SATURATED nor quarantined) consult it and
   return the new window it decided, not yet entered, or None;
   `enter_training(window)` enters that decision (moves its units, makes
@@ -458,7 +460,42 @@ games, decks, labels, selection)`, None when absent), and so is
   `drawn()`; a `ComposedStep(manifest, draft)`, or None once a pass
   ended. A golden test holds it equal to `DojoStepPlanner.planned` (every
   bay array, the fill, every draft field, the cursor) over the metric
-  and contrastive dojo kinds. Not wired into the trainer yet.
+  and contrastive dojo kinds; kept as that golden mirror. The step
+  program's own composers, behind the `StepComposer` protocol (`mixes`,
+  `open_phase(sampler)`, `compose(order, builder, seeds) -> int` (what
+  was added: examples and served lessons)): `DojoOrderComposer(feeds)`
+  draws a `DojoOrder`'s dojo, every example its room fits;
+  `ReservedShares(feeds, members, serving_order, settings)` fills a
+  `MixOrder`'s step: `draws_per_step` (k) draws of the phase's diet
+  sampler over the order's dojos, the i-th allowed the i-th of k
+  near-equal parts of the step's cards and slots (the first `B mod k`
+  one card more, likewise slots); a dojo drawn more than once draws
+  once under its summed parts (a `StepLimits` ceiling, through
+  `ExampleFeed.draw`); then each active dojo whose feed serves, in
+  serving order (bank order, then config order), serves up to
+  `serve_limit` lessons from the step's cards. Every draw and serve has
+  its own seeds spawned from the step's. A step whose draws filled a
+  lesson block with cards left counts in `underfilled_steps`, warned at
+  the 1st, 2nd, 4th, ... such step (the budgets' diet shares below the
+  window's: `src/training/TODO.md`).
+- `step_orders.py`: what one step trains, the trainer's request to its
+  engine: `DojoOrder(dojo)` (the round schedule's draw) or
+  `MixOrder(active)` (the window's active dojos, non-empty);
+  `as_dojo_order` / `as_mix_order` narrow (TypeError for the other
+  kind), `dojos_of(order)` names its dojos.
+- `step_spec.py`: the `step:` section's types: `StepSettings(composer)`,
+  `composer` a `DojoOrderSettings()` (kind `one_dojo`, the default) or
+  a `ShareSettings(draws_per_step=8, serve_limit=128, serve_per_card=1,
+  lesson_slack=1.5)` (kind `reserved_shares`; range-checked). Parsed by
+  `config_parsing/step_parsing.py`.
+- `lesson_budgets.py`: `lesson_budgets_of_shares(plan, dojos, shapes,
+  min_rows, servers, settings, max_cards)`, each head shape's lesson
+  block for mixed steps, fixed at assembly: the shape's largest share
+  of a phase's diet draws (`SHARE_DRAWS` = 10,000 seeded draws of the
+  phase's sampler), `ceil(lesson_slack x share x B / min_rows)` (its
+  dojos' fewest card rows an example) plus `serve_limit` per serving
+  dojo, clamped to [`MIN_LESSONS` = 16, B]; a shape no phase draws
+  keeps 16. A block that fills stops taking lessons.
 - `run_chains.py`: `RunChains(chains, indices)` and
   `run_chains_of(dojos)`: the run's chain table, every dojo's
   `chain_for` each game and split, each distinct chain object once;
@@ -551,7 +588,8 @@ games, decks, labels, selection)`, None when absent), and so is
   with side-stream copies it trains bitwise like the inline runway with
   blocking copies. `StepOptimizers(encoder | None, heads)`.
 - `step_program.py`: `StepProgram(model, assembly, banks, shape,
-  learning)`, the step program run eagerly (`plans/step_program.md`;
+  learning, scoring_shape=None)` (`run` takes StepInputs of `shape`,
+  `score` of `scoring_shape`, default `shape`), the step program run eagerly (`plans/step_program.md`;
   `ProgramEngine` runs it). `run(inputs, dojos=None)` takes one
   `StepInput` device set and the dojos with lessons in it (its
   manifest's `lesson_dojos()`): `PlannedAssembler.assembled_arrays` (its
@@ -579,10 +617,14 @@ games, decks, labels, selection)`, None when absent), and so is
   the step program's planning side, inline on the training thread: the
   run's feeds by dojo, one host `StepInput` (pinned on a GPU) and one
   device set (`device_set`; on a CPU the slot itself). `on_window`
-  starts each feed once over the window's views. `train_step(dojo,
-  seeds, learning_rates)` builds a TRAIN step from the dojo's draw
-  (every example its room fits), finishes it, moves the feed by the
-  manifest and copies the slot on a side stream; `scoring_step(split,
+  starts each feed once over the window's views.
+  `train_step(compose, learning_rates)` builds a TRAIN step with
+  `compose(builder) -> int` (a composer's, what it added), finishes it,
+  moves every feed by the manifest and copies the slot on a side
+  stream. Scoring steps are their own workflow with their own shape
+  (`scoring_shape`, default the TRAIN one): a second slot and device set
+  (`scoring_set`) when it differs, the training ones when it does not;
+  `scoring_step(split,
   draw)` builds a VALIDATION or TEST step from draw (a feed's
   `draw_scored`), moving no feed. Both return the `StepManifest`, or
   None when nothing was drawn. The copy waits for the compute stream's
@@ -666,7 +708,13 @@ games, decks, labels, selection)`, None when absent), and so is
   (`leave_window`) before entering a decided window, and gives the
   engine the views of the dojos the window trains (`enter_window`). It
   makes each phase's encoder AdamW and opens the phase in the engine;
-  the schedule's `LearningRates` go with each `take`. Each log window
+  the schedule's `LearningRates` go with each `take`. Each step is a
+  `StepOrder`: a `DojoOrder` per dojo the round schedule draws over the
+  window's active dojos (ACTIVE in the tracker, trained by the window,
+  not quarantined), or, for an engine that `mixes`, a `MixOrder` over
+  those dojos every step (no schedule, nothing requested ahead). The
+  examples the engine reports per dojo go to `StageManager.record_steps`;
+  a step that raises counts as a failure of every dojo of its order. Each log window
   adds the engine's starved takes and mean ready plans. A `RunwayFault`
   ends the run (it is not a dojo's step failure); the engine stops
   however the run ends. The constructor refuses a dojo without
@@ -682,8 +730,9 @@ games, decks, labels, selection)`, None when absent), and so is
   counters and quarantine).
 - `step_engines.py`: the `StepEngine` protocol (`depth`, `scorer`,
   `open_phase(phase, phase_index, encoder)`, `has_head(dojo)`,
-  `train_heads()`, `request(StepRequest)`, `take(dojo, step, rates,
-  ledger) -> int`, `head_state()` (for `latest/state.pt`),
+  `train_heads()`, `mixes`, `request(StepRequest)`, `take(order, step,
+  rates, ledger) -> Mapping[str, int]` (examples kept per dojo that
+  drew), `head_state()` (for `latest/state.pt`),
   `clear_gradients()`, `leave_window()`,
   `enter_window(window, views)`, `read_counts()`, `reset_head(dojo) ->
   bool`, `stop()`; its call order in the module docstring) and
@@ -694,30 +743,41 @@ games, decks, labels, selection)`, None when absent), and so is
   `InlineRunway`) plans each requested dojo step, `TrainingStep` trains
   it over the dojo's own head (`HeadOptimizers`, rates set per step),
   `PlannedScoring` scores; `reset_head` resets the dojo's head and
-  renews its optimizer.
+  renews its optimizer. It never mixes: `take` refuses a `MixOrder`.
 - `program_engine.py`: `ProgramEngine(ProgramParts(model, feeder, banks,
-  assembly, feeds, dojos), loss_weighting, seed)`, the step program's
-  steps, inline (`depth` 0): `take` builds the dojo's step with the
-  `StepFeeder` (its mod seeds `runway.training_seeds(seed, phase index,
-  step)`, the runway's cursors' own), the open phase's `StepProgram` runs it, and the dojo's row of
-  the tallies goes to the ledger. One `StepProgram` per phase (its
+  assembly, feeds, dojos, composer), loss_weighting, seed)`, the step
+  program's steps, inline (`depth` 0; `mixes` is the composer's):
+  `take` builds the order's step with the `StepFeeder` and the composer
+  (its seeds `runway.training_seeds(seed, phase index, step)`, the
+  runway's cursors' own), the open phase's `StepProgram` runs it over
+  the step's lesson dojos' banks, and each lesson dojo's row of the
+  tallies goes to the ledger (a skipped step blamed on its non-finite
+  dojos, or on all of them when none is). `open_phase` gives the
+  composer the phase's diet sampler. One `StepProgram` per phase (its
   encoder optimizer and clip) over the run's banks and one `BankAdamW`
   kept across phases; scoring is `ProgramScoring` through the engine
-  (`score`, the open program's); `reset_head` is `BankAdamW.reset_head`
+  (`score`, the open program's, over the feeder's `scoring_set`); `reset_head` is `BankAdamW.reset_head`
   (False for a headless bank); banks hold no mode-dependent layers, so
   `train_heads` does nothing. The dojos must be the trainer's own. A
   short plan trains and scores as the `RunwayEngine` does
   (`tests/training/resident/test_step_engines.py`).
 - `program_assembly.py`: `program_engine_of(plan, model, dojos,
-  planning, card_snapshots, deck_tables)`, the `ProgramEngine` run
+  planning, card_snapshots, step)`, the `ProgramEngine` run
   assembly builds for `run: engine: program`: one `ScopeNumbering`, each
   dojo's lesson writer and `DrafterFeed` (the runway's drafters, under
   the plan's seed), one head bank per head shape (dojos in config order,
   stacked from their heads, or from their constants when none has one;
-  moved to the device), one lesson block per bank (B lessons of the most
-  reads its dojos take), every split's `VisibleCards` under the holdout,
-  the `StepFeeder`, and the assembly generator seeded from the plan's
-  seed. It refuses a dojo that writes no lessons (only metric and
+  moved to the device), the `step:` section's composer and one lesson
+  block per bank of the most reads its dojos take (`one_dojo`:
+  `DojoOrderComposer`, B lessons a block, the planner's segments;
+  `reserved_shares`: `ReservedShares`, `lesson_budgets_of_shares`' blocks
+  (logged), segments for the `draws_per_step` dojos with the most train
+  chains, as each draw adds its dojo's), the scoring steps' own shape (B
+  lessons a block, the planner's segments: a score never depends on the
+  training mix), each metric dojo's `card_server()` on its feed (None for
+  one that cannot serve), every split's `VisibleCards` under the
+  holdout, the `StepFeeder`, and the assembly generator seeded from the
+  plan's seed. It refuses a dojo that writes no lessons (only metric and
   contrastive dojos do), a head shape mixing headed and headless dojos,
   and a writer of another shape than its dojo's. Every drawable deck
   fits one bin: `DeckTable` keeps decks over `MAX_DECK_CARDS` (=
@@ -783,6 +843,8 @@ run:
   expansion_reserve: 0.2        # optional: share of P_max kept for ExpandFields
   planner_runway: 2             # optional: steps planned ahead (0: on the training thread)
   engine: runway                # optional: runway (default) or program (the step program's engine)
+step:                           # optional, run: engine: program only (step_spec.py)
+  composer: {kind: reserved_shares, draws_per_step: 8, serve_limit: 128, serve_per_card: 1, lesson_slack: 1.5}
 seed: 0
 eval_examples_per_dojo: 2000
 holdout: {seed: 0, tier_ratios: [8, 1, 1], held_out_games: [gwent]}

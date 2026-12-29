@@ -322,6 +322,21 @@ class TestRotatingPhase:
         assert tiers[DojoUnit("a", DojoPart.TRAIN_TABLES)] is StageTier.PINNED
         assert tiers[DojoUnit("b", DojoPart.TRAIN_TABLES)] is StageTier.DEVICE
 
+    def test_a_mixed_step_counts_every_dojo_then_consults_once(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+
+        window = stage.record_steps({"a": 10, "b": 3})
+
+        assert window == _training("b")
+
+    def test_a_refused_mixed_step_counts_nothing(self) -> None:
+        stage = self._rotating()
+        stage.open_phase(_phase("a", "b"), frozenset())
+        with pytest.raises(ValueError, match=">= 0"):
+            stage.record_steps({"a": 10, "b": -1})
+        assert stage.record_steps({}) is None  # a's 10 were not counted
+
     def test_fractional_passes(self) -> None:
         stage = self._rotating(passes=0.5)
         stage.open_phase(_phase("a", "b"), frozenset())
