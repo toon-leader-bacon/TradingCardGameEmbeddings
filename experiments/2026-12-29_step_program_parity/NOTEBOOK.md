@@ -1,6 +1,6 @@
 # Step program parity: is the new training harness comparable to the runway?
 
-**Status:** awaiting review (runs done 2026-12-29 15:32; not concluded)
+**Status:** running (kept open by the user as the speed work's R&D record; pilot verdicts drafted, not concluded)
 **Dates:** 2026-12-29 -
 **Parent:** `experiments/2026-12-23_resident_v2_shakeout` · **Branch:** `chunk_refactor`
 
@@ -342,6 +342,30 @@ Seen (`results/curves.csv`, `results/throughput.csv`):
   `runway_long` finals at 105-109 s (0.773, 0.844) by 0.08-0.16. H holds:
   M at 6,000 steps (0.643, 0.643) against the runway's three 6,000-step
   runs (0.854-0.893).
+
+### 2026-12-29 16:15 · Next steps under the same aim: a profile, then a batch-size survey
+
+What: the user keeps this notebook open as the running record of the
+speed work. Two steps, both on the mixed graph arm's config:
+1. `prof_mixed_graph`: 3 rounds of 500 steps under py-spy (100 Hz,
+   non-blocking, `analysis/run_pyspy.sh`); `analysis/pyspy_split.py`
+   splits the samples under the program engine's `take` by function.
+   Question: where the ~19 ms of host composing per step goes, to choose
+   between overlapping it (a planner thread) and making it cheaper.
+2. **Batch-size survey** (`mixed_b512`, `mixed_b2048`, `mixed_b4096`;
+   B 1,024 is `mixed_graph`): B cards per step, slot budget scaled with
+   B (32 slots per card), everything else as `mixed_graph`, 12 x 500
+   steps, seed 0. A one-seed survey (the knob-sweep practice: survey,
+   then a grid around chosen points).
+Predictions (before any run): step time grows less than linearly with B
+(part of composing is per dojo, not per card), so cards/s and examples
+graded/s rise with B; at equal steps diet loss falls with B; against
+training wall time B 2,048 is best, with B 512 worst. Confounds:
+learning rates are not scaled with B; contrastive scopes and negatives
+grow with B, so the per-step task changes as well as its size; the
+VRAM probe may refuse B 4,096 (then it is recorded and skipped). The
+noise band for one seed of M is small (0.0006 between M's two seeds),
+but that is one pair.
 
 ## Results
 

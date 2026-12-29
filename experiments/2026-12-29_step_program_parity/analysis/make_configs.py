@@ -24,6 +24,8 @@ STEPS_PER_ROUND = 500
 # time: 33 ms vs 13 ms per step in the 2026-12-29 dev benchmark, so 2.5x.
 LONG_STEPS_PER_ROUND = 1250
 LOG_EVERY = 250
+PROFILE_ROUNDS = 3
+SLOTS_PER_CARD = 32
 
 
 def _arm(
@@ -73,6 +75,18 @@ def main() -> None:
             base, "runway_long_seed1", LONG_STEPS_PER_ROUND, 1, "runway", None
         ),
     }
+    # Added 2026-12-29: a short profiled mixed run (py-spy), and a batch-size
+    # survey of the mixed graph arm (B 512 / 2,048 / 4,096; B 1,024 is
+    # mixed_graph), with the slot budget scaled with B (32 slots per card)
+    profiled = _arm(base, "prof_mixed_graph", STEPS_PER_ROUND, 0, "program", mixed)
+    profiled["phases"][0]["max_rounds"] = PROFILE_ROUNDS
+    arms["prof_mixed_graph"] = profiled
+    for cards in (512, 2048, 4096):
+        name = f"mixed_b{cards}"
+        config = _arm(base, name, STEPS_PER_ROUND, 0, "program", mixed)
+        config["run"]["step_budget"] = cards
+        config["run"]["slot_budget"] = SLOTS_PER_CARD * cards
+        arms[name] = config
     for name, config in arms.items():
         path = ROOT / "configs" / f"{name}.yaml"
         path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")

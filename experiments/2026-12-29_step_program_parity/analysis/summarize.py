@@ -33,9 +33,8 @@ ROOT = Path("experiments/2026-12-29_step_program_parity")
 RUNS = Path("data/runs/2026-12-29_step_program_parity")
 ARMS = [
     "runway", "one_eager", "mixed_graph", "runway_long", "runway_seed1", "runway_repeat",
-    "mixed_graph_seed1", "runway_long_seed1",
+    "mixed_graph_seed1", "runway_long_seed1", "mixed_b512", "mixed_b2048", "mixed_b4096",
 ]
-CARDS_PER_STEP = 1024
 BAND_FLOOR = 0.008
 HARNESS_TOLERANCE = 0.002
 WALL_MATCH = 0.15
@@ -128,7 +127,9 @@ def _evaluation_seconds(lines: list[tuple[float, str]]) -> dict[int, float]:
     return result
 
 
-def _throughput(lines: list[tuple[float, str]], evaluation: dict[int, float]) -> Throughput:
+def _throughput(
+    lines: list[tuple[float, str]], evaluation: dict[int, float], cards_per_step: int
+) -> Throughput:
     """Steady speed from every log window after the first."""
     windows: list[tuple[int, float, int]] = []
     graded = 0
@@ -155,12 +156,18 @@ def _throughput(lines: list[tuple[float, str]], evaluation: dict[int, float]) ->
     examples = sum(g for _, _, g in steady)
     return Throughput(
         seconds_per_step=seconds / steps,
-        cards_per_second=CARDS_PER_STEP * steps / seconds,
+        cards_per_second=cards_per_step * steps / seconds,
         examples_per_second=examples / seconds,
         windows=len(steady),
         startup_seconds=first_window or math.nan,
         evaluation_seconds=statistics.mean(evaluation.values()),
     )
+
+
+def _cards_per_step(arm: str) -> int:
+    """The arm's B (run.step_budget) from its recorded config."""
+    text = (RUNS / arm / "run" / "run_config.yaml").read_text(encoding="utf-8")
+    return int(re.search(r"^  step_budget: (\d+)$", text, re.M).group(1))
 
 
 def _rounds(arm: str, evaluation: dict[int, float]) -> list[Round]:
@@ -311,7 +318,7 @@ def main() -> None:
         lines = _log_lines(arm)
         evaluation = _evaluation_seconds(lines)
         curves[arm] = _rounds(arm, evaluation)
-        speed[arm] = _throughput(lines, evaluation)
+        speed[arm] = _throughput(lines, evaluation, _cards_per_step(arm))
         families[arm] = _families(arm)
     out = ROOT / "results"
     with open(out / "curves.csv", "w", newline="", encoding="utf-8") as f:
