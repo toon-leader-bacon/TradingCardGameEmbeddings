@@ -94,6 +94,8 @@ earlier round's validation and scoring time.
 | `runway_long` | runway | - | 0 | 12 x 1,250 = 15,000 | `configs/runway_long.yaml` |
 | `runway_seed1` | runway | - | 1 | 12 x 500 = 6,000 | `configs/runway_seed1.yaml` |
 | `runway_repeat` (added 12-29, see Log) | runway | - | 0 | 12 x 500 = 6,000 | `configs/runway_repeat.yaml` |
+| `mixed_graph_seed1` (added 12-29, see Log) | program | reserved_shares, graph | 1 | 12 x 500 = 6,000 | `configs/mixed_graph_seed1.yaml` |
+| `runway_long_seed1` (added 12-29, see Log) | runway | - | 1 | 12 x 1,250 = 15,000 | `configs/runway_long_seed1.yaml` |
 
 Every round is swept (`staging.sweep.every_rounds: 1`), so every round
 is validated, scored (deck AUC) and checkpointed. `runway_long`'s 2.5x
@@ -311,6 +313,17 @@ Seen:
   with other apps open; the runway's step time there (7.8 ms) is slower
   than the three runway arms of the retry (6.8-7.0 ms). Throughput
   ratios below use `runway_repeat`, from the same queue as M.
+
+### 2026-12-29 · Confirmation step: second seeds of M and runway_long
+
+What: the user reviewed the draft verdicts and asked for the
+confirmation before concluding: `mixed_graph_seed1` and
+`runway_long_seed1`, the two arms P1 rests on, at seed 1, same commit
+otherwise. The "why" question went to `experiments/TODO.md` ("Why do
+mixed steps learn so much more per step?").
+Why: P1 and H rest on one run of M. Prediction: both seed-1 arms land
+within the noise band (0.055) of their seed-0 runs, and M stays below
+`runway_long` by more than the band.
 
 ## Results
 

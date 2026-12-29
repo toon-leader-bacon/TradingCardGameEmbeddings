@@ -424,6 +424,31 @@ LayerNorm + `encoder_lr` pilot ([2026-10-10_lr_pilot](2026-10-10_lr_pilot/NOTEBO
     (field-recovery probes, Gwent AUC) and the best ratio by those
     measures; fall back to `misfits` 16:1 if the spread costs.
 
+### Why do mixed steps learn so much more per step? (2026-12-29)
+
+`2026-12-29_step_program_parity` (pilot, one seed): mixed graph steps
+reach diet loss 0.643 against the runway's 0.893 at 6,000 steps, with
+about the same examples graded (3.72M vs 3.92M) in about the same family
+shares, and the gap holds over the dojos both trained. The step as built
+changes several things at once; separate them, one variant each, on the
+pilot's config, against the runway and the mixed step:
+- **Head update frequency:** every head takes an optimizer step every
+  step, against ~39 visits per dojo on the runway. Variant: the runway
+  with head lr scaled, or mixed steps whose heads update only every k
+  steps.
+- **Encoder gradient diversity:** one step's encoder gradient sums every
+  dojo's loss (the multi-task batching question: PCGrad,
+  arXiv:2001.06782). Variant: mixed steps over fewer dojos per step
+  (k of N), from 1 (the runway) up to all.
+- **Per-dojo batch size:** a share of B per dojo, not all of B (smaller
+  contrastive scopes, fewer negatives).
+- **Loss scaling and clipping:** the summed loss under one shared clip,
+  against one dojo's loss per clip.
+- **Coverage:** the runway never reached 19 of 152 dojos in 6,000 steps;
+  a runway with round-robin dojo order removes that alone.
+Judge by diet loss, deck AUC and unseen-game transfer. Understanding is
+the aim (academic): the fix already works.
+
 ### Negative sampling policies (step program, 2026-12-28)
 
 The step program's contrastive graders compare every unit of a step's
