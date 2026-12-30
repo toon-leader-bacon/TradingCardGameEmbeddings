@@ -178,8 +178,19 @@ install) is in `Notes.md`.
     `git worktree` of its parent 91dc3f8 (training wall per round); if
     slower beyond the noise, give `record_steps` a one-row path (the
     scalar run-wide update, no scan) inside the same method;
+  - **next (GPU): profile the mixed step's GPU time by kernel and by
+    head bank.** The 2026-12-30 spike (parity notebook) found the graph
+    runs ~23.6 ms of a 26.6 ms step at B 1,024, and the step barely grows
+    from B 512 (25.9 ms): a large fixed GPU cost per step, likely many
+    small kernels (18 head banks, the encoder). One torch.profiler pass
+    over a few eager mixed steps (pilot config), kernels grouped by
+    encoder, each bank, the optimizers and the ledger; then a graph
+    replay's total against the eager sum. Decides which dedup tier in
+    `plans/head_bank_dedup_options.md` pays, and whether the encoder or
+    optimizer launches dominate instead;
   - compose step n+1 while step n replays: `plans/compose_ahead.md`
-    (draft, 2026-12-29);
+    (on hold 2026-12-30: the step is near GPU-bound, ≤ ~3 ms to gain;
+    thread_local capture and GIL release verified);
   - fewer head banks: options in `plans/head_bank_dedup_options.md`;
   - cheaper composing (planner and chunk mods per example);
   - fewer head banks (the item below);
