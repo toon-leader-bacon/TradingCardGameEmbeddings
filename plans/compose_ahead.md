@@ -1,306 +1,455 @@
-# Compose ahead: build step n+1 while step n replays
+# Compose ahead: the runway carries step program steps
 
-Status: **draft for review** (2026-12-29; revised after an
-architecture-critic pass the same day). Engineering, on `chunk_refactor`.
-Measurements go to `experiments/2026-12-29_step_program_parity` (kept
-open as the speed work's notebook).
+Status: **draft for review** (2026-12-30). Engineering, on
+`chunk_refactor`. This is the deferred item of
+`plans/archive/step_program.md` ("Runways: `InlineRunway` and
+`ThreadedRunway` stay, with the new payload. Their bays become ring
+slots of `StepInput`"; build step 4b: "the threaded runway moves to
+`StepInput` with graph mode, step 5"). Measurements go to
+`experiments/2026-12-29_step_program_parity` (open notebook).
 
 ## Goal
 
-A mixed graph step (B 1,024, the parity pilot's config) takes ~27 ms. Its
-host time, profiled (that notebook, "Profile read"):
-
-| part | share | ~ms |
-|---|---|---|
-| composing (`StepComposer.compose`: the feeds' draws, the host planner, chunk mods, the builder) | 43% | 12 |
-| `CUDAGraph.replay` (the host sits in it for about the step's GPU time) | 37% | 10 |
-| the ledger (since vectorized, ~1-1.5 ms saved) | 11% | 3 |
-| finish and copy | 5% | 1.5 |
-
-Today these run one after the other on the training thread. Composing
-step n+1 while step n replays makes a step cost about
-max(compose, replay + the training thread's own work): **target ≤ 17 ms
-a step (≥ 1.6x), bitwise the same steps.**
+A mixed graph step (B 1,024) takes ~27 ms on the training thread, one
+part after the other (that notebook, "Profile read"): composing ~12 ms
+(43%), `CUDAGraph.replay` ~10 ms (37%), the ledger ~2 ms after its
+vectorization, finish and copy ~1.5 ms. The runway already plans steps
+ahead on a thread of its own for the old engine. Giving it the step
+program's steps moves composing off the training thread: a step then
+costs about max(compose, replay + ledger + take), **≤ 17 ms (≥ 1.6x)**,
+with the steps bitwise those of the inline engine.
 
 Requirements:
-- **Steps stay exactly the same.** A step composed ahead is bitwise equal
-  to the one composed inline for the same (phase, step, window, order):
-  same seeds (`training_seeds(seed, phase_index, step)`), same cursors,
-  same arrays. Timing never changes what is trained.
-- **One trainer call added, nothing else in the trainer.** The trainer
-  gains one `StepEngine` call at the end of each round (`settle`, below);
-  everything else is the `ProgramEngine`'s and the `StepFeeder`'s
-  business, behind a run-config switch.
-- **One compose in flight, at most one step ahead.** The window, the
-  tracker's ACTIVE set and the cursors can change after any step; a
-  deeper queue would only be discarded more often.
-- **Graph mode on a GPU only.** The compose thread works on host memory
-  (the pinned slot, the feeds, the planner) and waits on CUDA events
-  only; the training thread alone launches kernels, copies and the
-  graph. Eager mode is refused: on a CPU the host slot *is* the device
-  set (`_StepSlots.allocate`), so composing alongside would write what
-  the running step reads, and on a GPU an eager step is Python launching
-  kernels, which would fight the compose thread for the GIL
-  (`experiments/2026-12-22_planner_contention`).
+- **One runway for both engines.** `ThreadedRunway` and `InlineRunway`
+  stay the only runways; what differs between the engines is a Strategy
+  they are given. No second plan-ahead mechanism.
+- **Steps stay exactly the same.** A planned-ahead step equals the
+  inline one for the same request, whatever the depth or timing (the
+  runway's existing guarantee, carried over).
+- **One trainer loop.** Mixed and one-dojo steps go through the same
+  request-ahead loop; the mixed loop and its "a mixing engine requests
+  nothing ahead" rule go away.
+- **Delete what the runway replaces.** The feeder's own slot, copy and
+  slot-wait code, and `StepInput.copy_to`, go; nothing is kept "for the
+  inline case" (depth 0 is `InlineRunway`).
 
-Out of scope: a compose *process* (only if the spike says a thread
-cannot work; `plans/process_runway.md` is the reference for that shape);
-cheaper composing itself (a later plan); eager mode.
+Out of scope: a planner process (`plans/process_runway.md`, superseded;
+the Strategy below is the boundary it would sit behind); deciding
+windows on the planning side (`step_program.md` S1, so steps planned
+ahead survive a window change; today's cancel and rewind stay); cheaper
+composing itself.
 
-## Step 0: spike (decides thread vs process, ~1 h, before any skeleton)
+## Current contracts this builds on (cited)
 
-One throwaway script in the notebook's `analysis/` (not `src/`), on the
-pilot's mixed graph config, with predictions logged first:
+From `src/training/resident/runway.py`, `threaded_runway.py`,
+`inline_runway.py`, `step_copies.py`, `training_cursors.py`,
+`step_feeder.py`, `program_engine.py`, `resident_trainer.py`:
 
-1. **Does `CUDAGraph.replay` release the GIL?** A Python thread counting
-   in a loop while the training thread replays: its rate during replay
-   against idle. Prediction: released, near full rate.
-2. **What is the 10 ms in replay?** CUDA events around the replay on the
-   compute stream against the host's time in the call. If it is launch
-   work (ROCm graphs may launch node by node from the host) rather than a
-   wait, the GPU idles part of it and overlap gains less.
-3. **A hack prototype:** monkeypatch `ProgramEngine.take` to compose step
-   n+1 on a one-worker `ThreadPoolExecutor` right before `runner.run(n)`
-   (builder left unfinished), claim it at take(n+1). 3 rounds: ms/step and
-   training wall per round against `mixed_ledger_fix`. Prediction:
-   15-17 ms. With py-spy: the training thread's wait for the GIL after
-   replay returns, at the default 5 ms switch interval and at 1 ms
-   (`ThreadedRunway` sets `PLANNER_SWITCH_INTERVAL_S` while its planner
-   runs; the planner_contention experiment found ≥ 1 ms recovers most of
-   the hand-off cost).
-
-Decision rule (written now): ≥ 1.3x faster → build this plan. 1.0-1.3x →
-build it and plan cheaper composing next. No gain, or the GIL is held in
-replay → stop; a compose-process plan replaces this one.
+- `Runway` protocol: `request(StepRequest)`, `take(step) -> RunwayStep`,
+  `release(step, landed: CopyEvent | None)`, `cancel_pending()` (drop
+  every queued request and rewind each dojo's cursor to its earliest
+  dropped plan's start), `send_views(views, window)` (refused while a
+  request is queued), `read_counts() -> RunwayCounts` (taken, starved,
+  ready plans), `stop()`. `RunwayFault` for the runway's own failures; a
+  plan's exception is raised by its take.
+- `StepRequest(phase_index, step, dojo: str, window)`, `place`;
+  `training_seeds(seed, phase_index, step)`.
+- `ThreadedRunway(parts, dojos, seed, depth, pinned)`: depth + 1 bays
+  (`DojoStepPlanner` each), states free -> filling -> ready -> taken ->
+  in flight; plans in request order from `TrainingCursors`; before each
+  plan it records the dojo's `CursorState` (`position_of`) for the
+  rewind; sets `PLANNER_SWITCH_INTERVAL_S` (5 ms) while its thread runs.
+  `InlineRunway` plans at take into one bay.
+- `TrainingCursors`: `send(views, window)`, `position_of(request) ->
+  CursorState`, `planned(request, planner) -> PlannedStep`,
+  `rewind(dojo, state)`.
+- `StepCopies` Strategy: `copied(bay: StepBuffers) -> CopiedStep(step:
+  DeviceStep, landed: CopyEvent)`, `finished(copied)`.
+  `InlineStepCopies` (one set, blocking copy on the compute stream),
+  `SideStepCopies` (`SIDE_COPY_SETS` = 2 sets, side stream; the compute
+  stream waits for the landed event; a set is copied into only after
+  `finished`); `step_copies_for(limits, vector_mods, device)`.
+- `TrainingStep._copied(dojo, taken)` (`resident_step.py`): checks the
+  taken request is the dojo's, copies, and releases the bay in a
+  `finally` right after the copy (with the copy's landed event, or None
+  when the check or the copy raised); `finished` comes after the run.
+- `ExampleCursor.position() -> CursorState`, `rewind(state)`.
+- `StepFeeder.train_step(compose, learning_rates) -> StepManifest | None`:
+  the slot wait, build, finish, every distinct feed advanced, the
+  side-stream copy into its one device set; `scoring_step(split, draw)`;
+  `on_window(FeedWindow)`.
+- `ProgramEngine.depth == 0`, `request` a no-op, `take` inline through
+  `train_step`. `RunwayEngine._runway_of(planning, dojos, planner_runway,
+  seed, device)`: inline at 0, else threaded.
+- Trainer: `_steps_until_window_change` requests each step and the next
+  `engine.depth` (`_requested_ahead`, never past the schedule, so
+  nothing is queued at round end), and a window change cancels the rest
+  (`leave_window` -> `cancel_pending`). The mixed path
+  (`_mixed_steps_until_window_change`) requests nothing; the trainer's
+  validation refuses `engine.mixes and engine.depth != 0`.
 
 ## Components
 
-### StepFeeder: a pending step, and the one compose in flight
+### 1. The runway, over a bay planner (Strategy)
 
-Cited, current (`src/training/resident/step_feeder.py`):
-`train_step(compose: Callable[[StepBuilder], int], learning_rates:
-tuple[float, float]) -> StepManifest | None` waits for the host slot's
-last copy, builds into it, finishes (`StepBuilder.finish(learning_rates)`
-writes the rates), advances every feed by the manifest, and queues the
-copy to the device set on a side stream. `scoring_step` builds into the
-scoring slots (the training ones when the shapes are equal). `on_window`
-replaces the feeds' cursors.
+What `ThreadedRunway` and `InlineRunway` do that is about *this* payload
+is five calls, all on `TrainingCursors` and `DojoStepPlanner` today:
+make a bay, record where a request's plan starts, plan it into a bay,
+rewind dropped plans, start a window's cursors. They become one
+protocol, `BayPlanner`, that both runways are given; everything else in
+them (the queue, the bay states, the lock and thread, counts, faults,
+the copy-event rule, the switch interval) is unchanged and shared.
 
-The split, along the line the feeds already support: an **unfinished**
-builder can be dropped (a feed forgets a pending draw whose builder is
-not finished: `DrafterFeed._drawable_cursor`), a finished one cannot.
+- The old engine's bay planner is `TrainingCursors` (bays are
+  `DojoStepPlanner`s; marks are `(dojo, CursorState)`), so its code
+  barely moves: `ThreadedRunway._rewind_cursors`' "earliest dropped mark
+  per dojo" becomes its `rewind`.
+- The step program's bay planner is the `StepFeeder` (component 2).
 
-- **compose** (host half, either thread): wait for the training slot's
-  last copy, a builder over it, the composer's draw. The builder is left
-  **unfinished**: a `PendingStep`.
-- **launch** (training thread): `finish(learning_rates)`, advance every
-  feed, queue the copy. `finish` stays on the training thread (~1 ms of
-  the 1.5 ms "finish and copy").
-- **discard**: drop the pending step's builder (nothing finished, no
-  cursor moved, nothing copied).
+**One take-copy-release helper.** The old engine's `_copied` rule
+(check the order, copy, release the bay at once with the landed event,
+or with None when either raised) becomes one function in
+`step_copies.py`, `copied_and_released(runway, copies, taken, order,
+bay_of)`, used by `TrainingStep` and `ProgramEngine`. The bay goes back
+to the planner before the step runs, so the planner has every bay but
+the one in flight while the training thread is in replay.
 
-The feeder owns the in-flight compose (a `ComposeAhead`, below), since
-it owns everything a compose touches: the feeds, the training slot, the
-planner. So the feeder's own entry points settle it first: `train_step`,
-`scoring_step` (scoring may share the training slot) and `on_window` all
-wait for and discard any compose in flight before they touch the feeds
-or the slots. No list of engine entry points to keep complete.
+The preconditions every caller already keeps are written into the
+`BayPlanner` and `Runway` docstrings: `send_views`, a phase's composer
+`open_phase`, runner creation and anything else that changes what a
+plan reads happen only with nothing queued and the planner idle
+(`cancel_pending` waits out a plan in progress); `new_bay` is called in
+the runway's constructor, on the training thread (no pinned allocation
+on the planner thread).
 
-Composer state touched by a compose that may be discarded: today
-`ReservedShares.compose` counts underfilled steps and warns at compose
-time (`step_composers.py`), so a discarded speculation would count
-twice. That count and its warning move to launch (the composer reports
-the underfill on its result; the engine counts it when the step is
-launched). `TemperatureDietSampler`'s `TrainCountCache`, filled lazily,
-may be filled from the worker thread: one writer at a time (a compose
-never runs beside another draw), so it is safe; the skeleton states it.
+`RunwayStep` becomes generic in the plan it carries. The two runways'
+constructors take the bay planner (and depth), not `parts, dojos, seed,
+pinned`; `runway_of(planner, depth)` moves from `RunwayEngine` to
+`runway.py`, shared by both engines.
 
-### ComposeAhead: one compose in flight
+### 2. StepFeeder plans step program steps into bays
 
-A small class in `src/training/resident/compose_ahead.py` (owned by the
-`StepFeeder`): a one-worker executor and at most one in-flight compose,
-keyed by `StepKey(phase_index, step, window)` and the `StepOrder` it was
-composed for. The window in the key makes a missed settle show up as a
-miss, not as a wrong step.
+The feeder already holds everything a step program plan reads: the
+feeds, the host `StepPlanner`, the split's `VisibleCards`. It gains the
+composer and the run's seed and satisfies `BayPlanner`:
 
-- `start(key, order, compose)` submits it; refuses while one is in flight.
-- `claimed(key, order)` returns the in-flight result when key and order
-  match (waiting for it, re-raising its exception); otherwise it discards
-  it and returns `MISSED`.
-- `settled()` waits for and discards any compose in flight.
-- `close()` settles and shuts the worker down.
+- **bay:** one host `StepInput` of the training shape (pinned on a GPU).
+- **mark:** each distinct feed's position (a feed gains `position() ->
+  FeedPosition` and `rewind(FeedPosition)`, opaque to the feeder, since
+  an `ExampleFeed` may serve several dojos; a `DrafterFeed`'s is its
+  cursor's `CursorState`). A feed's `rewind` also drops its pending
+  draw, so a plan that raised after `finish` leaves no feed stuck on a
+  finished builder. The distinct feeds are computed once, in the
+  feeder's constructor (today `on_window` and `_distinct_feeds` each
+  dedupe by `id`).
+- **plan:** a TRAIN builder over the bay, `composer.compose(order,
+  builder, training_seeds(seed, phase_index, step))`, `finish`, every
+  distinct feed advanced by the manifest: a `FedStep(manifest, inputs)`
+  (manifest None when nothing fit; its take releases the bay with no
+  copy).
+  Cursors move at plan time, so the next plan starts after this one, as
+  `TrainingCursors.planned` does.
+- **rewind:** the first dropped mark (it holds every feed) back into
+  the feeds.
+- **send_views:** today's `on_window`.
 
-While a compose is in flight the switch interval is set to the spike's
-chosen value and restored after, as `ThreadedRunway` does.
+The learning rates leave the plan: the step's schedule is the trainer's,
+known at take. `StepBuilder.finish()` stops writing them, and the
+engine writes them into the taken bay (`StepInput.with_rates`, inside
+the take's copy helper, so a failure still releases the bay); a scoring
+step writes `(0.0, 0.0)` the same way.
 
-A discarded compose's exception is logged at debug and dropped: its step
-is composed again inline, and raises again if it must.
+What the feeder no longer does: `_StepSlots`, the slot wait in `_built`,
+`_copy`, `train_step`, `device_set` and `scoring_set` (the engine owns
+the device sets, component 3). `scoring_step` keeps its own host slot
+(never a runway bay) and returns it with the manifest
+(`ScoringStep(manifest, inputs)`); it copies nothing. `ProgramScoring`
+copies it through the engine's scoring copies (component 3) and scores
+the copied set.
 
-### ProgramEngine.take, with compose ahead
+Composer state touched by a plan that may be dropped: `ReservedShares`
+counts and warns about underfilled steps at compose time, from the
+builder's room after the draws and before serving. That fact stays
+where it is measured: `StepComposer.compose` returns a
+`Composed(added: int, underfill: Underfill | None)` instead of an int
+(`Underfill`: the lesson blocks that filled while cards were left, and
+the cards left), `FedStep` carries it, and the engine counts it and
+warns at powers of two, with the same detail, at take. `ReservedShares` loses `_underfilled` and
+`underfilled_steps`; a cancelled plan is not counted.
 
-Cited, current: `take(order, step, rates, ledger) -> Mapping[str, int]`
-composes inline through `feeder.train_step`, records fills and served
-examples, runs the runner over the manifest's lesson dojos, records the
-ledger rows (`program_engine.py`).
+### 3. StepCopies, over either payload
 
-New flow (pseudocode):
+The engine allocates the device sets: one training `StepInput` (and a
+scoring one when the scoring shape differs), passed both to its copies
+and to `_runner_of` / `StepProgram` (which read `feeder.device_set` and
+`scoring_set` today). `step_copies_for` takes the allocated sets, so
+both engines build their copies the same way.
+
+The program's copy is `SideStepCopies` with one device set: graph
+replay reads fixed addresses, and on this GPU side streams never
+overlap compute, so a second set would buy nothing. `StepCopies`,
+`InlineStepCopies` and `SideStepCopies` become generic in the bay and
+device-set types (`StepBuffers -> DeviceStep`, `StepInput ->
+StepInput`), with the set count a constructor argument (2 for the old
+engine, 1 for the program). `StepInput` gains `copy_from(bay,
+non_blocking)` and `copied_arrays_of(bay)`, mirroring `DeviceStep`, so
+`_require_pinned` stays one function over the set's `copied_arrays_of`; its
+`copy_to(device_set, stream)` (only the feeder's `_copy` uses it) goes.
+
+On a CPU the copy is `InlineStepCopies`' blocking copy into a separate
+device set, so no thread ever writes what a step reads, and the CPU
+needs no special case (today the CPU slot *is* the device set).
+
+Scoring goes through the same copy rule as training, so the device
+set's ordering stays in one place: `copied`, the score, `finished`
+(which records the set's released event after the scoring kernels, so
+the next training copy waits for them), then `landed.wait()` before the
+scoring slot is built again. Its copies are the training ones when the
+shapes are equal, else a `StepCopies` over its own set. `ProgramScoring`
+is given those copies by the engine instead of reading
+`feeder.scoring_set`.
+
+### 4. ProgramEngine takes from the runway
+
+Like `RunwayEngine`, it holds a runway (`runway_of(feeder,
+planner_runway)`) and forwards `request`, `leave_window`
+(`cancel_pending`), `enter_window` (`send_views`), `read_counts` and
+`stop`; `depth` is `planner_runway`. `take`:
 
 ```
 take(order, step, rates, ledger):
-    key = StepKey(phase_index, step, window)
-    pending = feeder.claimed(key, order)              # MISSED without ahead
-    if pending is MISSED:
-        pending = feeder.compose(compose_fn(order, key))   # inline, as today
-    if pending is None: return {}                      # nothing fit
-    manifest = feeder.launch(pending, rates)           # finish, advance, copy
-    count the composer's underfill; record fills and served (ledger)
-    if ahead and isinstance(order, MixOrder) and runner.composes_alongside:
-        feeder.start_ahead(StepKey(phase_index, step + 1, window), order,
-                           compose_fn(order, next key))
-    runner.run(manifest.lesson_dojos())                # replay: the compose thread runs now
+    taken = runway.take(step)                  # FedStep, planned ahead or now
+    fed = taken.planned
+    copied = copied_and_released(runway, copies, taken, order,
+                                 ready_bay=lambda f: f.inputs.with_rates(rates)
+                                 if f.manifest is not None else None)
+    if copied is None:                         # nothing fit: released, no copy
+        return {}
+    try:
+        count underfill, fills and served (ledger)
+        runner.run(fed.manifest.lesson_dojos())   # the planner composes ahead meanwhile
+    finally:
+        copies.finished(copied)
     record ledger rows
-    return manifest.drawn()
+    return fed.manifest.drawn()
 ```
 
-Speculation, not requests: the next step is composed for the *same*
-order. In a mixed phase the order (`MixOrder(active)`, a frozen value) is
-the same step after step until a window change
-(`_mixed_steps_until_window_change` keeps one order until then), so the
-guess almost always holds; a miss costs one discarded compose and an
-inline one, today's cost. One-dojo steps (`DojoOrder`) never start one.
+`read_counts` becomes the runway's, which counts a take where nothing
+fit (today's engine does not): intended, a take is a take; the log's
+"nothing fit" debug line stays.
 
-**Round ends settle.** The trainer's rule for the runway is that "sweeps,
-scoring and unit moves never run beside a plan" (resident README,
-ResidentTrainer). Round-end work can move units before any feeder entry
-point runs (a phase that ends at `judge_round` opens the next phase's
-StageManager window first; a sweep may move units before its first
-scoring step). So the trainer calls `engine.settle()` at the end of
-`_train_round`, before validation: `StepEngine` gains `settle()`, a no-op
-for `RunwayEngine`, `feeder.settled()` for `ProgramEngine`. `stop` settles
-and closes too.
+The planner thread composes while the training thread is in replay
+only if replay releases the GIL (step 0).
 
-**No speculation across graph warm-up and capture.** `torch.cuda.graph`
-captures in the global error mode, where a CUDA call from another thread
-(the compose thread's event wait) breaks the capture. `composes_alongside`
-is True only for a `StepGraph` in the CAPTURED state; the first step of
-each phase is composed inline.
+**Graph warm-up and capture with a planner running.** `torch.cuda.graph`
+captures in the global error mode by default, where another thread's
+unsafe CUDA call breaks the capture; the planner thread's only CUDA
+calls are queries and waits on bays' landed events. `StepGraph`
+captures with `capture_error_mode="thread_local"`, which leaves other
+threads alone, if step 0 shows the capture holds on ROCm (HIP's capture
+modes are the open risk) with the planner polling. Otherwise, while the
+phase's runner has not captured, the engine forwards only the request
+of the step being taken and holds the rest back, forwarding them once
+the capture is done: nothing planned is thrown away, and no cancel or
+rewind is needed.
+
+### 5. One trainer loop
+
+`StepRequest.dojo: str` becomes `order: StepOrder` (`DojoOrder` or
+`MixOrder`). `_steps_until_window_change` takes a sequence of orders: a
+drawn round schedule's dojos as `DojoOrder`s, or `[MixOrder(active)] *
+remaining` for a mixing engine. `_mixed_steps_until_window_change` and
+the mixing-engine depth rule go. The trainer's rule that nothing is
+queued past the schedule then covers mixed steps too: round-end
+validation, sweeps and unit moves never run beside a plan, as today.
+`_requested_ahead` takes the orders instead of names; nothing else in
+it changes. `TrainingCursors` and `resident_step` accept only
+`DojoOrder` requests (the old engine never mixes).
 
 ### Configuration
 
-`step: compose_ahead: true | false` (`step_parsing.py`; `StepSettings`
-gains it). Default **false** until the spike and the golden test pass,
-then true. Refused with `mode: eager` and with `engine: runway`.
+`planner_runway` (existing; `RunwayEngine`'s depth) now sets the
+program engine's too. The program's default stays 0 until the golden
+test and the measurement pass, then `DEFAULT_PLANNER_RUNWAY` (2). Each
+bay is one pinned host `StepInput` of the training shape: log its size
+at assembly (host RAM is tight on this machine).
 
 ## Contract manifest
 
 ```python
-# src/training/resident/step_feeder.py
-@dataclass(frozen=True, eq=False)
-class PendingStep:
-    """A composed TRAIN step in the training slot, its builder not yet
-    finished: launch it, or discard it."""
-    builder: StepBuilder
-    added: int                      # examples and lessons the compose added (> 0)
+# src/training/resident/runway.py
+PlanT = TypeVar("PlanT")
+BayT = TypeVar("BayT")
+MarkT = TypeVar("MarkT")
 
-class StepFeeder:
-    def compose(self, compose: Callable[[StepBuilder], int]) -> PendingStep | None:
-        """Host half of a TRAIN step: wait for the training slot's last copy,
-        a builder over it, compose; None when nothing was added (the builder
-        dropped). Thread contract: may run on ComposeAhead's worker while the
-        training thread touches neither the feeds nor the training slot.
-        Side effects: writes the host slot; the feeds hold pending draws."""
-
-    def launch(
-        self, pending: PendingStep, learning_rates: tuple[float, float]
-    ) -> StepManifest:
-        """Training-thread half: finish, advance every feed, queue the copy
-        (as train_step's copy). Exceptions: ValueError for a pending step
-        other than the slot's current one."""
-
-    def discard(self, pending: PendingStep) -> None:
-        """Drop an unfinished pending step (the feeds forget its draws)."""
-
-    def start_ahead(
-        self, key: StepKey, order: StepOrder,
-        compose: Callable[[StepBuilder], int],
-    ) -> None:
-        """Compose (key, order) on the worker (ComposeAhead.start)."""
-
-    def claimed(self, key: StepKey, order: StepOrder) -> PendingStep | None | Missed:
-        """ComposeAhead.claimed; MISSED when nothing ahead matches."""
-
-    def settled(self) -> None:
-        """Wait for and discard any compose in flight. train_step,
-        scoring_step and on_window call it first."""
-
-    def train_step(
-        self,
-        compose: Callable[[StepBuilder], int],
-        learning_rates: tuple[float, float],
-    ) -> StepManifest | None:
-        """Unchanged behaviour: settled, then launch(compose(...)) or None."""
-
-# src/training/resident/compose_ahead.py
-class StepKey(NamedTuple):
+@dataclass(frozen=True)
+class StepRequest:
     phase_index: int
     step: int
+    order: StepOrder           # was dojo: str
     window: int
 
-class Missed(enum.Enum):
-    MISSED = enum.auto()
-MISSED = Missed.MISSED
+@dataclass(frozen=True, eq=False)
+class RunwayStep(Generic[PlanT]):
+    request: StepRequest
+    planned: PlanT
 
-class ComposeAhead:
-    def start(
-        self, key: StepKey, order: StepOrder,
-        compose: Callable[[], PendingStep | None],
-    ) -> None: ...
-    def claimed(self, key: StepKey, order: StepOrder) -> PendingStep | None | Missed: ...
-    def settled(self, discard: Callable[[PendingStep], None]) -> None: ...
-    def close(self, discard: Callable[[PendingStep], None]) -> None: ...
+class BayPlanner(Protocol[BayT, PlanT, MarkT]):
+    """Strategy: what a runway plans, into what, from which cursors.
+    Called by one planner thread (or the training thread, inline), never
+    two at once; send_views only while nothing is queued or planning."""
+    def new_bay(self) -> BayT: ...
+    def mark(self, request: StepRequest) -> MarkT:
+        """Where request's plan starts (its cursors' states), for rewind."""
+    def planned(self, request: StepRequest, bay: BayT) -> PlanT:
+        """request planned into bay; moves its cursors past the plan."""
+    def rewind(self, marks: Sequence[MarkT]) -> None:
+        """Dropped plans' marks, in request order: every cursor back to its
+        earliest mark."""
+    def send_views(self, views: Mapping[str, DrafterView], window: int) -> None: ...
 
-# src/training/resident/step_engines.py (StepEngine protocol gains)
-def settle(self) -> None:
-    """Finish any work the engine runs ahead of the trainer, so nothing
-    runs beside round-end work (validation, sweeps, scoring, unit moves).
-    Called by the trainer at the end of every training round."""
+class Runway(Protocol[PlanT]):       # methods unchanged; take returns RunwayStep[PlanT]
+    def take(self, step: int) -> RunwayStep[PlanT]: ...
 
-# src/training/resident/step_graph.py (StepRunner gains)
-@property
-def composes_alongside(self) -> bool:
-    """Whether another thread may compose while this runner runs: True only
-    for a StepGraph that has captured; False for EagerRunner."""
+def runway_of(planner: BayPlanner[Any, PlanT, Any], depth: int) -> Runway[PlanT]:
+    """InlineRunway at depth 0, else ThreadedRunway(planner, depth)."""
+
+# src/training/resident/threaded_runway.py, inline_runway.py
+class ThreadedRunway(Generic[BayT, PlanT, MarkT]):
+    def __init__(self, planner: BayPlanner[BayT, PlanT, MarkT], depth: int) -> None: ...
+class InlineRunway(Generic[BayT, PlanT, MarkT]):
+    def __init__(self, planner: BayPlanner[BayT, PlanT, MarkT]) -> None: ...
+
+# src/training/resident/training_cursors.py: satisfies
+# BayPlanner[DojoStepPlanner, PlannedStep, tuple[str, CursorState]]
+class TrainingCursors:
+    def __init__(self, parts: PlanningParts, dojos: Mapping[str, PlannedDojo[Any, Any]],
+                 seed: int, pinned: bool) -> None: ...
+
+# src/training/resident/step_feeder.py
+@dataclass(frozen=True, eq=False)
+class ScoringStep:
+    manifest: StepManifest
+    inputs: StepInput          # the feeder's scoring host slot
+# StepFeeder.scoring_step(split, draw) -> ScoringStep | None  (copies nothing)
+# and satisfies
+# BayPlanner[StepInput, FedStep, FeedMarks]
+@dataclass(frozen=True, eq=False)
+class FedStep:
+    """A planned step program step: its manifest (None: nothing fit) and
+    the bay it was written into."""
+    manifest: StepManifest | None
+    inputs: StepInput
+    underfill: Underfill | None
+
+FeedMarks = tuple[FeedPosition, ...]     # one per distinct feed, in feed order
+
+# src/dojos/resident/example_feed.py: ExampleFeed gains
+class FeedPosition(Protocol):
+    """Opaque: only the feed that gave it reads it."""
+# DrafterFeed's: DrafterFeedPosition(cursor: CursorState), frozen
+def position(self) -> FeedPosition: ...
+def rewind(self, position: FeedPosition) -> None:
+    """Back to position; any pending draw is dropped."""
 
 # src/training/resident/step_composers.py
-# ReservedShares reports a step's underfill on its result instead of
-# counting it at compose time (the engine counts it at launch).
+@dataclass(frozen=True)
+class Underfill:
+    full_blocks: tuple[GraderName, ...]   # lesson blocks the draws filled
+    cards_left: int                        # the step's cards still free
+class Composed(NamedTuple):
+    added: int                 # examples and lessons added (0: nothing fit)
+    underfill: Underfill | None   # set when a block filled before the cards
+# StepComposer.compose(order, builder, seeds) -> Composed  (was int)
+
+# src/training/resident/step_copies.py
+class DeviceSet(Protocol[BayT]):
+    def copy_from(self, bay: BayT, non_blocking: bool) -> None: ...
+    def copied_arrays_of(self, bay: BayT) -> Sequence[torch.Tensor]:
+        """bay's arrays this set copies (for the pinned check)."""
+class StepCopies(Protocol[BayT, SetT]):
+    def copied(self, bay: BayT) -> CopiedStep[SetT]: ...
+    def finished(self, copied: CopiedStep[SetT]) -> None: ...
+class InlineStepCopies(Generic[BayT, SetT]):
+    def __init__(self, device_set: SetT) -> None: ...
+class SideStepCopies(Generic[BayT, SetT]):
+    def __init__(self, sets: Sequence[SetT], device: torch.device) -> None: ...
+def step_copies_for(sets: Sequence[SetT], device: torch.device) -> StepCopies[Any, SetT]:
+    """SideStepCopies on a CUDA device, else InlineStepCopies(sets[0])."""
+def copied_and_released(
+    runway: Runway[PlanT], copies: StepCopies[BayT, SetT], taken: RunwayStep[PlanT],
+    order: StepOrder, ready_bay: Callable[[PlanT], BayT | None],
+) -> CopiedStep[SetT] | None:
+    """Check taken was planned for order, ready its bay (ready_bay: the bay
+    with anything the take adds written, e.g. the rates; None when there is
+    nothing to copy), copy it; the bay released to the runway in a finally,
+    with the copy's landed event (None when nothing was copied or any part
+    raised). Output: the CopiedStep, or None for nothing to copy.
+    Exceptions: ValueError for another order; ready_bay's and the copy's."""
+
+# src/utils/step_planning/step_input.py: StepInput gains
+def copy_from(self, bay: "StepInput", non_blocking: bool) -> None: ...
+def with_rates(self, rates: tuple[float, float]) -> "StepInput":
+    """Write rates into this StepInput's learning-rate array; returns self."""
+def copied_arrays_of(self, bay: "StepInput") -> Sequence[torch.Tensor]: ...
+# and loses copy_to; StepBuilder.finish() no longer takes the rates
+# (SingleDojoComposer.composed and the golden mirror follow)
 ```
 
-`StepRequest`, the runway and the rest of the trainer are unchanged.
+`StepEngine`, `RunwayCounts`, `RunwayFault` and `CopyEvent` are
+unchanged.
+
+## Step 0: spike (~1 h, before the skeleton)
+
+A throwaway script in the notebook's `analysis/`, predictions logged
+first, on the pilot's mixed graph config:
+
+1. **Does `CUDAGraph.replay` release the GIL?** A counting Python thread
+   during replay against idle. Prediction: yes, near full rate. If it is
+   held, stop: no thread can compose during replay, and this plan gives
+   way to a planner-process plan behind the same `BayPlanner` boundary.
+2. **What is the 10 ms in replay?** CUDA events around it against the
+   host's time in the call. Launch work rather than a wait would shrink
+   the gain.
+3. **Capture beside a polling thread:** capture the step with
+   `capture_error_mode="thread_local"` while a thread queries and waits
+   on CUDA events. Decides component 4's capture rule.
+
+The planner-thread cost itself is already measured
+(`experiments/2026-12-22_planner_contention`: ~1.9 ms a step on the
+training thread, mostly the GIL hand-off; any switch interval ≥ 1 ms is
+as good as any other).
 
 ## Tests the build needs
 
-- **Golden (GPU, graph mode):** a mixed run of N steps with compose ahead
-  equals the same run inline, bitwise: every step's StepInput arrays,
-  the final weights, the ledger's counters and `underfilled_steps`.
-- **Mechanism (CPU):** `ComposeAhead` and the feeder's split over a test
-  feeder whose training slot has its own device set (copied at launch),
-  and a fake runner with `composes_alongside` True: the same equality.
-- **Misses:** an order change and a window change discard the
-  speculation, move no cursor, and the cursor's next peek after a
-  discarded peek returns the same examples (`ExampleCursor.advance` is
-  relative to the last peek); the run equals the inline one.
-- **Settles:** `train_step`, `scoring_step`, `on_window` and
-  `engine.settle` each wait for and discard a compose in flight (one that
-  blocks on an event the test controls).
-- **Errors:** a compose that raises is re-raised at its take (counted as
-  that step's failure, as inline); a discarded one's error is dropped.
-- **Capture:** no compose starts before the graph has captured; eager
-  mode and the runway engine refuse `compose_ahead`.
+- **Golden:** a mixed run and a one-dojo run, depth 2 against depth 0,
+  equal bitwise (every step's StepInput arrays, final weights, ledger
+  counters), on the CPU (threaded) and on the GPU in graph mode.
+- **Runway suites run for both bay planners:** the existing
+  `ThreadedRunway`/`InlineRunway` tests parametrized over
+  `TrainingCursors` and a `StepFeeder`, incl. cancel-and-rewind
+  (mixed feeds rewound to the earliest dropped plan) and send_views
+  refusals.
+- **Window change mid-round:** the queued mixed plans are cancelled,
+  feeds rewound, and the run still equals depth 0.
+- **Copies:** the generic `SideStepCopies` over one and two sets; the
+  CPU copy into a separate set.
+- **Underfill:** counted once per taken step, not per plan.
+- **Scoring between rounds:** the first training copy after scoring
+  waits for the scoring kernels (the set's released event re-recorded
+  by scoring's `finished`); tested with a fake copies that records the
+  order, since on this GPU side streams never overlap compute and the
+  golden test cannot see it.
+- **Release:** a take whose order check, rates write or copy raises
+  still releases
+  its bay (the next take does not fault); the bay is released before
+  the step runs.
+- **Capture:** the capture rule step 0 picks (thread_local, or requests
+  held back until captured).
 
 ## Measure after the build
 
 In the notebook: ms/step, cards/s, examples graded/s and diet loss
-against `mixed_ledger_fix` and `mixed_graph` (bar ≥ 1.3x, the same loss
-within the seed drift); speculation misses per round (expected ~1 per
-window change); the training thread's GIL wait (py-spy).
+against `mixed_ledger_fix` (bar ≥ 1.3x, the same loss within the seed
+drift), the runway's starved takes and mean ready plans, the bays' host
+RAM, and a runway-engine arm to confirm the old path is unchanged.
