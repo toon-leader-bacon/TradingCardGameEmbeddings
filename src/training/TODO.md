@@ -173,8 +173,14 @@ install) is in `Notes.md`.
     process; up to ~10 ms of ~28);
   - ~~vectorize the ledger's per-dojo device counters~~ (built 2026-12-29,
     `StepLedger.record_steps`); its one-dojo path (`record_step`, the
-    runway's) now runs the same ~20 small ops and a scan: check it in the
-    next runway profile;
+    runway's) now runs the same ~20 small ops and a scan. Measure: one
+    runway arm at the parity config, 3 rounds, at 13b9e24 against a
+    `git worktree` of its parent 91dc3f8 (training wall per round); if
+    slower beyond the noise, give `record_steps` a one-row path (the
+    scalar run-wide update, no scan) inside the same method;
+  - compose step n+1 while step n replays: `plans/compose_ahead.md`
+    (draft, 2026-12-29);
+  - fewer head banks: options in `plans/head_bank_dedup_options.md`;
   - cheaper composing (planner and chunk mods per example);
   - fewer head banks (the item below);
   - the room the shares waste (0.59 examples a card vs 0.67; the two
