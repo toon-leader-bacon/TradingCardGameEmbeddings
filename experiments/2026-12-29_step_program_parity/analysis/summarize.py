@@ -34,6 +34,7 @@ RUNS = Path("data/runs/2026-12-29_step_program_parity")
 ARMS = [
     "runway", "one_eager", "mixed_graph", "runway_long", "runway_seed1", "runway_repeat",
     "mixed_graph_seed1", "runway_long_seed1", "mixed_b512", "mixed_b2048", "mixed_b4096",
+    "mixed_ledger_fix",
 ]
 BAND_FLOOR = 0.008
 HARNESS_TOLERANCE = 0.002

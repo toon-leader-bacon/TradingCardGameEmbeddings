@@ -310,6 +310,25 @@ class TestRecordSteps:
         assert window.steps == {"a": 1}
         assert window.mean_loss == {"a": 1.0}
 
+    def test_unknown_rows_and_a_failed_nan_are_left_out(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+        ledger.record_steps(
+            ledger.row_index(("z", "a", "b")),
+            ["a", "b"],
+            torch.tensor([7.0, float("nan"), 2.0]),
+            torch.tensor([3.5, float("nan"), 1.0]),
+            torch.tensor([True, True, True]),
+            torch.tensor([False, True, False]),
+        )
+
+        window = ledger.log_window()
+        faults = ledger.round_faults()
+
+        assert window.mean_loss == {"b": 2.0}
+        assert window.failed == {"a": 1, "b": 0}
+        assert faults.phase_total == {"a": 1, "b": 0}
+        assert faults.run_peak_consecutive == 1
+
     def test_an_unknown_stepped_name_is_refused(self) -> None:
         ledger = StepLedger(("a",), POLICY, CPU)
         with pytest.raises(KeyError):

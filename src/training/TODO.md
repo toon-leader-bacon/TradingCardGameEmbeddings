@@ -171,8 +171,10 @@ install) is in `Notes.md`.
   Candidates, roughly by gain for the work:
   - overlap composing step n+1 with step n's replay (a planner thread or
     process; up to ~10 ms of ~28);
-  - vectorize the ledger's per-dojo device counters (`StepLedger.record_step`,
-    `_count_failure`: ~10 small ops per dojo row per step, ~1.5 ms);
+  - ~~vectorize the ledger's per-dojo device counters~~ (built 2026-12-29,
+    `StepLedger.record_steps`); its one-dojo path (`record_step`, the
+    runway's) now runs the same ~20 small ops and a scan: check it in the
+    next runway profile;
   - cheaper composing (planner and chunk mods per example);
   - fewer head banks (the item below);
   - the room the shares waste (0.59 examples a card vs 0.67; the two
@@ -183,7 +185,14 @@ install) is in `Notes.md`.
   worst case of 15.24 GiB, and evaluation slowed 3x (probably shared
   system memory). The probe measures a runway step; make it measure the
   program engine's step (mixed shares, the captured graph, the scoring
-  set) when `run.engine` is program.
+  set) when `run.engine` is program. Until then the trainer stops a run
+  past the device's memory (`DeviceMemoryOverrun`, built 2026-12-29). A
+  rerun at B 4,096 passed every training window and stopped at round
+  0's end: the spill comes from validation and scoring run while the
+  graph's pool is held, so the probe must measure both together. Open
+  design question (for the architect session): a synthetic full-shape
+  `StepInput` valid for every grader, or a probe after the first real
+  window.
 - [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
   The step program keeps one head bank per head shape (grader class,
   reduction, hidden, output size) and grades every bank in a captured

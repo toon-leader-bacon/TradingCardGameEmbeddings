@@ -400,6 +400,9 @@ def _record_rows(
 
     # A dojo without lessons tallies finite, so the step's all() is its lesson dojos'
     blamed = tallies.failed & (~tallies.finite | tallies.finite.all())
+    # dojos (host step counts) and tallies.counted (device sums) must name
+    # the same rows: the lesson dojos are the banks graded with lessons.
+    # Checking it would read the device, so it rests on StepProgram.
     ledger.record_steps(
         ledger.row_index(tallies.dojos),
         dojos,
