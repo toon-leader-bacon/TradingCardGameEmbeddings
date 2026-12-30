@@ -38,6 +38,7 @@ from src.training.resident.step_feeder import StepFeeder
 from src.training.resident.step_graph import EagerRunner, StepGraph, StepRunner
 from src.training.resident.step_spec import StepMode
 from src.training.resident.step_ledger import StepLedger
+from src.training.resident.step_ranges import StepRange, step_range
 from src.training.resident.step_orders import StepOrder
 from src.training.resident.step_program import (
     ProgramAssembly,
@@ -224,23 +225,26 @@ class ProgramEngine:
 
         # The step, composed and on its way to the device set
         seeds = training_seeds(self._seed, phase_index, step)
-        manifest = feeder.train_step(
-            lambda builder: composer.compose(order, builder, seeds),
-            (rates.encoder, rates.heads),
-        )
+        with step_range(StepRange.COMPOSE):
+            manifest = feeder.train_step(
+                lambda builder: composer.compose(order, builder, seeds),
+                (rates.encoder, rates.heads),
+            )
         if manifest is None:
             logger.debug("step %d added nothing for %r", step, order)
             return {}
         self._taken += 1
-        for added in manifest.adds:
-            ledger.record_fill(added.dojo, added.fill)
-        for dojo, served in manifest.served.items():
-            ledger.record_served(dojo, len(served))
+        with step_range(StepRange.LEDGER):
+            for added in manifest.adds:
+                ledger.record_fill(added.dojo, added.fill)
+            for dojo, served in manifest.served.items():
+                ledger.record_served(dojo, len(served))
 
         # Train on it, then count every lesson dojo's row
         lessons = manifest.lesson_dojos()
         runner.run(lessons)
-        _record_rows(ledger, lessons, program.tallies())
+        with step_range(StepRange.LEDGER):
+            _record_rows(ledger, lessons, program.tallies())
         return manifest.drawn()
 
     def score(

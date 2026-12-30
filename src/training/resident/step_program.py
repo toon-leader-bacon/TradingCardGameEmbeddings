@@ -31,6 +31,7 @@ from src.dojos.resident.head_banks import HeadBank, HeadBanks
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.loss_weighting import LossWeighting, baseline_floor_of
 from src.training.resident.bank_optimizers import BankAdamW
+from src.training.resident.step_ranges import StepRange, bank_range, step_range
 from src.utils.chunk_mods.planned_assembly import PlannedAssembler
 from src.utils.step_planning.step_input import GraderName, StepInput, StepShape
 
@@ -204,18 +205,22 @@ class StepProgram:
         graded = self._graded_step(inputs, self._assembly.generator, dojos)
 
         # The step's loss over the dojos with lessons; backward and clip
-        total, normalized = self._total(graded)
-        total.backward()
-        norm = torch.nn.utils.clip_grad_norm_(
-            self._stepped_parameters(), self._learning.loss.max_grad_norm
-        )
-        failed = ~(torch.isfinite(total) & torch.isfinite(norm))
-        if held:
-            failed = torch.ones_like(failed)
+        with step_range(StepRange.LOSS):
+            total, normalized = self._total(graded)
+        with step_range(StepRange.BACKWARD):
+            total.backward()
+        with step_range(StepRange.CLIP):
+            norm = torch.nn.utils.clip_grad_norm_(
+                self._stepped_parameters(), self._learning.loss.max_grad_norm
+            )
+            failed = ~(torch.isfinite(total) & torch.isfinite(norm))
+            if held:
+                failed = torch.ones_like(failed)
 
         # Both optimizers, skipped on the device when failed
         self._step_optimizers(inputs, graded, failed)
-        self._tallies = self._tallies_of(graded, normalized, failed)
+        with step_range(StepRange.TALLIES):
+            self._tallies = self._tallies_of(graded, normalized, failed)
 
     def score(
         self,
@@ -326,15 +331,22 @@ class StepProgram:
             if dojos is None
             else {self._bank_of[dojo] for dojo in dojos}
         )
-        planned = self._assembly.assembler.assembled_arrays(inputs.batch, generator)
-        embeddings = self._model(planned.batch, planned.groups)
-        return {
-            name: part.grader.grade(
-                part.bank, inputs.lessons[name], embeddings, inputs.batch
-            )
-            for name, part in self._graded.items()
-            if name in names
-        }
+        with step_range(StepRange.ASSEMBLE):
+            planned = self._assembly.assembler.assembled_arrays(inputs.batch, generator)
+        with step_range(StepRange.ENCODER):
+            embeddings = self._model(planned.batch, planned.groups)
+
+        # Each named bank's grading, a profiler range of its own
+        result: dict[GraderName, DojoTallies] = {}
+        with step_range(StepRange.GRADE):
+            for name, part in self._graded.items():
+                if name not in names:
+                    continue
+                with bank_range(name):
+                    result[name] = part.grader.grade(
+                        part.bank, inputs.lessons[name], embeddings, inputs.batch
+                    )
+        return result
 
     def _total(
         self, graded: Mapping[GraderName, DojoTallies]
@@ -416,17 +428,19 @@ class StepProgram:
         Side effects: optimizer steps; clears gradients. Exceptions: none.
         """
         encoder = self._learning.encoder
-        if encoder is not None:
-            for group in encoder.param_groups:
-                group["lr"] = inputs.learning_rates[ENCODER_RATE]
-            # Fused AdamW reads found_inf: a 1.0 skips the step, weights and state alike
-            setattr(encoder, "found_inf", failed.float())
-            encoder.step()
-        self._model.zero_grad(set_to_none=True)
+        with step_range(StepRange.ENCODER_OPTIMIZER):
+            if encoder is not None:
+                for group in encoder.param_groups:
+                    group["lr"] = inputs.learning_rates[ENCODER_RATE]
+                # Fused AdamW reads found_inf: a 1.0 skips the step, weights and state alike
+                setattr(encoder, "found_inf", failed.float())
+                encoder.step()
+            self._model.zero_grad(set_to_none=True)
         # Only the graded banks move (BankAdamW skips the rest)
-        moved = {name: tallies.weights > 0 for name, tallies in graded.items()}
-        self._bank_optimizer.step(moved, inputs.learning_rates[HEAD_RATE], failed)
-        self._bank_optimizer.zero_grad()
+        with step_range(StepRange.BANK_OPTIMIZER):
+            moved = {name: tallies.weights > 0 for name, tallies in graded.items()}
+            self._bank_optimizer.step(moved, inputs.learning_rates[HEAD_RATE], failed)
+            self._bank_optimizer.zero_grad()
 
 
 def _require_encoder_of(

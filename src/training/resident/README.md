@@ -643,6 +643,31 @@ games, decks, labels, selection)`, None when absent), and so is
   vector edits drawing from generator (a scoring pass's own): no
   backward, no optimizer, the step's `StepTallies`. One-dojo steps train
   as today's path (`tests/training/resident/test_step_program.py`).
+  Each part of a step runs inside a named profiler range
+  (`step_ranges.py`): assemble, encoder, grade (one range per graded
+  bank inside it), loss, backward, clip, encoder_optimizer,
+  bank_optimizer, tallies; `ProgramEngine.take` adds compose and ledger.
+- `step_ranges.py`: the step's profiler ranges. `StepRange` (the fixed
+  parts), `RangeLabel(part, bank=None)` (`text`: `step/<part>`, a bank's
+  `step/grade/<shape name>`; `parent`: GRADE for a bank, `ROOT_LABEL`
+  for a part), `range_label_of(name)` (a trace name back to its label,
+  None for any other event). `step_range(part)` and `bank_range(bank)`
+  are `record_function` while a profiler records and a shared null
+  context otherwise (one flag read a range). Host-only: a graph capture
+  records the same kernels with or without them.
+- `step_profiles.py`: a torch.profiler pass read by those ranges
+  (`scripts/profile_step.py`). `timed_events_of(profiler.events())`
+  parses the CPU events (step windows, ranges, leaf ATen ops: an
+  `aten::` event without an `aten::` child, the CPU stand-in for a
+  kernel launch; each event's device kernels); `step_profile_of` gives
+  each event in a step window to the innermost range open at its start
+  (the step's thread, plus any thread inside backward: autograd's
+  workers), per step: a range's total host time is its wall time, its
+  own that less its children's; its own ops, kernels and device time
+  are its events', the total adds its children's; `step`'s own row is
+  the work outside every range. `write_step_profile` writes
+  `ranges.csv`, `top.csv` (each range's 10 heaviest kernels and ops),
+  `steps.csv`; `formatted_ranges` is the logged table.
 - `step_feeder.py`: `StepFeeder(planner, feeds, shape, visible, device)`,
   the step program's planning side, inline on the training thread: the
   run's feeds by dojo, one host `StepInput` (pinned on a GPU) and one
@@ -1020,6 +1045,12 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml -
 # vram_probe.json (on CUDA) and the checkpoints
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
     --set run.run_directory=data/runs/resident_2
+# Profile eager program steps by range (step_ranges.py): 10 steps, one
+# profiler warm-up step, 5 recorded; writes ranges.csv, top.csv, steps.csv,
+# trace.json into --out (default data/profiles/<config stem>); a GPU run
+# adds CUDA kernels. The first phase's round must hold the 16 steps.
+PYTHONPATH=. python scripts/profile_step.py configs/resident/run.yaml \
+    --warmup 10 --steps 5 --out data/profiles/run
 # The final check: TEST, once per checkpoint (data/evaluations/<name>/)
 PYTHONPATH=. python scripts/score_encoders.py configs/evaluation/final.yaml
 ```

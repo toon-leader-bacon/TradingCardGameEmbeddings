@@ -187,7 +187,23 @@ install) is in `Notes.md`.
     encoder, each bank, the optimizers and the ledger; then a graph
     replay's total against the eager sum. Decides which dedup tier in
     `plans/head_bank_dedup_options.md` pays, and whether the encoder or
-    optimizer launches dominate instead;
+    optimizer launches dominate instead. **Harness built 2026-12-30**:
+    named ranges in the step program (`step_ranges.py`) and
+    `scripts/profile_step.py` (eager steps through the trainer; writes
+    ranges.csv, top.csv, steps.csv, trace.json). The GPU run, on the
+    pilot config (its round of 500 holds the window; a few minutes):
+    `PYTHONPATH=. python scripts/profile_step.py
+    experiments/2026-12-29_step_program_parity/configs/mixed_graph.yaml
+    --warmup 20 --steps 10 --out data/profiles/mixed_graph_gpu`.
+    CPU op counts (2026-12-30, the pilot config cut to FaB, Hearthstone
+    and Dominion, 13 banks, B 1,024; `data/profiles/parity_cpu/`): ~4,430
+    leaf ATen ops a step: backward 1,026, the graded banks 1,565 (85-290
+    each), BankAdamW 782, compose 431, clip 167, loss 103, ledger 93,
+    tallies 78, encoder forward 69, encoder AdamW 69 (fused), assemble
+    49. Leaf ops count views and allocations too (`aten::empty`,
+    `as_strided`), so they overstate launches. Eager grades only the
+    banks with lessons (0.2-1.0 calls a step here); the graph grades
+    all 18, so read the bank rows per call;
   - compose step n+1 while step n replays: `plans/compose_ahead.md`
     (on hold 2026-12-30: the step is near GPU-bound, ≤ ~3 ms to gain;
     thread_local capture and GIL release verified);
