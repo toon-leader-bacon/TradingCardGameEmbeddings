@@ -5,13 +5,11 @@ MetricKnobs (a metric dojo's config knobs)."""
 from dataclasses import dataclass
 
 from src.dojos.resident.metric.example_shapes import ExampleShape
+from src.dojos.resident.metric.head_capacity import HeadCapacity
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.tensor_tables.metric_declaration import MetricDeclaration
 from src.utils.chunk_mods.staged_chain import ChunkModSpec
-
-# The task MLP's hidden width when the config sets none
-DEFAULT_HIDDEN = 256
 
 
 @dataclass(frozen=True)
@@ -48,17 +46,12 @@ class MetricRecipe:
 class MetricKnobs:
     """A metric dojo's config knobs.
 
-    hidden: the task MLP's hidden width (>= 1). pooling: how units pool.
-    game_balanced: TRAIN draws a game uniformly first (else examples
-    uniformly).
+    head: the dojo's own task head capacity, or None for the run's
+    (DojoBuildContext.metric_heads, by the label's readout family).
+    pooling: how units pool. game_balanced: TRAIN draws a game uniformly
+    first (else examples uniformly).
     """
 
-    hidden: int = DEFAULT_HIDDEN
+    head: HeadCapacity | None = None
     pooling: PoolingKind = PoolingKind.MEAN
     game_balanced: bool = True
-
-    def __post_init__(self) -> None:
-        """Inputs: none. Output: none. Side effects: none.
-        Exceptions: ValueError for hidden < 1."""
-        if self.hidden < 1:
-            raise ValueError(f"hidden must be >= 1, got {self.hidden}")

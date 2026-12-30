@@ -18,7 +18,8 @@ graders and retires Readout.loss, leaving these the one copy. A lesson
 block's weights (1 for metric lessons, 0 padding) scale each lesson's
 sums; LessonSums.weights are what a dojo's mean is over.
 
-bank_mlp runs a stacked task MLP (Linear -> GELU -> Linear) for every
+bank_mlp runs a stacked task head (head_capacity.py: Linears at
+indices 0, 2, ..., GELU between; one Linear for a linear head) for every
 lesson: each layer for every head of the bank at once, then each
 lesson's own head's output picked (fixed shapes, one matmul a layer;
 the compute grows with the bank's heads, which the spike measured at 37
@@ -34,6 +35,7 @@ from torch import Tensor
 from src.dojos.loss.huber_loss import DEFAULT_HUBER_DELTA, huber_values
 from src.dojos.resident.graders import DojoTallies, UnitPooling, block_units, tallies_of
 from src.dojos.resident.head_banks import HeadBank
+from src.dojos.resident.metric.head_capacity import task_head_layers
 from src.utils.step_planning.step_input import BatchArrays, LessonBlock
 
 # The head modules' names the graders read (MetricHead's submodules)
@@ -43,35 +45,41 @@ SKIP_MLP = "readout.skip_mlp"
 SKIP_VECTOR = "reduction.skip"
 POOL_QUERY = "reduction.pool.query"
 POOL_EMPTY = "reduction.pool.empty"
+# A padded class bank's setting and per-head class counts (padded_heads.py)
+PADDED_SETTING = ("width", "padded")
+CLASS_COUNT = "readout.classes"
 
 
 def bank_mlp(bank: HeadBank, prefix: str, inputs: Tensor, heads: Tensor) -> Tensor:
-    """The task MLP at prefix (`<prefix>.0.weight` ... `<prefix>.2.bias`)
-    of each lesson's head on its inputs.
+    """The task head at prefix (Linears `<prefix>.0`, `<prefix>.2`, ...,
+    a GELU between each pair: any HeadCapacity's) of each lesson's head
+    on its inputs. Which layers the bank holds is read off its
+    parameters (static per bank, safe under capture).
 
     Inputs: bank, prefix (e.g. "readout.mlp"), inputs (float [n, F]),
         heads (int64 [n], >= 0).
     Output: float [n, out]. Side effects: none beyond autograd.
-    Exceptions: KeyError for a prefix the bank lacks.
+    Exceptions: KeyError for a prefix the bank lacks; ValueError for a
+        head of another layout (head_capacity.task_head_layers).
 
     Example:
         >>> bank_mlp(bank, "readout.mlp", features, heads).shape
         torch.Size([512, 1])
     """
-    # First layer for every head, then each lesson's head's hidden units
-    hidden = _every_head_linear(
-        inputs,
-        bank.parameter_of(f"{prefix}.0.weight"),
-        bank.parameter_of(f"{prefix}.0.bias"),
-        heads,
-    )
-    # Second layer likewise
-    return _every_head_linear(
-        torch.nn.functional.gelu(hidden),
-        bank.parameter_of(f"{prefix}.2.weight"),
-        bank.parameter_of(f"{prefix}.2.bias"),
-        heads,
-    )
+    result = inputs
+
+    # Each layer for every head, then each lesson's head's outputs
+    layers = task_head_layers((name for name, _ in bank.shape.parameters), prefix)
+    for place, layer in enumerate(layers):
+        result = _every_head_linear(
+            result,
+            bank.parameter_of(f"{prefix}.{layer}.weight"),
+            bank.parameter_of(f"{prefix}.{layer}.bias"),
+            heads,
+        )
+        if place < len(layers) - 1:
+            result = functional.gelu(result)
+    return result
 
 
 def _every_head_linear(
@@ -177,16 +185,30 @@ class RegressionLoss:
 
 class ClassLoss:
     """Satisfies LessonLoss: ClassReadout's cross-entropy; baseline the
-    bank's log prior of the answer class."""
+    bank's log prior of the answer class. Padded (a bank of heads of
+    several class counts, padded_heads.py): each lesson's logits at or
+    past its head's count (the bank's `readout.classes`) are -inf, so
+    the softmax is over its own classes and the padding gets no
+    gradient."""
 
     mlp = READOUT_MLP
+
+    def __init__(self, padded: bool) -> None:
+        """Inputs: padded (the shape's width setting). Output: none.
+        Side effects: none. Exceptions: none."""
+        self._padded = padded
 
     def sums(
         self, bank: HeadBank, outputs: Tensor, answers: Tensor, heads: Tensor
     ) -> LessonSums:
         """See LessonLoss."""
         targets = answers.long()
-        values = functional.cross_entropy(outputs.float(), targets, reduction="none")
+        logits = outputs.float()
+        if self._padded:
+            counts = bank.constant_of(CLASS_COUNT)[heads]
+            places = torch.arange(logits.shape[1], device=logits.device)
+            logits = torch.where(places < counts[:, None], logits, float("-inf"))
+        values = functional.cross_entropy(logits, targets, reduction="none")
         baselines = -bank.constant_of("readout.log_prior")[heads, targets]
         return LessonSums(values, baselines, torch.ones_like(values))
 

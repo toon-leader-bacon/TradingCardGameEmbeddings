@@ -20,6 +20,7 @@ from src.dojos.resident.metric.example_shapes import (
     LabelFlip,
     SingleCardShape,
 )
+from src.dojos.resident.metric.head_capacity import MlpCapacity
 from src.dojos.resident.metric.metric_reductions import OptionInputs
 from src.dojos.resident.metric.metric_recipes import MetricRecipe
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
@@ -84,8 +85,12 @@ def _train(values: list[float], kind: RegressionLossKind) -> TrainLabels:
 class TestReadouts:
     def test_a_regression_baseline_is_the_best_constant(self) -> None:
         values = [0.0, 1.0, 2.0, 10.0]
-        mse = RegressionReadout(4, 3, _train(values, RegressionLossKind.MSE))
-        huber = RegressionReadout(4, 3, _train(values, RegressionLossKind.HUBER))
+        mse = RegressionReadout(
+            4, MlpCapacity(3), _train(values, RegressionLossKind.MSE)
+        )
+        huber = RegressionReadout(
+            4, MlpCapacity(3), _train(values, RegressionLossKind.HUBER)
+        )
         labels = LabelTensors(torch.tensor(values), None)
 
         assert mse.loss(torch.zeros(4, 4), labels).baseline.item() == pytest.approx(1.0)
@@ -97,7 +102,9 @@ class TestReadouts:
 
     def test_a_constant_label_is_refused(self) -> None:
         with pytest.raises(ValueError, match="varies"):
-            RegressionReadout(4, 3, _train([2.0, 2.0], RegressionLossKind.MSE))
+            RegressionReadout(
+                4, MlpCapacity(3), _train([2.0, 2.0], RegressionLossKind.MSE)
+            )
 
     def test_a_class_baseline_is_the_smoothed_prior(self) -> None:
         train = TrainLabels(
@@ -105,7 +112,7 @@ class TestReadouts:
             LabelStatistics(3, None, None, None),
             RegressionLossKind.MSE,
         )
-        readout = ClassReadout(4, 3, 2, train)
+        readout = ClassReadout(4, MlpCapacity(3), 2, train)
 
         loss = readout.loss(torch.zeros(2, 4), LabelTensors(torch.tensor([0, 1]), None))
 
@@ -113,7 +120,7 @@ class TestReadouts:
         assert loss.baseline.item() == pytest.approx(-(np.log(0.6) + np.log(0.4)) / 2)
 
     def test_option_choice_is_cross_entropy_over_each_examples_choices(self) -> None:
-        readout = OptionChoiceReadout(2, 2, 3, can_skip=True)
+        readout = OptionChoiceReadout(2, 2, MlpCapacity(3), can_skip=True)
         options = torch.randn(5, 2)
         inputs = OptionInputs(
             options,
@@ -139,7 +146,7 @@ class TestReadouts:
 
     def test_option_choice_ignores_the_context_units(self) -> None:
         torch.manual_seed(0)
-        readout = OptionChoiceReadout(2, 2, 3, can_skip=True)
+        readout = OptionChoiceReadout(2, 2, MlpCapacity(3), can_skip=True)
         # Example 0: options at 0-2, context at 3; example 1: options 4-5, context 6
         units = torch.randn(7, 2)
         is_option = torch.tensor([True, True, True, False, True, True, False])
@@ -223,13 +230,29 @@ class TestSpecs:
             MetricRecipe(CARD_RECIPE.declaration, DeckShape("card"))
 
     def test_the_parser_reads_the_knobs(self) -> None:
-        section = ConfigSection({"hidden": 16, "pooling": "attention"}, "dojos[0]")
+        raw = {"head": {"kind": "mlp", "hidden": 16}, "pooling": "attention"}
+        section = ConfigSection(raw, "dojos[0]")
         entry = DojoEntry("card_value.mtg", None, NeverReset())
 
         spec = parse_metric_dojo(section, entry, CARD_RECIPE)
 
         assert spec.games == frozenset({GameId.MTG})
-        assert spec.knobs.hidden == 16 and spec.knobs.pooling.value == "attention"
+        assert spec.knobs.head == MlpCapacity(16)
+        assert spec.knobs.pooling.value == "attention"
+
+    def test_the_parser_leaves_the_head_to_the_run_by_default(self) -> None:
+        entry = DojoEntry("card_value.mtg", None, NeverReset())
+
+        spec = parse_metric_dojo(ConfigSection({}, "dojos[0]"), entry, CARD_RECIPE)
+
+        assert spec.knobs.head is None
+
+    def test_the_retired_hidden_key_names_its_replacement(self) -> None:
+        section = ConfigSection({"hidden": 16}, "dojos[0]")
+        entry = DojoEntry("card_value.mtg", None, NeverReset())
+
+        with pytest.raises(ValueError, match=r"dojos\[0\]\.hidden is retired.*head:"):
+            parse_metric_dojo(section, entry, CARD_RECIPE)
 
     def test_metric_kinds_never_reuse_contrastive_ones(self) -> None:
         with pytest.raises(ValueError, match="reuse"):

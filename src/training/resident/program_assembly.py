@@ -6,7 +6,10 @@ planner parts): one ScopeNumbering for the run; each dojo's LessonWriter
 and its DrafterFeed (its drafter from the planner parts, under the run's
 seed, as the runway's); the head banks, one per head shape, the dojos
 in config order, stacked from their own heads (or, for a headless shape,
-their constants) and moved to the device; one lesson block per bank,
+their constants) and moved to the device (under `step: pad_head_banks`,
+class readouts and masked vectors with MSE regressions padded into one
+bank per family, their writers and servers padding the answers:
+src/dojos/resident/metric/padded_heads.py); one lesson block per bank,
 sized to B lessons of the most reads any of its dojos takes; the visible
 cards of every split under the plan's holdout; the StepFeeder; the
 assembly over X with a generator seeded from the plan's seed; the
@@ -25,12 +28,21 @@ import torch
 
 from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.dojos.resident.contrastive.contrastive_dojo import ContrastiveDojo
+from src.dojos.resident.card_examples import CardServer
 from src.dojos.resident.example_feed import DrafterFeed, LessonWriter
 from src.dojos.resident.head_banks import HeadBank, HeadBanks
 from src.dojos.resident.head_shapes import HeadShape
 from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.metric.metric_dojo import MetricDojo
-from src.dojos.resident.metric.metric_serving import MetricCardServer
+from src.dojos.resident.metric.padded_heads import (
+    HeadPadding,
+    head_paddings,
+    padded_bank,
+)
+from src.dojos.resident.metric.padded_lessons import (
+    PaddedCardServer,
+    PaddedLessonWriter,
+)
 from src.dojos.resident.planned_dojo import StepDrafter
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.schema.game_id import GameId
@@ -85,18 +97,27 @@ def program_engine_of(
     device = next(model.parameters()).device
     lesson_dojos = _lesson_dojos(dojos)
 
-    # The writers, one numbering for the run; the banks by head shape
+    # The writers, one numbering for the run (padded into their banks'
+    # blocks under pad_head_banks); the banks by head shape
     scopes = ScopeNumbering()
-    writers = {name: dojo.lesson_writer(scopes) for name, dojo in lesson_dojos.items()}
-    _require_writer_shapes(lesson_dojos, writers)
-    banks = HeadBanks(_banks_of(lesson_dojos)).to(device)
+    paddings = _paddings_of(step, lesson_dojos)
+    writers = {
+        name: _writer_of(dojo, scopes, paddings.get(name))
+        for name, dojo in lesson_dojos.items()
+    }
+    _require_writer_shapes(lesson_dojos, writers, paddings)
+    banks = HeadBanks(_banks_of(lesson_dojos, paddings)).to(device)
 
     # Each dojo's feed at its head's row, the runway's drafters, its server
     drafters = planning.drafters(lesson_dojos, plan.seed)
     rows = {dojo: bank.head_index(dojo) for bank in banks for dojo in bank.dojos}
     feeds: dict[str, DrafterFeed[Any, Any]] = {
         name: DrafterFeed(
-            name, drafters[name], writer, rows[name], _server_of(lesson_dojos[name])
+            name,
+            drafters[name],
+            writer,
+            rows[name],
+            _server_of(lesson_dojos[name], paddings.get(name)),
         )
         for name, writer in writers.items()
     }
@@ -219,17 +240,19 @@ def _mode_of(step: StepSettings, device: torch.device) -> StepMode:
     return step.mode
 
 
-def _server_of(dojo: LessonDojo) -> MetricCardServer | None:
+def _server_of(dojo: LessonDojo, padding: HeadPadding | None) -> CardServer | None:
     """dojo's CardServer for serving from a step's cards: a single-card
-    metric dojo's (MetricDojo.card_server); None for any other.
+    metric dojo's (MetricDojo.card_server), padded into its bank's block
+    with a padding; None for any other.
 
     Private helper - single caller is program_engine_of.
-    Inputs: dojo. Output: MetricCardServer or None.
-    Side effects: none. Exceptions: none.
+    Inputs: dojo, padding. Output: CardServer or None.
+    Side effects: none. Exceptions: as PaddedCardServer.
     """
-    if isinstance(dojo, MetricDojo):
-        return dojo.card_server()
-    return None
+    server = dojo.card_server() if isinstance(dojo, MetricDojo) else None
+    if server is None or padding is None:
+        return server
+    return PaddedCardServer(server, padding)
 
 
 def _lesson_dojos(
@@ -252,21 +275,26 @@ def _lesson_dojos(
     return result
 
 
-def _banks_of(dojos: Mapping[str, LessonDojo]) -> list[HeadBank]:
-    """One bank per head shape, shapes in their first dojo's order, its
-    dojos in config order: stacked from their heads, or from their
+def _banks_of(
+    dojos: Mapping[str, LessonDojo], paddings: Mapping[str, HeadPadding]
+) -> list[HeadBank]:
+    """One bank per head shape (a padded dojo's: its padding's bank),
+    shapes in their first dojo's order, its dojos in config order:
+    stacked from their heads (padded, when padded), or from their
     constants when none has a head.
 
     Private helper - single caller is program_engine_of.
-    Inputs: dojos. Output: list of HeadBank (host or device, as the heads).
+    Inputs: dojos, paddings (dojo -> its padding; the padded dojos only).
+    Output: list of HeadBank (host or device, as the heads).
     Side effects: copies the heads' weights.
     Exceptions: ValueError for a shape mixing headed and headless dojos;
-        as HeadBank.of_heads and of_constants.
+        as HeadBank.of_heads, of_constants and padded_bank.
     """
     grouped: dict[GraderName, list[LessonDojo]] = {}
     shapes: dict[GraderName, HeadShape] = {}
     for dojo in dojos.values():
-        shape = dojo.head_shape()
+        padding = paddings.get(dojo.name)
+        shape = dojo.head_shape() if padding is None else padding.bank
         grouped.setdefault(shape.name, []).append(dojo)
         shapes[shape.name] = shape
 
@@ -282,7 +310,9 @@ def _banks_of(dojos: Mapping[str, LessonDojo]) -> list[HeadBank]:
                 f"head shape {name!r} mixes headed {sorted(heads)} and headless "
                 f"{headless} dojos"
             )
-        if heads:
+        if heads and any(dojo in paddings for dojo in heads):
+            result.append(padded_bank(shapes[name], heads, paddings))
+        elif heads:
             result.append(HeadBank.of_heads(shapes[name], heads))
         else:
             result.append(
@@ -306,17 +336,23 @@ def _constants_of(dojo: LessonDojo) -> dict[str, torch.Tensor]:
 
 
 def _require_writer_shapes(
-    dojos: Mapping[str, LessonDojo], writers: Mapping[str, LessonWriter[Any]]
+    dojos: Mapping[str, LessonDojo],
+    writers: Mapping[str, LessonWriter[Any]],
+    paddings: Mapping[str, HeadPadding],
 ) -> None:
-    """Refuse a writer of another head shape than its dojo's (banks are
-    grouped by the dojos', lesson blocks keyed by the writers').
+    """Refuse a writer of another head shape than its dojo's bank's (its
+    own, or its padding's; banks are grouped by those, lesson blocks
+    keyed by the writers').
 
     Private helper - single caller is program_engine_of.
-    Inputs: dojos, writers (the same names). Output: none.
-    Side effects: none. Exceptions: ValueError naming the dojo.
+    Inputs: dojos, writers (the same names), paddings (the padded dojos').
+    Output: none. Side effects: none. Exceptions: ValueError naming the
+        dojo.
     """
     for name, dojo in dojos.items():
-        if writers[name].head_shape != dojo.head_shape():
+        padding = paddings.get(name)
+        expected = dojo.head_shape() if padding is None else padding.bank
+        if writers[name].head_shape != expected:
             raise ValueError(f"dojo {name!r}'s lesson writer is of another head shape")
 
 
@@ -380,3 +416,33 @@ def _visible_cards(
         }
         result[split] = VisibleCards.of_games(split, masks, shapes)
     return result
+
+
+def _paddings_of(
+    step: StepSettings, dojos: Mapping[str, LessonDojo]
+) -> dict[str, HeadPadding]:
+    """Each padded dojo's HeadPadding under `step: pad_head_banks` (none
+    when off: every dojo keeps its own shape).
+
+    Private helper - single caller is program_engine_of.
+    Inputs: step, dojos. Output: dojo name -> HeadPadding.
+    Side effects: none. Exceptions: none.
+    """
+    if not step.pad_head_banks:
+        return {}
+    return head_paddings({name: dojo.head_shape() for name, dojo in dojos.items()})
+
+
+def _writer_of(
+    dojo: LessonDojo, scopes: ScopeNumbering, padding: HeadPadding | None
+) -> LessonWriter[Any]:
+    """dojo's lesson writer, padded into its bank's block with a padding.
+
+    Private helper - single caller is program_engine_of.
+    Inputs: dojo, scopes, padding. Output: LessonWriter.
+    Side effects: none. Exceptions: as PaddedLessonWriter.
+    """
+    writer: LessonWriter[Any] = dojo.lesson_writer(scopes)
+    if padding is None:
+        return writer
+    return PaddedLessonWriter(writer, padding)

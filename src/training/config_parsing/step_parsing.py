@@ -33,8 +33,9 @@ def parse_step_settings(section: ConfigSection) -> StepSettings:
     if section.has("composer"):
         composer = _composer_of(section.required_section("composer"))
     mode = _mode_of(section)
+    padded = section.optional("pad_head_banks", bool, False)
     section.reject_unread_keys()
-    return StepSettings(composer, mode)
+    return StepSettings(composer, mode, padded)
 
 
 def _mode_of(section: ConfigSection) -> StepMode:

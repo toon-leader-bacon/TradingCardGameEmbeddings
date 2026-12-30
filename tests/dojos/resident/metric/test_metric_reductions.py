@@ -7,6 +7,7 @@ import pytest
 import torch
 from torch import Tensor
 
+from src.dojos.resident.metric.head_capacity import MlpCapacity
 from src.dojos.resident.metric.metric_reductions import (
     OptionInputs,
     OptionsReduction,
@@ -143,7 +144,7 @@ def test_an_attention_context_reaches_its_options() -> None:
 
 def test_context_units_get_no_gradient_from_the_option_logits() -> None:
     torch.manual_seed(0)
-    readout = OptionChoiceReadout(2, 2, 3, can_skip=False)
+    readout = OptionChoiceReadout(2, 2, MlpCapacity(3), can_skip=False)
     units = torch.tensor([[0.1, 0.2], [0.3, -0.1], [1e4, -1e4]], requires_grad=True)
     inputs = OptionInputs(
         units,
@@ -174,7 +175,7 @@ def test_the_option_path_never_syncs_on_the_gpu() -> None:
     for pooling in PoolingKind:
         reduction = OptionsReduction(8, pooling, True, True).to(device)
         readout = OptionChoiceReadout(
-            reduction.option_size, reduction.skip_size, 16, True
+            reduction.option_size, reduction.skip_size, MlpCapacity(16), True
         ).to(device)
         embeddings = torch.randn(7, 8, device=device, requires_grad=True)
         torch.cuda.synchronize()

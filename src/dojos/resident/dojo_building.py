@@ -27,6 +27,10 @@ from src.data_refinement.snapshots.card_snapshot import CardSnapshot
 from src.dojos.loss.regression_objective import RegressionLossKind
 from src.dojos.resident.dojo_chains import DojoChains
 from src.dojos.resident.head_reset_policy import HeadResetPolicy
+from src.dojos.resident.metric.head_capacity import (
+    DEFAULT_METRIC_HEADS,
+    MetricHeadCapacities,
+)
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.card_row_index import CardRowIndex
 from src.dojos.tensor_tables.deck_table import DeckTables
@@ -68,6 +72,8 @@ class DojoBuildContext:
         teachers: section.
     shared_suites: the run's shared augmentation suites (built once by
         run assembly; none by default: a whole-card run's, and tests').
+    metric_heads: the run's metric head capacities (metric dojos; today's
+        heads by default).
     tensorizer (derived, built on first use): the run's metric
         Tensorizer.
     """
@@ -84,6 +90,7 @@ class DojoBuildContext:
     covered_rows: Mapping[GameId, Mapping[Split, np.ndarray]] | None = None
     teachers: "TeacherShelf | None" = None
     shared_suites: SharedSuites = NO_SHARED_SUITES
+    metric_heads: MetricHeadCapacities = DEFAULT_METRIC_HEADS
 
     @cached_property
     def tensorizer(self) -> Tensorizer:

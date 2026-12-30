@@ -268,6 +268,12 @@ class TestStepSection:
         with pytest.raises(ValueError, match="step.mode.*unknown mode"):
             _parse(document)
 
+    def test_pad_head_banks_on_the_program_engine(self) -> None:
+        document = _with(["run", "engine"], "program")
+        assert not _parse(document).step.pad_head_banks
+        document["step"] = {"pad_head_banks": True}
+        assert _parse(document).step.pad_head_banks
+
     def test_a_knob_out_of_range_names_its_place(self) -> None:
         document = _with(["run", "engine"], "program")
         document["step"] = {
@@ -297,6 +303,7 @@ class TestRefuses:
             (_with(["step"], {"composer": {"kind": "mystery"}}), "unknown composer"),
             (_with(["step"], {"surprise": 1}), "surprise"),
             (_with(["step"], {"mode": "graph"}), "graph mode needs run: engine"),
+            (_with(["step"], {"pad_head_banks": True}), "banks need run: engine"),
             (_with(["run", "surprise"], 1), "surprise"),
             (_with(["surprise"], 1), "surprise"),
             (_with(["held_out_dojos"], ["ghost"]), "ghost"),
@@ -501,3 +508,25 @@ class TestSharedAugmentations:
         config = _parse(document)
 
         assert config.shared_augmentations.every_card == "borrowing"
+
+
+class TestMetricHeads:
+    def test_absent_is_today_s_heads(self) -> None:
+        from src.dojos.resident.metric.head_capacity import DEFAULT_METRIC_HEADS
+
+        assert _parse(DOCUMENT).metric_heads == DEFAULT_METRIC_HEADS
+
+    def test_a_section_sets_the_run_s_capacities(self) -> None:
+        from src.dojos.resident.metric.head_capacity import (
+            LinearCapacity,
+            ReadoutFamily,
+        )
+
+        heads = {"class": {"kind": "linear"}}
+        config = _parse(_with(["metric_heads"], heads))
+
+        assert config.metric_heads.capacity_of(ReadoutFamily.CLASS) == LinearCapacity()
+
+    def test_a_bad_section_names_its_location(self) -> None:
+        with pytest.raises(ValueError, match=r"config\.metric_heads\.clas"):
+            _parse(_with(["metric_heads"], {"clas": {"kind": "linear"}}))

@@ -3,6 +3,7 @@ which StepComposer fills the step program's TRAIN steps.
 
     step:
       mode: eager                         # default; graph: TRAIN steps captured and replayed
+      pad_head_banks: false               # default; true: fewer banks, padded (exact)
       composer: {kind: one_dojo}          # default: the round schedule's dojo a step
       # or
       composer:
@@ -72,7 +73,11 @@ ComposerSettings = DojoOrderSettings | ShareSettings
 class StepSettings:
     """The `step:` section. composer: which StepComposer fills the step
     program's TRAIN steps (default one_dojo). mode: eager (default) or
-    graph."""
+    graph. pad_head_banks: pad heads whose loss is one function up to a
+    width into one bank each (class readouts; masked vectors with MSE
+    regressions), every dojo's loss unchanged
+    (src/dojos/resident/metric/padded_heads.py); default off."""
 
     composer: ComposerSettings = DojoOrderSettings()
     mode: StepMode = StepMode.EAGER
+    pad_head_banks: bool = False

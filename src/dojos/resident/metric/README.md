@@ -32,8 +32,22 @@ built (never cached).
 
 - `metric_recipes.py`: `MetricRecipe(declaration, shape, masked=None)`
   (the shape must fit the declaration; `task_specs()` is the masked
-  fields' chain, empty without) and `MetricKnobs(hidden=256, pooling=MEAN,
-  game_balanced=True)`.
+  fields' chain, empty without) and `MetricKnobs(head=None, pooling=MEAN,
+  game_balanced=True)` (`head`: the dojo's own task head capacity; None
+  takes the run's).
+- `head_capacity.py`: a task head's capacity (Strategy, a sum type):
+  `LinearCapacity()` (one `Linear(in, out)`) or `MlpCapacity(hidden=256,
+  depth=1)` (`Linear(in, hidden) -> GELU`, `depth - 1` more
+  `Linear(hidden, hidden) -> GELU`, then `Linear(hidden, out)`);
+  `task_head(in_size, out_size)` builds the `nn.Sequential`, Linears at
+  indices 0, 2, 4, ... `MlpCapacity()` is the default and builds the
+  same layers in the same order as the earlier fixed task MLP, so
+  parameter names, shapes and seeded values, and so checkpoints, are
+  unchanged. `MetricHeadCapacities(default, by_family)` is the run's
+  choice per `ReadoutFamily` (`regression`, `class`, `distribution`,
+  `multi_label`, `masked_vector`, `options`); `DEFAULT_METRIC_HEADS` is
+  today's heads everywhere. Capacities differ in parameter names or
+  shapes, so dojos of different capacity get separate head banks.
 - `metric_specs.py`: `MetricDojoSpec(name, recipe, games, augmentation,
   head_reset, knobs)`, a `ResidentDojoSpec`; `recipes_by_name` keys
   recipes by declaration name. `built` fetches the
@@ -41,7 +55,9 @@ built (never cached).
   (entry `metric.<declaration name>`, stamped by the tensorizer),
   restricts them to its games (`SplitTables.of_games`, statistics refit),
   takes the deck tables they name from the shared `DeckTables`, and
-  builds the head over `DojoBuildContext.embedding_dim`. Its task chain
+  builds the head over `DojoBuildContext.embedding_dim` at its knobs'
+  `head`, else the run's `DojoBuildContext.metric_heads` capacity for its
+  label's readout family (`readout_family_of`). Its task chain
   is the recipe's (`DojoBuildContext.built_chain`); the augmentation
   chain is the config's. A spec whose recipe masks fields refuses a game
   they do not cover.
@@ -148,8 +164,9 @@ built (never cached).
   `MetricGrader(read, loss)`: an `InputRead` (`FirstUnit` for card and
   pooled reductions, `JoinedPair` for pairs), the bank's MLP over every
   head at once (`bank_mlp`: each layer one matmul for all heads, then
-  each lesson's own head's output), and a `LessonLoss`
-  (`RegressionLoss(huber)`, `ClassLoss`, `DistributionLoss`,
+  each lesson's own head's output; it walks the bank's Linears at 0, 2,
+  4, ... with a GELU between, so any capacity grades), and a `LessonLoss`
+  (`RegressionLoss(huber)`, `ClassLoss(padded)`, `DistributionLoss`,
   `MultiLabelLoss`, `MaskedVectorLoss`) giving `LessonSums` per lesson
   with each head's constants read at its row. `OptionChoiceGrader`
   scores options (against the context when the bank's option MLP reads
@@ -158,6 +175,37 @@ built (never cached).
   test_metric_graders.py` holds them equal (value, baseline, gradient)
   on one-dojo steps of every kind, and build step 4 retires
   `Readout.loss`.
+- `padded_heads.py`: padded head banks, behind `step: pad_head_banks`
+  (default off): heads whose loss is one function up to an output width
+  share one bank, every dojo's loss, baseline and gradients unchanged
+  up to float rounding. Two `PaddingFamily` Strategies: `ClassPadding`
+  (ClassReadout heads of any class count, one bank as wide as the most
+  classes with the `width=padded` setting; `ClassLoss(padded=True)`
+  sets each lesson's logits at or past its head's count, the bank's
+  `readout.classes`, to -inf) and `MaskedVectorPadding`
+  (MaskedVectorReadout heads and MSE RegressionReadout heads, a
+  regression being a width-1 masked vector with column 0 always
+  observed; one MaskedVectorReadout bank as wide as the widest, answers
+  NaN past each head's width). Members agree on everything but the last
+  layer's width (reduction, every other parameter, so heads of another
+  capacity stay apart); a family of one shape and Huber regressions
+  keep their own banks. `head_paddings({dojo: shape})` gives each
+  padded dojo its `HeadPadding(family, own, bank)`;
+  `padded_bank(shape, heads, paddings)` stacks the padded rows
+  (`HeadBank.of_rows`): the last Linear in the leading rows, zero past
+  them (masked, never a gradient); constants padded (a regression's
+  mean and std as column 0; padding mean 0, std 1, log prior 0); each
+  dojo its own reset template, so a reset draws as in its own bank. On
+  the parity config's 18 shapes this is 11 banks (7 class -> 1,
+  regression + masked vector -> 1). A padded run's checkpoint loads
+  only into a padded run (the banks' shapes differ).
+- `padded_lessons.py`: `PaddedLessonWriter(inner, padding)` and
+  `PaddedCardServer(inner, padding)` (Decorators): the bank's head
+  shape, inner's lessons with answers padded; the inner one sees the
+  step's bank block under its own shape's name.
+  `tests/training/resident/test_padded_banks.py` holds each family's
+  grading equal to the dojo's own bank (value, baseline, embedding and
+  head gradients; padding and other rows none).
 - `metric_lessons.py`: `MetricLessonWriter`, the dojo's
   `LessonWriter` for the step program (`MetricDojo.lesson_writer(scopes)`,
   over `head_shape()`; unscoped, so `scopes` is unread): one lesson per kept example. Reads in the
@@ -193,8 +241,10 @@ built (never cached).
   backward: padding rows pool into a spare, dropped unit, and nothing
   is picked by a boolean mask (counts and weights are float32).
 - `readouts.py`: `Readout[InputsT]` per label kind (table above), each a
-  task MLP (`Linear -> GELU -> Linear`) with its TRAIN constants as
-  buffers; `example_readout_of` chooses by label; `TrainLabels`.
+  task head built by its `HeadCapacity` (the option choice readout's
+  option and skip heads share one) with its TRAIN constants as buffers;
+  `example_readout_of` chooses by label, `readout_family_of` names a
+  label's `ReadoutFamily`; `TrainLabels`.
   `settings()` names what changes the loss without a parameter (a head
   shape's settings: the regression's `loss`, huber or mse).
 - `metric_head.py`: `MetricHead(reduction, readout)`, trained, moved and
@@ -243,12 +293,28 @@ dojos:
   - name: card_win_rate
     kind: slay_the_spire_2.card_win_rate   # a METRIC_RECIPES name
     games: [slay_the_spire_2]   # required for a multi-game source
-    hidden: 256
+    head: {kind: mlp, hidden: 256}   # optional: default the run's metric_heads:
     pooling: attention          # mean | attention
     game_balanced: true
     augmentation: jittered      # optional chunk_mods chain (TRAIN)
     head_reset: {kind: every_rounds, every: 5}
 ```
+
+The run's capacities, per readout family (top level of the run
+config; every key optional, absent keys are today's heads):
+
+```yaml
+metric_heads:
+  default: {kind: mlp, hidden: 256, depth: 1}   # every family not listed
+  class: {kind: linear}                         # one Linear, no hidden layer
+  regression: {kind: mlp, hidden: 1024, depth: 2}
+  # also distribution, multi_label, masked_vector, options
+```
+
+A dojo's own `head:` wins over its family's entry, which wins over
+`default`. `{kind: linear}` takes no other key; `{kind: mlp}` takes
+`hidden` and `depth` (each >= 1). A dojo's `hidden:` key is retired and
+refused with the `head:` spelling.
 
 ```python
 recipe = MetricRecipe(declaration, SingleCardShape("card"))

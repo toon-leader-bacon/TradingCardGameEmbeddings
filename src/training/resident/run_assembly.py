@@ -210,6 +210,7 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         tables=tables,
         card_snapshots=run_tables.card_snapshots,
         regression_loss=config.regression_loss,
+        metric_heads=config.metric_heads,
         holdout=config.plan.holdout,
         mod_context=mod_context,
         chains=config.chunk_mods,

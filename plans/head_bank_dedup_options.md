@@ -37,30 +37,17 @@ similarity matrices, and merging two of them into one matrix can cost
 *more* (sum of n_i^2 against (sum of n_i)^2) unless the merged grader
 stays block-wise.
 
-## Low: pad within a loss family (exact, engineering only)
+## Low: pad within a loss family - BUILT (2026-12-30)
 
-Merge banks whose loss is the same function up to a width, by padding
-the output width and masking, so every dojo's loss and gradients are
-unchanged (up to float rounding). No experiment needed beyond an
-equality test and the step-time measurement.
-
-- **Class readouts, 7 -> 1.** One bank of width 17; each head's logits
-  past its class count are set to -inf before the cross-entropy (a
-  per-head constant mask). The softmax over the real classes is the
-  same; the padded rows of the last layer get no gradient. Baselines
-  (class priors) are per dojo already.
-- **Regression into masked vector, 2 -> 1.** A MSE regression is a
-  masked-vector readout of width 1 with its one column always observed
-  (`MaskedVectorLoss`: observed squared error over observed count; the
-  regression's z is standardized the same way). Pad to 48 with the mask
-  on column 0 only. Huber regressions stay apart (settings differ), or
-  the masked-vector loss gains the loss kind as a per-head setting.
-- **Multi-label stays** (BCE: its own loss), unless the next tier.
-
-Result: metric banks 11 -> 4 (class, masked MSE, multi-label, options),
-18 -> 11 in all. Cost: padded matmul columns (17 wide for a 3-class
-head; negligible at 256 hidden). Risk: low; an equality test per merged
-family pins it.
+Built behind `step: pad_head_banks` (default off):
+`src/dojos/resident/metric/padded_heads.py` and `padded_lessons.py`
+(described in `src/dojos/resident/metric/README.md`). Class readouts
+pad into one bank (logits past each head's count -inf); MSE regressions
+join the masked-vector bank; Huber regressions and multi-label stay
+apart. On the parity config's 18 shapes: 11 banks. Equality tests in
+`tests/training/resident/test_padded_banks.py`. Still open: the
+per-bank GPU timing and a parity run with the switch on, to measure
+the step-time gain.
 
 ## Medium: one readout per reduction, one InfoNCE layout (small model change)
 
@@ -102,6 +89,13 @@ unseen-game transfer (Gwent), with ms/step beside:
   knob-sweep finding (trained-game AUC rose, transfer fell with
   capacity; `experiments/2026-11-22_resident_knob_sweeps`) makes this a
   likely lever for transfer.
+  *Knob built 2026-12-30 (the experiment is still open):* run config
+  `metric_heads:` (a `default`, plus per readout family: regression,
+  class, distribution, multi_label, masked_vector, options) and a
+  dojo's own `head:` choose `{kind: linear}` or `{kind: mlp, hidden,
+  depth}`; absent keys are today's heads. Capacities split head banks
+  on their own. See `src/dojos/resident/metric/head_capacity.py` and
+  metric/README.md.
 - **Prototype heads:** every class, label or option as a learned
   vector in one shared table, scored by cosine against the card's
   embedding (metric dojos become contrastive against prototypes). One

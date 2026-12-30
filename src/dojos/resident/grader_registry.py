@@ -41,6 +41,7 @@ from src.dojos.resident.metric.metric_graders import (
     MetricGrader,
     MultiLabelLoss,
     OptionChoiceGrader,
+    PADDED_SETTING,
     RegressionLoss,
 )
 from src.dojos.resident.metric.metric_reductions import (
@@ -68,7 +69,7 @@ _INPUT_READS: dict[str, InputRead] = {
 # Each example readout's lesson loss, by class name, from the shape
 _LESSON_LOSSES: dict[str, Callable[[HeadShape], LessonLoss]] = {
     RegressionReadout.__name__: lambda shape: RegressionLoss(_is_huber(shape)),
-    ClassReadout.__name__: lambda shape: ClassLoss(),
+    ClassReadout.__name__: lambda shape: ClassLoss(PADDED_SETTING in shape.settings),
     DistributionReadout.__name__: lambda shape: DistributionLoss(),
     MultiLabelReadout.__name__: lambda shape: MultiLabelLoss(),
     MaskedVectorReadout.__name__: lambda shape: MaskedVectorLoss(),

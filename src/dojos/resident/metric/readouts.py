@@ -21,11 +21,13 @@ A binary label is a two-value ClassLabel. Every constant comes from the
 TRAIN labels at build time (never cached) and lives in a buffer, so it
 moves with the head. A swapping pair's TRAIN orders carry flipped labels
 the constants were not fit on: their baselines are slightly off on TRAIN
-only (scoring splits never swap). Each MLP is Linear(F, hidden) -> GELU
--> Linear(hidden, out).
+only (scoring splits never swap). Each task head is built by the run's
+HeadCapacity for the label's ReadoutFamily (head_capacity.py; by default
+Linear(F, 256) -> GELU -> Linear(256, out)); readout_family_of names a
+label's family.
 """
 
-from typing import Generic, NamedTuple
+from typing import Generic, NamedTuple, assert_never
 
 import numpy as np
 import torch
@@ -35,6 +37,7 @@ from torch import Tensor, nn
 from src.dojos.loss.huber_loss import DEFAULT_HUBER_DELTA, huber_values
 from src.dojos.loss.loss_calibration import best_constant_huber_location
 from src.dojos.loss.regression_objective import RegressionLossKind
+from src.dojos.resident.metric.head_capacity import HeadCapacity, ReadoutFamily
 from src.dojos.resident.metric.metric_reductions import InputsT, OptionInputs
 from src.dojos.resident.metric.metric_task import LabelTensors
 from src.dojos.resident.dojo_loss import DojoLoss
@@ -95,24 +98,6 @@ class Readout(nn.Module, Generic[InputsT]):
         raise NotImplementedError
 
 
-def task_mlp(in_size: int, hidden: int, out_size: int) -> nn.Sequential:
-    """Linear(in_size, hidden) -> GELU -> Linear(hidden, out_size).
-
-    Inputs: sizes (each >= 1). Output: nn.Sequential (CPU).
-    Side effects: initializes parameters. Exceptions: ValueError for a
-        size < 1.
-
-    Example:
-        >>> task_mlp(768, 256, 1)[-1].out_features
-        1
-    """
-    if min(in_size, hidden, out_size) < 1:
-        raise ValueError(f"MLP sizes must be >= 1, got {in_size}, {hidden}, {out_size}")
-    return nn.Sequential(
-        nn.Linear(in_size, hidden), nn.GELU(), nn.Linear(hidden, out_size)
-    )
-
-
 class RegressionReadout(Readout[Tensor]):
     """z = (y - mean) / std; MSE (baseline: mean z^2, TRAIN's mean
     predicts 0) or Huber at DEFAULT_HUBER_DELTA (baseline: Huber at
@@ -122,8 +107,10 @@ class RegressionReadout(Readout[Tensor]):
     std: Tensor
     location: Tensor
 
-    def __init__(self, in_size: int, hidden: int, train: TrainLabels) -> None:
-        """Inputs: in_size, hidden, train. Output: none.
+    def __init__(
+        self, in_size: int, capacity: HeadCapacity, train: TrainLabels
+    ) -> None:
+        """Inputs: in_size, capacity, train. Output: none.
         Side effects: initializes parameters.
         Exceptions: ValueError for a constant TRAIN label (std 0) or
             missing statistics.
@@ -142,7 +129,7 @@ class RegressionReadout(Readout[Tensor]):
         self.register_buffer("mean", torch.tensor(float(mean)))
         self.register_buffer("std", torch.tensor(float(std)))
         self.register_buffer("location", torch.tensor(float(location)))
-        self.mlp = task_mlp(in_size, hidden, 1)
+        self.mlp = capacity.task_head(in_size, 1)
 
     def settings(self) -> dict[str, str]:
         """See Readout: the loss kind (huber or mse)."""
@@ -168,9 +155,9 @@ class ClassReadout(Readout[Tensor]):
     log_prior: Tensor
 
     def __init__(
-        self, in_size: int, hidden: int, classes: int, train: TrainLabels
+        self, in_size: int, capacity: HeadCapacity, classes: int, train: TrainLabels
     ) -> None:
-        """Inputs: in_size, hidden, classes (>= 2), train (int64 class
+        """Inputs: in_size, capacity, classes (>= 2), train (int64 class
         indices). Output: none. Side effects: initializes parameters.
         Exceptions: ValueError for fewer than two classes.
         """
@@ -183,7 +170,7 @@ class ClassReadout(Readout[Tensor]):
             "log_prior",
             torch.tensor(np.log(smoothed / smoothed.sum()), dtype=torch.float32),
         )
-        self.mlp = task_mlp(in_size, hidden, classes)
+        self.mlp = capacity.task_head(in_size, classes)
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""
@@ -198,8 +185,10 @@ class DistributionReadout(Readout[Tensor]):
 
     log_mean: Tensor
 
-    def __init__(self, in_size: int, hidden: int, train: TrainLabels) -> None:
-        """Inputs: in_size, hidden, train (float [n, V]). Output: none.
+    def __init__(
+        self, in_size: int, capacity: HeadCapacity, train: TrainLabels
+    ) -> None:
+        """Inputs: in_size, capacity, train (float [n, V]). Output: none.
         Side effects: initializes parameters. Exceptions: none."""
         super().__init__()
         values = train.labels.values.astype(np.float64)
@@ -208,7 +197,7 @@ class DistributionReadout(Readout[Tensor]):
         self.register_buffer(
             "log_mean", torch.tensor(np.log(totals / totals.sum()), dtype=torch.float32)
         )
-        self.mlp = task_mlp(in_size, hidden, size)
+        self.mlp = capacity.task_head(in_size, size)
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""
@@ -225,8 +214,10 @@ class MultiLabelReadout(Readout[Tensor]):
 
     rate_logits: Tensor
 
-    def __init__(self, in_size: int, hidden: int, train: TrainLabels) -> None:
-        """Inputs: in_size, hidden, train (float [n, V] of 0, 1).
+    def __init__(
+        self, in_size: int, capacity: HeadCapacity, train: TrainLabels
+    ) -> None:
+        """Inputs: in_size, capacity, train (float [n, V] of 0, 1).
         Output: none. Side effects: initializes parameters.
         Exceptions: none."""
         super().__init__()
@@ -238,7 +229,7 @@ class MultiLabelReadout(Readout[Tensor]):
             "rate_logits",
             torch.tensor(np.log(rates / (1.0 - rates)), dtype=torch.float32),
         )
-        self.mlp = task_mlp(in_size, hidden, values.shape[1])
+        self.mlp = capacity.task_head(in_size, values.shape[1])
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""
@@ -260,8 +251,10 @@ class MaskedVectorReadout(Readout[Tensor]):
     means: Tensor
     stds: Tensor
 
-    def __init__(self, in_size: int, hidden: int, train: TrainLabels) -> None:
-        """Inputs: in_size, hidden, train (values and mask [n, size]).
+    def __init__(
+        self, in_size: int, capacity: HeadCapacity, train: TrainLabels
+    ) -> None:
+        """Inputs: in_size, capacity, train (values and mask [n, size]).
         Output: none. Side effects: initializes parameters.
         Exceptions: ValueError without a mask."""
         super().__init__()
@@ -275,7 +268,7 @@ class MaskedVectorReadout(Readout[Tensor]):
         stds = np.where(variances > 1e-12, np.sqrt(np.maximum(variances, 0.0)), 1.0)
         self.register_buffer("means", torch.tensor(means, dtype=torch.float32))
         self.register_buffer("stds", torch.tensor(stds, dtype=torch.float32))
-        self.mlp = task_mlp(in_size, hidden, values.shape[1])
+        self.mlp = capacity.task_head(in_size, values.shape[1])
 
     def loss(self, inputs: Tensor, labels: LabelTensors) -> DojoLoss:
         """See Readout."""
@@ -295,14 +288,14 @@ class OptionChoiceReadout(Readout[OptionInputs]):
     them (mean log of each example's choice count)."""
 
     def __init__(
-        self, option_size: int, skip_size: int, hidden: int, can_skip: bool
+        self, option_size: int, skip_size: int, capacity: HeadCapacity, can_skip: bool
     ) -> None:
-        """Inputs: option_size, skip_size, hidden, can_skip.
-        Output: none. Side effects: initializes parameters.
-        Exceptions: as task_mlp."""
+        """Inputs: option_size, skip_size, capacity (both MLPs'),
+        can_skip. Output: none. Side effects: initializes parameters.
+        Exceptions: ValueError as capacity.task_head."""
         super().__init__()
-        self.option_mlp = task_mlp(option_size, hidden, 1)
-        self.skip_mlp = task_mlp(skip_size, hidden, 1) if can_skip else None
+        self.option_mlp = capacity.task_head(option_size, 1)
+        self.skip_mlp = capacity.task_head(skip_size, 1) if can_skip else None
 
     def loss(self, inputs: OptionInputs, labels: LabelTensors) -> DojoLoss:
         """See Readout: labels.values index each example's options (the
@@ -341,36 +334,64 @@ class OptionChoiceReadout(Readout[OptionInputs]):
 
 
 def example_readout_of(
-    label: LabelColumn, train: TrainLabels, in_size: int, hidden: int
+    label: LabelColumn, train: TrainLabels, in_size: int, capacity: HeadCapacity
 ) -> Readout[Tensor]:
     """label's example readout (the one place the label variant is
     matched for readouts).
 
     Inputs: label (not a PickIndexLabel), train, in_size (the
-        reduction's example_size), hidden.
+        reduction's example_size), capacity.
     Output: Readout[Tensor] (CPU). Side effects: initializes parameters.
     Exceptions: ValueError for a pick label (an option readout), or as
         the readouts (a constant regression label).
 
     Example:
-        >>> example_readout_of(FloatLabel("v"), train, 768, 256)
+        >>> example_readout_of(FloatLabel("v"), train, 768, MlpCapacity())
         RegressionReadout(...)
     """
     match label:
         case FloatLabel():
-            return RegressionReadout(in_size, hidden, train)
+            return RegressionReadout(in_size, capacity, train)
         case ClassLabel():
-            return ClassReadout(in_size, hidden, len(label.values), train)
+            return ClassReadout(in_size, capacity, len(label.values), train)
         case BucketedClassLabel():
-            return ClassReadout(in_size, hidden, len(label.names), train)
+            return ClassReadout(in_size, capacity, len(label.names), train)
         case DistributionLabel():
-            return DistributionReadout(in_size, hidden, train)
+            return DistributionReadout(in_size, capacity, train)
         case MultiHotLabel():
-            return MultiLabelReadout(in_size, hidden, train)
+            return MultiLabelReadout(in_size, capacity, train)
         case MaskedVectorLabel():
-            return MaskedVectorReadout(in_size, hidden, train)
+            return MaskedVectorReadout(in_size, capacity, train)
         case PickIndexLabel():
             raise ValueError("a pick label is read by OptionChoiceReadout")
+
+
+def readout_family_of(label: LabelColumn) -> ReadoutFamily:
+    """label's readout family (the key a run's head capacity is chosen
+    by), matched beside example_readout_of.
+
+    Inputs: label. Output: ReadoutFamily. Side effects: none.
+    Exceptions: none.
+
+    Example:
+        >>> readout_family_of(FloatLabel("v"))
+        <ReadoutFamily.REGRESSION: 'regression'>
+    """
+    match label:
+        case FloatLabel():
+            return ReadoutFamily.REGRESSION
+        case ClassLabel() | BucketedClassLabel():
+            return ReadoutFamily.CLASS
+        case DistributionLabel():
+            return ReadoutFamily.DISTRIBUTION
+        case MultiHotLabel():
+            return ReadoutFamily.MULTI_LABEL
+        case MaskedVectorLabel():
+            return ReadoutFamily.MASKED_VECTOR
+        case PickIndexLabel():
+            return ReadoutFamily.OPTIONS
+        case _:
+            assert_never(label)
 
 
 def _log_sum_exp_by_example(

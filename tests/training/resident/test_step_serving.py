@@ -11,6 +11,7 @@ import pytest
 
 from src.dojos.resident.example_feed import DrafterFeed, FeedWindow
 from src.dojos.resident.lesson_scopes import ScopeNumbering
+from src.dojos.resident.metric.head_capacity import MlpCapacity
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.schema.game_id import GameId, game_index_of
@@ -214,7 +215,7 @@ class TestWhoServes:
     ) -> None:
         step = _Step(fixture)
         (drafter,) = step.parts.drafters({step.deck.name: step.deck}, SEED).values()
-        other = card_dojo(fixture, hidden=8).card_server()
+        other = card_dojo(fixture, head=MlpCapacity(8)).card_server()
 
         with pytest.raises(ValueError, match="head shape"):
             DrafterFeed(

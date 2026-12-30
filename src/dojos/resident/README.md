@@ -105,10 +105,14 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   each parameter and buffer by its dotted name into `[heads, ...]`
   (a head of another shape is a `ValueError`); `head_index(dojo)`,
   `parameter_of(name)`, `constant_of(name)`, `has_parameter(name)`;
-  `reset_head(dojo)` redraws one row from the template's submodules'
-  `reset_parameters` (optimizer state is build step 4's).
+  `reset_head(dojo)` redraws one row from its template's submodules'
+  `reset_parameters` (optimizer state is build step 4's), the template's
+  parameters in the row's leading corner, zero past it (`corner_padded`).
   `of_constants(shape, {dojo: constants})` builds a headless bank
-  (buffers only: a contrastive dojo's temperature). `HeadBanks(banks)` keys
+  (buffers only: a contrastive dojo's temperature); `of_rows(shape,
+  parameters, constants, templates)` stacks per-dojo rows already
+  shaped for the bank, each dojo its own template (a padded bank:
+  `metric/padded_heads.py`). `HeadBanks(banks)` keys
   them by `shape.name` (`bank_of`; two of one shape are refused).
 - `graders.py`: what graders share. `Grader.grade(bank, lessons,
   embeddings, batch) -> DojoTallies(values, baselines, weights,
@@ -198,8 +202,9 @@ and the metric dojos ([`metric/`](metric/README.md)) implement it.
   - `DojoBuildContext(tables, card_snapshots,
     regression_loss, holdout, mod_context, chains, deck_tables,
     table_store, embedding_dim, covered_rows=None, teachers=None,
-    shared_suites=NO_SHARED_SUITES)`: the
-    run's X and card snapshots, the run's regression loss and holdout, what
+    shared_suites=NO_SHARED_SUITES, metric_heads=DEFAULT_METRIC_HEADS)`:
+    the run's X and card snapshots, the run's regression loss, metric head
+    capacities (`metric/head_capacity.py`) and holdout, what
     chunk mods build against, the config's named `chunk_mods:` chains,
     the run's `DeckTables` (a dojo asks it for every deck source it
     reads while it is built, and reports them in `deck_sources()`), and

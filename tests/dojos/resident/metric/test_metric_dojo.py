@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import torch
 
+from src.dojos.resident.metric.head_capacity import MlpCapacity
 from src.dojos.resident.metric.masked_fields import MaskedFields
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.resident.example_order import example_order, slice_ids
@@ -146,7 +147,7 @@ class TestSingleCard:
     def test_a_huber_run_and_attention_pooling_build(
         self, fixture: MetricFixture
     ) -> None:
-        dojo = card_dojo(fixture, pooling=PoolingKind.ATTENTION, hidden=4)
+        dojo = card_dojo(fixture, pooling=PoolingKind.ATTENTION, head=MlpCapacity(4))
         assert torch.isfinite(loss_of(dojo, drafted(dojo, Split.TRAIN, 4)))
 
 

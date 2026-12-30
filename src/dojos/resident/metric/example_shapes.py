@@ -25,6 +25,7 @@ import numpy as np
 from torch import Tensor
 
 from src.dojos.resident.metric.example_inputs import joined_lists, with_copies
+from src.dojos.resident.metric.head_capacity import HeadCapacity
 from src.dojos.resident.metric.metric_head import MetricHead
 from src.dojos.resident.metric.metric_reductions import (
     CardReduction,
@@ -86,11 +87,12 @@ class ExampleLayout(NamedTuple):
 
 class HeadSpec(NamedTuple):
     """What a shape builds its head from: the embedding width, pooling,
-    the task MLP's hidden width, the label and TRAIN's labels."""
+    the task head's capacity (every task head of the readout's), the
+    label and TRAIN's labels."""
 
     dim: int
     pooling: PoolingKind
-    hidden: int
+    capacity: HeadCapacity
     label: LabelColumn
     train: TrainLabels
 
@@ -479,7 +481,10 @@ class OptionsShape:
             spec.dim, spec.pooling, self.context is not None, spec.label.can_skip
         )
         readout = OptionChoiceReadout(
-            reduction.option_size, reduction.skip_size, spec.hidden, spec.label.can_skip
+            reduction.option_size,
+            reduction.skip_size,
+            spec.capacity,
+            spec.label.can_skip,
         )
         return MetricHead(reduction, readout)
 
@@ -492,7 +497,7 @@ def _example_head(reduction: ExampleReduction, spec: HeadSpec) -> MetricHead[Any
         initializes parameters. Exceptions: as example_readout_of.
     """
     readout = example_readout_of(
-        spec.label, spec.train, reduction.example_size, spec.hidden
+        spec.label, spec.train, reduction.example_size, spec.capacity
     )
     return MetricHead(reduction, readout)
 

@@ -346,7 +346,7 @@ round loop.
 - `resident_run_config.py`: `parse_resident_run_config(document,
   kinds=RESIDENT_DOJO_KINDS)` -> `ResidentRunConfig(run, plan, model,
   feature_cache, regression_loss, chunk_mods, dojos, staging, teachers,
-  scoring, shared_augmentations)`, parsed strictly
+  scoring, shared_augmentations, step, metric_heads)`, parsed strictly
   (unknown and unread keys raise, naming their location). `RunSettings`
   is the `run:` section. The plan (phases, holdout, held-out dojos,
   seed, eval cap, faults, loss weighting) is the object trainer's
@@ -505,11 +505,16 @@ games, decks, labels, selection)`, None when absent), and so is
   `MixOrder(active)` (the window's active dojos, non-empty);
   `as_dojo_order` / `as_mix_order` narrow (TypeError for the other
   kind), `dojos_of(order)` names its dojos.
-- `step_spec.py`: the `step:` section's types: `StepSettings(composer)`,
+- `step_spec.py`: the `step:` section's types: `StepSettings(composer,
+  mode, pad_head_banks)`,
   `composer` a `DojoOrderSettings()` (kind `one_dojo`, the default) or
   a `ShareSettings(draws_per_step=8, serve_limit=128, serve_per_card=1,
-  lesson_slack=1.5)` (kind `reserved_shares`; range-checked). Parsed by
-  `config_parsing/step_parsing.py`.
+  lesson_slack=1.5)` (kind `reserved_shares`; range-checked);
+  `pad_head_banks` (default false) pads class readouts and masked
+  vectors with MSE regressions into one bank per family
+  (`src/dojos/resident/metric/padded_heads.py`). Parsed by
+  `config_parsing/step_parsing.py`; a composer other than `one_dojo`,
+  graph mode and `pad_head_banks` need `run: engine: program`.
 - `lesson_budgets.py`: `lesson_budgets_of_shares(plan, dojos, shapes,
   min_rows, servers, settings, max_cards)`, each head shape's lesson
   block for mixed steps, fixed at assembly: the shape's largest share
@@ -807,7 +812,10 @@ games, decks, labels, selection)`, None when absent), and so is
   dojo's lesson writer and `DrafterFeed` (the runway's drafters, under
   the plan's seed), one head bank per head shape (dojos in config order,
   stacked from their heads, or from their constants when none has one;
-  moved to the device), the `step:` section's composer and one lesson
+  moved to the device; under `step: pad_head_banks`, padded dojos'
+  writers and servers wrapped in `PaddedLessonWriter` /
+  `PaddedCardServer` and their heads stacked by `padded_bank` into one
+  bank per padding family), the `step:` section's composer and one lesson
   block per bank of the most reads its dojos take (`one_dojo`:
   `DojoOrderComposer`, B lessons a block, the planner's segments;
   `reserved_shares`: `ReservedShares`, `lesson_budgets_of_shares`' blocks
@@ -910,6 +918,8 @@ held_out_dojos: []              # optional: scored every round, never trained
 phases: [...]                   # as the object config
 faults: {...}                   # optional: FaultPolicy
 regression_loss: mse            # optional
+metric_heads:                   # optional: metric task heads per readout family
+  class: {kind: linear}         #   (dojos/resident/metric/README.md); absent: today's
 loss_weights: {...}             # optional, with baseline_floor, weight_by_baseline
 staging:                        # optional; these are the defaults
   policy: {kind: fixed}         # or {kind: exhaustion_rotation, passes: 2}

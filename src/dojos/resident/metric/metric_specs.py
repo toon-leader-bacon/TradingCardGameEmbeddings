@@ -17,7 +17,7 @@ from src.dojos.resident.head_reset_policy import HeadResetPolicy
 from src.dojos.resident.metric.example_shapes import HeadSpec
 from src.dojos.resident.metric.metric_dojo import GameParts, MetricDojo
 from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
-from src.dojos.resident.metric.readouts import TrainLabels
+from src.dojos.resident.metric.readouts import TrainLabels, readout_family_of
 from src.dojos.resident.resident_dojo import ResidentDojo
 from src.dojos.tensor_tables.label_encoding import label_encoding_of
 from src.dojos.tensor_tables.split_tables import SplitTables
@@ -74,7 +74,9 @@ class MetricDojoSpec:
     def built(self, context: DojoBuildContext) -> ResidentDojo[Any, Any]:
         """See ResidentDojoSpec: the declaration's tables (stored, under
         metric.<declaration name>) restricted to games, the deck tables
-        they name, a head over context.embedding_dim, the dojo.
+        they name, a head over context.embedding_dim (its knobs' head
+        capacity, else the run's for its label's readout family), the
+        dojo.
 
         Exceptions: ValueError for a chain that does not build (masked
             fields in a whole-card run), a game
@@ -110,10 +112,14 @@ class MetricDojoSpec:
             tables.statistics,
             context.regression_loss,
         )
+        capacity = self.knobs.head
+        if capacity is None:
+            family = readout_family_of(declaration.label)
+            capacity = context.metric_heads.capacity_of(family)
         head_spec = HeadSpec(
             context.embedding_dim,
             self.knobs.pooling,
-            self.knobs.hidden,
+            capacity,
             declaration.label,
             train,
         )

@@ -10,12 +10,15 @@ dojo grades with (a contrastive dojo's temperature). Graders read them
 by the head module's dotted names; a lesson's head index picks its
 dojo's row.
 
-reset_head re-initialises one dojo's row in place from a template of
-the head (the same Parameter objects, so an optimizer over the bank
-stays bound). A trained bank's head is reset through BankAdamW.reset_head
+reset_head re-initialises one dojo's row in place from its template
+of the head (the same Parameter objects, so an optimizer over the bank
+stays bound): of_heads gives every dojo one copy of the first head; a
+padded bank (metric/padded_heads.py, through of_rows) gives each dojo a
+copy of its own, whose parameters fill the leading corner of its row,
+zero past it (corner_padded). A trained bank's head is reset through BankAdamW.reset_head
 (src/training/resident/bank_optimizers.py), which also clears its
-optimizer state. The template is held outside the module tree, so it is
-no bank parameter and .to() does not move it (copy_ crosses devices).
+optimizer state. The templates are held outside the module tree, so they are
+no bank parameters and .to() does not move them (copy_ crosses devices).
 """
 
 import copy
@@ -41,20 +44,21 @@ class HeadBank(nn.Module):
         dojos: Sequence[str],
         parameters: Mapping[str, Tensor],
         buffers: Mapping[str, Tensor],
-        template: nn.Module | None,
+        templates: Mapping[str, nn.Module],
     ) -> None:
         """Inputs: shape, dojos (head index h is dojos[h]; distinct, at
             least one), parameters (dotted name -> [H, *shape]: exactly
             shape's parameters), buffers (dotted name -> [H, ...]),
-            template (one head module to reset rows from; None without
+            templates (dojo -> the head module its row resets from, no
+            larger than the bank's parameters on any axis; empty without
             parameters).
         Output: none. Side effects: copies the tensors into the bank.
         Exceptions: ValueError for no dojo, repeated dojos, parameters
             other than shape's, a tensor whose first axis is not H, or
-            parameters without a template.
+            parameters without a template for every dojo.
 
         Example:
-            >>> HeadBank(shape, ["decks.mtg"], {}, {"temperature": torch.tensor([0.07])}, None)
+            >>> HeadBank(shape, ["decks.mtg"], {}, {"temperature": torch.tensor([0.07])}, {})
         """
         super().__init__()
         count = len(dojos)
@@ -66,8 +70,8 @@ class HeadBank(nn.Module):
             problems.append(
                 f"parameters {sorted(parameters)}, the shape's {sorted(expected)}"
             )
-        if parameters and template is None:
-            problems.append("parameters without a template")
+        if parameters and set(templates) != set(dojos):
+            problems.append(f"templates for {sorted(templates)}, dojos {list(dojos)}")
         for name, tensor in {**parameters, **buffers}.items():
             if tensor.shape[:1] != (count,):
                 problems.append(f"{name} is {tuple(tensor.shape)}, not [{count}, ...]")
@@ -85,9 +89,9 @@ class HeadBank(nn.Module):
         for name, tensor in buffers.items():
             self.register_buffer(_key(name), tensor.detach().clone())
         self._buffer_names = frozenset(buffers)
-        # Held in a tuple: as a Module attribute it would register, and its
-        # parameters would join the bank's
-        self._template: tuple[nn.Module | None] = (template,)
+        # Held in a plain dict: as Module attributes they would register,
+        # and their parameters would join the bank's
+        self._templates: dict[str, nn.Module] = dict(templates) if parameters else {}
 
     @classmethod
     def of_heads(cls, shape: HeadShape, heads: Mapping[str, nn.Module]) -> "HeadBank":
@@ -124,8 +128,9 @@ class HeadBank(nn.Module):
             name: _stacked([dict(m.named_buffers())[name] for m in modules])
             for name in buffer_shapes
         }
-        template = copy.deepcopy(first) if parameters else None
-        return cls(shape, list(heads), parameters, buffers, template)
+        template = copy.deepcopy(first)
+        templates = {dojo: template for dojo in heads} if parameters else {}
+        return cls(shape, list(heads), parameters, buffers, templates)
 
     @classmethod
     def of_constants(
@@ -143,15 +148,45 @@ class HeadBank(nn.Module):
         Example:
             >>> HeadBank.of_constants(shape, {"decks.mtg": dojo.bank_constants()})
         """
+        return cls.of_rows(shape, {dojo: {} for dojo in constants}, constants, {})
+
+    @classmethod
+    def of_rows(
+        cls,
+        shape: HeadShape,
+        parameters: Mapping[str, Mapping[str, Tensor]],
+        constants: Mapping[str, Mapping[str, Tensor]],
+        templates: Mapping[str, nn.Module],
+    ) -> "HeadBank":
+        """A bank of per-dojo rows (dojo name -> its row's tensors, in head
+        index order): each name's tensors stacked (a padded bank's
+        already-padded rows: metric/padded_heads.py).
+
+        Inputs: shape, parameters (dojo -> dotted name -> one head's
+            tensor; every dojo the same names and shapes), constants
+            (likewise, the same dojos in the same order), templates (as
+            __init__).
+        Output: HeadBank. Side effects: none (the tensors are copied).
+        Exceptions: ValueError for no dojo, dojos that differ between
+            parameters and constants, or rows that differ in name or
+            shape (or as __init__).
+
+        Example:
+            >>> HeadBank.of_rows(shape, {"a": params}, {"a": constants}, {"a": head})
+        """
         if not constants:
             raise ValueError(f"a head bank {shape.grader} needs a dojo")
-        values = list(constants.values())
-        first = {name: tuple(t.shape) for name, t in values[0].items()}
-        for dojo, mine in constants.items():
-            if {name: tuple(t.shape) for name, t in mine.items()} != first:
-                raise ValueError(f"{dojo}'s constants are not of the bank's {first}")
-        buffers = {name: _stacked([v[name] for v in values]) for name in first}
-        return cls(shape, list(constants), {}, buffers, None)
+        if list(parameters) != list(constants):
+            raise ValueError(
+                f"parameters for {list(parameters)}, constants for {list(constants)}"
+            )
+        return cls(
+            shape,
+            list(constants),
+            _stacked_rows("parameters", parameters),
+            _stacked_rows("constants", constants),
+            templates,
+        )
 
     @property
     def shape(self) -> HeadShape:
@@ -223,9 +258,10 @@ class HeadBank(nn.Module):
         return _key(name) in self.weights
 
     def reset_head(self, dojo: str) -> None:
-        """Re-initialise dojo's row of every parameter in place: the
+        """Re-initialise dojo's row of every parameter in place: its
         template's reset_parameters, then its parameters copied into the
-        row (buffers, the dojo's constants, kept).
+        row's leading corner, zero past it (buffers, the dojo's constants,
+        kept).
 
         Inputs: dojo. Output: none. Side effects: overwrites the row (and
             the template). Exceptions: KeyError for a dojo not in the bank.
@@ -234,9 +270,9 @@ class HeadBank(nn.Module):
             >>> bank.reset_head("rarity.mtg")
         """
         row = self._indices[dojo]
-        (template,) = self._template
+        template = self._templates.get(dojo)
         if template is None:
-            return
+            return  # headless
         # Every submodule's own reset (as MetricHead.reset_parameters walks
         # them), kept here so a bank serves any head module
         for module in template.modules():
@@ -246,7 +282,8 @@ class HeadBank(nn.Module):
         fresh = dict(template.named_parameters())
         with torch.no_grad():
             for name, _ in self._shape.parameters:
-                self.parameter_of(name)[row].copy_(fresh[name])
+                target = self.parameter_of(name)[row]
+                target.copy_(corner_padded(fresh[name], tuple(target.shape), 0.0))
 
 
 class HeadBanks(nn.Module):
@@ -294,11 +331,29 @@ def _key(name: str) -> str:
 def _stacked(tensors: Sequence[Tensor]) -> Tensor:
     """tensors stacked on a new axis 0, detached copies.
 
-    Private helper - consumers are HeadBank.of_heads and of_constants.
+    Private helper - consumers are HeadBank.of_heads and _stacked_rows.
     Inputs: tensors (one shape). Output: Tensor. Side effects: none.
     Exceptions: ValueError for shapes that differ.
     """
     return torch.stack([tensor.detach() for tensor in tensors]).clone()
+
+
+def _stacked_rows(
+    kind: str, rows: Mapping[str, Mapping[str, Tensor]]
+) -> dict[str, Tensor]:
+    """Each name's per-dojo tensors stacked on a new axis 0.
+
+    Private helper - single consumer is HeadBank.of_rows.
+    Inputs: kind (for the message), rows (dojo -> name -> tensor, at
+        least one dojo). Output: name -> [H, ...]. Side effects: none.
+    Exceptions: ValueError for rows that differ in name or shape.
+    """
+    values = list(rows.values())
+    first = {name: tuple(t.shape) for name, t in values[0].items()}
+    for dojo, mine in rows.items():
+        if {name: tuple(t.shape) for name, t in mine.items()} != first:
+            raise ValueError(f"{dojo}'s {kind} are not of the bank's {first}")
+    return {name: _stacked([row[name] for row in values]) for name in first}
 
 
 def _buffer_shapes(head: nn.Module) -> dict[str, tuple[int, ...]]:
@@ -308,3 +363,24 @@ def _buffer_shapes(head: nn.Module) -> dict[str, tuple[int, ...]]:
     Inputs: head. Output: dict. Side effects: none. Exceptions: none.
     """
     return {name: tuple(b.shape) for name, b in head.named_buffers()}
+
+
+def corner_padded(tensor: Tensor, shape: tuple[int, ...], fill: float) -> Tensor:
+    """tensor in the leading corner of a new tensor of shape, fill past it
+    (a padded bank's rows: padded_heads.py; a reset row).
+
+    Inputs: tensor, shape (as many axes, each >= tensor's), fill.
+    Output: Tensor (tensor's dtype and device). Side effects: none.
+    Exceptions: ValueError for a shape smaller than tensor's on any axis.
+
+    Example:
+        >>> corner_padded(torch.ones(2), (4,), 0.0)
+        tensor([1., 1., 0., 0.])
+    """
+    if len(shape) != tensor.dim() or any(
+        size < own for size, own in zip(shape, tensor.shape)
+    ):
+        raise ValueError(f"{tuple(tensor.shape)} does not fit in {shape}")
+    result = torch.full(shape, fill, dtype=tensor.dtype, device=tensor.device)
+    result[tuple(slice(0, own) for own in tensor.shape)] = tensor
+    return result

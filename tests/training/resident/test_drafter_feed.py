@@ -19,6 +19,7 @@ import torch
 from src.dojos.resident.dojo_loss import DojoLoss
 from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.dojos.resident.example_feed import DrafterFeed, FeedWindow
+from src.dojos.resident.metric.head_capacity import MlpCapacity
 from src.dojos.resident.metric.metric_dojo import MetricDojo
 from src.dojos.resident.metric.metric_drafting import MetricDraft
 from src.dojos.resident.metric.metric_task import LabelTensors
@@ -267,8 +268,8 @@ class TestHeadShape:
     def test_the_hidden_width_is_part_of_the_shape(
         self, fixture: MetricFixture
     ) -> None:
-        narrow = card_dojo(fixture, hidden=32).head_shape()
-        wide = card_dojo(fixture, hidden=64).head_shape()
+        narrow = card_dojo(fixture, head=MlpCapacity(32)).head_shape()
+        wide = card_dojo(fixture, head=MlpCapacity(64)).head_shape()
 
         assert narrow.name != wide.name
 

@@ -29,6 +29,7 @@ wrong are refused before anything loads.
     phases: [...]                 # as the object config
     faults: {...}                 # optional: FaultPolicy
     regression_loss: mse          # optional
+    metric_heads: {...}           # optional: config_parsing/metric_head_parsing.py
     staging: {...}                # optional: config_parsing/staging_parsing.py
     loss_weights: {...}           # optional, with baseline_floor, weight_by_baseline
     scoring: {...}                # optional: config_parsing/scoring_parsing.py
@@ -50,6 +51,10 @@ from src.dojos.resident.contrastive.contrastive_specs import (
     TeacherNeighbourPositivesSpec,
 )
 from src.dojos.resident.dojo_building import ResidentDojoSpec
+from src.dojos.resident.metric.head_capacity import (
+    DEFAULT_METRIC_HEADS,
+    MetricHeadCapacities,
+)
 from src.schema.holdout import HoldoutSpec
 from src.teacher.teacher_settings import TeacherViews
 from src.training.config_parsing.chunk_mod_parsing import parse_chunk_mod_chains
@@ -61,6 +66,7 @@ from src.training.config_parsing.config_section import (
     build_flat_dataclass,
     construct_at,
 )
+from src.training.config_parsing.metric_head_parsing import parse_metric_heads
 from src.training.config_parsing.model_parsing import parse_pooled_feature_cache
 from src.training.config_parsing.plan_parsing import (
     parse_device,
@@ -195,6 +201,8 @@ class ResidentRunConfig:
         each game's built-in suite, no every-card suite).
     step: the step program's composer (default one_dojo; anything else
         only with run: engine: program).
+    metric_heads: the metric dojos' task head capacities (default:
+        today's heads).
     """
 
     run: RunSettings
@@ -209,6 +217,7 @@ class ResidentRunConfig:
     scoring: ScoringConfig | None = None
     shared_augmentations: SharedAugmentations = DEFAULT_SHARED_AUGMENTATIONS
     step: StepSettings = StepSettings()
+    metric_heads: MetricHeadCapacities = DEFAULT_METRIC_HEADS
 
 
 def parse_resident_run_config(
@@ -260,6 +269,7 @@ def parse_resident_run_config(
             top.required_section("feature_cache")
         )
     regression_loss = parse_regression_loss(top)
+    metric_heads = parse_metric_heads(top.optional_section("metric_heads"))
     staging = parse_staging(top.optional_section("staging"))
     _require_sweep_covers_subset(staging, plan, top.location_of("staging"))
     teachers = _parse_teachers(top, holdout)
@@ -282,12 +292,14 @@ def parse_resident_run_config(
         scoring,
         shared,
         step,
+        metric_heads,
     )
 
 
 def _require_program_composer(step: StepSettings, run: RunSettings, where: str) -> None:
-    """Refuse a composer other than one_dojo, or graph mode, unless run:
-    engine: program (the runway trains one eager dojo a step).
+    """Refuse a composer other than one_dojo, graph mode or padded head
+    banks, unless run: engine: program (the runway trains one eager dojo a
+    step, over its own head).
 
     Private helper - single caller is parse_resident_run_config.
     Inputs: step, run, where. Output: none. Side effects: none.
@@ -299,6 +311,10 @@ def _require_program_composer(step: StepSettings, run: RunSettings, where: str) 
         raise ValueError(f"{where}.composer: mixed steps need run: engine: program")
     if step.mode is not StepMode.EAGER:
         raise ValueError(f"{where}.mode: graph mode needs run: engine: program")
+    if step.pad_head_banks:
+        raise ValueError(
+            f"{where}.pad_head_banks: head banks need run: engine: program"
+        )
 
 
 def _require_rooted_whole_cards(

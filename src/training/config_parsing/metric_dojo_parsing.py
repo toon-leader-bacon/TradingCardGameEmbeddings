@@ -5,7 +5,9 @@ registered recipe's declaration name (METRIC_RECIPES):
       - name: card_win_rate
         kind: slay_the_spire_2.card_win_rate   # a recipe
         games: [slay_the_spire_2]     # required for a multi-game source
-        hidden: 256                   # optional
+        head: {kind: mlp, hidden: 256}   # optional: this dojo's task head
+                                      # (metric_head_parsing.py); default:
+                                      # the run's metric_heads: for its label
         pooling: mean                 # optional: mean | attention
         game_balanced: true           # optional
 """
@@ -13,15 +15,12 @@ registered recipe's declaration name (METRIC_RECIPES):
 from typing import Mapping
 
 from src.dojos.resident.dojo_building import ResidentDojoSpec
-from src.dojos.resident.metric.metric_recipes import (
-    DEFAULT_HIDDEN,
-    MetricKnobs,
-    MetricRecipe,
-)
+from src.dojos.resident.metric.metric_recipes import MetricKnobs, MetricRecipe
 from src.dojos.resident.metric.metric_reductions import PoolingKind
 from src.dojos.resident.metric.metric_specs import MetricDojoSpec
 from src.schema.game_id import GameId
 from src.training.config_parsing.config_section import ConfigSection, construct_at
+from src.training.config_parsing.metric_head_parsing import parse_head_capacity
 from src.training.config_parsing.resident_dojo_parsing import DojoEntry, DojoSpecParser
 
 
@@ -52,7 +51,8 @@ def parse_metric_dojo(
     Inputs: section, entry, recipe. Output: MetricDojoSpec.
     Side effects: marks keys read.
     Exceptions: ValueError naming the location: an unknown game or
-        pooling, no games for a multi-game source, a bad knob.
+        pooling, no games for a multi-game source, a bad knob or head,
+        the retired `hidden:` key.
 
     Example:
         >>> parse_metric_dojo(section, entry, recipe).games
@@ -63,7 +63,10 @@ def parse_metric_dojo(
         games = frozenset(section.required_choice_list("games", GameId))
     else:
         games = frozenset({source_game})
-    hidden = section.optional("hidden", int, DEFAULT_HIDDEN)
+    _reject_retired_hidden(section)
+    head = None
+    if section.has("head"):
+        head = parse_head_capacity(section.required_section("head"))
     pooling = section.optional_choice("pooling", PoolingKind, PoolingKind.MEAN)
     game_balanced = section.optional("game_balanced", bool, True)
     return construct_at(
@@ -74,11 +77,26 @@ def parse_metric_dojo(
             games,
             entry.augmentation,
             entry.head_reset,
-            MetricKnobs(hidden, pooling, game_balanced),
+            MetricKnobs(head, pooling, game_balanced),
             entry.takes_shared_augmentations,
             entry.base_depth,
         ),
     )
+
+
+def _reject_retired_hidden(section: ConfigSection) -> None:
+    """Raise for a `hidden:` key (the task head is `head:` now), naming
+    the spelling that replaces it.
+
+    Private helper - single caller is parse_metric_dojo.
+    Inputs: section. Output: none. Side effects: none.
+    Exceptions: ValueError naming the location.
+    """
+    if section.has("hidden"):
+        raise ValueError(
+            f"{section.location_of('hidden')} is retired: write "
+            "head: {kind: mlp, hidden: <width>}"
+        )
 
 
 def metric_kinds(recipes: Mapping[str, MetricRecipe]) -> dict[str, DojoSpecParser]:
