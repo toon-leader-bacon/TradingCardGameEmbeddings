@@ -87,6 +87,15 @@ def main() -> None:
         config["run"]["step_budget"] = cards
         config["run"]["slot_budget"] = SLOTS_PER_CARD * cards
         arms[name] = config
+    # Added 2026-12-29 after commit 13b9e24 (vectorized ledger, device
+    # memory guard): the profiled run's config timed without py-spy, and
+    # B 4,096 again, expected to stop with DeviceMemoryOverrun
+    timed = copy.deepcopy(profiled)
+    timed["run"]["run_directory"] = f"{RUNS}/mixed_ledger_fix/run"
+    arms["mixed_ledger_fix"] = timed
+    guarded = copy.deepcopy(arms["mixed_b4096"])
+    guarded["run"]["run_directory"] = f"{RUNS}/mixed_b4096_guard/run"
+    arms["mixed_b4096_guard"] = guarded
     for name, config in arms.items():
         path = ROOT / "configs" / f"{name}.yaml"
         path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
