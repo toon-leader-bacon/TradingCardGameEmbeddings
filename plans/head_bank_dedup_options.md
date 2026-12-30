@@ -45,9 +45,11 @@ Built behind `step: pad_head_banks` (default off):
 pad into one bank (logits past each head's count -inf); MSE regressions
 join the masked-vector bank; Huber regressions and multi-label stay
 apart. On the parity config's 18 shapes: 11 banks. Equality tests in
-`tests/training/resident/test_padded_banks.py`. Still open: the
-per-bank GPU timing and a parity run with the switch on, to measure
-the step-time gain.
+`tests/training/resident/test_padded_banks.py`. Measured
+2026-12-30 (graph mode, one round, B 1,024): 27.2 -> 23.5 ms a step
+(-14%; graph GPU time 24.4 -> 21.5 ms), ops a step 4,275 -> 3,300,
+round-0 diet loss 0.807 vs 0.796 (one seed). Still open: a multi-seed
+parity run with the switch on before it becomes the default.
 
 ## Medium: one readout per reduction, one InfoNCE layout (small model change)
 

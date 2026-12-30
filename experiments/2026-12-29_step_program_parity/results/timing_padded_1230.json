@@ -1,0 +1,14 @@
+{
+  "mode": "timing",
+  "replays": 500,
+  "host_s_in_replay": 2.6969958001282066,
+  "first_replay_at": 1138024.9601845,
+  "last_replay_end": 1138036.686836,
+  "counter_in_replay": 0,
+  "counter_outside": 0,
+  "s_outside_between_replays": 9.029655699850991,
+  "gpu_ms_per_replay_mean": 21.544650638580322,
+  "gpu_ms_samples": 500,
+  "host_ms_in_replay_mean": 5.393991600256413,
+  "host_ms_outside_mean": 18.059311399701983
+}

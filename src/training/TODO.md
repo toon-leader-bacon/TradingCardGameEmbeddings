@@ -203,7 +203,24 @@ install) is in `Notes.md`.
     49. Leaf ops count views and allocations too (`aten::empty`,
     `as_strided`), so they overstate launches. Eager grades only the
     banks with lessons (0.2-1.0 calls a step here); the graph grades
-    all 18, so read the bank rows per call;
+    all 18, so read the bank rows per call.
+    **GPU run (2026-12-30), full pilot config, eager, 10 steps
+    (`data/profiles/gpu_base`, `gpu_padded`):** on this Windows ROCm
+    build the profiler records no device kernels (the trace has CPU
+    events only; FunctionEvent.kernels hold op-named entries, nested
+    ops counted again), so its kernel and device-ms columns are not
+    GPU time; the ranges and leaf-op counts hold. Ops a step: 4,275
+    (17 banks graded), 3,300 with `pad_head_banks` (11): grade 1,366 ->
+    1,124, backward 1,273 -> 972, BankAdamW 625 -> 391. GPU time per
+    range needs another method (CUDA events per range in graph-sized
+    pieces, or a Linux ROCm profiler).
+    **Graph-mode timing, one round, same session** (spike_real.py
+    timing; `experiments/2026-12-29_step_program_parity/results/
+    timing_*_1230.json`): base 27.2 ms a step (graph GPU 24.4 ms),
+    `pad_head_banks` 23.5 ms (GPU 21.5 ms): **-14% a step**; round-0
+    diet loss 0.807 vs 0.796 (one seed, within the runway-scale
+    drift). Next: BankAdamW as one multi-tensor update (625 ops a step
+    unpadded);
   - compose step n+1 while step n replays: `plans/compose_ahead.md`
     (on hold 2026-12-30: the step is near GPU-bound, ≤ ~3 ms to gain;
     thread_local capture and GIL release verified);
