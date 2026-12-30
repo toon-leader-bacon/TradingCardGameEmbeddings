@@ -370,18 +370,18 @@ def test_mixed_steps_train_every_drawn_dojo_and_count_each(
     counted: list[dict[str, int]] = []
     record_steps = StageManager.record_steps
     rows: list[str] = []
-    record_row = StepLedger.record_step
+    record_rows = StepLedger.record_steps
 
     def counting(self: StageManager, examples: Any) -> Any:
         counted.append(dict(examples))
         return record_steps(self, examples)
 
-    def recording(self: StepLedger, dojo: str, *args: Any) -> None:
-        rows.append(dojo)
-        record_row(self, dojo, *args)
+    def recording(self: StepLedger, index: Any, stepped: Any, *args: Any) -> None:
+        rows.extend(stepped)
+        record_rows(self, index, stepped, *args)
 
     monkeypatch.setattr(StageManager, "record_steps", counting)
-    monkeypatch.setattr(StepLedger, "record_step", recording)
+    monkeypatch.setattr(StepLedger, "record_steps", recording)
     before = [p.detach().clone() for p in run.model.parameters()]
 
     reports = run.trained(engine)
@@ -400,8 +400,20 @@ class _Rows:
     def __init__(self) -> None:
         self.blamed: dict[str, bool] = {}
 
-    def record_step(self, dojo: str, value: Any, normalized: Any, failed: Any) -> None:
-        self.blamed[dojo] = bool(failed)
+    def row_index(self, dojos: tuple[str, ...]) -> tuple[str, ...]:
+        return dojos
+
+    def record_steps(
+        self,
+        index: tuple[str, ...],
+        stepped: Any,
+        value: Any,
+        normalized: Any,
+        counted: Any,
+        failed: Any,
+    ) -> None:
+        for dojo in stepped:
+            self.blamed[dojo] = bool(failed[index.index(dojo)])
 
 
 def _tallies(finite: list[bool], failed: bool) -> StepTallies:

@@ -187,3 +187,157 @@ class TestFaultVerdict:
         verdict = fault_verdict(RoundFaults({"a": 1}, {"a": 3}, 2), self.POLICY)
 
         assert verdict.quarantined == frozenset() and not verdict.gave_up
+
+
+class _Reference:
+    """The ledger's counting one dojo at a time, in plain Python: the
+    semantics record_steps must reproduce."""
+
+    def __init__(self, names: tuple[str, ...], policy: FaultPolicy) -> None:
+        self.policy = policy
+        self.consecutive = dict.fromkeys(names, 0)
+        self.peak = dict.fromkeys(names, 0)
+        self.total = dict.fromkeys(names, 0)
+        self.over = dict.fromkeys(names, False)
+        self.run = 0
+        self.run_peak = 0
+        self.loss = dict.fromkeys(names, 0.0)
+        self.good = dict.fromkeys(names, 0)
+
+    def step(self, dojo: str, loss: float, failed: bool) -> None:
+        if not failed:
+            self.loss[dojo] += loss
+            self.good[dojo] += 1
+        self.total[dojo] += int(failed)
+        self.consecutive[dojo] = (self.consecutive[dojo] + 1) * int(failed)
+        self.peak[dojo] = max(self.peak[dojo], self.consecutive[dojo])
+        if not self.over[dojo]:
+            self.run = (self.run + 1) * int(failed)
+        self.run_peak = max(self.run_peak, self.run)
+        self.over[dojo] = self.over[dojo] or (
+            self.consecutive[dojo] >= self.policy.max_consecutive_dojo_failures
+            or self.total[dojo] >= self.policy.max_total_dojo_failures
+        )
+
+
+class TestRecordSteps:
+    NAMES = ("d", "b", "e", "a", "c")
+    POLICY = FaultPolicy(
+        max_consecutive_dojo_failures=3,
+        max_consecutive_failures=50,
+        max_total_dojo_failures=5,
+    )
+
+    def _random_steps(self, seed: int) -> list[list[tuple[str, float, bool, bool]]]:
+        """Steps of (name, loss, counted, failed) per caller row, in NAMES order."""
+        generator = torch.Generator().manual_seed(seed)
+        result = []
+        for _ in range(40):
+            draws = torch.rand(len(self.NAMES), 3, generator=generator).tolist()
+            result.append(
+                [
+                    (name, round(loss * 4, 3), counted < 0.6, failed < 0.45)
+                    for name, (loss, counted, failed) in zip(self.NAMES, draws)
+                ]
+            )
+        return result
+
+    def _check(self, ledger: StepLedger, reference: _Reference) -> None:
+        window = ledger.log_window()
+        for name in self.NAMES:
+            if reference.good[name]:
+                assert window.mean_loss[name] == pytest.approx(
+                    reference.loss[name] / reference.good[name]
+                )
+            else:
+                assert name not in window.mean_loss
+        faults = ledger.round_faults()
+        assert faults.peak_consecutive == reference.peak
+        assert faults.phase_total == reference.total
+        assert faults.run_peak_consecutive == reference.run_peak
+        reference.peak = dict(reference.consecutive)
+        reference.run_peak = reference.run
+        reference.loss = dict.fromkeys(self.NAMES, 0.0)
+        reference.good = dict.fromkeys(self.NAMES, 0)
+
+    @pytest.mark.parametrize("seed", range(6))
+    def test_many_dojos_at_once_count_as_one_at_a_time_by_name(self, seed: int) -> None:
+        ledger = StepLedger(self.NAMES, self.POLICY, CPU)
+        reference = _Reference(self.NAMES, self.POLICY)
+        index = ledger.row_index(self.NAMES)
+
+        for number, step in enumerate(self._random_steps(seed)):
+            ledger.record_steps(
+                index,
+                [name for name, _, counted, _ in step if counted],
+                torch.tensor([loss for _, loss, _, _ in step]),
+                torch.tensor([loss / 2 for _, loss, _, _ in step]),
+                torch.tensor([counted for _, _, counted, _ in step]),
+                torch.tensor([failed for _, _, _, failed in step]),
+            )
+            for name, loss, counted, failed in sorted(step):
+                if counted:
+                    reference.step(name, loss, failed)
+            if number % 13 == 12:
+                self._check(ledger, reference)
+        self._check(ledger, reference)
+
+    @pytest.mark.parametrize("seed", range(3))
+    def test_one_dojo_steps_match_the_reference(self, seed: int) -> None:
+        ledger = StepLedger(self.NAMES, self.POLICY, CPU)
+        reference = _Reference(self.NAMES, self.POLICY)
+
+        for step in self._random_steps(seed):
+            for name, loss, counted, failed in step:
+                if counted:
+                    _step(ledger, name, loss, torch.tensor(failed))
+                    reference.step(name, loss, failed)
+        self._check(ledger, reference)
+
+    def test_steps_are_counted_on_the_host_for_the_stepped_names(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+        ledger.record_steps(
+            ledger.row_index(("b", "a")),
+            ["a"],
+            torch.tensor([5.0, 1.0]),
+            torch.tensor([2.5, 0.5]),
+            torch.tensor([False, True]),
+            torch.tensor([False, False]),
+        )
+
+        window = ledger.log_window()
+
+        assert window.steps == {"a": 1}
+        assert window.mean_loss == {"a": 1.0}
+
+    def test_an_unknown_stepped_name_is_refused(self) -> None:
+        ledger = StepLedger(("a",), POLICY, CPU)
+        with pytest.raises(KeyError):
+            ledger.record_steps(
+                ledger.row_index(("a",)),
+                ["z"],
+                torch.zeros(1),
+                torch.zeros(1),
+                torch.ones(1, dtype=torch.bool),
+                torch.zeros(1, dtype=torch.bool),
+            )
+
+
+class TestRowIndex:
+    def test_held_names_by_name_and_unknown_ones_left_out(self) -> None:
+        ledger = StepLedger(("a", "b", "c"), POLICY, CPU)
+
+        index = ledger.row_index(("c", "z", "a"))
+
+        assert index.positions.tolist() == [2, 0]
+        assert index.rows.tolist() == [0, 2]
+
+    def test_an_index_is_built_once_per_order(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+
+        assert ledger.row_index(("b", "a")) is ledger.row_index(("b", "a"))
+
+    def test_repeated_names_are_refused(self) -> None:
+        ledger = StepLedger(("a", "b"), POLICY, CPU)
+        with pytest.raises(ValueError, match="repeated"):
+            ledger.row_index(("a", "a"))

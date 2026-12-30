@@ -451,7 +451,14 @@ games, decks, labels, selection)`, None when absent), and so is
   reading); `require_fits(reading)` raises `VramProbeError` (a
   ValueError) past `available`, naming `run.slot_budget`,
   `run.step_budget` and `run.vram_budget_mib`. `as_record()` is what
-  the script writes as `vram_probe.json`.
+  the script writes as `vram_probe.json`. The probe step is the
+  runway's: with `run: engine: program` it misses the step program's
+  graders, its captured graph's pool and its scoring step, which grow
+  with B. So the trainer also calls `require_within_device(device,
+  where)` at every log window and round end: a peak reserved past the
+  device's total memory (only possible by spilling to shared system
+  memory) raises `DeviceMemoryOverrun` (a RuntimeError) and the run
+  stops.
 - `step_composers.py`: `SingleDojoComposer(planner).composed(dojo,
   drafter, cursor, builder, seeds, learning_rates)`, today's one-dojo
   step on the step program's `StepInput` (`plans/archive/step_program.md`): the
@@ -687,7 +694,14 @@ games, decks, labels, selection)`, None when absent), and so is
 - `step_ledger.py`: `StepLedger`, a phase's per-dojo counters on the
   device: the log window's loss sums (good steps only), and the failure
   runs (per dojo and run-wide, with their round peaks) and per-dojo
-  phase totals; and on the host, each planned step's `StepFill`
+  phase totals. `record_step(dojo, loss, normalized, failed)` counts one
+  dojo's step; `record_steps(index, stepped, loss, normalized, counted,
+  failed)` counts a mixed step's dojos in one call, a fixed number of
+  vector ops, over a `RowIndex(positions, rows)` from
+  `row_index(dojos)` (built once per dojo order, cached; names the
+  ledger does not hold left out), in name order, as one `record_step`
+  per counted dojo would (the run-wide run through cumulative ops).
+  `stepped` gives the host step counts. Also on the host, each planned step's `StepFill`
   (`record_fill(dojo, fill)`) and examples served from a step's cards
   (`record_served(dojo, examples)`), read as `LogWindow.fills`: per dojo
   a `WindowFill(steps, mean_cards, mean_slots, mean_slots_left,

@@ -95,6 +95,7 @@ from src.training.resident.round_scoring import RoundScoring
 from src.training.resident.stage_manager import StageManager
 from src.training.resident.stage_windows import TrainingWindow
 from src.training.resident.step_ledger import WindowFill
+from src.training.resident.vram_probe import require_within_device
 from src.training.resident.staging_spec import SweepSpec
 
 logger = logging.getLogger(__name__)
@@ -634,9 +635,14 @@ class ResidentTrainer:
         Output: none.
         Side effects: one device read; resets the engine's counts; logs;
             log's started and logged.
-        Exceptions: none.
+        Exceptions: DeviceMemoryOverrun when the peak reserved device
+            memory passes the device's (vram_probe.require_within_device).
         """
         window = state.faults.ledger.log_window()
+        if self._device.type == "cuda":
+            require_within_device(
+                self._device, f"[{state.phase.name}] step {log.taken}"
+            )
         counts = self._engine.read_counts()
         now = time.monotonic()
         steps = log.taken - log.logged
@@ -945,7 +951,10 @@ class ResidentTrainer:
         Private helper - single caller is _run_phase.
         Inputs: state, reports. Output: none.
         Side effects: listeners'; resets the device's peak memory stats.
-        Exceptions: none.
+        Exceptions: DeviceMemoryOverrun when the round's peak reserved
+            device memory passed the device's (after its VRAM line is
+            logged and the listeners' on_round_end; the run stops before
+            the residency record).
         """
         report = reports.resident
         for listener in self._listeners:
@@ -960,6 +969,9 @@ class ResidentTrainer:
         peak = torch.cuda.max_memory_allocated(self._device) if on_cuda else 0
         if on_cuda:
             self._log_vram_peak(state, report, peak)
+            require_within_device(
+                self._device, f"[{report.phase}] round {report.round_index}"
+            )
         record = ResidentRoundRecord(
             report.phase,
             report.round_index,

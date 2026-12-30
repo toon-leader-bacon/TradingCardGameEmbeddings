@@ -11,12 +11,14 @@ from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.training.resident import vram_probe
 from src.training.resident.dojo_planning import PlanningParts
 from src.training.resident.vram_probe import (
+    DeviceMemoryOverrun,
     VramProbeError,
     VramProbeReading,
     full_device_step,
     measured_vram,
     probe_step,
     require_fits,
+    require_within_device,
 )
 from src.utils.step_planning.step_limits import StepLimits
 from tests.encoder_model.chunked.chunk_fakes import CPU
@@ -229,3 +231,35 @@ class TestMeasuredVram:
 
         with pytest.raises(ValueError, match=">= 0"):
             measured_vram(run.model, run.planning, -1, 0)
+
+
+class TestRequireWithinDevice:
+    """The trainer's check (the allocator's peak against the device's
+    memory), with both readings stubbed so it runs anywhere."""
+
+    def _stubbed(
+        self, monkeypatch: pytest.MonkeyPatch, reserved: int, total: int
+    ) -> None:
+        monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda device: reserved)
+        monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (0, total))
+
+    def test_a_peak_within_the_device_passes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._stubbed(monkeypatch, 16 * _MIB, 16 * _MIB)
+
+        require_within_device(torch.device("cuda"), "[p] round 0")
+
+    def test_a_peak_past_the_device_stops_the_run(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._stubbed(monkeypatch, 16 * _MIB + 1, 16 * _MIB)
+
+        with pytest.raises(
+            DeviceMemoryOverrun, match=r"\[p\] round 0: .* 17 MiB .* 16 MiB"
+        ):
+            require_within_device(torch.device("cuda"), "[p] round 0")
+
+    @_GPU
+    def test_a_real_device_is_within_itself(self) -> None:
+        require_within_device(torch.device("cuda"), "[p] round 0")

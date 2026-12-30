@@ -36,6 +36,16 @@ back, the CPU and device RNG states are restored (dropout draws from
 the device's), and the assembler draws from a generator of the probe's
 own. Every gradient must be None before (as at assembly), and is after.
 Off CUDA there is no peak to measure: the probe is skipped.
+
+The probe step is the runway's: with run: engine: program it does not
+measure the step program's graders, its captured graph's pool or its
+scoring step, which grow with B (at B 4,096 a mixed graph run reserved
+17.2 GiB against a 15.2 GiB probe worst case,
+experiments/2026-12-29_step_program_parity). Until it does, the trainer
+checks the device itself (require_within_device, at every log window
+and round end): torch reserving more than the device holds can only be
+served from shared system memory (silently, and several times slower,
+on Windows), so the run stops with DeviceMemoryOverrun instead.
 """
 
 from typing import NamedTuple
@@ -104,6 +114,37 @@ class VramProbeReading(NamedTuple):
 class VramProbeError(ValueError):
     """The run's worst device memory passes the device's (a ValueError: an
     assembly refusal like the others)."""
+
+
+class DeviceMemoryOverrun(RuntimeError):
+    """Torch reserved more than the device's memory during training: the
+    excess is served from shared system memory, so the run stops."""
+
+
+def require_within_device(device: torch.device, where: str) -> None:
+    """Stop a run whose peak reserved device memory (since the last peak
+    reset) passes the device's total memory (module docstring).
+
+    Inputs: device (a CUDA device), where (named in the error, e.g.
+        "[resident] round 3").
+    Output: none. Side effects: none (reads the allocator's stats and the
+        device's memory info, no synchronization).
+    Exceptions: DeviceMemoryOverrun naming the peak and the device's
+        memory, and what to lower.
+
+    Example:
+        >>> require_within_device(torch.device("cuda"), "[resident] round 0")
+    """
+    reserved = torch.cuda.max_memory_reserved(device)
+    _, total = torch.cuda.mem_get_info(device)
+    if reserved <= total:
+        return
+    raise DeviceMemoryOverrun(
+        f"{where}: torch reserved {_mib(reserved)} MiB at its peak, past the "
+        f"device's {_mib(total)} MiB (the excess spills to shared system memory); "
+        "lower run.step_budget or run.slot_budget (the VRAM probe does not yet "
+        "measure the step program's step)"
+    )
 
 
 def probe_step(model: ChunkedCardModel, planning: PlanningParts) -> None:
@@ -316,7 +357,7 @@ def _rng_devices(device: torch.device) -> list[torch.device]:
 def _mib(count: int) -> int:
     """count bytes in whole MiB, rounded up.
 
-    Private helper - single caller is require_fits.
+    Private helper - consumers are require_fits and require_within_device.
     Inputs: count. Output: int. Side effects: none. Exceptions: none.
     """
     return -(-count // _MIB)

@@ -240,7 +240,7 @@ class ProgramEngine:
         # Train on it, then count every lesson dojo's row
         lessons = manifest.lesson_dojos()
         runner.run(lessons)
-        _record_rows(ledger, sorted(lessons), program.tallies())
+        _record_rows(ledger, lessons, program.tallies())
         return manifest.drawn()
 
     def score(
@@ -381,21 +381,33 @@ def _bank_rows(
 def _record_rows(
     ledger: StepLedger, dojos: Collection[str], tallies: StepTallies
 ) -> None:
-    """Count each of dojos' rows of a step's tallies: its value and
-    normalized value; failed for the dojos a skipped step blames (its
-    non-finite lesson dojos, or all of dojos when none is non-finite).
+    """Count the step's counted rows of its tallies in one ledger call:
+    each one's value and normalized value; failed for the dojos a
+    skipped step blames (its non-finite lesson dojos, or all of them
+    when none is non-finite).
 
     Private helper - single caller is ProgramEngine.take.
-    Inputs: ledger, dojos (the step's lesson dojos), tallies.
-    Output: none. Side effects: the ledger (device ops only).
+    Inputs: ledger, dojos (the step's lesson dojos: their host step
+        counts; the tallies' counted rows, those with lessons, are
+        what the device sums take), tallies.
+    Output: none. Side effects: the ledger (a fixed number of device
+        ops, no read).
     Exceptions: ValueError for a dojo outside the tallies.
     """
+    outside = set(dojos) - set(tallies.dojos)
+    if outside:
+        raise ValueError(f"dojos {sorted(outside)} are not in the step's tallies")
+
     # A dojo without lessons tallies finite, so the step's all() is its lesson dojos'
-    none_blamed = tallies.finite.all()
-    for dojo in dojos:
-        row = tallies.dojos.index(dojo)
-        blamed = tallies.failed & (~tallies.finite[row] | none_blamed)
-        ledger.record_step(dojo, tallies.values[row], tallies.normalized[row], blamed)
+    blamed = tallies.failed & (~tallies.finite | tallies.finite.all())
+    ledger.record_steps(
+        ledger.row_index(tallies.dojos),
+        dojos,
+        tallies.values,
+        tallies.normalized,
+        tallies.counted,
+        blamed,
+    )
 
 
 def _runner_of(mode: StepMode, program: StepProgram, feeder: StepFeeder) -> StepRunner:

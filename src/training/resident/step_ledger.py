@@ -12,6 +12,12 @@ on the device) or one that raised (recorded as a device add). Nothing is
 read until log_window (every log_every steps) or round_faults (round
 end), one synchronizing copy each.
 
+A step of several dojos (a mixed step) is counted in one call,
+record_steps, as a fixed number of vector ops over its dojos (a
+RowIndex, built once per dojo order and cached), not a few ops per
+dojo; the dojos are counted in name order, as one record_step each
+would count them.
+
 Quarantine is decided at round end, so a dojo past a per-dojo limit
 stays in the round's schedule. Its later steps count as if it were
 already out, as the object trainer would have taken it out: they neither
@@ -19,7 +25,7 @@ advance nor end the run-wide failure run, so one broken dojo cannot make
 the run give up where the object trainer would quarantine it and go on.
 """
 
-from typing import Mapping, NamedTuple, Sequence
+from typing import Collection, Mapping, NamedTuple, Sequence
 
 import torch
 
@@ -86,6 +92,17 @@ class FaultVerdict(NamedTuple):
     gave_up: bool
 
 
+class RowIndex(NamedTuple):
+    """Where a caller's per-dojo vectors meet the ledger: positions
+    (int64 [m], into the caller's vectors) and rows (int64 [m], the
+    ledger's index of each), both on the ledger's device, in the order
+    the dojos are counted (by name). Names the ledger does not hold are
+    left out. Built by StepLedger.row_index."""
+
+    positions: torch.Tensor
+    rows: torch.Tensor
+
+
 class StepLedger:
     """Device counters for one phase's dojos."""
 
@@ -123,7 +140,19 @@ class StepLedger:
         self._run_round_peak = torch.zeros((), dtype=torch.int64, device=device)
         # Dojos past a per-dojo limit this phase (latched)
         self._over_limit = torch.zeros(count, dtype=torch.bool, device=device)
-        self._raised = torch.ones((), dtype=torch.bool, device=device)
+
+        # One-dojo steps: each dojo's RowIndex, and the vectors they count
+        self._device = device
+        self._singles = [
+            RowIndex(
+                torch.zeros(1, dtype=torch.int64, device=device),
+                torch.full((1,), index, dtype=torch.int64, device=device),
+            )
+            for index in range(count)
+        ]
+        self._indexes: dict[tuple[str, ...], RowIndex] = {}
+        self._one = torch.ones(1, dtype=torch.bool, device=device)
+        self._zero_loss = torch.zeros(1, device=device)
 
     def record_step(
         self,
@@ -144,16 +173,140 @@ class StepLedger:
         Example:
             >>> ledger.record_step("decks.mtg", value, value / baseline, ~finite)
         """
-        index = self._index[dojo]
-        good = ~failed
-        zero = torch.zeros((), dtype=self._loss_sum.dtype, device=self._loss_sum.device)
-        self._loss_sum[index] += torch.where(good, loss.detach().float(), zero)
-        self._normalized_sum[index] += torch.where(
-            good, normalized.detach().float(), zero
+        self.record_steps(
+            self._singles[self._index[dojo]],
+            (dojo,),
+            loss.reshape(1),
+            normalized.reshape(1),
+            self._one,
+            failed.reshape(1),
         )
-        self._good[index] += good.long()
-        self._steps[index] += 1
-        self._count_failure(index, failed)
+
+    def row_index(self, dojos: Sequence[str]) -> RowIndex:
+        """The RowIndex of a caller's per-dojo vectors named dojos (built
+        once per distinct dojos, then cached: no copy after the first).
+
+        Inputs: dojos (the vectors' names, in their order; unique).
+        Output: RowIndex (the held names, by name).
+        Side effects: the first call per dojos copies two small index
+            tensors to the device. Exceptions: ValueError for a repeated
+            name.
+
+        Example:
+            >>> index = ledger.row_index(tallies.dojos)
+        """
+        key = tuple(dojos)
+        result = self._indexes.get(key)
+        if result is not None:
+            return result
+        if len(set(key)) != len(key):
+            raise ValueError(f"repeated dojo names in {list(key)}")
+
+        # The held names, in counting order (by name)
+        held = sorted(
+            (name, position) for position, name in enumerate(key) if name in self._index
+        )
+        result = RowIndex(
+            torch.tensor([p for _, p in held], dtype=torch.int64, device=self._device),
+            torch.tensor(
+                [self._index[n] for n, _ in held],
+                dtype=torch.int64,
+                device=self._device,
+            ),
+        )
+        self._indexes[key] = result
+        return result
+
+    def record_steps(
+        self,
+        index: RowIndex,
+        stepped: Collection[str],
+        loss: torch.Tensor,
+        normalized: torch.Tensor,
+        counted: torch.Tensor,
+        failed: torch.Tensor,
+    ) -> None:
+        """Count one step of several dojos: each counted dojo's losses
+        when good, a failure when failed, in index's order, as one
+        record_step per counted dojo would (device ops only, a fixed
+        number of them, no read).
+
+        Inputs: index (a RowIndex over the vectors), stepped (the names
+            of the counted dojos: their host step counts), loss and
+            normalized (float [n]), counted and failed (bool [n]), all on
+            the ledger's device, in the caller's order.
+        Output: none. Side effects: updates counters.
+        Exceptions: KeyError for a stepped name the ledger does not hold.
+
+        Example:
+            >>> ledger.record_steps(ledger.row_index(t.dojos), lessons,
+            ...                     t.values, t.normalized, t.counted, blamed)
+        """
+        for name in stepped:
+            self._steps[self._index[name]] += 1
+        if index.rows.numel() == 0:
+            return
+        rows = index.rows
+        counted = counted[index.positions]
+        failure = (counted & failed[index.positions]).long()
+        good = counted & ~failed[index.positions]
+
+        # The log window's sums over good steps (NaN * 0 is NaN: where, not a mask)
+        self._loss_sum.index_add_(
+            0, rows, torch.where(good, loss[index.positions].detach().float(), 0.0)
+        )
+        self._normalized_sum.index_add_(
+            0,
+            rows,
+            torch.where(good, normalized[index.positions].detach().float(), 0.0),
+        )
+        self._good.index_add_(0, rows, good.long())
+        self._failed.index_add_(0, rows, failure)
+        self._phase_total.index_add_(0, rows, failure)
+
+        # Each counted dojo's run: +1 on a failure, back to 0 on a good step
+        runs = self._consecutive[rows]
+        runs = torch.where(counted, (runs + 1) * failure, runs)
+        self._consecutive[rows] = runs
+        self._round_peak[rows] = torch.maximum(self._round_peak[rows], runs)
+
+        # The run-wide run, as the dojos one at a time would leave it; a
+        # dojo already past a limit counts as out of the schedule
+        over = self._over_limit[rows]
+        self._count_run_wide(counted & ~over, failure.bool())
+        self._over_limit[rows] = over | (
+            counted
+            & (
+                (runs >= self._policy.max_consecutive_dojo_failures)
+                | (self._phase_total[rows] >= self._policy.max_total_dojo_failures)
+            )
+        )
+
+    def _count_run_wide(self, taking_part: torch.Tensor, failed: torch.Tensor) -> None:
+        """Advance the run-wide failure run over one step's dojos, in
+        order, as one dojo at a time would: each taking part adds 1 on a
+        failure or ends the run on a good step; the round peak follows
+        every value the run takes.
+
+        Private helper - single caller is record_steps.
+        Inputs: taking_part, failed (bool [m], counting order).
+        Output: none. Side effects: the run-wide counters (device ops,
+            a fixed number). Exceptions: none.
+        """
+        # After each dojo: failures since the last good one, or since the
+        # step began on top of the run so far when none was good yet
+        failures = torch.cumsum((taking_part & failed).long(), 0)
+        positions = torch.arange(failures.numel(), device=failures.device)
+        good_at = torch.where(taking_part & ~failed, positions, -1)
+        last_good = torch.cummax(good_at, 0).values
+        before = torch.where(
+            last_good >= 0, failures.gather(0, last_good.clamp(min=0)), 0
+        )
+        runs = torch.where(
+            last_good >= 0, failures - before, self._run_consecutive + failures
+        )
+        self._run_round_peak = torch.maximum(self._run_round_peak, runs.max())
+        self._run_consecutive = runs[-1]
 
     def record_fill(self, dojo: str, fill: StepFill) -> None:
         """Count one planned step's fill for dojo (host sums, no device
@@ -190,38 +343,13 @@ class StepLedger:
         Example:
             >>> ledger.record_exception("decks.mtg")
         """
-        index = self._index[dojo]
-        self._steps[index] += 1
-        self._count_failure(index, self._raised)
-
-    def _count_failure(self, index: int, failed: torch.Tensor) -> None:
-        """Advance the failure runs by one step of dojo index: +1 on a
-        failure, back to 0 on a good step; peaks and totals follow. A dojo
-        already past a per-dojo limit leaves the run-wide run as it is.
-
-        Private helper - consumers are record_step and record_exception.
-        Inputs: index, failed (bool scalar). Output: none.
-        Side effects: updates counters (device ops only).
-        Exceptions: none.
-        """
-        failure = failed.long()
-        self._failed[index] += failure
-        self._phase_total[index] += failure
-        self._consecutive[index] = (self._consecutive[index] + 1) * failure
-        self._round_peak[index] = torch.maximum(
-            self._round_peak[index], self._consecutive[index]
-        )
-        # A dojo already past a limit counts as out of the schedule
-        over = self._over_limit[index]
-        self._run_consecutive = torch.where(
-            over, self._run_consecutive, (self._run_consecutive + 1) * failure
-        )
-        self._run_round_peak = torch.maximum(
-            self._run_round_peak, self._run_consecutive
-        )
-        self._over_limit[index] = over | (
-            (self._consecutive[index] >= self._policy.max_consecutive_dojo_failures)
-            | (self._phase_total[index] >= self._policy.max_total_dojo_failures)
+        self.record_steps(
+            self._singles[self._index[dojo]],
+            (dojo,),
+            self._zero_loss,
+            self._zero_loss,
+            self._one,
+            self._one,
         )
 
     def log_window(self) -> LogWindow:
