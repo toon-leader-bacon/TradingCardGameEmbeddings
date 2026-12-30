@@ -209,7 +209,9 @@ install) is in `Notes.md`.
   graph's pool is held, so the probe must measure both together. Open
   design question (for the architect session): a synthetic full-shape
   `StepInput` valid for every grader, or a probe after the first real
-  window.
+  window. Deferred (user, 2026-12-30): the next large test runs at B
+  2,048 (peak 9.12 GiB reserved of 15.98 in the parity survey), under
+  the existing stop guard; fix the probe before going past ~B 3,000.
 - [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
   The step program keeps one head bank per head shape (grader class,
   reduction, hidden, output size) and grades every bank in a captured
