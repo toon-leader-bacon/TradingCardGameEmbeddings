@@ -697,9 +697,13 @@ games, decks, labels, selection)`, None when absent), and so is
   equal `PlannedScoring`'s at the same weights
   (`tests/training/resident/test_program_scoring.py`).
 - `bank_optimizers.py`: `BankAdamW(banks, betas, eps, weight_decay)`,
-  the head banks' masked AdamW: AdamW state stacked like each bank, a
-  step count per head; `step(moved, lr, failed)` moves only heads with
-  lessons (no momentum, decay or count otherwise) and none when failed;
+  the head banks' masked AdamW: AdamW state flat per bank (`[H, K]`,
+  the bank's parameters' per-head sizes concatenated), a step count per
+  head; `step(moved, lr, failed)` moves only heads with lessons (no
+  momentum, decay or count otherwise) and none when failed, each bank in
+  one flat pass (gradients and parameters concatenated, one
+  multi-tensor copy back; the same values as a per-parameter update,
+  with fewer kernels; per parameter when some has no gradient);
   `reset_head(bank, dojo)` redraws the head and clears its row; headless
   banks are skipped. `state_dict()` (per-head counts, moments and
   hyperparameters) goes into `latest/state.pt`; no load yet.
