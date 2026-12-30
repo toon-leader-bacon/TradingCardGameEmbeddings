@@ -219,8 +219,15 @@ install) is in `Notes.md`.
     timing_*_1230.json`): base 27.2 ms a step (graph GPU 24.4 ms),
     `pad_head_banks` 23.5 ms (GPU 21.5 ms): **-14% a step**; round-0
     diet loss 0.807 vs 0.796 (one seed, within the runway-scale
-    drift). Next: BankAdamW as one multi-tensor update (625 ops a step
-    unpadded);
+    drift). **Batched BankAdamW built (f73ed73):** flat per-bank state,
+    one pass per bank, bitwise equal to the per-parameter update.
+    Timing, same method (`results/timing_*_adamw.json`): base 27.2 ->
+    25.7 ms (-5.5%), padded 23.5 -> 23.0 ms (-1.8%); both together
+    27.2 -> 23.0 ms (-15%) against the morning's base; round-0 diet
+    loss 0.802 / 0.793 (the run is not deterministic at a fixed seed).
+    The host now spends ~18 ms a step outside replay and the graph
+    ~21 ms on the GPU: the two are close, so host-side cuts (composing,
+    `plans/compose_ahead.md`) start to matter again;
   - compose step n+1 while step n replays: `plans/compose_ahead.md`
     (on hold 2026-12-30: the step is near GPU-bound, ≤ ~3 ms to gain;
     thread_local capture and GIL release verified);
