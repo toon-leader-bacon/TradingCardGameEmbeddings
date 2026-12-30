@@ -1,7 +1,7 @@
 # Step program parity: is the new training harness comparable to the runway?
 
-**Status:** running (kept open by the user as the speed work's R&D record; pilot verdicts drafted, not concluded)
-**Dates:** 2026-12-29 -
+**Status:** concluded (closed by the user, 2026-12-30)
+**Dates:** 2026-12-29 - 2026-12-30
 **Parent:** `experiments/2026-12-23_resident_v2_shakeout` · **Branch:** `chunk_refactor`
 
 > The step program (mixed steps, graph mode) is ~2.5x slower per example
@@ -614,7 +614,9 @@ styles 0.725 (0.980, 0.859), self pairs 0.133 (0.542, 0.387), teacher
 
 ## Conclusions
 
-(Draft verdicts, for review with the user; not concluded.)
+Concluded with the user on 2026-12-30 (the pilot verdicts below were
+reviewed in conversation on 2026-12-29; the speed work's findings follow
+them).
 
 - **P (keep bar): met, through P1.** P1 met: at equal or less training
   wall time, mixed graph steps reach a lower diet loss (0.686 vs 0.773)
@@ -629,6 +631,32 @@ styles 0.725 (0.980, 0.859), self pairs 0.133 (0.542, 0.387), teacher
   them).
 - **O: no harness bug indicated;** the runway is not deterministic at a
   fixed seed on this config, so the tolerance rule's premise failed.
+
+Speed work recorded here after the pilot (engineering, not part of the
+aim; see the Log):
+- **Profile (B 1,024, mixed graph):** host time a step ~28 ms:
+  composing 43%, the host inside graph replay 37%, the ledger ~11%,
+  finish and copy ~5%.
+- **Batch size:** B 1,024 and 2,048 tie on loss against wall time; B
+  4,096 is worst (and spills past device memory at round end while the
+  graph pool is held). B 1,024 stays the default.
+- **Vectorized ledger (13b9e24):** the loss is unchanged; about 1.2-1.8
+  ms a step faster, at the edge of resolution.
+- **Compose-ahead spike (2026-12-30):** the step is close to GPU-bound
+  (the graph runs ~23.6 ms of a 26.6 ms step), so composing ahead saves
+  at most ~3 ms; `plans/compose_ahead.md` is on hold. Replay releases
+  the GIL, and on ROCm a graph captures beside a polling thread in
+  `capture_error_mode="thread_local"` (not in "global").
+
+Promoted:
+- `src/training/TODO.md`, "Mixed steps: speed work": the GPU profile by
+  kernel and head bank (next GPU task), the compose-ahead hold, the
+  runway one-dojo ledger check, the VRAM probe's large-B gap.
+- `experiments/TODO.md`: why mixed steps learn more per step (five
+  variants).
+- `plans/head_bank_dedup_options.md`: fewer head banks (low, medium,
+  high).
+- Memory `step-trainer-decisions`: the keep bar is met (the user's call on keeping the refactor stands).
 
 
 ## Open questions
