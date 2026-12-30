@@ -1,6 +1,6 @@
 # Compose ahead: the runway carries step program steps
 
-Status: **draft for review** (2026-12-30). Engineering, on
+Status: **on hold** (2026-12-30): the step-0 spike found the mixed graph step close to GPU-bound (graph ~23.6 ms of a 26.6 ms step), so composing ahead saves at most ~3 ms, under the 1.3x decision rule; the capture and GIL questions are answered (thread_local captures on ROCm; replay releases the GIL). See the parity notebook, 2026-12-30. Revisit once the step's GPU time is cut. Engineering, on
 `chunk_refactor`. This is the deferred item of
 `plans/archive/step_program.md` ("Runways: `InlineRunway` and
 `ThreadedRunway` stay, with the new payload. Their bays become ring

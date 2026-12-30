@@ -1,0 +1,16 @@
+{
+  "mode": "capture",
+  "replays": 500,
+  "host_s_in_replay": 4.472941197920591,
+  "first_replay_at": 1114499.4864819,
+  "last_replay_end": 1114513.166143,
+  "counter_in_replay": 0,
+  "counter_outside": 0,
+  "s_outside_between_replays": 9.206719901878387,
+  "gpu_ms_per_replay_mean": 24.01869523239136,
+  "gpu_ms_samples": 500,
+  "host_ms_in_replay_mean": 8.945882395841181,
+  "host_ms_outside_mean": 18.413439803756773,
+  "poller_polls": 145326,
+  "poller_error": null
+}
