@@ -265,6 +265,30 @@ Seen (`results/matched.csv`, `results/curves.csv`, `results/throughput.csv`):
   with merging on**, peak 9.1 GiB reserved (under 14). Awaiting the
   human's verdict before concluding (merging's confound above).
 
+### 2026-12-31 11:35 · Verdict on B and merging; the B 3,072 pair (design, before launch)
+
+The human accepts **B 2,048 with merging on** as the large-run config,
+with merging's confound (about 21% more metric lessons a step) named.
+They asked for one more check first: whether B 3,072 was judged unfairly.
+At 138.8 s of training B 3,072 is at round 7 of 12, still early in its
+cosine decay; and the learning rates were held fixed across B. Two arms,
+both `b3072_pad` at `b2048_pad`'s training wall per round (12 x 428 steps,
+500 x 14.3 / 16.7; warm-up unchanged at 50 steps):
+- `b3072_pad_eqwall`: the base learning rates;
+- `b3072_pad_lr15_eqwall`: encoder and head learning rates x1.5 (the
+  linear scaling rule from B 2,048).
+Partner: `b2048_pad` (0.6249 / 0.6289 over two seeds, 172.9 s).
+
+Predictions (one seed each, the 0.008 band):
+- **P6:** if `b3072_pad_eqwall` lands within the band of `b2048_pad`,
+  the fixed-step gap was the schedule, not B; the verdict stands (the
+  smaller B is cheaper in VRAM and validation).
+- **P7:** if `b3072_pad_lr15_eqwall` beats `b2048_pad` by more than the
+  band at both its final loss and deck AUC, B 3,072 with a scaled
+  learning rate is worth a seed-1 check before the large run; otherwise
+  the verdict stands. Worse than the band: 1.5x is too high at this
+  schedule (no claim about the rule in general).
+
 ## Results
 
 ## Conclusions

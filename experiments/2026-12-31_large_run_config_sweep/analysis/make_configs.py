@@ -24,6 +24,11 @@ SLOTS_PER_CARD = 32
 # with steps per round scaled to b2048_pad's training wall per round
 # (14.3 s / 11.4 s, results/matched.csv), 500 x 14.3 / 11.4 = 627
 EQUAL_WALL_STEPS = 627
+# Added 2026-12-31 after the follow-up read (the B 3,072 pair, Log): b3072_pad
+# at b2048_pad's training wall per round, 500 x 14.3 / 16.7 = 428 steps, at
+# the base learning rates and at 1.5x both (linear scaling from B 2,048)
+B3072_EQUAL_WALL_STEPS = 428
+LR_SCALE = 1.5
 
 
 def _arm(base: dict[str, Any], cards: int, padded: bool, seed: int) -> tuple[str, dict[str, Any]]:
@@ -56,6 +61,16 @@ def main() -> None:
     path = ROOT / "configs" / f"{name}.yaml"
     path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
     print(path)
+    for name, scale in (("b3072_pad_eqwall", 1.0), ("b3072_pad_lr15_eqwall", LR_SCALE)):
+        _, config = _arm(base, 3072, True, 0)
+        config["run"]["run_directory"] = f"{RUNS}/{name}/run"
+        phase = config["phases"][0]
+        phase["steps_per_round"] = B3072_EQUAL_WALL_STEPS
+        phase["encoder_lr"] = round(phase["encoder_lr"] * scale, 12)
+        phase["head_lr"] = round(phase["head_lr"] * scale, 12)
+        path = ROOT / "configs" / f"{name}.yaml"
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        print(path)
 
 
 if __name__ == "__main__":
