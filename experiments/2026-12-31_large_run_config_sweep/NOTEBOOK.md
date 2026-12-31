@@ -14,10 +14,13 @@ normalized VALIDATION loss over the 152 diet dojos; 1.0 = the mean
 predictor) at matched training wall time, with the mean deck AUC and
 cards/s beside it. Current values (parity pilot, 12-29, before today's
 speed work): B 1,024 0.643 at 6,000 steps (168 s of training), and B 2,048
-0.643 (198 s); at matched wall time the two tied. Bar: a chosen B and
-`pad_head_banks` setting, with the choice resting on more than one seed,
-and a peak VRAM at least 2 GiB under the device (16 GiB) so validation
-does not spill into shared memory as B 4,096 did.
+0.643 (198 s); at 168 s B 2,048 was at ~0.653 (interpolated, its
+learning rate not yet annealed), so at this sweep's 0.008 band B 1,024
+led at matched wall time (the parent called it a tie under its wider
+band). Bar: a chosen B and `pad_head_banks` setting, with the choice
+resting on more than one seed, and a peak VRAM of at most 14 GiB
+reserved (about 2 GiB under the 15.98 GiB device) so validation does not
+spill into shared memory as B 4,096 did.
 
 Secondary check: `pad_head_banks` (merging same-class head banks by
 padding, commit bccbcb1) is a speed knob. It was shown equal per dojo on
@@ -83,12 +86,18 @@ one seed and one round only.
   equal steps (round 11) and at a common training wall time (the
   shortest arm's last training wall, linear between rounds). Training
   wall = wall minus the evaluation seconds, as in the parity pilot.
-- **Noise band:** 0.008 diet loss (the parity pilot's band floor; its
-  same-seed repeats drifted up to that, and runs are not deterministic at
-  a fixed seed). Differences within it are "no clear difference".
+- **Noise band:** 0.008 diet loss (the parity pilot's band floor; its one
+  mixed-graph seed pair differed by 0.0006 and the runway's same-seed
+  repeat by 0.016, so the band is a working figure, untested at B 3,072).
+  Differences within it are "no clear difference".
 
 **Predictions (written before any run):**
-- P1 (merging): at every B, `_pad` cuts s/step by 10-15% with diet loss
+- P0 (control): `b1024` reproduces the parent's `mixed_graph` within the
+  band (0.6426 diet loss, 0.8272 deck AUC at 6,000 steps): the code
+  changes since 12-29 (batched BankAdamW and others) left training
+  unchanged.
+- P1 (merging): at every B, `_pad` is faster (10-15% at B 1,024, less at
+  larger B, where the fixed cost is a smaller share), with diet loss
   within the band of its unmerged twin at equal steps.
 - P2 (speed, merged): ~23 ms a step at B 1,024, ~28 at 2,048, ~34 at
   3,072; cards/s rises with B (~44k, ~73k, ~90k).
@@ -101,12 +110,23 @@ one seed and one round only.
   the guard stops it, that is recorded and B 3,072 is ruled out.
 
 **Decision rules (written before any run):**
-- Merging: on for the large run if P1 holds at every B that finished.
+- Merging: on for the large run if, at each B that finished, `_pad` is
+  faster (log s/step and training wall per round agreeing; the log's
+  s/step has 1 ms resolution), its diet loss is within the band of the
+  unmerged twin, and its peak VRAM is no higher.
 - B: the B with the lowest diet loss at the common training wall time,
   merged arms only. Within the band, take the larger B (more cards/s and
   negatives a step; the large run is longer than this sweep, so its
   per-step advantage has longer to count), unless its peak reserved
-  VRAM exceeds 14 GiB.
+  VRAM exceeds 14 GiB. Because that read leans toward the smallest B
+  (see confounds), equal steps and each arm's last round are read
+  beside it; if the larger of the top two B is within 2 bands at the
+  common wall but better at its own end, an equal-wall pair settles it
+  (below).
+- Equal-wall pair: the top two merged B with steps per round scaled so
+  each arm's 12 rounds take about the same training wall (from the
+  survey's training wall per round), so both anneal fully. Run only
+  under the rule above; logged with its configs when run.
 - Second seeds: seed 1 of the chosen B, merged and unmerged (the merging
   check's second seed), and seed 1 of the runner-up B, merged, if it was
   within the band. At most three runs.
@@ -121,6 +141,12 @@ one seed and one round only.
   machine slows steps. During the queue only light CPU work runs beside
   it (reading and writing plans; no test suites).
 - One seed per arm in the survey; second seeds only for the chosen arms.
+- The common-wall read leans toward the smallest B: it is the shortest
+  arm's end, where that arm's cosine schedule has finished annealing and
+  the larger-B arms (at about round 7-10 of 12) have not. The parent
+  met the same issue with `runway_long`.
+- A stopped arm (P5) is left out of the common wall time; its rows are
+  still written, with the rounds it finished.
 
 **Cost:** ~10 min a run (training 2.5-4 min, 12 evaluations ~20 s each,
 startup ~1.5 min), 6 survey runs ~1 h, plus up to 3 second seeds ~30 min.
@@ -152,6 +178,25 @@ rules as in Method. The queue runs B in increasing order, the riskiest
 Why: the large run's config should rest on today's code (batched
 BankAdamW, merging) and more than one seed; the 12-29 survey predates
 both and had one seed.
+
+### 2026-12-31 09:05 · Design revision after the experiment critic (no results read)
+
+What: the critic (design mode) approved the running queue and raised
+four fixes, applied before any result was read (the queue was in its
+first run): (1) `summarize.py` now takes the common training wall time
+from seed-0 survey arms that finished all 12 rounds, and skips the
+throughput row of an arm with fewer than 2 log windows; (2) the Aim's
+precedent is restated at this sweep's band (B 1,024 led B 2,048 by
+~0.011 at 168 s on 12-29, not a tie); (3) the common-wall read's lean
+toward small B is named as a confound, with an equal-wall pair as the
+tie-breaker; (4) the merging rule no longer needs a 10-15% cut at every
+B (the log's s/step has 1 ms resolution, and the fixed cost's share
+falls with B): faster, loss within the band and VRAM no higher at each
+B, cross-checked by training wall per round (a new `matched.csv`
+column). Also: P0 (the control reproduces the parent's `mixed_graph`),
+the band's wording, and one VRAM bar (14 GiB reserved).
+Why: as each finding says; the critic's report is in this session's
+record, not saved as a file.
 
 ## Results
 

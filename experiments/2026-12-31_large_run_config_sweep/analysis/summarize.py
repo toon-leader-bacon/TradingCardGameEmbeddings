@@ -9,9 +9,13 @@ experiment's runs. Writes:
   startup and mean evaluation seconds, peak VRAM (allocated, reserved; GiB);
 - results/curves.csv: per arm and round: step, wall, training wall, diet loss,
   dojos below 1.0, mean deck AUC;
-- results/matched.csv: per arm: diet loss and deck AUC at the last round
-  (equal steps), and diet loss at a common training wall time (the shortest
-  arm's last training wall, linear between rounds);
+- results/matched.csv: per arm: rounds finished, diet loss and deck AUC at
+  the last round (equal steps), mean training wall per 500-step round
+  (rounds 1-11; a speed figure finer than the log's 1 ms s/step), and diet
+  loss at a common training wall time (the shortest last training wall
+  among the seed-0 survey arms that finished all 12 rounds, linear between
+  rounds; NaN past an arm's last round);
+Arms with fewer than 2 log windows get no throughput row.
 - results/curves.png: diet loss against steps and training wall time.
 """
 
@@ -29,6 +33,8 @@ ARMS = [
     for cards in (1024, 2048, 3072)
     for pad in ("", "_pad")
 ]
+SURVEY = [arm for arm in ARMS if not arm.endswith("_seed1")]
+ROUNDS = 12
 _PEAK = re.compile(r"round \d+ VRAM: peak ([\d.]+) GiB allocated, ([\d.]+) GiB reserved")
 
 _spec = importlib.util.spec_from_file_location(
@@ -64,8 +70,11 @@ def main() -> None:
         lines = parity._log_lines(arm)
         evaluation = parity._evaluation_seconds(lines)
         curves[arm] = parity._rounds(arm, evaluation)
-        speed[arm] = parity._throughput(lines, evaluation, parity._cards_per_step(arm))
         peaks[arm] = _peak(arm)
+        try:
+            speed[arm] = parity._throughput(lines, evaluation, parity._cards_per_step(arm))
+        except ZeroDivisionError:
+            pass  # fewer than 2 log windows: no steady speed
     out = ROOT / "results"
     with open(out / "throughput.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
@@ -91,18 +100,24 @@ def main() -> None:
                     [arm, r.index, r.step, f"{r.wall:.1f}", f"{r.training_wall:.1f}",
                      f"{r.diet_loss:.4f}", r.below_one, r.dojos, f"{r.deck_auc:.4f}"]
                 )
-    common = min((rounds[-1].training_wall for rounds in curves.values()), default=math.nan)
+    finished = [a for a in SURVEY if a in curves and len(curves[a]) == ROUNDS]
+    common = min((curves[a][-1].training_wall for a in finished), default=math.nan)
     with open(out / "matched.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
-            ["arm", "last_step", "last_diet_loss", "last_deck_auc", "common_training_wall_s",
-             "diet_loss_at_common_wall"]
+            ["arm", "rounds", "last_step", "last_diet_loss", "last_deck_auc",
+             "training_wall_per_round_s", "common_training_wall_s", "diet_loss_at_common_wall"]
         )
         for arm, rounds in curves.items():
             last = rounds[-1]
+            per_round = (
+                (last.training_wall - rounds[0].training_wall) / (len(rounds) - 1)
+                if len(rounds) > 1
+                else math.nan
+            )
             writer.writerow(
-                [arm, last.step, f"{last.diet_loss:.4f}", f"{last.deck_auc:.4f}",
-                 f"{common:.1f}", f"{_at_wall(rounds, common):.4f}"]
+                [arm, len(rounds), last.step, f"{last.diet_loss:.4f}", f"{last.deck_auc:.4f}",
+                 f"{per_round:.1f}", f"{common:.1f}", f"{_at_wall(rounds, common):.4f}"]
             )
     if curves:
         parity._plot(curves)
