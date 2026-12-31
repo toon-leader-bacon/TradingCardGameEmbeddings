@@ -240,6 +240,16 @@ install) is in `Notes.md`.
   - fewer head banks (the item below);
   - the room the shares waste (0.59 examples a card vs 0.67; the two
     watch items below).
+- [ ] **Large-run config (2026-12-31, experiments/2026-12-31_large_run_config_sweep,
+  concluded).** The first large mixed-graph run uses B 2,048
+  (`run.step_budget: 2048`, `run.slot_budget: 65536`) with
+  `step.pad_head_banks: true` and the learning rates unchanged (encoder
+  3e-4, heads 3e-3): 28.3 ms a step, 72k cards/s, 9.2 GiB reserved.
+  Merging pools a merged bank's lesson budgets (`lesson_budgets.py`, per
+  head shape), so metric dojos grade ~21% more examples a step: give
+  each member its own budget inside the merged block to make merging a
+  pure speed knob (then recheck the loss). Tick when the large run's
+  config is written.
 - [ ] **VRAM probe is not conservative for mixed steps at large B
   (2026-12-29).** In the parity notebook's batch-size survey, B 4,096
   peaked at 17.20 GiB reserved on a 15.98 GiB device against the probe's

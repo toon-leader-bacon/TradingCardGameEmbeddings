@@ -1,7 +1,7 @@
 # Large-run config sweep: batch size and head-bank merging
 
-**Status:** running
-**Dates:** 2026-12-31 -
+**Status:** concluded (verdict: B 2,048, merging on)
+**Dates:** 2026-12-31 - 2026-12-31
 **Parent:** [2026-12-29_step_program_parity](../2026-12-29_step_program_parity/NOTEBOOK.md) · **Branch:** chunk_refactor
 
 > Which batch size (B 1,024, 2,048 or 3,072) and head-bank setting (merged or not) should the first large mixed-graph training run use?
@@ -163,8 +163,8 @@ free; a run stops below 3 GB free).
   project root, one at a time:
   `bash experiments/2026-12-31_large_run_config_sweep/analysis/run_queue.sh b1024 b1024_pad b2048 b2048_pad b3072 b3072_pad`.
   Each run writes `data/runs/2026-12-31_large_run_config_sweep/<arm>/{run,provenance.txt}`
-  and `logs/<arm>.{log,resources.csv,ram.csv}`; the queue log is
-  `logs/queue.log`.
+  and `data/runs/2026-12-31_large_run_config_sweep/logs/<arm>.{log,resources.csv,ram.csv}`;
+  the queue log is `data/runs/2026-12-31_large_run_config_sweep/logs/queue.log`.
 - Results: `python experiments/2026-12-31_large_run_config_sweep/analysis/summarize.py`.
 
 ## Log
@@ -310,8 +310,140 @@ Seen (`results/matched.csv`, `results/curves.csv`, `results/throughput.csv`):
   this schedule (no claim about the scaling rule in general: one seed,
   warm-up not scaled). The verdict, **B 2,048 with merging on**, stands.
 
+### 2026-12-31 18:15 · Correction to two headings above; conclusion
+
+What: the heading "11:35 · Verdict on B and merging" carries the wrong
+time. That entry was written just before the B 3,072 pair's queue
+started (16:52, `logs/queue.log`), around 16:45; its content stands.
+The pair's read ("17:20") was written about 17:20, as headed. The human
+asked to conclude with B 2,048 and merging on; Results, Conclusions and
+Open questions below, revised once after the experiment critic
+(conclusion mode: provenance, the tie-break change in P6, merging
+adopted against its rule, the equal-wall seed count; all applied).
+
 ## Results
+
+All 12 arms finished their 12 rounds, exit 0, no failed steps, no
+quarantines (`logs/queue.log`). From `results/matched.csv` and
+`results/throughput.csv` (diet loss: mean normalized VALIDATION loss of
+the 152 diet dojos, 1.0 = mean predictor; "common wall": 138.8 s of
+training, the shortest finished survey arm's end):
+
+| arm | steps | ms/step | cards/s | examples/s | peak reserved GiB | eval s | diet loss (end) | at common wall | deck AUC (end) |
+|---|---|---|---|---|---|---|---|---|---|
+| `b1024` (control) | 6,000 | 26.0 | 39,451 | 23,863 | 5.65 | 17.8 | 0.6461 | 0.6529 | 0.8251 |
+| `b1024_pad` | 6,000 | 23.0 | 44,522 | 32,554 | 5.67 | 17.7 | 0.6305 | 0.6305 | 0.8338 |
+| `b1024_pad_seed1` | 6,000 | 23.1 | 44,354 | 32,454 | 5.66 | 17.8 | 0.6352 | 0.6361 | 0.8328 |
+| `b1024_pad_eqwall` | 7,524 | 23.9 | 42,881 | 31,363 | 5.65 | 18.6 | 0.6237 | 0.6384 | 0.8414 |
+| `b2048` | 6,000 | 32.0 | 64,000 | 34,581 | 9.12 | 20.7 | 0.6441 | 0.6703 | 0.8337 |
+| `b2048_seed1` | 6,000 | 32.0 | 64,087 | 34,685 | 9.12 | 20.8 | 0.6332 | 0.6526 | 0.8408 |
+| `b2048_pad` | 6,000 | 28.3 | 72,245 | 47,111 | 9.17 | 20.6 | 0.6249 | 0.6375 | 0.8453 |
+| `b2048_pad_seed1` | 6,000 | 28.2 | 72,691 | 47,443 | 9.14 | 20.5 | 0.6289 | 0.6452 | 0.8420 |
+| `b3072` | 6,000 | 37.0 | 83,027 | 42,496 | 12.66 | 27.1 | 0.6231 | 0.6582 | 0.8485 |
+| `b3072_pad` | 6,000 | 33.0 | 92,968 | 57,235 | 12.64 | 27.1 | 0.6353 | 0.6651 | 0.8413 |
+| `b3072_pad_eqwall` | 5,136 | 34.0 | 90,450 | 55,755 | 12.68 | 27.6 | 0.6368 | 0.6539 | 0.8369 |
+| `b3072_pad_lr15_eqwall` (LR x1.5) | 5,136 | 33.0 | 92,988 | 57,319 | 12.72 | 27.0 | 0.6925 | 0.7121 | 0.8019 |
+
+Training wall at the end: `b2048_pad` 172.9 s, `b1024_pad_eqwall`
+182.6 s, `b3072_pad_eqwall` 177.0 s, `b3072_pad_lr15_eqwall` 174.2 s
+(`results/curves.csv`); curves in `results/curves.png`.
+
+Against the predictions:
+- **P0 holds:** `b1024` 0.6461 / 0.8251 against the parent's 0.6426 /
+  0.8272.
+- **P1 half holds:** merging is faster at every B (26.0 -> 23.0, 32.0 ->
+  28.3, 37.0 -> 33.0 ms) at the same peak VRAM; its loss is not
+  "within the band" of the twin (-0.016, -0.019 / -0.004 over two
+  seeds, +0.012), and the comparison is confounded: merged banks pool
+  lesson budgets, so metric dojos grade 19-38% more examples a step
+  (Log, 10:10).
+- **P2 holds:** 23.0 / 28.3 / 33.0 ms and 44.5k / 72.2k / 93.0k cards/s
+  merged.
+- **P3 partly:** deck AUC rises with B in the unmerged arms (0.825,
+  0.834 / 0.841, 0.849); merged it peaks at B 2,048 (0.834, 0.845 /
+  0.842, 0.841). Diet loss at 6,000 steps spans 0.023 unmerged (about 3
+  bands, not monotone in B) and 0.010 merged.
+- **P4 holds:** at the common wall `b1024_pad` and `b2048_pad` are within
+  the band (0.6305 / 0.6375); B 3,072 is no better (0.6651), also at
+  equal training wall once annealed (0.6368 against 0.6249 / 0.6289).
+- **P5 holds:** B 3,072 peaks at 12.64-12.72 GiB reserved, under 14.
+- **P6 does not hold** (B 3,072 at equal wall is 0.010 worse than the
+  B 2,048 merged mean: 0.012 and 0.008 from each seed, at the noise
+  level); **P7: 1.5x LR is worse** by 0.068.
+
+Seed noise (one pair each): 0.004-0.011 diet loss at 6,000 steps.
+
+**Code per run** (`data/runs/2026-12-31_large_run_config_sweep/<arm>/provenance.txt`;
+Method named 6e87a30): `b1024` at 5541313; the other five survey arms
+at 9b7679e; the four follow-ups at c48e424; the B 3,072 pair at
+634b54d. `src/`, `scripts/` and `configs/` are identical from 6e87a30
+to c48e424 (`git diff --stat`). c48e424 -> 634b54d adds warm resume
+(b60ac73): round-end bookkeeping (the best before head resets as
+before; latest/ now saved after the window decision, with the
+trainer's state) and the resume path; the step, its graders and the
+optimizers' math are unchanged for a fresh run, and the pair's step
+times (34.0 / 33.0 ms) match `b3072_pad`'s (33.0) at 9b7679e.
+
+The merging-content counts (graded examples, Log 10:10) are from the
+console logs' window lines, `data/runs/2026-12-31_large_run_config_sweep/logs/<arm>.log`
+(not in `results/`).
 
 ## Conclusions
 
+**Verdict (the problem): solved. The first large mixed-graph run uses
+B 2,048 (slot budget 65,536) with `step.pad_head_banks: true`, the
+learning rates unchanged (encoder 3e-4, heads 3e-3).** Accepted by the
+human, 2026-12-31.
+
+Evidence, claim by claim:
+- **B 2,048 over B 1,024:** no clear loss difference at equal training
+  wall time (0.6249 against 0.6237 once both anneal, seed 0 only; within
+  the band at the common wall too, where each has two seeds), and the
+  decision rule, written before the runs, takes the larger B within the
+  band: 1.6x the cards a second (72k against 43k), at 9.2 GiB reserved.
+  Deck AUC is about level at equal wall (0.845 / 0.842 against 0.841).
+- **B 2,048 over B 3,072:** B 3,072 is not better: worse at the common
+  wall (0.6651), and at equal training wall once annealed by 0.010
+  (0.6368, one seed: at the noise level, so "not better" rather than
+  "worse"), with lower deck AUC (0.837 against 0.845 / 0.842) and a
+  curve above B 2,048's at every matched time; with the linearly
+  scaled learning rate clearly worse (0.6925, one seed). It costs 1.4x
+  the VRAM and 1.3x the validation time. Tie-break: the rule written
+  before the survey takes the larger B within the band (B 3,072 is
+  under the 14 GiB bar); P6, written before the pair ran, kept the
+  smaller one on a tie for its VRAM and validation cost, at the human's
+  request for this check. Under either tie-break B 3,072 is not chosen
+  here, since it is not within the band on the AUC and curve together.
+  Narrow claim: at these learning rates, this schedule length and this
+  diet.
+- **Merging on, by the human's call, not by the rule:** the rule written
+  before the runs asked for loss within the band of the unmerged twin;
+  it was not met at any B (-0.016; -0.019 / -0.004; +0.012, worse at B
+  3,072). At B 2,048 merging is 12% faster per step (both seeds), with
+  lower diet loss at both seeds (by 0.019 and 0.004) and equal VRAM.
+  This is a claim about the merged *setting*, not about padding alone:
+  merging also gives the metric dojos ~21% more graded examples a step,
+  so speed and content are confounded. The human kept it because at
+  the chosen B it was at least as good on both measures; what it does to a long run's
+  balance between metric and contrastive dojos is not measured here.
+- **The 0.008 band is about one seed's noise** (0.004-0.011 between
+  seeds): differences under ~0.01 here are not findings.
+
+Where each conclusion went:
+- The config: `src/training/TODO.md`, "Large-run config" (B 2,048, slot
+  budget 65,536, merging on; the VRAM probe item already defers its fix
+  past ~B 3,000).
+- Merging's content change (per-member lesson budgets, to make merging
+  a pure speed knob): `src/training/TODO.md`, the same entry.
+- Learning rate and warm-up against B, and the band: `experiments/TODO.md`,
+  "Batch size against card vocabulary".
+
 ## Open questions
+
+- Does merging's extra metric share help or hurt over a long run? Per-
+  member lesson budgets would separate speed from content.
+- Is there a learning rate (or warm-up) at which B 3,072 beats B 2,048?
+  Only 1x and 1.5x were tried, at 12 rounds; a lower or warm-up-scaled
+  rate, or a longer run, are untested.
+- The noise band rests on three seed pairs; a long run's differences
+  need their own seeds.

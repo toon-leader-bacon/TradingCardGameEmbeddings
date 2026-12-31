@@ -466,6 +466,13 @@ one matrix (src/dojos/resident/contrastive/contrastive_graders.py).
 
 ### Batch size against card vocabulary
 
+(2026-12-31, from
+[2026-12-31_large_run_config_sweep](2026-12-31_large_run_config_sweep/NOTEBOOK.md):
+on the mixed graph at 12 rounds, B 3,072 lost to B 2,048 at equal
+training wall time, at 1x learning rate (0.637 against 0.625 / 0.629)
+and more at 1.5x (0.693). Untested: a lower rate, a warm-up scaled with
+B, a longer run. Seed noise there was 0.004-0.011 diet loss.)
+
 A theory to develop, and possibly a paper: how batch size, a game's
 unique card count (its vocabulary, the "unique token count") and how
 often each card occurs in decks (token occurrence) interact in in-batch
