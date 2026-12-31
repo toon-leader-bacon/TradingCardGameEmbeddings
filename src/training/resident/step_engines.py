@@ -95,6 +95,15 @@ class StepEngine(Protocol):
         Exceptions: none."""
         ...
 
+    def load_head_state(self, state: Mapping[str, Any]) -> None:
+        """Put back a head_state() (a resume). Call after open_phase and
+        the window's entry, before the phase's first take (a captured
+        graph's tensors must not be swapped once it runs).
+        Inputs: state. Output: none. Side effects: writes the heads and
+        their optimizer state in place. Exceptions: ValueError when state
+        does not fit the engine's heads, or the engine cannot resume."""
+        ...
+
     def request(self, request: StepRequest) -> None:
         """Queue a step to take later, in place order. Inputs: request.
         Output: none. Side effects: the queue (none for an inline engine).

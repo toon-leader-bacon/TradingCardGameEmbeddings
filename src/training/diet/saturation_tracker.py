@@ -13,7 +13,7 @@ reactivate such a dojo every round, training an overfitting head more.
 """
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Mapping, NamedTuple
 
 from src.training.plan import SaturationSpec
 from src.training.recording.reports import DojoStatus
@@ -29,6 +29,15 @@ class _DojoTrack:
     best_loss: float | None = None
     rounds_without_improvement: int = 0
     saturated_loss: float | None = None
+
+
+class DojoTrackState(NamedTuple):
+    """One dojo's tracker bookkeeping, frozen (for a resume): as _DojoTrack."""
+
+    status: DojoStatus
+    best_loss: float | None
+    rounds_without_improvement: int
+    saturated_loss: float | None
 
 
 class SaturationTracker:
@@ -113,6 +122,45 @@ class SaturationTracker:
         active = set(self.active_dojo_names()) - quarantined
         saturated = len(self._tracks) - len(active)
         return saturated / len(self._tracks) >= self._spec.target_saturated_fraction
+
+    def snapshot(self) -> dict[str, DojoTrackState]:
+        """Every tracked dojo's bookkeeping, frozen (for a resume).
+
+        Inputs: none. Output: name -> DojoTrackState.
+        Side effects: none. Exceptions: none.
+
+        Example:
+            >>> tracker.snapshot()["pick"].status
+            <DojoStatus.ACTIVE: 'active'>
+        """
+        return {
+            name: DojoTrackState(
+                track.status,
+                track.best_loss,
+                track.rounds_without_improvement,
+                track.saturated_loss,
+            )
+            for name, track in self._tracks.items()
+        }
+
+    def restore(self, snapshot: Mapping[str, DojoTrackState]) -> None:
+        """Put back a snapshot of this tracker's dojos.
+
+        Inputs: snapshot (exactly the tracked dojos). Output: none.
+        Side effects: replaces every dojo's bookkeeping.
+        Exceptions: ValueError when snapshot's dojos are not the tracked
+            ones.
+
+        Example:
+            >>> tracker.restore(saved.tracks)
+        """
+        if set(snapshot) != set(self._tracks):
+            raise ValueError(
+                f"a snapshot of {sorted(snapshot)} does not fit a tracker of "
+                f"{sorted(self._tracks)}"
+            )
+        for name, saved in snapshot.items():
+            self._tracks[name] = _DojoTrack(*saved)
 
     def _advance_active(self, track: _DojoTrack, loss: float) -> None:
         """Count improvement or stagnation; saturate after patience_rounds.

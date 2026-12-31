@@ -11,12 +11,13 @@ counters (a phase that gives up stops, with no sweep); the resident
 validation of the window's dojos; the sweep, when due (round_validation.py);
 one saturation update (losses of dojos outside the window are idle);
 round scoring on a swept round (round_scoring.py); reports and
-listeners; checkpoints (the best judged on swept rounds only, by the
-parts' CheckpointSelection; the latest every round); head resets (after every save, so a
-checkpoint holds the heads its round scored); the new candidates to the
-StageManager. A Python exception in a step ends that step and counts as
-a failure of every dojo of its order; fault decisions are made at round
-end.
+listeners; the best (judged on swept rounds only, by the parts'
+CheckpointSelection; before head resets, so it holds the heads its round
+scored); head resets; the new candidates to the StageManager (unless the
+phase ends); latest/ with the trainer's state, last, so a resume
+(trainer_state.py) starts the next round with nothing to replay. A
+Python exception in a step ends that step and counts as a failure of
+every dojo of its order; fault decisions are made at round end.
 
 What a step is belongs to the run's StepEngine (step_engines.py):
 RunwayEngine (today's: the runway plans each dojo step, TrainingStep
@@ -60,8 +61,15 @@ from src.training.resident.checkpoint_selection import (
     DietLossSelection,
 )
 from src.training.resident._phase_faults import PhaseFaults
-from src.training.resident._phase_checkpoints import (
+from src.training.resident.trainer_state import (
+    LatestState,
     PhaseBest,
+    RoundEnd,
+    SavedPhase,
+    TrainerState,
+    resume_position,
+)
+from src.training.resident._phase_checkpoints import (
     PhaseCheckpoints,
     RoundReports,
     SavedParts,
@@ -201,6 +209,15 @@ class _ValidatedRound(NamedTuple):
     end: _PhaseEnd | None
 
 
+class _PhaseStart(NamedTuple):
+    """A phase opened or reopened: its state, the round it starts at (> 0:
+    resumed) and its best so far (a resumed phase's saved one)."""
+
+    state: _PhaseState
+    first_round: int
+    best: PhaseBest | None
+
+
 class _PhaseOutcome(NamedTuple):
     """A phase's last report, its best checkpoint, and why the run stops
     (None: go on)."""
@@ -274,13 +291,17 @@ class ResidentTrainer:
             ValidationSettings(plan.seed, settings.sweep),
         )
         self._schedule_rng = random.Random(plan.seed)
+        # The best of the last phase that saved one (the run's result)
+        self._earlier_best: CheckpointRecord | None = None
 
-    def run(self) -> TrainingResult:
-        """Every phase of the plan in order.
+    def run(self, resumed: LatestState | None = None) -> TrainingResult:
+        """Every phase of the plan in order; or, resumed, from the round
+        after the one latest/ saved (trainer_state.py: warm resume).
 
-        Inputs: none. Output: TrainingResult (the last round's report, the
-            best checkpoint of the last phase that wrote one, and why the
-            run stopped early, if it did).
+        Inputs: resumed (a run's latest/, from load_latest; None: start).
+        Output: TrainingResult (the last round's report, the best
+            checkpoint of the last phase that wrote one, and why the run
+            stopped early, if it did).
         Side effects: trains the model and heads; moves units; writes
             checkpoints; notifies listeners; logs.
         Exceptions: none for step, scoring, checkpoint or listener
@@ -292,24 +313,55 @@ class ResidentTrainer:
             >>> result = trainer.run()
         """
         report: RoundReport | None = None
-        best: CheckpointRecord | None = None
         stopped_early_reason: str | None = None
         started = time.monotonic()
+        first_phase = 0
+        if resumed is not None:
+            first_phase = self._resumed_run(resumed)
+            started -= resumed.trainer.elapsed_seconds
 
-        # Each phase in turn; a phase that saved nothing keeps the earlier
-        # best. The engine's planning stops however the run ends
+        # Each phase in turn (a resumed run's from its saved one); a phase
+        # that saved nothing keeps the earlier best. The engine's planning
+        # stops however the run ends
         try:
             for phase_index, phase in enumerate(self._plan.phases):
-                state = self._opened_phase(phase, phase_index)
-                outcome = self._run_phase(state, started)
+                if phase_index < first_phase:
+                    continue
+                saved = resumed if phase_index == first_phase else None
+                start = self._phase_start(phase, phase_index, saved)
+                outcome = self._run_phase(
+                    start.state, started, start.first_round, start.best
+                )
                 report = outcome.report or report
-                best = outcome.best or best
+                self._earlier_best = outcome.best or self._earlier_best
                 if outcome.stopped_early_reason is not None:
                     stopped_early_reason = outcome.stopped_early_reason
                     break
         finally:
             self._engine.stop()
-        return TrainingResult(report, best, stopped_early_reason)
+        return TrainingResult(report, self._earlier_best, stopped_early_reason)
+
+    def _phase_start(
+        self, phase: Phase, phase_index: int, saved: LatestState | None
+    ) -> _PhaseStart:
+        """How phase starts: opened fresh (saved None); resumed after the
+        saved round when that phase goes on; or, when the saved round
+        ended the phase before, opened fresh with the run's saved heads
+        (the encoder optimizer is fresh each phase either way).
+
+        Private helper - single caller is run.
+        Inputs: phase, phase_index, saved (the resumed run's latest/, for
+            the phase it starts in). Output: _PhaseStart.
+        Side effects: as _opened_phase / _resumed_phase.
+        Exceptions: as _resumed_phase; ValueError from load_head_state.
+        """
+        if saved is None:
+            return _PhaseStart(self._opened_phase(phase, phase_index), 0, None)
+        if saved.trainer.end is RoundEnd.CONTINUES:
+            return self._resumed_phase(phase, phase_index, saved)
+        state = self._opened_phase(phase, phase_index)
+        self._engine.load_head_state(saved.head_state)
+        return _PhaseStart(state, 0, None)
 
     def _opened_phase(self, phase: Phase, phase_index: int) -> _PhaseState:
         """Open the phase in the StageManager (its first window entered,
@@ -317,14 +369,29 @@ class ResidentTrainer:
         make the phase's encoder optimizer and open the phase in the
         engine; then the phase's tracker, sampler and faults.
 
-        Private helper - single caller is run.
+        Private helper - single caller is _phase_start.
         Inputs: phase, phase_index. Output: _PhaseState.
         Side effects: moves units; the engine's cursors and phase; sets
             requires_grad; logs.
         Exceptions: none.
         """
+        window = self._parts.stage.open_phase(phase, self._plan.held_out_dojos)
+        return self._entered_phase(phase, phase_index, window)
+
+    def _entered_phase(
+        self, phase: Phase, phase_index: int, window: TrainingWindow
+    ) -> _PhaseState:
+        """The phase's window (just entered) numbered and sent to the
+        engine; the encoder frozen or not, its optimizer made, the phase
+        opened in the engine; then the phase's tracker, sampler and faults.
+
+        Private helper - consumers are _opened_phase and _resumed_phase.
+        Inputs: phase, phase_index, window. Output: _PhaseState.
+        Side effects: the engine's cursors and phase; sets requires_grad;
+            resets the VRAM peak; logs.
+        Exceptions: none.
+        """
         parts = self._parts
-        window = parts.stage.open_phase(phase, self._plan.held_out_dojos)
         self._number_window(window)
         # Each round's VRAM peak measures training, not what came before
         # (X's build, the previous phase)
@@ -355,19 +422,147 @@ class ResidentTrainer:
             phase_index=phase_index,
         )
 
-    def _run_phase(self, state: _PhaseState, started: float) -> _PhaseOutcome:
-        """The phase's rounds: to saturation, its round cap, giving up, or
-        every dojo quarantined; round end in the module docstring's order.
+    def _resumed_phase(
+        self, phase: Phase, phase_index: int, saved: LatestState
+    ) -> _PhaseStart:
+        """Open phase where saved left it: the StageManager reopened at the
+        saved window (numbered after the saved window number: fresh TRAIN
+        cursors), the encoder optimizer and the engine's head state
+        loaded after the engine opens the phase, then the tracker,
+        statuses, quarantines (with the ledger's counters) and step
+        attempts; the phase starts after the saved round, with its best.
+
+        Private helper - single caller is _phase_start.
+        Inputs: phase (saved's), phase_index, saved (its round goes on).
+        Output: _PhaseStart.
+        Side effects: as _opened_phase; loads state into the optimizers and
+            heads. Exceptions: ValueError when saved does not fit the run
+            (as the parts' restores); torch.OutOfMemoryError from a move.
+        """
+        trainer = saved.trainer
+        saved_phase = trainer.phase
+        if saved_phase is None:
+            raise ValueError(
+                f"the saved round ({trainer.end.value}) has no phase to reopen"
+            )
+        window = self._parts.stage.reopen_phase(
+            phase, self._plan.held_out_dojos, saved_phase.stage
+        )
+        result = self._entered_phase(phase, phase_index, window)
+
+        # Loaded after the engine opened the phase, before its first step
+        if (result.encoder is None) != (saved.encoder_optimizer is None):
+            raise ValueError(
+                f"phase {phase.name!r} trains the encoder "
+                f"{result.encoder is not None}, the saved state "
+                f"{saved.encoder_optimizer is not None}"
+            )
+        if result.encoder is not None and saved.encoder_optimizer is not None:
+            result.encoder.load_state_dict(dict(saved.encoder_optimizer))
+        self._engine.load_head_state(saved.head_state)
+
+        # The phase's bookkeeping as it was (the last statuses: the tracker's)
+        result.tracker.restore(saved_phase.tracks)
+        result.faults.restore(saved_phase.faults)
+        result.step_attempts = saved_phase.step_attempts
+        result.previous_statuses = {
+            name: track.status for name, track in saved_phase.tracks.items()
+        }
+        logger.info(
+            "[%s] resumed after round %d (step %d) from %s",
+            phase.name,
+            trainer.round_index,
+            saved_phase.step_attempts,
+            saved.directory,
+        )
+        return _PhaseStart(result, trainer.round_index + 1, saved_phase.best)
+
+    def _resumed_run(self, saved: LatestState) -> int:
+        """The run-wide state of a resume: the model's weights, the window
+        number, the schedule RNG and the earlier phases' best; then where
+        the run starts.
 
         Private helper - single caller is run.
-        Inputs: state, started (time.monotonic() at run start).
+        Inputs: saved. Output: the phase index the run starts in
+            (resume_position's).
+        Side effects: loads the model's weights in place; the counters.
+        Exceptions: ValueError for a saved phase outside the plan or
+            weights that do not fit the model.
+        """
+        trainer = saved.trainer
+        result, _ = resume_position(trainer)
+        if result >= len(self._plan.phases):
+            raise ValueError("the saved run had finished its last phase")
+        try:
+            self._parts.model.load_state_dict(dict(saved.model), strict=True)
+        except RuntimeError as error:
+            raise ValueError(f"the saved weights do not fit the model: {error}")
+        self._window_number = trainer.window_number
+        self._schedule_rng.setstate(trainer.schedule_rng)
+        self._earlier_best = trainer.earlier_best
+        return result
+
+    def _trainer_state(
+        self,
+        state: _PhaseState,
+        round_index: int,
+        end: RoundEnd,
+        best: PhaseBest | None,
+        started: float,
+    ) -> TrainerState:
+        """The trainer at this round's end, for latest/.
+
+        Private helper - single caller is _run_phase.
+        Inputs: state, round_index, end, best (the phase's), started.
+        Output: TrainerState. Side effects: one device read (the ledger's
+            counters), when the phase goes on.
+        Exceptions: RuntimeError from the StageManager when a decided
+            window is not entered (never at a round's end).
+        """
+        phase: SavedPhase | None = None
+        earlier_best = self._earlier_best
+        if end is RoundEnd.CONTINUES:
+            phase = SavedPhase(
+                step_attempts=state.step_attempts,
+                tracks=state.tracker.snapshot(),
+                faults=state.faults.state(),
+                stage=self._parts.stage.phase_state(),
+                best=best,
+            )
+        elif best is not None:
+            earlier_best = best.record
+        return TrainerState(
+            phase_index=state.phase_index,
+            round_index=round_index,
+            end=end,
+            window_number=self._window_number,
+            elapsed_seconds=time.monotonic() - started,
+            schedule_rng=self._schedule_rng.getstate(),
+            earlier_best=earlier_best,
+            phase=phase,
+        )
+
+    def _run_phase(
+        self,
+        state: _PhaseState,
+        started: float,
+        first_round: int = 0,
+        best: PhaseBest | None = None,
+    ) -> _PhaseOutcome:
+        """The phase's rounds from first_round: to saturation, its round
+        cap, giving up, or every dojo quarantined; round end in the module
+        docstring's order, latest/ last.
+
+        Private helper - single caller is run.
+        Inputs: state, started (time.monotonic() at run start, offset by a
+            resumed run's elapsed time), first_round (> 0: resumed), best
+            (the phase's so far: a resumed phase's saved one).
         Output: _PhaseOutcome. Side effects: as run. Exceptions: as run.
         """
         phase = state.phase
         report: RoundReport | None = None
-        best: PhaseBest | None = None
-        swept = False
-        for round_index in range(phase.max_rounds):
+        swept = best is not None
+        for round_index in range(first_round, phase.max_rounds):
             self._train_round(state)
 
             # Round end: faults first (current weights may be corrupt; no sweep)
@@ -383,21 +578,30 @@ class ResidentTrainer:
             report = reports.resident
             swept = swept or reports.sweep is not None
 
-            # Saved before head resets: a checkpoint holds the heads its round scored
+            # A best before head resets (it holds the heads its round scored)
             self._notify(state, reports)
-            best = self._checkpoints.checkpointed(
+            best = self._checkpoints.best_of(
                 reports, best, state.encoder, state.phase.dojo_names
             )
             self._reset_heads(state, report, round_index)
 
-            # The phase's end, decided once in _validated_round
+            # The phase's end, decided once in _validated_round; latest/
+            # last, so a resume starts the next round with nothing to replay
+            end = _round_end(validated.end)
+            if end is RoundEnd.CONTINUES:
+                self._send_candidates(state)
+            if self._checkpoints.enabled:
+                self._checkpoints.save_latest(
+                    report,
+                    state.encoder,
+                    self._trainer_state(state, round_index, end, best, started),
+                )
             if validated.end is _PhaseEnd.ALL_QUARANTINED:
                 return _phase_outcome(
                     report, best, f"every dojo quarantined in {phase.name!r}"
                 )
-            if validated.end is not None:
+            if end is not RoundEnd.CONTINUES:
                 break
-            self._send_candidates(state)
         if swept and best is None and self._checkpoints.enabled:
             logger.warning(
                 "phase %r saved no best: no swept round passed selection %r",
@@ -881,8 +1085,7 @@ class ResidentTrainer:
         """Drop the engine's requests (drawn for the old window), enter
         window in the StageManager, then number it for the engine.
 
-        Private helper - consumers are _steps_until_window_change and
-            _send_candidates.
+        Private helper - consumers are _after_step and _send_candidates.
         Inputs: window (one the StageManager decided). Output: none.
         Side effects: the engine's queue and cursors; moves units; as
             _number_window.
@@ -897,7 +1100,7 @@ class ResidentTrainer:
         """window, just entered, gets the next run-wide number; the engine
         gets the views of the planned dojos it trains.
 
-        Private helper - consumers are _opened_phase and _enter_training.
+        Private helper - consumers are _entered_phase and _enter_training.
         Inputs: window. Output: none.
         Side effects: the window number; the engine's cursors.
         Exceptions: none.
@@ -1039,6 +1242,20 @@ class ResidentTrainer:
             stage.resident_bytes() / _GIB,
             stage.budget_bytes / _GIB,
         )
+
+
+def _round_end(end: _PhaseEnd | None) -> RoundEnd:
+    """How a round with phase end `end` ends, as latest/ records it.
+
+    Private helper - single caller is ResidentTrainer._run_phase.
+    Inputs: end (None: the phase goes on). Output: RoundEnd.
+    Side effects: none. Exceptions: none.
+    """
+    if end is None:
+        return RoundEnd.CONTINUES
+    if end is _PhaseEnd.ALL_QUARANTINED:
+        return RoundEnd.RUN_STOPPED
+    return RoundEnd.PHASE_ENDED
 
 
 def _phase_outcome(

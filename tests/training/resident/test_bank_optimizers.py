@@ -197,3 +197,40 @@ def test_a_parameter_without_a_gradient_is_left_alone() -> None:
     ):
         assert not torch.equal(parameter, old)
         assert bool((average != 0).all())
+
+
+def test_a_loaded_state_steps_on_bit_for_bit() -> None:
+    generator = torch.Generator().manual_seed(3)
+    lr, ok = torch.tensor(LR), torch.tensor(False)
+    moved = torch.tensor([True, True, False])
+    bank = _mlp_bank()
+    optimizer = BankAdamW(HeadBanks([bank]))
+    name = bank.shape.name
+
+    def gradients() -> None:
+        for parameter in bank.parameters():
+            parameter.grad = torch.randn(parameter.shape, generator=generator)
+
+    gradients()
+    optimizer.step({name: moved}, lr, ok)
+    saved_bank = copy.deepcopy(bank)
+    saved = copy.deepcopy(optimizer.state_dict())
+    gradients()
+    grads = [p.grad.clone() for p in bank.parameters()]
+    optimizer.step({name: moved}, lr, ok)
+
+    # A fresh optimizer over the saved bank, loaded, takes the same step
+    loaded = BankAdamW(HeadBanks([saved_bank]))
+    loaded.load_state_dict(saved)
+    for parameter, grad in zip(saved_bank.parameters(), grads, strict=True):
+        parameter.grad = grad
+    loaded.step({name: moved}, lr, ok)
+    for one, other in zip(bank.parameters(), saved_bank.parameters(), strict=True):
+        assert torch.equal(one, other)
+
+
+def test_a_state_of_other_hyperparameters_is_refused() -> None:
+    bank = _mlp_bank()
+    saved = BankAdamW(HeadBanks([bank]), weight_decay=0.5).state_dict()
+    with pytest.raises(ValueError, match="hyperparameters"):
+        BankAdamW(HeadBanks([bank])).load_state_dict(saved)

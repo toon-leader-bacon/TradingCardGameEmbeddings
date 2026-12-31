@@ -144,8 +144,12 @@ install) is in `Notes.md`.
 - [ ] **Set `max_batch_cost` sensibly.** It counts cards, not tokens, and a
   40-card deck counts as 40. Start small (~32) and raise it while watching
   VRAM.
-- [ ] **Decide about resume.** Not supported (tracker and RNG state are not
-  saved); accept that for the first run or scope it.
+- [x] **Decide about resume.** Built 2026-12-31: warm resume from
+  `latest/` (`scripts/run_resident_training.py <run>/run_config.yaml
+  --resume`; src/training/resident/README.md, `trainer_state.py`).
+  Left out: the runway engine (its dojo heads' optimizer state follows
+  units between tiers; `RunwayEngine.load_head_state` refuses), exact
+  data order, and the generators' states (they restart from the seed).
 - [ ] **Learn pre-norm vs post-norm** (`group_attention.norm_first`).
   Defaulted to pre-norm (`true`): LayerNorm before attention and the
   feed-forward block rather than after, the usual choice now because it

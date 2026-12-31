@@ -190,14 +190,15 @@ def configure_logging(settings: LoggingSettings) -> None:
     logging.getLogger(__name__).info("%s", _startup_header())
 
 
-def mirror_log_into(path: Path) -> None:
+def mirror_log_into(path: Path, append: bool = False) -> None:
     """Copy the current log file's contents so far into path, then keep
     logging into path as well. For a run directory that only exists after
     logging has started (run_training.py), so its run.log still holds the
     whole run from the first line.
 
     Inputs: path (Path), the new log file; its parent must exist (the
-        run directory, already created by the caller).
+        run directory, already created by the caller). append: add to
+        path's lines instead of replacing them (a resumed run's run.log).
     Output: none.
     Side effects: flushes the current file handler; writes path with the
         current log file's contents; adds a second file handler on the
@@ -220,7 +221,7 @@ def mirror_log_into(path: Path) -> None:
         return
 
     # Seed the new file with everything so far, then log into it too
-    _copy_log_contents(Path(current.baseFilename), path)
+    _copy_log_contents(Path(current.baseFilename), path, append)
     root.addHandler(_file_handler(path))
 
 
@@ -371,13 +372,17 @@ def _current_file_handler(root: logging.Logger) -> logging.FileHandler | None:
     return None
 
 
-def _copy_log_contents(source: Path, destination: Path) -> None:
-    """Write source's bytes to destination, replacing it.
+def _copy_log_contents(source: Path, destination: Path, append: bool) -> None:
+    """Write source's bytes to destination, replacing it or after its own.
 
-    Inputs: source, destination (Path). Output: none.
+    Inputs: source, destination (Path), append. Output: none.
     Side effects: writes destination. Exceptions: OSError.
     """
-    shutil.copyfile(source, destination)
+    if not append:
+        shutil.copyfile(source, destination)
+        return
+    with destination.open("ab") as target:
+        target.write(source.read_bytes())
 
 
 def _startup_header() -> str:

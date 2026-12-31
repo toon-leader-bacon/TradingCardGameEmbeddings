@@ -39,6 +39,7 @@ costs only the copy; the units are resident like any other and benched
 when room is needed. Each batch of copies is timed (transfers()).
 """
 
+import copy
 import logging
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -106,6 +107,19 @@ class _OpenPhase:
     held_out: frozenset[str]
     drawn: dict[str, int]
     pending: TrainingWindow | None = None
+
+
+@dataclass(frozen=True)
+class StagedPhase:
+    """An open phase as saved at a round's end (for a resume): its staging
+    policy (a copy, with the policy's own bookkeeping), the training
+    window in force, the candidates and the TRAIN examples drawn per diet
+    dojo. Saved only with no decision waiting."""
+
+    policy: StagingPolicy
+    current: TrainingWindow
+    candidates: tuple[str, ...]
+    drawn: Mapping[str, int]
 
 
 class StageManager:
@@ -218,6 +232,76 @@ class StageManager:
             candidates=phase.dojo_names,
             held_out=held_out,
             drawn={name: 0 for name in phase.dojo_names},
+        )
+        self._stage_upcoming(self._phase)
+        return result
+
+    def phase_state(self) -> StagedPhase:
+        """The open phase, copied (its policy deep-copied) for a resume.
+
+        Inputs: none. Output: StagedPhase.
+        Side effects: none. Exceptions: RuntimeError if no phase is open
+            or a decided window is not entered yet.
+
+        Example:
+            >>> saved = stage.phase_state()
+        """
+        state = self._undecided()
+        return StagedPhase(
+            policy=copy.deepcopy(state.policy),
+            current=state.current,
+            candidates=state.candidates,
+            drawn=dict(state.drawn),
+        )
+
+    def reopen_phase(
+        self, phase: Phase, held_out: frozenset[str], state: StagedPhase
+    ) -> TrainingWindow:
+        """Resume phase where state left it: state's policy, candidates and
+        drawn counts; enter state's window (in place of the policy's
+        first) and stage the policy's upcoming one ahead.
+
+        Inputs: phase (the one state was saved in), held_out (the plan's),
+            state.
+        Output: the window in force, entered.
+        Side effects: moves units; replaces the open phase.
+        Exceptions: ValueError when state's drawn dojos are not phase's
+            diet, its window names an unknown dojo or its policy is not
+            the config's kind (the saved copy's own settings are used: a
+            resume runs the run's own config); torch.OutOfMemoryError from
+            a move.
+
+        Example:
+            >>> window = stage.reopen_phase(phase, plan.held_out_dojos, saved.stage)
+        """
+        # Validate inputs: the saved phase must be this one
+        if set(state.drawn) != set(phase.dojo_names):
+            raise ValueError(
+                f"the saved phase drew {sorted(state.drawn)}, not the diet of "
+                f"{phase.name!r} {list(phase.dojo_names)}"
+            )
+        unknown = sorted(
+            (state.current.trained | state.current.scored) - set(self._dojos)
+        )
+        if unknown:
+            raise ValueError(f"the saved window names unknown dojos {unknown}")
+        configured = type(staging_policy_of(self._staging))
+        if type(state.policy) is not configured:
+            raise ValueError(
+                f"the saved staging policy is a {type(state.policy).__name__}, "
+                f"the config's a {configured.__name__}"
+            )
+
+        # Enter the saved window, then the phase as it was
+        result = state.current
+        self.enter(result)
+        self._phase = _OpenPhase(
+            policy=copy.deepcopy(state.policy),
+            current=result,
+            diet=phase.dojo_names,
+            candidates=state.candidates,
+            held_out=held_out,
+            drawn=dict(state.drawn),
         )
         self._stage_upcoming(self._phase)
         return result

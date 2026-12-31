@@ -2,8 +2,9 @@
 
 After each round: on a swept round, the round is saved as its phase's
 best when the run's CheckpointSelection prefers it (listeners told of the
-save); then latest/ is saved under the round's report. Failures are
-logged, never raised: a failed save leaves the phase's best unchanged.
+save), before the round's head resets; latest/ is saved last, with the
+trainer's state, under the round's report. Failures are logged, never
+raised: a failed save leaves the phase's best unchanged.
 """
 
 import logging
@@ -20,6 +21,7 @@ from src.training.resident.checkpoint_selection import (
     SelectionEntry,
 )
 from src.training.resident.resident_checkpointer import ResidentCheckpointer
+from src.training.resident.trainer_state import PhaseBest, TrainerState
 
 logger = logging.getLogger(__name__)
 
@@ -32,17 +34,6 @@ class RoundReports(NamedTuple):
     resident: RoundReport
     sweep: RoundReport | None
     scores: Mapping[str, float]
-
-
-class PhaseBest(NamedTuple):
-    """A phase's best checkpoint and the entry it was selected by.
-
-    Inputs: none (data holder). Output: n/a. Side effects: none.
-    Exceptions: none.
-    """
-
-    record: CheckpointRecord
-    entry: SelectionEntry
 
 
 class SavedParts(NamedTuple):
@@ -85,7 +76,7 @@ class PhaseCheckpoints:
         Side effects: none. Exceptions: none."""
         return self._checkpointer is not None
 
-    def checkpointed(
+    def best_of(
         self,
         reports: RoundReports,
         best: PhaseBest | None,
@@ -95,19 +86,19 @@ class PhaseCheckpoints:
         """On a swept round, save it as the phase best when the selection
         prefers it (SelectionEntry of the sweep report and the round
         scores against best's; the best is stored under the sweep report,
-        so sweeps are compared with sweeps), notifying listeners; then
-        save latest under the round's report. Failures are logged; best
-        is returned unchanged then.
+        so sweeps are compared with sweeps), notifying listeners. Called
+        before the round's head resets, so a best holds the heads its
+        round scored. A failure is logged; best is returned unchanged then.
 
         Inputs: reports (the round's), best (the phase's so far),
             optimizer (the encoder's; None when the phase freezes it),
             dojo_names (the phase's).
         Output: the phase's best so far (None without a checkpointer).
-        Side effects: writes checkpoints; notifies listeners; logs.
+        Side effects: writes a checkpoint; notifies listeners; logs.
         Exceptions: none.
 
         Example:
-            >>> best = checkpoints.checkpointed(reports, best, encoder, names)
+            >>> best = checkpoints.best_of(reports, best, encoder, names)
         """
         checkpointer = self._checkpointer
         if checkpointer is None:
@@ -122,15 +113,36 @@ class PhaseCheckpoints:
                 record = self._saved_best(checkpointer, optimizer, sweep)
                 best = best if record is None else PhaseBest(record, entry)
                 _log_new_best(self._selection, entry, record)
+        return best
 
+    def save_latest(
+        self,
+        report: RoundReport,
+        optimizer: torch.optim.Optimizer | None,
+        trainer: TrainerState,
+    ) -> None:
+        """Save latest/ under report with the trainer's state (called last
+        at a round's end, after its head resets and window decision, so a
+        resume starts the next round with nothing to replay). A failure is
+        logged.
+
+        Inputs: report (the round's resident report), optimizer (the
+            encoder's or None), trainer. Output: none.
+        Side effects: writes latest/; logs. Exceptions: none.
+
+        Example:
+            >>> checkpoints.save_latest(report, encoder, trainer_state)
+        """
+        checkpointer = self._checkpointer
+        if checkpointer is None:
+            return
+        saved = self._saved
         try:
-            saved = self._saved
             checkpointer.save_latest(
-                saved.model, saved.head_state(), optimizer, self._plan, reports.resident
+                saved.model, saved.head_state(), optimizer, self._plan, report, trainer
             )
         except Exception:
             logger.error("latest checkpoint save failed", exc_info=True)
-        return best
 
     def _saved_best(
         self,
@@ -140,8 +152,8 @@ class PhaseCheckpoints:
     ) -> CheckpointRecord | None:
         """Save report's round as its phase's best and tell the listeners.
 
-        Private helper - single caller is checkpointed.
-        Inputs: checkpointer, optimizer (as checkpointed), report.
+        Private helper - single caller is best_of.
+        Inputs: checkpointer, optimizer (as best_of), report.
         Output: the record, or None when the save failed (logged).
         Side effects: writes a checkpoint; notifies listeners.
         Exceptions: none.
@@ -166,7 +178,7 @@ def _log_new_best(
 ) -> None:
     """Log a saved best with the selection that chose it and its value.
 
-    Private helper - single caller is PhaseCheckpoints.checkpointed.
+    Private helper - single caller is PhaseCheckpoints.best_of.
     Inputs: selection, entry (the chosen round's), record (None: the save
         failed, nothing logged). Output: none. Side effects: one log line.
     Exceptions: none.

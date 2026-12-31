@@ -103,6 +103,18 @@ class RowIndex(NamedTuple):
     rows: torch.Tensor
 
 
+class LedgerCounters(NamedTuple):
+    """A ledger's counters that outlive a round (for a resume), per dojo
+    in the ledger's order: consecutive failures, the phase's total
+    failures and whether a per-dojo limit was passed this phase; and the
+    run-wide run of failed steps."""
+
+    consecutive: tuple[int, ...]
+    phase_total: tuple[int, ...]
+    over_limit: tuple[bool, ...]
+    run_consecutive: int
+
+
 class StepLedger:
     """Device counters for one phase's dojos."""
 
@@ -401,6 +413,50 @@ class StepLedger:
         self._steps = [0] * len(self._names)
         self._fills = [_FillSums() for _ in self._names]
         return LogWindow(mean_loss, mean_normalized, stepped, failed_by_dojo, fills)
+
+    def counters(self) -> LedgerCounters:
+        """The counters that outlive a round (one synchronizing copy).
+
+        Inputs: none. Output: LedgerCounters. Side effects: waits for the
+        device. Exceptions: none.
+
+        Example:
+            >>> saved = ledger.counters()
+        """
+        return LedgerCounters(
+            tuple(self._consecutive.tolist()),
+            tuple(self._phase_total.tolist()),
+            tuple(self._over_limit.tolist()),
+            int(self._run_consecutive.item()),
+        )
+
+    def restore_counters(self, counters: LedgerCounters) -> None:
+        """Put back counters() of a ledger over the same dojos; the round
+        peaks start from the restored runs (as after round_faults).
+
+        Inputs: counters. Output: none. Side effects: writes the counters.
+        Exceptions: ValueError for another dojo count.
+
+        Example:
+            >>> ledger.restore_counters(saved)
+        """
+        count = len(self._names)
+        lengths = {
+            len(counters.consecutive),
+            len(counters.phase_total),
+            len(counters.over_limit),
+        }
+        if lengths != {count}:
+            raise ValueError(f"counters of another ledger (not {count} dojos)")
+        device = self._device
+        self._consecutive.copy_(torch.tensor(counters.consecutive, device=device))
+        self._phase_total.copy_(torch.tensor(counters.phase_total, device=device))
+        self._over_limit.copy_(torch.tensor(counters.over_limit, device=device))
+        self._run_consecutive = torch.tensor(
+            counters.run_consecutive, dtype=torch.int64, device=device
+        )
+        self._round_peak.copy_(self._consecutive)
+        self._run_round_peak = self._run_consecutive.clone()
 
     def round_faults(self) -> RoundFaults:
         """Read the failure counters and reset the round peaks to the

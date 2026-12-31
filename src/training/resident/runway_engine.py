@@ -222,6 +222,18 @@ class RunwayEngine:
         """
         self._runway.cancel_pending()
 
+    def load_head_state(self, state: Mapping[str, Any]) -> None:
+        """See StepEngine: not supported (resume is built for the program
+        engine; the dojo heads' optimizer state follows units between
+        tiers).
+
+        Example:
+            >>> engine.load_head_state(latest.head_state)
+            Traceback (most recent call last):
+            ValueError: ...
+        """
+        raise ValueError("resume needs run.engine: program")
+
     def enter_window(self, window: int, views: Mapping[str, DrafterView]) -> None:
         """See StepEngine: the runway's cursors over views.
 

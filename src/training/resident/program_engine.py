@@ -200,6 +200,19 @@ class ProgramEngine:
             "bank_optimizer": self._bank_optimizer.state_dict(),
         }
 
+    def load_head_state(self, state: Mapping[str, Any]) -> None:
+        """See StepEngine: the head banks' state_dict (strict: the same
+        banks and rows) and BankAdamW's, both copied in place.
+
+        Example:
+            >>> engine.load_head_state(latest.head_state)
+        """
+        try:
+            self._parts.banks.load_state_dict(state["banks"], strict=True)
+        except RuntimeError as error:
+            raise ValueError(f"the saved head banks do not fit the run: {error}")
+        self._bank_optimizer.load_state_dict(state["bank_optimizer"])
+
     def request(self, request: StepRequest) -> None:
         """See StepEngine: nothing (each step is built when taken).
 

@@ -1,3 +1,5 @@
+import pytest
+
 from src.training.diet.saturation_tracker import SaturationTracker
 from src.training.recording.reports import DojoStatus
 from tests.training.fakes import saturation_spec
@@ -103,3 +105,23 @@ def test_an_idle_loss_can_reactivate_a_saturated_dojo() -> None:
     idle = frozenset({"a"})
     assert tracker.record_round({"a": 1.2}, idle=idle)["a"] is DojoStatus.SATURATED
     assert tracker.record_round({"a": 1.6}, idle=idle)["a"] is DojoStatus.ACTIVE
+
+
+def test_a_restored_tracker_goes_on_as_the_saved_one() -> None:
+    tracker = _tracker(patience_rounds=2)
+    tracker.record_round({"a": 1.0, "b": 1.0})
+    tracker.record_round({"a": 1.0, "b": 0.5})
+    restored = _tracker(patience_rounds=2)
+
+    restored.restore(tracker.snapshot())
+
+    assert restored.snapshot() == tracker.snapshot()
+    assert restored.record_round({"a": 1.0, "b": 0.5}) == tracker.record_round(
+        {"a": 1.0, "b": 0.5}
+    )
+
+
+def test_a_snapshot_of_other_dojos_is_refused() -> None:
+    other = SaturationTracker(saturation_spec(), ("a",))
+    with pytest.raises(ValueError, match="does not fit"):
+        _tracker().restore(other.snapshot())

@@ -55,6 +55,8 @@ from tests.training.resident.resident_fakes import (
     typed,
 )
 
+from src.training.resident.trainer_state import LatestState, TrainerState  # noqa: E402
+
 SETTINGS = TrainerSettings(log_every=2, sweep=SweepSpec())
 
 # B, cards per step
@@ -69,6 +71,7 @@ class _Checkpointer:
     def __init__(self, dojos: Mapping[str, FakeDojo]) -> None:
         self._dojos = dojos
         self.saves: list[tuple[str, str, int, dict[str, int]]] = []
+        self.trainer_states: list[TrainerState] = []
 
     def _record(self, kind: str, report: RoundReport) -> CheckpointRecord:
         resets = {name: dojo.resets for name, dojo in self._dojos.items()}
@@ -92,8 +95,16 @@ class _Checkpointer:
         optimizer: torch.optim.Optimizer | None,
         plan: TrainingPlan,
         report: RoundReport,
+        trainer: TrainerState,
     ) -> CheckpointRecord:
+        self.trainer_states.append(trainer)
         return self._record("latest", report)
+
+    def load_latest(self) -> LatestState | None:
+        return None
+
+    def adopt_best(self, phase: str, record: CheckpointRecord) -> None:
+        pass
 
 
 class _Listener:
@@ -266,10 +277,12 @@ class TestRun:
         run.trainer().run()
 
         assert dojos["a"].resets == 2
-        # Each round's saves see the heads that round scored
-        resets_at_save = [resets["a"] for _, _, _, resets in run.checkpointer.saves]
-        assert resets_at_save[0] == 0
-        assert resets_at_save[-1] == 1
+        # A best holds the heads its round scored; latest/ is saved after
+        # the round's resets (a resume starts the next round as it would)
+        for kind, _, round_index, resets in run.checkpointer.saves:
+            expected = round_index if kind == "best" else round_index + 1
+            assert resets["a"] == expected, (kind, round_index)
+        assert any(kind == "best" for kind, *_ in run.checkpointer.saves)
 
     def test_learning_rates_follow_the_schedule_per_step(self, tmp_path: Path) -> None:
         schedule = LearningRateSchedule(warmup_steps=4)

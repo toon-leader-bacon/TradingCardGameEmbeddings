@@ -25,7 +25,7 @@ from src.dojos.resident.lesson_scopes import ScopeNumbering
 from src.schema.game_id import GameId
 from src.schema.splits import Split
 from src.training.plan import TrainingPlan
-from src.training.recording.reports import RoundReport
+from src.training.recording.reports import CheckpointRecord, RoundReport
 from src.training.resident.chunked_model_spec import ResidualMlpHeadSpec
 from src.training.resident.head_optimizers import HeadOptimizers
 from src.training.resident.program_engine import ProgramEngine, ProgramParts
@@ -43,6 +43,7 @@ from src.training.resident import program_engine as program_engine_module
 from src.training.resident._phase_faults import PhaseFaults
 from src.training.resident.program_engine import _record_rows
 from src.training.resident.stage_manager import StageManager
+from src.training.resident.trainer_state import RoundEnd
 from src.training.resident.step_ledger import StepLedger
 from src.training.resident.staging_spec import FixedWindowSpec, SweepSpec
 from src.training.resident.step_feeder import StepFeeder
@@ -313,10 +314,137 @@ def test_a_program_run_saves_its_banks_in_latest(tmp_path: Path) -> None:
 
     trainer.run()
 
-    state = torch.load(directory / LATEST_DIRECTORY / STATE_FILE)
-    assert set(state) == {"encoder_optimizer", "banks", "bank_optimizer"}
+    state = torch.load(directory / LATEST_DIRECTORY / STATE_FILE, weights_only=False)
+    assert set(state) == {"encoder_optimizer", "banks", "bank_optimizer", "trainer"}
     steps = state["bank_optimizer"]["steps"]
     assert sum(float(count.sum()) for count in steps.values()) > 0
+
+
+class _RoundSteps:
+    """Listener: each round's (phase, round, step) and elapsed seconds."""
+
+    def __init__(self) -> None:
+        self.rounds: list[tuple[str, int, int]] = []
+        self.elapsed: list[float] = []
+
+    def on_round_end(self, report: RoundReport) -> None:
+        self.rounds.append((report.phase, report.round_index, report.step))
+        self.elapsed.append(report.elapsed_seconds)
+
+    def on_checkpoint(self, record: CheckpointRecord) -> None:
+        pass
+
+
+def _resumable_run(
+    fixture: MetricFixture, directory: Path, phases: int = 1
+) -> tuple[_Run, Any]:
+    """A program run of phases phases of 3 rounds x 4 steps (named p0,
+    p1, ...), with a checkpointer in directory."""
+    run = _Run(fixture, DOJOS, None)
+    first = dataclasses.replace(run.plan.phases[0], max_rounds=3)
+    run.plan = dataclasses.replace(
+        run.plan,
+        phases=tuple(dataclasses.replace(first, name=f"p{i}") for i in range(phases)),
+    )
+    head = ResidualMlpHeadSpec(EMBEDDING_DIM, hidden_dim=6, num_blocks=1)
+    games = {name: frozenset({GameId.MTG}) for name in run.dojos}
+    return run, DirectoryResidentCheckpointer(directory, model_spec(head=head), games)
+
+
+def _stopped_at_round(
+    fixture: MetricFixture,
+    directory: Path,
+    phases: int,
+    stop_at: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    """Run a resumable run, stopped as its stop_at-th round (1-based)
+    starts; return its checkpointer."""
+    first, checkpointer = _resumable_run(fixture, directory, phases)
+    trainer = ResidentTrainer(
+        first.plan, first.parts(first.program_engine()), SETTINGS, checkpointer, []
+    )
+    train_round = ResidentTrainer._train_round
+    calls = []
+
+    def stopping(self: ResidentTrainer, state: Any) -> None:
+        calls.append(1)
+        if len(calls) == stop_at:
+            raise KeyboardInterrupt
+        train_round(self, state)
+
+    monkeypatch.setattr(ResidentTrainer, "_train_round", stopping)
+    with pytest.raises(KeyboardInterrupt):
+        trainer.run()
+    monkeypatch.undo()
+    return checkpointer
+
+
+def test_a_stopped_program_run_resumes_at_the_next_round(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = MetricFixture(tmp_path / "data")
+    directory = tmp_path / "run"
+    directory.mkdir()
+
+    # A run stopped during its third round (latest/ holds round 1)
+    checkpointer = _stopped_at_round(fixture, directory, 1, 3, monkeypatch)
+    latest = checkpointer.load_latest()
+    assert latest is not None
+    assert (latest.trainer.round_index, latest.trainer.end) == (1, RoundEnd.CONTINUES)
+    assert latest.trainer.phase is not None and latest.trainer.phase.step_attempts == 8
+    saved_steps = sum(
+        float(count.sum())
+        for count in latest.head_state["bank_optimizer"]["steps"].values()
+    )
+
+    # Fresh parts resumed from latest/: only round 2 trains, from step 8
+    second, resumed_checkpointer = _resumable_run(fixture, directory)
+    rounds = _RoundSteps()
+    resumed = ResidentTrainer(
+        second.plan,
+        second.parts(second.program_engine()),
+        SETTINGS,
+        resumed_checkpointer,
+        [rounds],
+    )
+    resumed.run(resumed_checkpointer.load_latest())
+
+    assert rounds.rounds == [("p0", 2, 12)]
+    assert rounds.elapsed[0] > latest.trainer.elapsed_seconds
+    state = torch.load(directory / LATEST_DIRECTORY / STATE_FILE, weights_only=False)
+    assert state["trainer"].round_index == 2
+    assert state["trainer"].end is RoundEnd.PHASE_ENDED
+    steps = sum(
+        float(count.sum()) for count in state["bank_optimizer"]["steps"].values()
+    )
+    assert steps > saved_steps
+
+
+def test_a_run_stopped_between_phases_resumes_at_the_next_phase(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = MetricFixture(tmp_path / "data")
+    directory = tmp_path / "run"
+    directory.mkdir()
+    checkpointer = _stopped_at_round(fixture, directory, 2, 4, monkeypatch)
+    latest = checkpointer.load_latest()
+    assert latest is not None
+    assert (latest.trainer.phase_index, latest.trainer.end) == (0, RoundEnd.PHASE_ENDED)
+
+    second, resumed_checkpointer = _resumable_run(fixture, directory, 2)
+    rounds = _RoundSteps()
+    resumed = ResidentTrainer(
+        second.plan,
+        second.parts(second.program_engine()),
+        SETTINGS,
+        resumed_checkpointer,
+        [rounds],
+    )
+    result = resumed.run(resumed_checkpointer.load_latest())
+
+    assert rounds.rounds == [("p1", 0, 4), ("p1", 1, 8), ("p1", 2, 12)]
+    assert result.stopped_early_reason is None
 
 
 def test_grading_the_steps_banks_trains_as_grading_every_bank(

@@ -251,6 +251,53 @@ def _round_row_cells(row: RoundRow) -> list[object]:
     return cells
 
 
+def trim_round_rows(
+    path: Path, phases: Sequence[str], phase: str, round_index: int
+) -> int:
+    """Drop the rows of a round CSV (first columns phase, round_index:
+    rounds.csv, checkpoints.csv, scores.csv) past phase's round_index, for
+    a resumed run that trains those rounds again.
+
+    Inputs: path (absent: nothing to do), phases (the plan's names, in
+        order), phase (one of them), round_index (the last round kept).
+    Output: rows dropped. Side effects: rewrites path (through a
+        temporary file) when any is dropped.
+    Exceptions: ValueError for a header without phase, round_index or a
+        row naming a phase outside phases; OSError.
+
+    Example:
+        >>> trim_round_rows(run / "rounds.csv", ["resident"], "resident", 4)
+        0
+    """
+    if not path.exists():
+        return 0
+    with path.open(newline="") as file:
+        rows = list(csv.reader(file))
+    if not rows or tuple(rows[0][:2]) != ("phase", "round_index"):
+        raise ValueError(f"{path} does not start with phase, round_index columns")
+    last = (_phase_position(phases, phase, path), round_index)
+    kept = [rows[0]] + [
+        row
+        for row in rows[1:]
+        if (_phase_position(phases, row[0], path), int(row[1])) <= last
+    ]
+    dropped = len(rows) - len(kept)
+    if dropped:
+        temporary = path.with_name(path.name + ".trimming")
+        with temporary.open("w", newline="") as file:
+            csv.writer(file).writerows(kept)
+        temporary.replace(path)
+    return dropped
+
+
+def _phase_position(phases: Sequence[str], phase: str, path: Path) -> int:
+    """phase's place in phases. Private helper - single consumer is
+    trim_round_rows. Exceptions: ValueError naming path for another phase."""
+    if phase not in phases:
+        raise ValueError(f"{path} names phase {phase!r}, not one of {list(phases)}")
+    return list(phases).index(phase)
+
+
 def _append_rows(
     path: Path, header: Sequence[str], rows: Iterable[Sequence[object]]
 ) -> None:

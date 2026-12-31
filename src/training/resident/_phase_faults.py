@@ -9,14 +9,26 @@ run may give up.
 
 import gc
 import logging
-from typing import Callable, Sequence
+from typing import Callable, NamedTuple, Sequence
 
 import torch
 
 from src.training.plan import FaultPolicy, Phase
-from src.training.resident.step_ledger import StepLedger, fault_verdict
+from src.training.resident.step_ledger import (
+    LedgerCounters,
+    StepLedger,
+    fault_verdict,
+)
 
 logger = logging.getLogger(__name__)
+
+
+class FaultState(NamedTuple):
+    """A phase's faults at a round's end: the quarantined dojos and the
+    ledger's lasting counters."""
+
+    quarantined: frozenset[str]
+    counters: LedgerCounters
 
 
 class PhaseFaults:
@@ -39,6 +51,35 @@ class PhaseFaults:
     def quarantined(self) -> frozenset[str]:
         """The dojos out of the diet for the rest of the phase."""
         return frozenset(self._quarantined)
+
+    def state(self) -> FaultState:
+        """What outlives the round (for a resume): the quarantined dojos and
+        the ledger's lasting counters.
+
+        Inputs: none. Output: FaultState. Side effects: one device read.
+        Exceptions: none.
+
+        Example:
+            >>> saved = faults.state()
+        """
+        return FaultState(self.quarantined, self.ledger.counters())
+
+    def restore(self, state: FaultState) -> None:
+        """Put back a state() of this phase.
+
+        Inputs: state. Output: none.
+        Side effects: the quarantined set; the ledger's counters.
+        Exceptions: ValueError for a quarantined name outside the phase or
+            counters of another ledger.
+
+        Example:
+            >>> faults.restore(saved.faults)
+        """
+        outside = sorted(state.quarantined - set(self._phase.dojo_names))
+        if outside:
+            raise ValueError(f"{outside} are not dojos of {self._phase.name!r}")
+        self.ledger.restore_counters(state.counters)
+        self._quarantined = set(state.quarantined)
 
     def record_failure(
         self,

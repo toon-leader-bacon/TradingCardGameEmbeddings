@@ -360,3 +360,24 @@ class TestRowIndex:
         ledger = StepLedger(("a", "b"), POLICY, CPU)
         with pytest.raises(ValueError, match="repeated"):
             ledger.row_index(("a", "a"))
+
+
+def test_lasting_counters_survive_a_restore() -> None:
+    ledger = StepLedger(("a", "b"), POLICY, CPU)
+    ledger.record_exception("a")
+    ledger.record_exception("a")
+    ledger.round_faults()
+    saved = ledger.counters()
+
+    restored = StepLedger(("a", "b"), POLICY, CPU)
+    restored.restore_counters(saved)
+
+    assert restored.counters() == saved
+    assert saved.phase_total == (2, 0)
+    assert restored.round_faults() == ledger.round_faults()
+
+
+def test_counters_of_another_ledger_are_refused() -> None:
+    saved = StepLedger(("a",), POLICY, CPU).counters()
+    with pytest.raises(ValueError, match="another ledger"):
+        StepLedger(("a", "b"), POLICY, CPU).restore_counters(saved)

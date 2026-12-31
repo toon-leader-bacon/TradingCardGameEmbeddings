@@ -906,3 +906,35 @@ class TestDeckTables:
     def test_a_built_table_no_dojo_reads_is_refused(self) -> None:
         with pytest.raises(ValueError, match="no dojo reports reading"):
             _manager(reads={"a": frozenset({MTG})}, tables={MTG: 10, GUNDAM: 10})
+
+
+class TestResume:
+    def test_a_reopened_phase_decides_as_the_saved_one_would(self) -> None:
+        stage = _manager(budget=100 + B_BYTES, staging=ExhaustionRotationSpec(1.0))
+        stage.open_phase(_phase("a", "b"), frozenset())
+        assert stage.record_step("a", 6) is None
+        saved = stage.phase_state()
+
+        resumed = _manager(budget=100 + B_BYTES, staging=ExhaustionRotationSpec(1.0))
+        window = resumed.reopen_phase(_phase("a", "b"), frozenset(), saved)
+
+        assert window == _training("a") and resumed.training_window == window
+        assert resumed.record_step("a", 3) is None
+        assert resumed.record_step("a", 1) == _training("b")
+
+    def test_a_saved_phase_of_other_dojos_is_refused(self) -> None:
+        stage = _manager()
+        stage.open_phase(_phase("a"), frozenset())
+        saved = stage.phase_state()
+
+        with pytest.raises(ValueError, match="not the diet"):
+            _manager().reopen_phase(_phase("a", "b"), frozenset(), saved)
+
+    def test_a_saved_policy_of_another_kind_is_refused(self) -> None:
+        stage = _manager()
+        stage.open_phase(_phase("a"), frozenset())
+        saved = stage.phase_state()
+
+        rotating = _manager(staging=ExhaustionRotationSpec(1.0))
+        with pytest.raises(ValueError, match="staging policy"):
+            rotating.reopen_phase(_phase("a"), frozenset(), saved)

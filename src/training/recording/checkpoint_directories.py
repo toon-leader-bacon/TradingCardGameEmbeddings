@@ -22,13 +22,25 @@ def round_directory(run_directory: Path, report: RoundReport) -> Path:
         >>> round_directory(Path("runs/a"), report).name
         'frozen_round0003'
     """
-    phase = _UNSAFE.sub("_", report.phase)
-    return run_directory / f"{phase}_round{report.round_index:04d}"
+    return run_directory / f"{phase_stem(report.phase)}_round{report.round_index:04d}"
+
+
+def phase_stem(phase: str) -> str:
+    """phase made filename-safe, as its round directories start.
+
+    Inputs: phase. Output: str. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> phase_stem("frozen heads")
+        'frozen_heads'
+    """
+    return _UNSAFE.sub("_", phase)
 
 
 class PhaseBests:
     """Each phase's current best checkpoint directory; a new best deletes
-    the phase's previous one."""
+    the phase's previous one at once (replace) or on release() (supersede,
+    the resident run's: after latest/ names the new one)."""
 
     def __init__(self) -> None:
         """Inputs: none. Output: none (constructor). Side effects: none.
@@ -38,6 +50,7 @@ class PhaseBests:
             >>> bests = PhaseBests()
         """
         self._by_phase: dict[str, Path] = {}
+        self._superseded: list[Path] = []
 
     def replace(self, phase: str, directory: Path) -> None:
         """Make directory (already complete) phase's best, deleting the
@@ -53,4 +66,46 @@ class PhaseBests:
         previous = self._by_phase.get(phase)
         if previous is not None and previous != directory:
             shutil.rmtree(previous, ignore_errors=True)
+        self._by_phase[phase] = directory
+
+    def supersede(self, phase: str, directory: Path) -> None:
+        """Make directory (already complete) phase's best, keeping the
+        previous one on disk until release(): a resident run deletes it
+        only once latest/ records the new best, so a crash between the two
+        never leaves latest/ naming a deleted best.
+
+        Inputs: phase, directory. Output: none. Side effects: none on disk.
+        Exceptions: none.
+
+        Example:
+            >>> bests.supersede(report.phase, directory)
+        """
+        previous = self._by_phase.get(phase)
+        if previous is not None and previous != directory:
+            self._superseded.append(previous)
+        self._by_phase[phase] = directory
+
+    def release(self) -> None:
+        """Delete the bests supersede() replaced.
+
+        Inputs: none. Output: none. Side effects: removes directories.
+        Exceptions: none (a failed removal is ignored).
+
+        Example:
+            >>> bests.release()
+        """
+        for directory in self._superseded:
+            shutil.rmtree(directory, ignore_errors=True)
+        self._superseded.clear()
+
+    def adopt(self, phase: str, directory: Path) -> None:
+        """Record directory (already on disk) as phase's best, deleting
+        nothing: a resumed run's saved best, so its next best deletes it.
+
+        Inputs: phase, directory. Output: none. Side effects: none on disk.
+        Exceptions: none.
+
+        Example:
+            >>> bests.adopt("resident", Path("runs/a/resident_round0004"))
+        """
         self._by_phase[phase] = directory

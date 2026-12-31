@@ -706,7 +706,9 @@ games, decks, labels, selection)`, None when absent), and so is
   with fewer kernels; per parameter when some has no gradient);
   `reset_head(bank, dojo)` redraws the head and clears its row; headless
   banks are skipped. `state_dict()` (per-head counts, moments and
-  hyperparameters) goes into `latest/state.pt`; no load yet.
+  hyperparameters) goes into `latest/state.pt`; `load_state_dict(state)`
+  copies one back in place (a resume; refuses other banks, shapes or
+  hyperparameters).
 - `step_copies.py`: how a training step's bay reaches the device
   (Strategy `StepCopies`: `copied(bay) -> CopiedStep(step, landed)`,
   then `finished(copied)` after the step's last kernel).
@@ -765,7 +767,8 @@ games, decks, labels, selection)`, None when absent), and so is
 - `resident_trainer.py`: `ResidentTrainer(plan, TrainerParts(model,
   dojos, planning, stage, heads, head_resets, scoring=RoundScoring(),
   selection=DietLossSelection(), engine=None), TrainerSettings(log_every,
-  sweep, planner_runway=2), checkpointer, listeners).run()`. What a step
+  sweep, planner_runway=2), checkpointer, listeners).run(resumed=None)` (`resumed`: a run's
+  `latest/` from `load_latest`, below). What a step
   is belongs to the run's `StepEngine` (`step_engines.py`): by default a
   `RunwayEngine` over the parts (`planner_runway` deep), or the
   `ProgramEngine` the parts name. The trainer keeps the step it takes
@@ -799,12 +802,34 @@ games, decks, labels, selection)`, None when absent), and so is
   declares. Two private files beside it hold
   parts of a phase: `_phase_checkpoints.py` (the per-round best and
   latest saves) and `_phase_faults.py` (failed steps, fault
-  counters and quarantine).
+  counters and quarantine; `state()` / `restore(state)`: the
+  quarantined dojos and the ledger's lasting counters).
+- `trainer_state.py`: warm resume's state. `TrainerState` (a Memento,
+  saved in `latest/state.pt` under `"trainer"`): the saved phase and
+  round, `RoundEnd` (`CONTINUES`, `PHASE_ENDED`, `RUN_STOPPED`), the
+  window number, elapsed seconds, the schedule RNG, the earlier phases'
+  best, and for a phase that goes on a `SavedPhase` (step attempts, the
+  tracker's `DojoTrackState`s, the `FaultState`, the StageManager's
+  `StagedPhase`, the phase best; `PhaseBest` lives here too).
+  `LatestState(directory, model, trainer, encoder_optimizer,
+  head_state)` is `latest/` loaded. `resume_position(trainer)` (the
+  next round, or the next phase's first; a stopped run is refused) and
+  `stale_bests(run_directory, phases, trainer)` (best directories
+  saved after `latest/`). A resume restores the weights, the encoder
+  optimizer, the head state, the step count (schedule and step seeds),
+  the tracker, quarantines, ledger counters, the StageManager's open
+  phase (its staging policy a saved copy, refused when the config's is
+  another kind) and the best; it does not restore data positions: the
+  resumed window is numbered after the saved one, so every TRAIN cursor
+  starts a fresh pass, and the generators restart from the seed. The
+  program engine only (`RunwayEngine.load_head_state` refuses).
 - `step_engines.py`: the `StepEngine` protocol (`depth`, `scorer`,
   `open_phase(phase, phase_index, encoder)`, `has_head(dojo)`,
   `train_heads()`, `mixes`, `request(StepRequest)`, `take(order, step,
   rates, ledger) -> Mapping[str, int]` (examples kept per dojo that
-  drew), `head_state()` (for `latest/state.pt`),
+  drew), `head_state()` (for `latest/state.pt`), `load_head_state(state)`
+  (a resume: after `open_phase` and the window's entry, before the
+  first `take`),
   `clear_gradients()`, `leave_window()`,
   `enter_window(window, views)`, `read_counts()`, `reset_head(dojo) ->
   bool`, `stop()`; its call order in the module docstring) and
@@ -877,7 +902,12 @@ games, decks, labels, selection)`, None when absent), and so is
   state beside the engine's `head_state`: the dojo heads and their
   optimizers on the runway's path, the head banks and `BankAdamW`'s
   state on the step program's; a head state naming `encoder_optimizer`
-  is refused). Written through `replace_directory`. No resume yet.
+  is refused) and the trainer's `TrainerState`. Written through
+  `replace_directory`. `load_latest()` reads `latest/` back
+  (`LatestState`, on the CPU; None without one; a `state.pt` without a
+  trainer state, saved before resume existed, is refused);
+  `adopt_best(phase, record)` takes a resumed run's best as the phase's,
+  so the next best deletes it.
 
 The `model:` section's shape is read and written in one place,
 `../config_parsing/chunked_model_parsing.py`: `parse_chunked_model`
@@ -1030,12 +1060,13 @@ its tracker, sampler and ledger. A round is a heartbeat of
    under its sweep report, so sweeps compare with sweeps); a phase
    whose swept rounds never give the selection's scalar saves no best
    (a warning); a new best is logged with the selection and its value.
-   `latest/` every round under the round's report.
-9. Reset heads by their policies (after saving, so a checkpoint holds
-   the heads its round scored); a reset head gets a fresh optimizer.
+9. Reset heads by their policies (after the best, so a best holds the
+   heads its round scored); a reset head gets a fresh optimizer.
 10. Unless the phase ends, the candidates (diet dojos neither SATURATED
    nor quarantined) go to the StageManager, which may change the window;
    a dojo reactivated by the sweep can rejoin at once.
+11. `latest/` under the round's report, with the trainer's state: last,
+   so a resume starts the next round with nothing to replay.
 
 ## How to run
 
@@ -1049,6 +1080,10 @@ PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml -
 # vram_probe.json (on CUDA) and the checkpoints
 PYTHONPATH=. python scripts/run_resident_training.py configs/resident/run.yaml \
     --set run.run_directory=data/runs/resident_2
+# Resume a run (program engine) from its latest/: its own config, run.log
+# appended, the round CSVs trimmed to latest/'s round, later bests deleted
+PYTHONPATH=. python scripts/run_resident_training.py \
+    data/runs/resident_2/run_config.yaml --resume
 # Profile eager program steps by range (step_ranges.py): 10 steps, one
 # profiler warm-up step, 5 recorded; writes ranges.csv, top.csv, steps.csv,
 # trace.json into --out (default data/profiles/<config stem>); a GPU run

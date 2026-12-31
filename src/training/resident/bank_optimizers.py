@@ -12,7 +12,8 @@ shares the learning rate, a device tensor (StepInput's), and nothing
 reads the device, so the step is capture-safe. reset_head re-initialises
 one dojo's head in its bank and clears that row's state and count (the
 entry point for a trained bank; HeadBank.reset_head alone keeps stale
-moments). State is not yet checkpointed (the trainer's slice).
+moments). State goes into latest/state.pt (state_dict) and back on a
+resume (load_state_dict).
 
 Batched per bank: a bank's AdamW state is one flat [H, K] tensor per
 moment (K: the bank's parameters' per-head sizes, concatenated), and a
@@ -196,6 +197,42 @@ class BankAdamW:
             },
         }
 
+    def load_state_dict(self, state: Mapping[str, Any]) -> None:
+        """Copy a state_dict()'s values into this optimizer's own state (in
+        place: a captured graph's tensors stay the same objects).
+
+        Inputs: state (a state_dict() of an optimizer over the same banks).
+        Output: none. Side effects: writes the steps and moments.
+        Exceptions: ValueError when the banks, the tensor shapes or the
+            hyperparameters differ.
+
+        Example:
+            >>> optimizer.load_state_dict(saved["bank_optimizer"])
+        """
+        hyperparameters = {
+            "betas": tuple(self._betas),
+            "eps": self._eps,
+            "weight_decay": self._weight_decay,
+        }
+        saved = dict(state["hyperparameters"])
+        saved["betas"] = tuple(saved["betas"])
+        if saved != hyperparameters:
+            raise ValueError(f"hyperparameters {saved} differ from {hyperparameters}")
+        if set(state["steps"]) != set(self._states):
+            raise ValueError(
+                f"banks {sorted(state['steps'])} differ from {sorted(self._states)}"
+            )
+        own = self.state_dict()
+        with torch.no_grad():
+            for name, bank in self._states.items():
+                _copy_into(bank.steps, state["steps"][name], name)
+                for moment in ("averages", "squares"):
+                    saved_moments = state[moment][name]
+                    if len(saved_moments) != len(own[moment][name]):
+                        raise ValueError(f"bank {name!r} has another parameter count")
+                    for target, source in zip(own[moment][name], saved_moments):
+                        _copy_into(target, source, name)
+
     def reset_head(self, bank: HeadBank, dojo: str) -> None:
         """dojo's head re-initialised in bank, its state and count cleared
         in place.
@@ -231,6 +268,22 @@ class _Update(NamedTuple):
     betas: tuple[float, float]
     eps: float
     weight_decay: float
+
+
+def _copy_into(target: Tensor, source: Tensor, bank: GraderName) -> None:
+    """source's values into target, in place, refusing another shape.
+
+    Private helper - single consumer is BankAdamW.load_state_dict.
+    Inputs: target, source, bank (named in the error). Output: none.
+    Side effects: writes target. Exceptions: ValueError for a shape
+        mismatch.
+    """
+    if target.shape != source.shape:
+        raise ValueError(
+            f"bank {bank!r}: saved shape {tuple(source.shape)} is not "
+            f"{tuple(target.shape)}"
+        )
+    target.copy_(source)
 
 
 def _views_of(
