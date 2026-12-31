@@ -239,6 +239,32 @@ its partner is `b2048_pad` itself) and the second seeds
 (`b2048_pad_seed1`, `b2048_seed1`, `b1024_pad_seed1`). The merging
 verdict is left to the human with the confound above.
 
+- 2026-12-31 10:01-10:43 · follow-up queue: `b2048_pad_seed1`, `b2048_seed1`, `b1024_pad_seed1`, `b1024_pad_eqwall` (12 x 627 steps); all exit 0, 22-23 GB free at each start (`logs/queue.log`).
+
+### 2026-12-31 10:50 · Follow-up read (second seeds, equal-wall pair)
+
+Seen (`results/matched.csv`, `results/curves.csv`, `results/throughput.csv`):
+- **Seed noise, first look:** diet loss at 6,000 steps, seed 0 / seed 1:
+  `b1024_pad` 0.6305 / 0.6352 (0.005), `b2048_pad` 0.6249 / 0.6289
+  (0.004), `b2048` 0.6441 / 0.6332 (0.011). Seed-to-seed differences
+  reach the 0.008 band and pass it once; one pair per arm.
+- **Merging at B 2,048, two seeds:** merged 0.6249 / 0.6289 against
+  unmerged 0.6441 / 0.6332: merged lower at both seeds (by 0.019 and
+  0.004; mean 0.012), with deck AUC 0.845 / 0.842 against 0.834 / 0.841.
+  Speed is reproduced (28.3 / 28.2 against 32.0 / 32.0 ms a step).
+  Merging still changes the step's content (more metric lessons), so
+  this is the merged *setting* doing at least as well, not evidence
+  about padding alone.
+- **Equal-wall pair:** `b1024_pad_eqwall` (12 x 627 steps, 182.6 s of
+  training) 0.6237 diet loss, 0.8414 deck AUC; `b2048_pad` (12 x 500
+  steps, 172.9 s) 0.6249, 0.8453. No clear difference in loss at about
+  equal training wall time once both anneal; B 2,048 sees 1.6x the
+  cards a second (72k against 43k) and has the higher deck AUC.
+- By the decision rules: B 1,024 and 2,048 (merged) within the band at
+  the common wall time and at equal wall time, so the larger, **B 2,048
+  with merging on**, peak 9.1 GiB reserved (under 14). Awaiting the
+  human's verdict before concluding (merging's confound above).
+
 ## Results
 
 ## Conclusions
