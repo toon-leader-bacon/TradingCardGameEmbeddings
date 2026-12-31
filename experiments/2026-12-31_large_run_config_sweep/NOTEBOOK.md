@@ -1,0 +1,160 @@
+# Large-run config sweep: batch size and head-bank merging
+
+**Status:** running
+**Dates:** 2026-12-31 -
+**Parent:** [2026-12-29_step_program_parity](../2026-12-29_step_program_parity/NOTEBOOK.md) · **Branch:** chunk_refactor
+
+> Which batch size (B 1,024, 2,048 or 3,072) and head-bank setting (merged or not) should the first large mixed-graph training run use?
+
+## Aim
+
+**Problem (industry R&D: the fix matters, not the understanding).** The
+large run needs a config. The metric is the diet loss (the mean
+normalized VALIDATION loss over the 152 diet dojos; 1.0 = the mean
+predictor) at matched training wall time, with the mean deck AUC and
+cards/s beside it. Current values (parity pilot, 12-29, before today's
+speed work): B 1,024 0.643 at 6,000 steps (168 s of training), and B 2,048
+0.643 (198 s); at matched wall time the two tied. Bar: a chosen B and
+`pad_head_banks` setting, with the choice resting on more than one seed,
+and a peak VRAM at least 2 GiB under the device (16 GiB) so validation
+does not spill into shared memory as B 4,096 did.
+
+Secondary check: `pad_head_banks` (merging same-class head banks by
+padding, commit bccbcb1) is a speed knob. It was shown equal per dojo on
+CPU and equal to rel 1e-5 over a whole mixed run, but has been timed at
+one seed and one round only.
+
+## Background
+
+- The parity pilot's batch-size survey (12-29, one seed, 12 x 500 steps):
+  step time was mostly fixed cost (~24 ms + 3-7 ms per 1,024 cards), so
+  cards/s rose steeply with B; diet loss per step barely moved until B
+  4,096; deck AUC rose with B (0.812 -> 0.850); against training wall
+  time B 1,024 and 2,048 tied. B 4,096 peaked at 17.20 GiB reserved on a
+  15.98 GiB device and its evaluation slowed 3x.
+- Since then (12-30 / 12-31), the step's fixed cost fell: batched
+  BankAdamW (f73ed73) and `pad_head_banks` together took a B 1,024
+  graph step from 27.2 to 23.0 ms (one round each,
+  `../2026-12-29_step_program_parity/results/timing_*_adamw.json`). With
+  less fixed cost, larger B gains less throughput relative to B 1,024.
+- The VRAM probe is not conservative for mixed steps at large B
+  (src/training/TODO.md); the trainer stops a run past the device's
+  memory (`DeviceMemoryOverrun`). Interpolating 9.12 GiB (B 2,048) and
+  17.20 GiB (B 4,096) puts B 3,072 near 13 GiB reserved.
+- Larger batches with unscaled learning rates: the linear scaling rule
+  (Goyal et al. 2017, arXiv:1706.02677) would raise the LR with B; this
+  sweep holds the LR fixed, as the 12-29 survey did, so larger B is
+  handicapped per step. Contrastive losses gain from more in-batch
+  negatives (Chen et al. 2020, SimCLR, arXiv:2002.05709), which the deck
+  AUC trend fits.
+
+## Method
+
+- **Data:** as the parity pilot: p0_smoke's 152 diet dojos over 15 games
+  (chunk snapshots on C:), holdout seed 0 with tier ratios 8:1:1 and
+  Gwent held out; 2,048 VALIDATION examples per dojo; deck scoring 512
+  decks, seed 0.
+- **Arms** (configs from `analysis/make_configs.py`; each is the parity
+  pilot's `mixed_graph.yaml` with only these changed):
+
+  | arm | B (cards a step) | slot budget | `pad_head_banks` | seed |
+  |---|---|---|---|---|
+  | `b1024` (control: the parity pilot's arm at today's code) | 1,024 | 32,768 | off | 0 |
+  | `b1024_pad` | 1,024 | 32,768 | on | 0 |
+  | `b2048` | 2,048 | 65,536 | off | 0 |
+  | `b2048_pad` | 2,048 | 65,536 | on | 0 |
+  | `b3072` | 3,072 | 98,304 | off | 0 |
+  | `b3072_pad` | 3,072 | 98,304 | on | 0 |
+  | `*_seed1` | as above | | | 1 |
+
+  The `*_seed1` configs exist for all six; only those named by the
+  decision rules below are run.
+- **Held constant:** model (mean reader over ModernBERT-base token
+  features, 3-block residual MLP head of 256), learning rates (encoder
+  3e-4, heads 3e-3, 50 warm-up steps, cosine to 0.1), 12 rounds x 500
+  steps (equal steps; B is the variable, so cards seen grow with B),
+  every round swept (validated, scored, checkpointed), program engine,
+  `reserved_shares` composer, graph mode, the machine (RX 6800, 16 GiB),
+  commit 6e87a30 plus this folder.
+- **Metrics:** from `analysis/summarize.py` (written before any run):
+  s/step, cards/s, examples graded/s and evaluation seconds from the
+  console log's windows; peak VRAM per round from the log; diet loss and
+  mean deck AUC per round from `rounds.csv` / `scores.csv`; diet loss at
+  equal steps (round 11) and at a common training wall time (the
+  shortest arm's last training wall, linear between rounds). Training
+  wall = wall minus the evaluation seconds, as in the parity pilot.
+- **Noise band:** 0.008 diet loss (the parity pilot's band floor; its
+  same-seed repeats drifted up to that, and runs are not deterministic at
+  a fixed seed). Differences within it are "no clear difference".
+
+**Predictions (written before any run):**
+- P1 (merging): at every B, `_pad` cuts s/step by 10-15% with diet loss
+  within the band of its unmerged twin at equal steps.
+- P2 (speed, merged): ~23 ms a step at B 1,024, ~28 at 2,048, ~34 at
+  3,072; cards/s rises with B (~44k, ~73k, ~90k).
+- P3 (per step): diet loss at 6,000 steps falls a little with B (within
+  or just past the band) and deck AUC rises with B.
+- P4 (per wall time): at the common training wall time, B 1,024 and
+  2,048 are within the band (as on 12-29); B 3,072 is no better than B
+  2,048.
+- P5 (memory): B 3,072 peaks near 13 GiB reserved, under the device; if
+  the guard stops it, that is recorded and B 3,072 is ruled out.
+
+**Decision rules (written before any run):**
+- Merging: on for the large run if P1 holds at every B that finished.
+- B: the B with the lowest diet loss at the common training wall time,
+  merged arms only. Within the band, take the larger B (more cards/s and
+  negatives a step; the large run is longer than this sweep, so its
+  per-step advantage has longer to count), unless its peak reserved
+  VRAM exceeds 14 GiB.
+- Second seeds: seed 1 of the chosen B, merged and unmerged (the merging
+  check's second seed), and seed 1 of the runner-up B, merged, if it was
+  within the band. At most three runs.
+
+**Known confounds:**
+- Learning rates are not scaled with B, and contrastive scopes and
+  negatives grow with B: a larger B changes the task, not only its size.
+- Equal steps means unequal cards seen; equal wall time is read by
+  interpolation over 12 points.
+- The step is now close to host-bound (~18 ms host time outside replay
+  against ~21 ms of GPU time at B 1,024), so other CPU load on the
+  machine slows steps. During the queue only light CPU work runs beside
+  it (reading and writing plans; no test suites).
+- One seed per arm in the survey; second seeds only for the chosen arms.
+
+**Cost:** ~10 min a run (training 2.5-4 min, 12 evaluations ~20 s each,
+startup ~1.5 min), 6 survey runs ~1 h, plus up to 3 second seeds ~30 min.
+Disk ~50 MB a run. Host RAM peaks 12-15 GB a run (queue waits for 12 GB
+free; a run stops below 3 GB free).
+
+## Recipe
+
+- Data stages: as the parity pilot (chunk snapshots on C:, the feature
+  cache `data/feature_cache/resident_v2_scale.sqlite`, the whitening
+  stats `data/whitening/modernbert_tokens_holdout_seed0.pt`).
+- Configs: `python experiments/2026-12-31_large_run_config_sweep/analysis/make_configs.py`.
+- Runs (ROCm venv `C:\Users\ender\Projects\venvs\tcg-rocm`), from the
+  project root, one at a time:
+  `bash experiments/2026-12-31_large_run_config_sweep/analysis/run_queue.sh b1024 b1024_pad b2048 b2048_pad b3072 b3072_pad`.
+  Each run writes `data/runs/2026-12-31_large_run_config_sweep/<arm>/{run,provenance.txt}`
+  and `logs/<arm>.{log,resources.csv,ram.csv}`; the queue log is
+  `logs/queue.log`.
+- Results: `python experiments/2026-12-31_large_run_config_sweep/analysis/summarize.py`.
+
+## Log
+
+### 2026-12-31 · Design
+
+What: the user approved the plan "a short sweep, then the large run"
+and added B 3,072 to B 1,024 and 2,048. Arms, predictions and decision
+rules as in Method. The queue runs B in increasing order, the riskiest
+(B 3,072) last.
+Why: the large run's config should rest on today's code (batched
+BankAdamW, merging) and more than one seed; the 12-29 survey predates
+both and had one seed.
+
+## Results
+
+## Conclusions
+
+## Open questions
