@@ -20,6 +20,10 @@ RUNS = "data/runs/2026-12-31_large_run_config_sweep"
 SOURCE = Path("experiments/2026-12-29_step_program_parity/configs/mixed_graph.yaml")
 SIZES = (1024, 2048, 3072)
 SLOTS_PER_CARD = 32
+# Added 2026-12-31 after the survey (the equal-wall pair, Method): b1024_pad
+# with steps per round scaled to b2048_pad's training wall per round
+# (14.3 s / 11.4 s, results/matched.csv), 500 x 14.3 / 11.4 = 627
+EQUAL_WALL_STEPS = 627
 
 
 def _arm(base: dict[str, Any], cards: int, padded: bool, seed: int) -> tuple[str, dict[str, Any]]:
@@ -45,6 +49,13 @@ def main() -> None:
                 path = ROOT / "configs" / f"{name}.yaml"
                 path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
                 print(path)
+    name, config = _arm(base, 1024, True, 0)
+    name = "b1024_pad_eqwall"
+    config["run"]["run_directory"] = f"{RUNS}/{name}/run"
+    config["phases"][0]["steps_per_round"] = EQUAL_WALL_STEPS
+    path = ROOT / "configs" / f"{name}.yaml"
+    path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+    print(path)
 
 
 if __name__ == "__main__":

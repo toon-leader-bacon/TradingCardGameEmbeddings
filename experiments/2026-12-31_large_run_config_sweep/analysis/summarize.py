@@ -32,8 +32,8 @@ ARMS = [
     for seed in ("", "_seed1")
     for cards in (1024, 2048, 3072)
     for pad in ("", "_pad")
-]
-SURVEY = [arm for arm in ARMS if not arm.endswith("_seed1")]
+] + ["b1024_pad_eqwall"]
+SURVEY = [arm for arm in ARMS if not arm.endswith(("_seed1", "_eqwall"))]
 ROUNDS = 12
 _PEAK = re.compile(r"round \d+ VRAM: peak ([\d.]+) GiB allocated, ([\d.]+) GiB reserved")
 

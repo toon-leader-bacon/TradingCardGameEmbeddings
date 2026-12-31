@@ -198,6 +198,47 @@ the band's wording, and one VRAM bar (14 GiB reserved).
 Why: as each finding says; the critic's report is in this session's
 record, not saved as a file.
 
+- 2026-12-31 08:54-10:00 · survey queue: `b1024` 08:54-09:06, `b1024_pad` -09:15, `b2048` -09:26, `b2048_pad` -09:36, `b3072` -09:48, `b3072_pad` -10:01; all exit 0, 21-23 GB free at each start (`logs/queue.log`). No bench notes (short inline runs).
+
+### 2026-12-31 10:10 · Survey read, a confound in merging, and the follow-up runs
+
+Seen (`results/throughput.csv`, `results/matched.csv`):
+- P0 holds: `b1024` 0.6461 diet loss, 0.8251 deck AUC at 6,000 steps
+  against the parent's 0.6426 / 0.8272 (within the band).
+- **Merging changes the step's content, not only its speed.** Merged
+  arms grade ~21% more examples (B 1,024: 4.49M against 3.72M over the
+  run's logged windows) at the same dojo-steps; every non-metric family
+  is equal, the metric dojos grade 19-38% more (e.g.
+  `metric.flesh_and_blood` ~102 examples a step against ~73). Cause, from
+  the code: lesson budgets are per head shape
+  (`src/training/resident/lesson_budgets.py`), so a merged bank pools
+  its members' budgets into one block that any drawn member can fill.
+  The CPU equality checks of commit bccbcb1 held the step's input fixed,
+  so they could not see this. P1's "loss within the band" therefore
+  compares two different tasks: merged arms train on more metric lessons
+  a step. Merged minus unmerged diet loss at 6,000 steps: -0.016 (B
+  1,024), -0.019 (B 2,048), +0.012 (B 3,072), mixed in sign; each past
+  the 0.008 band, which suggests the band is too narrow, the content
+  change matters, or both. The second seeds below give a first look at
+  seed noise at B 2,048.
+- Merging is faster at every B (log s/step 26.0 -> 23.0, 32.0 -> 28.3,
+  37.0 -> 33.0 ms; training wall per round 13.1 -> 11.4, 16.1 -> 14.3,
+  18.7 -> 16.7 s) with the same peak VRAM (5.67, 9.17, 12.64 GiB
+  reserved), while grading more.
+- P5 holds: B 3,072 peaked at 12.64-12.66 GiB reserved, under the 14
+  GiB bar; evaluation took 27 s a round against 18-21 s.
+- Decision rule for B (merged arms, common training wall 138.8 s):
+  `b1024_pad` 0.6305, `b2048_pad` 0.6375 (within the band of it),
+  `b3072_pad` 0.6651. Within the band, take the larger: **B 2,048**,
+  provisionally. The equal-wall rule fires too (`b2048_pad` at its own
+  end, 0.6249, is better than `b1024_pad`'s 0.6305).
+
+What next, by the rules written before the survey: the equal-wall pair
+(`b1024_pad_eqwall`: 12 x 627 steps, about `b2048_pad`'s training wall;
+its partner is `b2048_pad` itself) and the second seeds
+(`b2048_pad_seed1`, `b2048_seed1`, `b1024_pad_seed1`). The merging
+verdict is left to the human with the confound above.
+
 ## Results
 
 ## Conclusions
