@@ -289,6 +289,27 @@ Predictions (one seed each, the 0.008 band):
   the verdict stands. Worse than the band: 1.5x is too high at this
   schedule (no claim about the rule in general).
 
+- 2026-12-31 16:52-17:16 · B 3,072 pair queue: `b3072_pad_eqwall`, `b3072_pad_lr15_eqwall`; both exit 0, 22 GB free at each start, no failed steps, no quarantines (`logs/queue.log`, `logs/<arm>.log`).
+
+### 2026-12-31 17:20 · B 3,072 pair read
+
+Seen (`results/matched.csv`, `results/curves.csv`, `results/throughput.csv`):
+- **`b3072_pad_eqwall`** (12 x 428 steps, 177.0 s of training): 0.6368
+  diet loss, 0.8369 deck AUC; against `b2048_pad` 0.6249 / 0.6289 (172.9 s,
+  two seeds; mean 0.6269), 0.845 / 0.842 AUC. Worse by 0.012 and 0.008
+  (0.010 from the mean): at the band's edge against seed 1, past it
+  against seed 0 and the mean, and lower in AUC than either seed. Its
+  curve sits above `b2048_pad`'s at every matched training time from
+  round 1 on. 34.0 ms a step, 90k cards/s, 12.7 GiB reserved, 27.6 s a
+  validation (`b2048_pad`: 20.6 s).
+- **`b3072_pad_lr15_eqwall`**: 0.6925, 0.8019 AUC: well past the band,
+  worse at every round, still falling steadily at the end (no divergence,
+  no failed steps).
+- By P6: B 3,072 at equal training time does not reach B 2,048; the
+  fixed-step comparison was not hiding a gain. By P7: 1.5x is too high at
+  this schedule (no claim about the scaling rule in general: one seed,
+  warm-up not scaled). The verdict, **B 2,048 with merging on**, stands.
+
 ## Results
 
 ## Conclusions
