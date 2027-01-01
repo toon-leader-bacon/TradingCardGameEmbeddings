@@ -24,6 +24,7 @@ from src.utils.step_planning.step_builder import BudgetFull, LessonRows, StepBui
 from src.utils.step_planning.step_input import (
     GraderName,
     LessonBudget,
+    LessonQuota,
     StepInput,
     StepShape,
 )
@@ -36,6 +37,9 @@ from tests.utils.chunk_inputs.chunk_input_fakes import two_games
 _LIMITS = StepLimits(32, 256)
 REGRESSION = GraderName("RegressionReadout")
 INFO_NCE = GraderName("InfoNceObjective")
+# Two members merged into the regression block
+NARROW = GraderName("narrow")
+WIDE = GraderName("wide")
 
 
 def _planner(tmp_path: Path) -> StepPlanner:
@@ -49,7 +53,11 @@ def _planner(tmp_path: Path) -> StepPlanner:
     )
 
 
-def _shape(max_decks: int = 16, max_segments: int = 3) -> StepShape:
+def _shape(
+    max_decks: int = 16,
+    max_segments: int = 3,
+    quotas: dict[GraderName, LessonQuota] | None = None,
+) -> StepShape:
     return StepShape(
         max_slots=_LIMITS.max_slots,
         max_cards=_LIMITS.max_cards,
@@ -61,6 +69,7 @@ def _shape(max_decks: int = 16, max_segments: int = 3) -> StepShape:
             REGRESSION: LessonBudget(4, 1, (), torch.float32, scoped=False),
             INFO_NCE: LessonBudget(3, 2, (), torch.int64, scoped=True),
         },
+        quotas=quotas or {},
     )
 
 
@@ -322,6 +331,67 @@ class TestLessons:
         with pytest.raises(BudgetFull, match="1 left"):
             builder.add_lessons(REGRESSION, _regression_rows([0, 1]))
         assert builder.room().lessons[REGRESSION] == 1
+
+    def test_a_member_s_quota_caps_its_lessons_in_a_shared_block(
+        self, tmp_path: Path
+    ) -> None:
+        quotas = {NARROW: LessonQuota(REGRESSION, 1), WIDE: LessonQuota(REGRESSION, 3)}
+        builder, _ = _builder(tmp_path, _shape(quotas=quotas))
+        builder.add_examples("a", _candidates([1, 2, 3], [3]), _seeds(0))
+
+        builder.add_lessons(REGRESSION, _regression_rows([0]), NARROW)
+        assert builder.room().lessons_for(REGRESSION, NARROW) == 0
+        with pytest.raises(BudgetFull, match="0 left"):
+            builder.add_lessons(REGRESSION, _regression_rows([1]), NARROW)
+
+        # The other member keeps its own quota; the block counts both
+        assert builder.room().lessons_for(REGRESSION, WIDE) == 3
+        builder.add_lessons(REGRESSION, _regression_rows([0, 1, 2]), WIDE)
+        room = builder.room()
+        assert room.lessons[REGRESSION] == 0
+        assert room.quotas == {NARROW: 0, WIDE: 0}
+
+    def test_a_block_without_quotas_ignores_a_quota_name(self, tmp_path: Path) -> None:
+        builder, _ = _builder(tmp_path)
+        builder.add_examples("a", _candidates([1, 2, 3], [3]), _seeds(0))
+
+        assert builder.room().lessons_for(REGRESSION, NARROW) == 4
+        builder.add_lessons(REGRESSION, _regression_rows([0, 1, 2]), NARROW)
+        assert builder.room().lessons[REGRESSION] == 1
+
+    def test_an_add_naming_no_quota_of_a_shared_block_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        quotas = {NARROW: LessonQuota(REGRESSION, 1), WIDE: LessonQuota(REGRESSION, 3)}
+        builder, _ = _builder(tmp_path, _shape(quotas=quotas))
+        builder.add_examples("a", _candidates([1, 2, 3], [3]), _seeds(0))
+
+        for quota in (None, GraderName("stray")):
+            with pytest.raises(ValueError, match="holds quotas"):
+                builder.add_lessons(REGRESSION, _regression_rows([0]), quota)
+        assert builder.room().lessons[REGRESSION] == 4
+
+    def test_a_quota_of_another_block_is_refused(self, tmp_path: Path) -> None:
+        quotas = {NARROW: LessonQuota(INFO_NCE, 1)}
+        builder, _ = _builder(tmp_path, _shape(quotas=quotas))
+        builder.add_examples("a", _candidates([1, 2, 3], [3]), _seeds(0))
+
+        with pytest.raises(ValueError, match="InfoNceObjective"):
+            builder.add_lessons(REGRESSION, _regression_rows([0]), NARROW)
+        assert builder.room().lessons[REGRESSION] == 4
+
+    def test_quotas_past_their_block_or_of_no_block_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="quotas of 5"):
+            _shape(
+                quotas={
+                    NARROW: LessonQuota(REGRESSION, 2),
+                    WIDE: LessonQuota(REGRESSION, 3),
+                }
+            )
+        with pytest.raises(ValueError, match="no lesson block"):
+            _shape(quotas={NARROW: LessonQuota(GraderName("missing"), 1)})
+        with pytest.raises(ValueError, match=">= 0"):
+            LessonQuota(REGRESSION, -1)
 
     def test_a_read_outside_the_step_is_refused(self, tmp_path: Path) -> None:
         builder, target = _builder(tmp_path)

@@ -131,10 +131,15 @@ protocols here (`tests/utils/test_layering.py`).
   step's groups are numbered across its segments.
 - `step_input.py`: the step program's input at fixed shape.
   `StepShape(max_slots, max_cards, max_decks, bins, max_segments,
-  vector_mods, lessons)` (P, C, K, bins of `BIN_WIDTH` = 256 card
-  positions, S, V, and each grader class's `LessonBudget(count, reads,
-  answer_shape, answer_dtype, scoped)` by `GraderName`, a `NewType` of
-  the class's name; read-only), with `limits` (the planner's) and
+  vector_mods, lessons, quotas={})` (P, C, K, bins of `BIN_WIDTH` = 256
+  card positions, S, V, and each grader class's `LessonBudget(count,
+  reads, answer_shape, answer_dtype, scoped)` by `GraderName`, a
+  `NewType` of the class's name; read-only). `quotas` are members'
+  shares of a shared block by member name, `LessonQuota(block, count)`:
+  a merged head bank's members (`step: pad_head_banks`), each its own
+  head shape's budget; a block's quotas add up to at most its count (a
+  quota of a block the shape lacks, or past it, is refused). The
+  scoring shape holds none. With `limits` (the planner's) and
   `deck_read(deck)` (`max_cards + deck`: a lesson reads card indices
   below C and decks above; `deck_reads` of an array). `EMPTY_UNIT_READ`
   (-2) is a read of a unit without cards, -1 an unused read. `BatchArrays`: `StepBuffers`' arrays under
@@ -168,13 +173,16 @@ protocols here (`tests/utils/test_layering.py`).
   example at most, and a WARNING is logged) (the slot-budget policy and host stages unchanged; each
   add needs its own seeds), then places the kept groups as decks into
   bins; it returns `AddedExamples(dojo, fill, cards, decks)` (ranges in
-  the step; `adds` lists them so far). `add_lessons(grader, LessonRows)`
-  adds a block of one class's lessons (copied; layout, reads and budget
-  checked, and the holdout: a read card, or any card of a read deck,
-  hidden from the step's split raises `HoldoutRefused`; absent cards
-  pass). `add_served_lessons(dojo, grader, lessons, example_ids)` adds
-  lessons for examples served from the step's cards and records their
-  ids. `cards()` is a `StepCards` of the cards so far in insertion order
+  the step; `adds` lists them so far). `add_lessons(grader, LessonRows,
+  quota=None)` adds a block of one class's lessons (copied; layout,
+  reads and budget checked, and the holdout: a read card, or any card of
+  a read deck, hidden from the step's split raises `HoldoutRefused`;
+  absent cards pass). Into a block holding quotas an add must name one
+  of them (else ValueError: a member never fills its partners' room) and
+  is counted against it; a block without quotas ignores the name.
+  `add_served_lessons(dojo, grader, lessons, example_ids, quota=None)`
+  adds lessons for examples served from the step's cards and records
+  their ids. `cards()` is a `StepCards` of the cards so far in insertion order
   (`card_ids` run-wide, -1 absent; `codes`, `card_codes.py`'s, -1
   absent; `decks`; `hidden`), arrays rather than one object per card.
   Nothing is written before `finish(learning_rates)`, which lays the
@@ -187,7 +195,9 @@ protocols here (`tests/utils/test_layering.py`).
   lessons) raises `BudgetFull` and changes nothing; on a fresh step the
   policy's `ExamplesDoNotFit` (min_examples past the whole limits) is
   raised as is, an assembly error. `room()` is a `StepRoom` of what is
-  left; `examples_to_peek(min_rows, ceiling=None)` is the planner's peek
+  left (`quotas`: each quota's lessons left; `lessons_for(grader,
+  quota)`: what one more add may hold, the block's left capped by the
+  quota's when the shape holds it); `examples_to_peek(min_rows, ceiling=None)` is the planner's peek
   within it, capped likewise (0 when cards or slots are spent); `shape`, `limits` and `finished` are
   properties.
 - `visible_cards.py`: `VisibleCards(split, mask)`, the run-wide cards a

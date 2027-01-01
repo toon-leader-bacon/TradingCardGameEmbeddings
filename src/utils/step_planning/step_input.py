@@ -19,7 +19,7 @@ src/dojos/resident imports this package, so this package cannot import
 the classes back.
 """
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Iterator, Mapping, NewType
 
@@ -75,6 +75,29 @@ class LessonBudget:
 
 
 @dataclass(frozen=True)
+class LessonQuota:
+    """A member's share of a lesson block shared by several members (a
+    merged head bank's block, `step: pad_head_banks`): at most count of
+    the block's lessons a step come from the member.
+
+    block: the shared block's grader name. count: the member's lessons a
+        step (>= 0).
+
+    Example:
+        >>> LessonQuota(GraderName("ClassReadout[pad 17]"), 64)
+    """
+
+    block: GraderName
+    count: int
+
+    def __post_init__(self) -> None:
+        """Inputs: none. Output: none. Side effects: none.
+        Exceptions: ValueError for count < 0."""
+        if self.count < 0:
+            raise ValueError(f"a lesson quota is >= 0, got {self.count}")
+
+
+@dataclass(frozen=True)
 class StepShape:
     """Every maximum a step's arrays are allocated at, fixed for the run
     (a change means a new capture).
@@ -87,6 +110,10 @@ class StepShape:
     vector_mods: V, the run's vector mod table entries.
     lessons: each grader class's budget, by grader name (read-only: the
         constructor wraps it).
+    quotas: members' shares of shared blocks, by member name (a merged
+        bank's member head shape; read-only). A block's quotas add up to
+        at most its count; a member without a quota is capped by its
+        block alone (the scoring shape holds none).
 
     Example:
         >>> shape = StepShape(24576, 1024, 1024, 8, 4, 1, {})
@@ -101,12 +128,14 @@ class StepShape:
     max_segments: int
     vector_mods: int
     lessons: Mapping[GraderName, LessonBudget]
+    quotas: Mapping[GraderName, LessonQuota] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        """Inputs: none. Output: none. Side effects: wraps lessons
-            read-only.
+        """Inputs: none. Output: none. Side effects: wraps lessons and
+            quotas read-only.
         Exceptions: ValueError for a maximum below 1 (vector_mods below
-            0), or bins too few for max_cards."""
+            0), bins too few for max_cards, a quota of a block the shape
+            lacks, or a block's quotas past its count."""
         sizes = (
             self.max_slots,
             self.max_cards,
@@ -121,6 +150,8 @@ class StepShape:
                 f"{self.bins} bins of {BIN_WIDTH} cannot place {self.max_cards} cards"
             )
         object.__setattr__(self, "lessons", MappingProxyType(dict(self.lessons)))
+        _require_quotas_fit(self.quotas, self.lessons)
+        object.__setattr__(self, "quotas", MappingProxyType(dict(self.quotas)))
 
     @property
     def limits(self) -> StepLimits:
@@ -153,6 +184,30 @@ class StepShape:
             1027
         """
         return self.max_cards + deck
+
+
+def _require_quotas_fit(
+    quotas: Mapping[GraderName, LessonQuota],
+    lessons: Mapping[GraderName, LessonBudget],
+) -> None:
+    """Refuse a quota of a block lessons lacks, or a block whose quotas
+    add up past its count.
+
+    Private helper - single consumer is StepShape.__post_init__.
+    Inputs: quotas, lessons. Output: none. Side effects: none.
+    Exceptions: ValueError naming the quota or block.
+    """
+    totals: dict[GraderName, int] = {}
+    for member, quota in quotas.items():
+        if quota.block not in lessons:
+            raise ValueError(f"quota {member!r} names no lesson block {quota.block!r}")
+        totals[quota.block] = totals.get(quota.block, 0) + quota.count
+    for block, total in totals.items():
+        if total > lessons[block].count:
+            raise ValueError(
+                f"block {block!r}: quotas of {total} lessons, "
+                f"the block holds {lessons[block].count}"
+            )
 
 
 @dataclass(frozen=True, eq=False)

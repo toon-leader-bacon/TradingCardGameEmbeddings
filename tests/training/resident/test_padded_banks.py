@@ -387,8 +387,16 @@ class TestAssembly:
             StepSettings(composer, pad_head_banks=padded),
         )
 
-    # One dojo a step; mixed steps that serve from the step's cards
-    @pytest.mark.parametrize("composer", [DojoOrderSettings(), ShareSettings()])
+    # One dojo a step; mixed steps that serve from the step's cards; mixed
+    # steps whose blocks fill (the members' quotas bind)
+    @pytest.mark.parametrize(
+        "composer",
+        [
+            DojoOrderSettings(),
+            ShareSettings(),
+            ShareSettings(draws_per_step=4, serve_limit=3, lesson_slack=1.0),
+        ],
+    )
     def test_padding_merges_banks_and_trains_alike(
         self, tmp_path: Path, composer: Any
     ) -> None:
@@ -413,6 +421,30 @@ class TestAssembly:
                 got = mine.per_dojo_validation_loss[name]
                 # Equal up to float rounding (mixed steps round apart)
                 assert got.loss == pytest.approx(loss.loss, rel=1e-5, abs=1e-6), name
+
+    def test_a_merged_block_holds_its_members_budgets_as_quotas(
+        self, tmp_path: Path
+    ) -> None:
+        plain_fixture = MetricFixture(tmp_path / "plain")
+        plain = _Run(plain_fixture, self.BUILDERS, None)
+        fixture = MetricFixture(tmp_path / "padded")
+        padded = _Run(fixture, self.BUILDERS, plain)
+        composer = ShareSettings(draws_per_step=4, serve_limit=3, lesson_slack=1.0)
+        plain_shape = self._engine(
+            plain, plain_fixture, composer, False
+        )._parts.feeder.device_set.shape
+        engine = self._engine(padded, fixture, composer, True)
+        shape = engine._parts.feeder.device_set.shape
+
+        # Each member's quota is its unmerged block; a block is their sum
+        assert set(shape.quotas) == set(plain_shape.lessons)
+        blocks: dict[str, int] = {}
+        for member, quota in shape.quotas.items():
+            assert quota.count == plain_shape.lessons[member].count
+            blocks[quota.block] = blocks.get(quota.block, 0) + quota.count
+        assert {n: b.count for n, b in shape.lessons.items()} == blocks
+        # Scoring steps keep B lessons a block and no quotas
+        assert not engine._parts.feeder.scoring_set.shape.quotas
 
 
 def _shape_of(name: str) -> HeadShape:

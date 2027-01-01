@@ -34,7 +34,7 @@ class _Builder:
     limits: StepLimits = LIMITS
 
     def room(self) -> Any:
-        return SimpleNamespace(cards=self.cards, lessons=self.lessons)
+        return SimpleNamespace(cards=self.cards, lessons=self.lessons, quotas={})
 
 
 BUILDER: Any = _Builder()

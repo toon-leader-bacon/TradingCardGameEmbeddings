@@ -115,7 +115,7 @@ def _own_view(step: StepShape, padding: HeadPadding) -> StepShape:
     Exceptions: KeyError when step has no block for the bank.
     """
     budget = step.lessons[padding.bank.name]
-    return replace(step, lessons={padding.own.name: budget})
+    return replace(step, lessons={padding.own.name: budget}, quotas={})
 
 
 def _require_own_shape(inner: HeadShape, padding: HeadPadding) -> None:

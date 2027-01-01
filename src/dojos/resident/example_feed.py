@@ -191,10 +191,13 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         writer: LessonWriter[DraftT],
         head_index: int,
         server: CardServer | None = None,
+        quota: GraderName | None = None,
     ) -> None:
         """Inputs: dojo (its name), drafter, writer, head_index (the
             dojo's in its bank), server (the dojo's card_server(); None:
-            it does not serve).
+            it does not serve), quota (its member name in a shared block:
+            its own head shape's, when padded into a merged bank; None:
+            the block alone caps it).
         Output: none. Side effects: none.
         Exceptions: ValueError for head_index < 0, or a server of another
             head shape than writer's.
@@ -215,6 +218,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         self._writer = writer
         self._head_index = head_index
         self._server = server
+        self._quota = quota
         self._cursor: ExampleCursor[DrawT] | None = None
         self._index: CardExampleIndex | None = None
         self._drawn: PendingDraw | None = None
@@ -324,7 +328,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         """See ExampleFeed: serve_picks over builder's cards, excluding
         hidden cards and every place of a card the dojo's own adds drew
         (so no example is both drawn and served in one step), capped at
-        the block's lessons left; the picks' lessons added as served.
+        the block's (and its quota's) lessons left; the picks' lessons added as served.
 
         Example:
             >>> feed.serve_from_step(dojo.name, builder, 256, 2, seeds)
@@ -338,14 +342,16 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         excluded = cards.hidden | _drawn_by(builder, self._dojo, cards.codes)
 
         # The picks, within the lessons left
-        room = min(limit, builder.room().lessons[name])
+        room = min(limit, builder.room().lessons_for(name, self._quota))
         picks = serve_picks(
             index, cards.codes, excluded, room, per_card, np.random.default_rng(seeds)
         )
         if picks.count == 0:
             return 0
         rows = server.served_lessons(picks, builder.shape, self._head_index)
-        builder.add_served_lessons(self._dojo, name, rows, picks.example_ids)
+        builder.add_served_lessons(
+            self._dojo, name, rows, picks.example_ids, self._quota
+        )
         return picks.count
 
     def advance(self, manifest: StepManifest) -> None:
@@ -395,7 +401,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
         peek = min(
             limit,
             builder.examples_to_peek(self._drafter.min_rows_per_example, ceiling),
-            builder.room().lessons[name],
+            builder.room().lessons_for(name, self._quota),
         )
         if peek < 1:
             return None
@@ -411,7 +417,7 @@ class DrafterFeed(Generic[DrawT, DraftT]):
             candidates, added.fill.examples_kept, builder.limits
         )
         rows = self._writer.lessons_of(draft, added, builder.shape, self._head_index)
-        builder.add_lessons(name, rows)
+        builder.add_lessons(name, rows, self._quota)
         return added
 
     def _drawable_cursor(self, dojo: str, builder: StepBuilder) -> ExampleCursor[DrawT]:

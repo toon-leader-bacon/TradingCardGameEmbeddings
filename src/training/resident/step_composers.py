@@ -23,7 +23,8 @@ lessons it added (0: an empty step, never finished).
   active dojo whose feed serves gets serve_from_step over the step's
   cards (serve_limit lessons, serve_per_card per card), in serving order
   (bank order, then config order). A draw or serve that finds no room
-  adds nothing; the feeds cap at each block's lessons left.
+  adds nothing; the feeds cap at each block's lessons left (and at a
+  merged bank member's quota in its block).
   Deterministic given the order, the seeds and the feeds' cursors.
 """
 
@@ -283,8 +284,8 @@ class ReservedShares:
         return self._underfilled
 
     def _note_underfill(self, builder: StepBuilder) -> None:
-        """Count a step whose draws filled a lesson block before its
-        cards; warn at the 1st, 2nd, 4th, 8th... such step (the count so
+        """Count a step whose draws filled a lesson block (or a member's
+        quota in one) before its cards; warn at the 1st, 2nd, 4th, 8th... such step (the count so
         far, the blocks, the cards left).
 
         Private helper - single consumer is compose.
@@ -292,7 +293,8 @@ class ReservedShares:
         Side effects: the count; logs. Exceptions: none.
         """
         room = builder.room()
-        full = sorted(name for name, left in room.lessons.items() if left == 0)
+        lefts = (*room.lessons.items(), *room.quotas.items())
+        full = sorted(name for name, left in lefts if left == 0)
         if not full or room.cards == 0:
             return
         self._underfilled += 1

@@ -62,7 +62,7 @@ from src.training.resident.step_spec import DojoOrderSettings, StepMode, StepSet
 from src.training.resident.step_program import ProgramAssembly
 from src.encoder_model.chunked.chunked_card_model import ChunkedCardModel
 from src.utils.step_planning.deck_bins import bins_for_cards
-from src.utils.step_planning.step_input import GraderName, StepShape
+from src.utils.step_planning.step_input import GraderName, LessonQuota, StepShape
 from src.utils.step_planning.visible_cards import VisibleCards
 
 logger = logging.getLogger(__name__)
@@ -118,6 +118,7 @@ def program_engine_of(
             writer,
             rows[name],
             _server_of(lesson_dojos[name], paddings.get(name)),
+            _quota_of(paddings.get(name)),
         )
         for name, writer in writers.items()
     }
@@ -131,7 +132,11 @@ def program_engine_of(
     # (one dojo a step, B lessons a block: a score never depends on the mix)
     max_cards = planning.limits.max_cards
     shape = _step_shape(
-        planning, writers, composition.lessons, composition.max_segments
+        planning,
+        writers,
+        composition.lessons,
+        composition.max_segments,
+        composition.quotas,
     )
     scoring_shape = _step_shape(
         planning,
@@ -159,11 +164,14 @@ def program_engine_of(
 @dataclass(frozen=True)
 class _Composition:
     """The composer and what it needs of the step's shape: each head
-    shape's lessons and the segments a step may hold."""
+    shape's lessons, the segments a step may hold, and the quotas of
+    merged banks' members (member head shape -> its lessons in the
+    block)."""
 
     composer: StepComposer
     lessons: dict[GraderName, int]
     max_segments: int
+    quotas: dict[GraderName, LessonQuota]
 
 
 def _composition_of(
@@ -179,9 +187,11 @@ def _composition_of(
     """The step section's composer and its share of the step's shape.
 
     one_dojo: B lessons per head shape, the planner's segments (one
-    dojo's). reserved_shares: lesson_budgets.py's lessons (logged), and
-    segments for the draws_per_step dojos with the most train chains
-    (each draw adds its dojo's segments; serving adds none).
+    dojo's). reserved_shares: lesson_budgets.py's lessons per dojo head
+    shape (logged), a merged bank's block their sum with each member a
+    quota of its own, so merging changes no step's lessons; and segments
+    for the draws_per_step dojos with the most train chains (each draw
+    adds its dojo's segments; serving adds none).
 
     Private helper - single caller is program_engine_of.
     Inputs: step, plan, dojos, drafters (their min_rows_per_example),
@@ -191,23 +201,29 @@ def _composition_of(
     Exceptions: as lesson_budgets_of_shares and ReservedShares.
     """
     max_cards = planning.limits.max_cards
-    shapes = {name: writer.head_shape.name for name, writer in writers.items()}
+    blocks = {name: writer.head_shape.name for name, writer in writers.items()}
     settings = step.composer
     if isinstance(settings, DojoOrderSettings):
-        lessons = {name: max_cards for name in shapes.values()}
-        return _Composition(DojoOrderComposer(feeds), lessons, planning.max_segments)
+        lessons = {name: max_cards for name in blocks.values()}
+        return _Composition(
+            DojoOrderComposer(feeds), lessons, planning.max_segments, {}
+        )
 
-    # The blocks from the diets' expected shares
+    # The budgets per dojo head shape from the diets' expected shares;
+    # the blocks from them
+    own = {name: dojo.head_shape().name for name, dojo in dojos.items()}
     min_rows = {name: drafters[name].min_rows_per_example for name in dojos}
     servers = {name for name, feed in feeds.items() if feed.serves(name)}
-    lessons = lesson_budgets_of_shares(
-        plan, dojos, shapes, min_rows, servers, settings, max_cards
+    budgets = lesson_budgets_of_shares(
+        plan, dojos, own, min_rows, servers, settings, max_cards
     )
+    lessons, quotas = _blocks_of_budgets(budgets, own, blocks)
     logger.info(
-        "mixed steps: lesson budgets %s (%d in all, B %d)",
-        lessons,
-        sum(lessons.values()),
+        "mixed steps: lesson budgets %s (%d in all, B %d); merged blocks %s",
+        budgets,
+        sum(budgets.values()),
         max_cards,
+        {name: count for name, count in lessons.items() if name not in budgets},
     )
 
     # Segments for the widest draws; serving in bank order
@@ -215,7 +231,48 @@ def _composition_of(
     segments = sum(chains[: settings.draws_per_step])
     serving = [dojo for bank in banks for dojo in bank.dojos if dojo in dojos]
     composer = ReservedShares(feeds, dojos, serving, settings)
-    return _Composition(composer, lessons, max(segments, planning.max_segments))
+    return _Composition(composer, lessons, max(segments, planning.max_segments), quotas)
+
+
+def _blocks_of_budgets(
+    budgets: Mapping[GraderName, int],
+    own: Mapping[str, GraderName],
+    blocks: Mapping[str, GraderName],
+) -> tuple[dict[GraderName, int], dict[GraderName, LessonQuota]]:
+    """Each block's lessons, the sum of its dojos' head shapes' budgets,
+    and a quota per head shape of a block of several (a merged bank's
+    members, its widest too: the quotas fill the block exactly).
+
+    Private helper - single caller is _composition_of.
+    Inputs: budgets (dojo head shape -> lessons), own (dojo -> its head
+        shape), blocks (dojo -> its block: its bank's shape).
+    Output: (block -> lessons, member shape -> LessonQuota).
+    Side effects: none. Exceptions: KeyError for a shape without a
+        budget.
+    """
+    members: dict[GraderName, set[GraderName]] = {}
+    for dojo, block in blocks.items():
+        members.setdefault(block, set()).add(own[dojo])
+    lessons = {
+        block: sum(budgets[shape] for shape in shapes)
+        for block, shapes in members.items()
+    }
+    quotas = {
+        own[dojo]: LessonQuota(block, budgets[own[dojo]])
+        for dojo, block in blocks.items()
+        if len(members[block]) > 1
+    }
+    return lessons, quotas
+
+
+def _quota_of(padding: HeadPadding | None) -> GraderName | None:
+    """A padded dojo's quota name (its own head shape's), else None.
+
+    Private helper - single caller is program_engine_of.
+    Inputs: padding. Output: GraderName or None. Side effects: none.
+    Exceptions: none.
+    """
+    return None if padding is None else padding.own.name
 
 
 def _mode_of(step: StepSettings, device: torch.device) -> StepMode:
@@ -361,14 +418,15 @@ def _step_shape(
     writers: Mapping[str, LessonWriter[Any]],
     lessons: Mapping[GraderName, int],
     max_segments: int,
+    quotas: Mapping[GraderName, LessonQuota] | None = None,
 ) -> StepShape:
     """A step shape: the planner's limits, max_segments, a deck per card
     at most, bins for any B cards, one block per head shape of its
-    lessons of the most reads its dojos take.
+    lessons of the most reads its dojos take, and quotas.
 
     Private helper - single caller is program_engine_of.
     Inputs: planning, writers, lessons (shape name -> lessons),
-        max_segments.
+        max_segments, quotas (member -> quota; None: none, as scoring).
     Output: StepShape. Side effects: none.
     Exceptions: as StepShape and HeadShape.budget.
     """
@@ -390,6 +448,7 @@ def _step_shape(
             name: shape.budget(lessons[name], reads[name])
             for name, shape in shapes.items()
         },
+        quotas={} if quotas is None else quotas,
     )
 
 

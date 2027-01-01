@@ -121,15 +121,35 @@ class LessonRows:
 
 @dataclass(frozen=True)
 class StepRoom:
-    """What is left of every budget: cards, slots, decks, segments, and
-    lessons per grader name. Bins have no single number left (a deck fits
-    or not by its size), so they are checked at each add instead."""
+    """What is left of every budget: cards, slots, decks, segments,
+    lessons per grader name, and lessons per quota (the shape's quotas,
+    by member name). Bins have no single number left (a deck fits or not
+    by its size), so they are checked at each add instead."""
 
     cards: int
     slots: int
     decks: int
     segments: int
     lessons: Mapping[GraderName, int]
+    quotas: Mapping[GraderName, int] = field(default_factory=dict)
+
+    def lessons_for(self, grader: GraderName, quota: GraderName | None) -> int:
+        """Lessons one more add may hold: grader's block's left, and
+        quota's left when the shape holds that quota.
+
+        Inputs: grader (a block name of lessons), quota (a member name,
+            or None). Output: int.
+        Side effects: none. Exceptions: KeyError for a grader without a
+            block.
+
+        Example:
+            >>> builder.room().lessons_for(block, GraderName("ClassReadout[3]"))
+            40
+        """
+        left = self.lessons[grader]
+        if quota is None or quota not in self.quotas:
+            return left
+        return min(left, self.quotas[quota])
 
 
 @dataclass(frozen=True)
@@ -240,6 +260,7 @@ class _Pending:
     plans: list[PlannedExamples] = field(default_factory=list)
     adds: list[AddedExamples] = field(default_factory=list)
     lessons: dict[GraderName, list[LessonRows]] = field(default_factory=dict)
+    quota_lessons: dict[GraderName, int] = field(default_factory=dict)
     served: dict[str, list[np.ndarray]] = field(default_factory=dict)
 
     @property
@@ -392,19 +413,29 @@ class StepBuilder:
         self._pending.adds.append(result)
         return result
 
-    def add_lessons(self, grader: GraderName, lessons: LessonRows) -> None:
-        """Add a block of lessons for one grader class.
+    def add_lessons(
+        self,
+        grader: GraderName,
+        lessons: LessonRows,
+        quota: GraderName | None = None,
+    ) -> None:
+        """Add a block of lessons for one grader class, counted against
+        quota too when grader's block holds quotas (then quota must be one
+        of them; a block without quotas ignores it: the scoring shape
+        holds none).
 
         Inputs: grader (a class with a budget in the shape), lessons (its
             answer shape and dtype, scope ids exactly when scoped; reads
-            within the step's cards and decks so far, or -1).
+            within the step's cards and decks so far, or -1), quota (the
+            adding member's name in a shared block, or None).
         Output: none. Side effects: the pending step (keeps a copy of
-            lessons' arrays).
-        Exceptions: BudgetFull past the class's lesson budget; KeyError
-            for a class with no budget; HoldoutRefused for a read card (or
-            a card of a read deck) hidden from the step's split;
-            ValueError for lessons of another layout or reads outside the
-            step.
+            lessons' arrays; counts them against quota).
+        Exceptions: BudgetFull past the class's lesson budget or the
+            quota's; KeyError for a class with no budget; HoldoutRefused
+            for a read card (or a card of a read deck) hidden from the
+            step's split; ValueError for lessons of another layout, reads
+            outside the step, a quota of another block, or no quota of a
+            block holding quotas.
 
         Example:
             >>> builder.add_lessons(GraderName("RegressionReadout"), rows)
@@ -413,11 +444,12 @@ class StepBuilder:
         budget = self._target.shape.lessons[grader]
 
         # Validate: the class's layout, reads within the step and visible,
-        # the budget
+        # the budget and the quota
         _require_lesson_layout(budget, lessons)
         self._require_reads(lessons.reads)
         self._require_visible(grader, lessons.reads)
-        left = budget.count - self._pending.lesson_count(grader)
+        counted = self._counted_quota(grader, quota)
+        left = self.room().lessons_for(grader, counted)
         if lessons.count > left:
             raise BudgetFull(f"{lessons.count} {grader} lessons, {left} left")
         kept = LessonRows(
@@ -428,6 +460,9 @@ class StepBuilder:
             None if lessons.scope_ids is None else lessons.scope_ids.copy(),
         )
         self._pending.lessons.setdefault(grader, []).append(kept)
+        if counted is not None:
+            quotas = self._pending.quota_lessons
+            quotas[counted] = quotas.get(counted, 0) + lessons.count
 
     def add_served_lessons(
         self,
@@ -435,12 +470,14 @@ class StepBuilder:
         grader: GraderName,
         lessons: LessonRows,
         example_ids: np.ndarray,
+        quota: GraderName | None = None,
     ) -> None:
         """add_lessons for examples served from the step's cards, then
         record their ids as dojo's served (the manifest's served).
 
         Inputs: dojo, grader, lessons (one per served example),
-            example_ids (int64 [lessons.count], the served examples).
+            example_ids (int64 [lessons.count], the served examples),
+            quota (as add_lessons).
         Output: none. Side effects: the pending step.
         Exceptions: as add_lessons (nothing recorded then); ValueError
             when example_ids are not one per lesson.
@@ -452,7 +489,7 @@ class StepBuilder:
             raise ValueError(
                 f"{len(example_ids)} served ids for {lessons.count} lessons"
             )
-        self.add_lessons(grader, lessons)
+        self.add_lessons(grader, lessons, quota)
         self._pending.served.setdefault(dojo, []).append(example_ids.astype(np.int64))
 
     def cards(self) -> StepCards:
@@ -585,7 +622,37 @@ class StepBuilder:
                 name: budget.count - pending.lesson_count(name)
                 for name, budget in shape.lessons.items()
             },
+            quotas={
+                name: quota.count - pending.quota_lessons.get(name, 0)
+                for name, quota in shape.quotas.items()
+            },
         )
+
+    def _counted_quota(
+        self, grader: GraderName, quota: GraderName | None
+    ) -> GraderName | None:
+        """quota, for grader's block when the shape holds quotas in it (its
+        members must name theirs); None for a block without quotas (the
+        scoring shape's): nothing to count.
+
+        Private helper - single consumer is add_lessons.
+        Inputs: grader, quota. Output: GraderName or None.
+        Side effects: none. Exceptions: ValueError for a quota of another
+            block, or an add into a block with quotas naming none of them
+            (a member must never fill its partners' room).
+        """
+        quotas = self._target.shape.quotas
+        held = None if quota is None else quotas.get(quota)
+        if held is not None and held.block != grader:
+            raise ValueError(
+                f"quota {quota!r} is block {held.block!r}'s, not {grader!r}"
+            )
+        shared = any(each.block == grader for each in quotas.values())
+        if shared and held is None:
+            raise ValueError(
+                f"block {grader!r} holds quotas; an add into it names one, not {quota!r}"
+            )
+        return quota if shared else None
 
     def finish(self, learning_rates: tuple[float, float]) -> StepManifest:
         """Lay the step out into target: the batch (the shared slot layout,
