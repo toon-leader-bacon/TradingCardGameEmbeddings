@@ -240,32 +240,30 @@ install) is in `Notes.md`.
   - fewer head banks (the item below);
   - the room the shares waste (0.59 examples a card vs 0.67; the two
     watch items below).
-- [ ] **Large-run config (2026-12-31, experiments/2026-12-31_large_run_config_sweep,
+- [x] **Large-run config (2026-12-31, experiments/2026-12-31_large_run_config_sweep,
   concluded).** The first large mixed-graph run uses B 2,048
   (`run.step_budget: 2048`, `run.slot_budget: 65536`) with
   `step.pad_head_banks: true` and the learning rates unchanged (encoder
   3e-4, heads 3e-3): 28.3 ms a step, 72k cards/s, 9.2 GiB reserved.
-  Merging pools a merged bank's lesson budgets (`lesson_budgets.py`, per
-  head shape), so metric dojos grade ~21% more examples a step: give
-  each member its own budget inside the merged block to make merging a
-  pure speed knob (then recheck the loss). Tick when the large run's
-  config is written.
-- [ ] **VRAM probe is not conservative for mixed steps at large B
-  (2026-12-29).** In the parity notebook's batch-size survey, B 4,096
-  peaked at 17.20 GiB reserved on a 15.98 GiB device against the probe's
-  worst case of 15.24 GiB, and evaluation slowed 3x (probably shared
-  system memory). The probe measures a runway step; make it measure the
-  program engine's step (mixed shares, the captured graph, the scoring
-  set) when `run.engine` is program. Until then the trainer stops a run
-  past the device's memory (`DeviceMemoryOverrun`, built 2026-12-29). A
-  rerun at B 4,096 passed every training window and stopped at round
-  0's end: the spill comes from validation and scoring run while the
-  graph's pool is held, so the probe must measure both together. Open
-  design question (for the architect session): a synthetic full-shape
-  `StepInput` valid for every grader, or a probe after the first real
-  window. Deferred (user, 2026-12-30): the next large test runs at B
-  2,048 (peak 9.12 GiB reserved of 15.98 in the parity survey), under
-  the existing stop guard; fix the probe before going past ~B 3,000.
+  Written 2027-01-01: `configs/resident_v2/large_run_b2048.yaml`.
+  Merging no longer pools a merged bank's lesson budgets (built
+  2027-01-01): each member head shape keeps its own budget as a
+  `LessonQuota` inside the block, so merging is a pure speed knob (the
+  sweep's ~21% extra metric lessons are gone; recheck its speed on the
+  GPU: blocks are the sum of the members' budgets, a little larger than
+  the pooled ones).
+- [x] **VRAM probe for mixed steps (built 2027-01-01).** The probe
+  measured a runway step, so for the program engine it missed the
+  graders, the captured graph's pool and the validation and scoring run
+  while that pool is held (B 4,096 peaked at 17.20 GiB reserved against
+  a 15.24 GiB worst case). `ProgramEngine.probe_step`
+  (`program_probe.py`) now runs an empty full-shape step through the
+  phase's real runner (graph: warm-up and capture, no replay; eager:
+  held runs) and a scoring step beside it. Open: round scoring (the game
+  embedding suite) and canonical reading still sit in the activation
+  reserve; `DEVICE_STEP_SETS` step sets are still added to the room for
+  a program run (its feeder's sets are already allocated: safe, a
+  slight overcount).
 - [ ] **Standardize dojo head shapes (performance, later; 2026-12-28).**
   The step program keeps one head bank per head shape (grader class,
   reduction, hidden, output size) and grades every bank in a captured
