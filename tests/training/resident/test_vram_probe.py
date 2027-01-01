@@ -99,7 +99,7 @@ class TestProbeStep:
         # the weights, not steps that changed nothing
         run = _run(tmp_path)
         before = _state_of(run.model)
-        monkeypatch.setattr(vram_probe._ModelState, "restore", lambda *args: None)
+        monkeypatch.setattr(vram_probe.ModelSnapshot, "restore", lambda *args: None)
 
         probe_step(run.model, run.planning)
 

@@ -37,18 +37,20 @@ the device's), and the assembler draws from a generator of the probe's
 own. Every gradient must be None before (as at assembly), and is after.
 Off CUDA there is no peak to measure: the probe is skipped.
 
-The probe step is the runway's: with run: engine: program it does not
-measure the step program's graders, its captured graph's pool or its
-scoring step, which grow with B (at B 4,096 a mixed graph run reserved
-17.2 GiB against a 15.2 GiB probe worst case,
-experiments/2026-12-29_step_program_parity). Until it does, the trainer
-checks the device itself (require_within_device, at every log window
-and round end): torch reserving more than the device holds can only be
-served from shared system memory (silently, and several times slower,
-on Windows), so the run stops with DeviceMemoryOverrun instead.
+probe_step is the runway's step. With run: engine: program, measured_vram
+measures the step program's instead (program_probe.py, through
+ProgramEngine.probe_step): its graders, its captured graph's pool and a
+scoring step beside it, which grow with B (at B 4,096 a mixed graph run
+reserved 17.2 GiB against a 15.2 GiB runway-probe worst case,
+experiments/2026-12-29_step_program_parity). The trainer also checks
+the device itself (require_within_device, at every log window and round
+end): torch reserving more than the device holds can only be served
+from shared system memory (silently, and several times slower, on
+Windows), so the run stops with DeviceMemoryOverrun then.
 """
 
-from typing import NamedTuple
+from contextlib import contextmanager
+from typing import Callable, Iterator, NamedTuple
 
 import torch
 
@@ -142,8 +144,8 @@ def require_within_device(device: torch.device, where: str) -> None:
     raise DeviceMemoryOverrun(
         f"{where}: torch reserved {_mib(reserved)} MiB at its peak, past the "
         f"device's {_mib(total)} MiB (the excess spills to shared system memory); "
-        "lower run.step_budget or run.slot_budget (the VRAM probe does not yet "
-        "measure the step program's step)"
+        "lower run.step_budget or run.slot_budget (the VRAM probe missed it: "
+        "report the config)"
     )
 
 
@@ -166,33 +168,53 @@ def probe_step(model: ChunkedCardModel, planning: PlanningParts) -> None:
     Example:
         >>> probe_step(parts.model, parts.planning)
     """
-    # Validate inputs: a gradient would be lost to the probe's
-    held = [name for name, p in model.named_parameters() if p.grad is not None]
-    if held:
-        raise ValueError(f"the probe needs every gradient None; {held[:3]} hold one")
     assembler = planning.assembler
     device = assembler.device
     step = full_device_step(planning.limits, planning.vector_mods, device)
     generator = torch.Generator(device=device)
     generator.manual_seed(PROBE_SEED)
 
-    # Snapshot what the step changes; put it back however the step ends
-    saved = _ModelState.taken(model)
-    with torch.random.fork_rng(devices=_rng_devices(device)):
+    with probe_session(model, device):
+        optimizer = torch.optim.AdamW(model.parameters(), fused=True)
+
+        # Forward, backward and an optimizer step at full shapes, the
+        # last beside the optimizer's state
+        for _ in range(PROBE_STEPS):
+            planned = assembler.assembled(step, generator)
+            embeddings = model(planned.batch, planned.groups)
+            embeddings.square().mean().backward()
+            optimizer.step()
+            optimizer.zero_grad(set_to_none=True)
+            del planned, embeddings
+
+
+@contextmanager
+def probe_session(model: ChunkedCardModel, device: torch.device) -> Iterator[None]:
+    """A probe step's frame (this probe's and program_probe.py's): every
+    gradient None first; the model's state snapshot (ModelSnapshot) and
+    the CPU and device RNG states forked; inside, the model in train
+    mode with every parameter wanting grad; after, however the body
+    ends, every gradient cleared and the model restored.
+
+    Inputs: model (every gradient None), device (the model's).
+    Output: a context manager yielding nothing.
+    Side effects: device-to-host copies of the state; the restore.
+    Exceptions: ValueError if a parameter holds a gradient (before the
+        body); whatever the body raises (after the restore).
+
+    Example:
+        >>> with probe_session(model, device):
+        ...     model(batch, groups).square().mean().backward()
+    """
+    held = [name for name, p in model.named_parameters() if p.grad is not None]
+    if held:
+        raise ValueError(f"the probe needs every gradient None; {held[:3]} hold one")
+    saved = ModelSnapshot.taken(model)
+    with torch.random.fork_rng(devices=rng_devices(device)):
         try:
             model.train(True)
             model.requires_grad_(True)
-            optimizer = torch.optim.AdamW(model.parameters(), fused=True)
-
-            # Forward, backward and an optimizer step at full shapes, the
-            # last beside the optimizer's state
-            for _ in range(PROBE_STEPS):
-                planned = assembler.assembled(step, generator)
-                embeddings = model(planned.batch, planned.groups)
-                embeddings.square().mean().backward()
-                optimizer.step()
-                optimizer.zero_grad(set_to_none=True)
-                del planned, embeddings
+            yield
         finally:
             model.zero_grad(set_to_none=True)
             saved.restore(model)
@@ -203,13 +225,17 @@ def measured_vram(
     planning: PlanningParts,
     room_bytes: int,
     margin_bytes: int,
+    step: Callable[[], None] | None = None,
 ) -> VramProbeReading:
     """The probe step's peak on a CUDA device, beside what the run adds
     later and what the device has. A probe step that raises leaves the
     peak stats and the cache as they are (assembly fails then).
 
     Inputs: as probe_step (the assembler's device a CUDA one), room_bytes
-        and margin_bytes (>= 0; VramProbeReading's).
+        and margin_bytes (>= 0; VramProbeReading's), step (the probe step
+        to measure, leaving the run as it was: the step program's,
+        ProgramEngine.probe_step; None: probe_step over model and
+        planning, the runway's).
     Output: VramProbeReading.
     Side effects: as probe_step; synchronizes; resets the device's peak
         memory stats before and after (the rounds' peaks measure
@@ -235,7 +261,10 @@ def measured_vram(
     torch.cuda.synchronize(device)
     torch.cuda.reset_peak_memory_stats(device)
     before = torch.cuda.memory_allocated(device)
-    probe_step(model, planning)
+    if step is None:
+        probe_step(model, planning)
+    else:
+        step()
     torch.cuda.synchronize(device)
     peak_allocated = torch.cuda.max_memory_allocated(device)
     peak_reserved = torch.cuda.max_memory_reserved(device)
@@ -306,22 +335,25 @@ def full_device_step(
     return result
 
 
-class _ModelState(NamedTuple):
-    """What the probe step changes on the model: its state dict cloned to
-    the host, every parameter's requires_grad, its mode."""
+class ModelSnapshot(NamedTuple):
+    """What a probe step changes on the model: its state dict cloned to
+    the host, every parameter's requires_grad, its mode (this probe's and
+    program_probe.py's)."""
 
     state: dict[str, torch.Tensor]
     requires_grad: tuple[bool, ...]
     training: bool
 
     @classmethod
-    def taken(cls, model: ChunkedCardModel) -> "_ModelState":
+    def taken(cls, model: ChunkedCardModel) -> "ModelSnapshot":
         """model's state, cloned to the host (a copy even on a CPU model,
         where .cpu() would alias).
 
-        Private helper - single caller is probe_step.
-        Inputs: model. Output: _ModelState. Side effects: device-to-host
+        Inputs: model. Output: ModelSnapshot. Side effects: device-to-host
             copies. Exceptions: none.
+
+        Example:
+            >>> saved = ModelSnapshot.taken(model)
         """
         state = {
             name: tensor.detach().to("cpu", copy=True)
@@ -334,10 +366,12 @@ class _ModelState(NamedTuple):
         """Load the state dict back in place and put the flags and mode
         back.
 
-        Private helper - single caller is probe_step.
         Inputs: model (the one taken). Output: none.
         Side effects: overwrites model's parameters and buffers in place.
         Exceptions: none.
+
+        Example:
+            >>> saved.restore(model)
         """
         model.load_state_dict(self.state)
         for parameter, flag in zip(model.parameters(), self.requires_grad):
@@ -345,11 +379,14 @@ class _ModelState(NamedTuple):
         model.train(self.training)
 
 
-def _rng_devices(device: torch.device) -> list[torch.device]:
+def rng_devices(device: torch.device) -> list[torch.device]:
     """The devices fork_rng saves: device when it is CUDA, none else.
 
-    Private helper - single caller is probe_step.
     Inputs: device. Output: list. Side effects: none. Exceptions: none.
+
+    Example:
+        >>> rng_devices(torch.device("cpu"))
+        []
     """
     return [device] if device.type == "cuda" else []
 

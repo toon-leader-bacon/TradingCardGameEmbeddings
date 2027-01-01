@@ -29,6 +29,7 @@ from src.training.loss_weighting import LossWeighting, baseline_floor_of
 from src.training.diet.diet_sampler import diet_sampler_for
 from src.training.plan import Phase
 from src.training.resident.bank_optimizers import BankAdamW
+from src.training.resident.program_probe import probe_program_step
 from src.training.resident.program_scoring import ProgramScoring
 from src.training.resident.runway import RunwayCounts, StepRequest, training_seeds
 from src.training.resident.scoring import SplitScorer
@@ -332,6 +333,22 @@ class ProgramEngine:
             >>> engine.stop()
         """
         self._release_runner()
+
+    def probe_step(self) -> None:
+        """The step program's VRAM probe step at the run's shapes, leaving
+        the run as it was (program_probe.py); before any phase opens.
+
+        Inputs: none. Output: none.
+        Side effects: as probe_program_step.
+        Exceptions: RuntimeError once a phase is open (its runner holds
+            the device sets); as probe_program_step.
+
+        Example:
+            >>> measured_vram(model, planning, room, margin, engine.probe_step)
+        """
+        if self._open_phase is not None:
+            raise RuntimeError("the VRAM probe runs before any phase opens")
+        probe_program_step(self._parts, self._bank_optimizer, self._weighting)
 
     def _release_runner(self) -> None:
         """Release the open phase's runner, if a phase is open.

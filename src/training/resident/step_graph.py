@@ -145,18 +145,35 @@ class StepGraph:
             >>> graph.run(manifest.lesson_dojos())
         """
         if self._state is _GraphState.FRESH:
-            try:
-                self._warm_up()
-                self._graph = self._captured()
-            except Exception as failure:
-                self._state = _GraphState.BROKEN
-                raise CaptureFault(
-                    "the step graph's warm-up or capture failed"
-                ) from failure
-            self._state = _GraphState.CAPTURED
+            self.capture()
         if self._state is not _GraphState.CAPTURED or self._graph is None:
             raise CaptureFault(f"the step graph is {self._state.value}")
         self._graph.replay()
+
+    def capture(self) -> None:
+        """Warm up and capture the step without replaying it: the graph's
+        pool is held and nothing has stepped (the warm-up runs are held),
+        what the VRAM probe measures beside a scoring step.
+
+        Inputs: none. Output: none.
+        Side effects: as _warm_up and _captured; the graph is captured.
+        Exceptions: CaptureFault when the warm-up or capture raises (the
+            graph is then broken), or for a graph not fresh.
+
+        Example:
+            >>> graph.capture()
+        """
+        if self._state is not _GraphState.FRESH:
+            raise CaptureFault(f"the step graph is {self._state.value}, not fresh")
+        try:
+            self._warm_up()
+            self._graph = self._captured()
+        except Exception as failure:
+            self._state = _GraphState.BROKEN
+            raise CaptureFault(
+                "the step graph's warm-up or capture failed"
+            ) from failure
+        self._state = _GraphState.CAPTURED
 
     def release(self) -> None:
         """See StepRunner: drop the graph (its pool goes once nothing it
@@ -171,7 +188,7 @@ class StepGraph:
         capturable first (nothing for a frozen encoder); both generators
         restored after (module docstring).
 
-        Private helper - single consumer is run.
+        Private helper - single consumer is capture.
         Inputs: none. Output: none.
         Side effects: allocations, kernels' workspaces, the optimizers'
             lazy state; the encoder's param groups' capturable.
@@ -195,7 +212,7 @@ class StepGraph:
         """One run of the step captured (every bank graded), the vector
         edits' generator registered.
 
-        Private helper - single consumer is run.
+        Private helper - single consumer is capture.
         Inputs: none. Output: CUDAGraph (not yet replayed).
         Side effects: the graph's pool; logs the capture's time.
         Exceptions: whatever capture raises.

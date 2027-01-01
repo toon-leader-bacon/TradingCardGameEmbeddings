@@ -440,7 +440,11 @@ games, decks, labels, selection)`, None when absent), and so is
   to the host and loaded back in place, `requires_grad` and the mode put
   back, the CPU and device RNG forked, the assembler on a generator of
   its own (`PROBE_SEED`); a held gradient is refused.
-  `measured_vram(model, planning, room_bytes, margin_bytes) ->
+  `probe_session(model, device)` is the frame both probes share (a
+  held gradient refused; the state snapshot, `ModelSnapshot`, and the
+  RNG forked, `rng_devices`; train mode and every parameter wanting grad
+  inside; gradients cleared and the model restored after).
+  `measured_vram(model, planning, room_bytes, margin_bytes, step=None) ->
   VramProbeReading(allocated_before, peak_allocated, peak_reserved,
   room_bytes, margin_bytes, available, device_total)` (CUDA only; the
   peak stats reset before and after, the cache emptied after;
@@ -451,14 +455,29 @@ games, decks, labels, selection)`, None when absent), and so is
   reading); `require_fits(reading)` raises `VramProbeError` (a
   ValueError) past `available`, naming `run.slot_budget`,
   `run.step_budget` and `run.vram_budget_mib`. `as_record()` is what
-  the script writes as `vram_probe.json`. The probe step is the
-  runway's: with `run: engine: program` it misses the step program's
-  graders, its captured graph's pool and its scoring step, which grow
-  with B. So the trainer also calls `require_within_device(device,
+  the script writes as `vram_probe.json`. `step` is the probe step
+  measured (None: `probe_step`, the runway's); with `run: engine:
+  program` run assembly passes `ProgramEngine.probe_step`
+  (`program_probe.py`). The trainer also calls `require_within_device(device,
   where)` at every log window and round end: a peak reserved past the
   device's total memory (only possible by spilling to shared system
   memory) raises `DeviceMemoryOverrun` (a RuntimeError) and the run
   stops.
+- `program_probe.py`: `probe_program_step(parts, bank_optimizer,
+  weighting)`, the step program's probe step (`ProgramEngine.probe_step`,
+  before any phase opens): the feeder's device sets hold an empty step
+  each (`StepFeeder.write_empty_steps`: fixed shapes, so the memory
+  does not depend on what a step holds), a `StepProgram` over the run's
+  banks and `BankAdamW` with a fused AdamW of its own over every model
+  parameter; graph mode warms the `StepGraph` up and captures it
+  without a replay (`StepGraph.capture`: its pool held, nothing
+  stepped), eager mode takes `PROBE_STEPS` held runs (every bank
+  graded); then, the pool still held, one scoring step in eval mode
+  over the scoring set, the validation pass the runway probe missed (at
+  B 4,096 a run reserved 17.2 GiB against its 15.2 GiB worst case).
+  Held runs move no weight, moment or step count; the model is
+  restored through `probe_session`; a probed run trains as an unprobed
+  one (`tests/training/resident/test_program_probe.py`).
 - `step_composers.py`: `SingleDojoComposer(planner).composed(dojo,
   drafter, cursor, builder, seeds, learning_rates)`, today's one-dojo
   step on the step program's `StepInput` (`plans/archive/step_program.md`): the
@@ -497,7 +516,8 @@ games, decks, labels, selection)`, None when absent), and so is
   phase's at capture, gradients live in the graph's pool, and nothing
   may swap a tensor the graph reads while its phase is open. A warm-up or
   capture that raises breaks the graph: `CaptureFault`, a `RunwayFault`
-  (the run stops). Graph and eager steps (every bank graded) are
+  (the run stops). `capture()` warms up and captures without a replay
+  (the first `run` calls it; the VRAM probe calls it alone). Graph and eager steps (every bank graded) are
   bitwise equal under `torch.use_deterministic_algorithms`
   (`tests/training/resident/test_step_graph.py`).
 - `step_orders.py`: what one step trains, the trainer's request to its
@@ -687,7 +707,9 @@ games, decks, labels, selection)`, None when absent), and so is
   stream waits for the copy, and the slot is rewritten only once its
   copy is done: the host builds step n+1 while the device runs step n.
   A scoring step rewrites the slot and set, so no `train_step` may wait
-  for its run then.
+  for its run then. `write_empty_steps()` writes an empty step (every
+  card and lesson block padding) into each device set, the VRAM
+  probe's.
 - `program_scoring.py`: `ProgramScoring(feeder, program, feeds, dojos,
   seed)` satisfies `StepLosses`: a dojo's scoring pass as
   `PlannedScoring`'s (the same draws, seeds and cuts), each step built
@@ -872,8 +894,10 @@ games, decks, labels, selection)`, None when absent), and so is
   bank per padding family), the `step:` section's composer and one lesson
   block per bank of the most reads its dojos take (`one_dojo`:
   `DojoOrderComposer`, B lessons a block, the planner's segments;
-  `reserved_shares`: `ReservedShares`, `lesson_budgets_of_shares`' blocks
-  (logged), segments for the `draws_per_step` dojos with the most train
+  `reserved_shares`: `ReservedShares`, `lesson_budgets_of_shares`' budgets
+  per dojo head shape (logged), a merged bank's block their sum with a
+  `LessonQuota` per member (each `DrafterFeed` names its own head
+  shape's), so merging changes no step's lessons, segments for the `draws_per_step` dojos with the most train
   chains, as each draw adds its dojo's), the scoring steps' own shape (B
   lessons a block, the planner's segments: a score never depends on the
   training mix), each metric dojo's `card_server()` on its feed (None for

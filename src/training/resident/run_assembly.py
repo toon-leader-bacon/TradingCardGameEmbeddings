@@ -18,7 +18,9 @@ on the host.
    they asked for (refusing a dojo that reads a table it never asked
    for) and check every phase's window fits.
 6. On CUDA, the VRAM probe (vram_probe.py): one training step at full
-   shapes, measured, and the run refused when its peak, the
+   shapes (the step program's with a ProgramEngine, a scoring step
+   beside it: program_probe.py), measured, and the run refused when its
+   peak, the
    StageManager's room and the activation reserve pass the device's
    memory.
 
@@ -67,6 +69,7 @@ from src.training.resident.round_scoring import (
 )
 from src.training.config_parsing.scoring_parsing import ScoringConfig
 from src.training.resident.program_assembly import program_engine_of
+from src.training.resident.program_engine import ProgramEngine
 from src.training.resident.resident_run_config import ResidentRunConfig, StepEngineKind
 from src.training.resident.resident_trainer import TrainerParts
 from src.training.resident.run_chains import run_chains_of
@@ -169,8 +172,9 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
         table (its novelty baseline); on CUDA, the VRAM probe
         (vram_probe.py: one full-shape step, the model's state cloned to
         the host and restored, the peak stats reset, the allocator's
-        cache emptied; logged; the probe step is the runway's, so with
-        run: engine: program it measures today's step beside the banks);
+        cache emptied; logged; with run: engine: program the probe step
+        is the step program's: its graph or eager step and a scoring
+        step, program_probe.py);
         with run: engine: program, the ProgramEngine
         (program_assembly.py).
     Exceptions: as open_run_tables; ValueError for key statistics that do
@@ -251,7 +255,8 @@ def assemble_resident_run(config: ResidentRunConfig, shelf: CardShelf) -> Assemb
 
 
 def _probed_vram(parts: TrainerParts, margin_bytes: int) -> VramProbeReading | None:
-    """The VRAM probe over parts (vram_probe.py), logged; None off CUDA.
+    """The VRAM probe over parts (vram_probe.py; the step program's probe
+    step with a ProgramEngine, program_probe.py), logged; None off CUDA.
     Its room: the StageManager's for units (budget less fixed) and the
     trainer's DEVICE_STEP_SETS device step sets.
 
@@ -270,7 +275,9 @@ def _probed_vram(parts: TrainerParts, margin_bytes: int) -> VramProbeReading | N
         - stage.fixed_bytes
         + DEVICE_STEP_SETS * parts.planning.device_step_bytes
     )
-    result = measured_vram(parts.model, parts.planning, room, margin_bytes)
+    engine = parts.engine
+    step = engine.probe_step if isinstance(engine, ProgramEngine) else None
+    result = measured_vram(parts.model, parts.planning, room, margin_bytes, step)
     logger.info(
         "VRAM probe (%d cards, %d slots): peak %.2f GiB allocated, %.2f GiB "
         "reserved (from %.2f GiB); worst %.2f GiB with room %.2f GiB and margin "

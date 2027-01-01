@@ -217,6 +217,27 @@ class StepFeeder:
             raise ValueError("scoring steps are of VALIDATION or TEST")
         return self._built(self._scoring, split, draw, _NO_LEARNING)
 
+    def write_empty_steps(self) -> None:
+        """An empty step (every card padding, every lesson block padding)
+        into each device set, training and scoring: full shapes with
+        nothing to learn, what the VRAM probe runs (a real step
+        overwrites the sets).
+
+        Inputs: none. Output: none.
+        Side effects: writes the host slots (after their last copies are
+            done); queues the copies. Exceptions: none.
+
+        Example:
+            >>> feeder.write_empty_steps()
+        """
+        for slots in {id(s): s for s in (self._training, self._scoring)}.values():
+            if slots.copied is not None:
+                slots.copied.synchronize()
+                slots.copied = None
+            builder = StepBuilder(self._planner, slots.slot, self._visible[Split.TRAIN])
+            builder.finish(_NO_LEARNING)
+            self._copy(slots)
+
     def _built(
         self,
         slots: _StepSlots,
@@ -255,7 +276,7 @@ class StepFeeder:
         compute stream's queued work (the previous step reads the set), the
         compute stream waiting for it (nothing on a CPU).
 
-        Private helper - single consumer is _built.
+        Private helper - consumers are _built and write_empty_steps.
         Inputs: slots. Output: none. Side effects: queues copies; records
             the copy's event in slots. Exceptions: none.
         """
